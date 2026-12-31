@@ -41,6 +41,8 @@ type renderer struct {
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
+	rowLines                           map[*Node]string
+	copied                             int
 }
 
 type BlockOffset struct {

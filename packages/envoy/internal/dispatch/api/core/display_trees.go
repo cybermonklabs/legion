@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -111,6 +112,12 @@ var handoffPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
 func (h *HandoffRead) Shape(reader *texttrees.Reader) {
 	ShapeHandoffBody(reader, h.Body, &h.FieldTrees)
+}
+
+// RunReportRead is a run report's receipt with the trees of its handoff's texts.
+type RunReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 func ShapeHandoffBody(reader *texttrees.Reader, body string, trees *map[string]displaymodel.DisplayTree) {

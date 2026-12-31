@@ -30,7 +30,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	var staged stagedVersion
 	if err == nil {
 		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets,
+			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room),
 			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
 		}, nil)
 	}
@@ -99,7 +99,7 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 		return renderedTree{}, err
 	}
 	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, err
+	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room)}, err
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
@@ -182,6 +182,11 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		}
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
 		return false, err
+	}
+	if !versioning {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+			return false, err
+		}
 	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return false, err

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// (refuseThreadPageAtCut).
 func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner Owner, artifactFilter, name string) {
 	var page *threadpage.Page
 	if owner.IssueKey != nil {

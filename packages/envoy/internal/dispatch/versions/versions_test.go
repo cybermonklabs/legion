@@ -729,7 +729,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 		t.Fatalf("exec Insert: %v", err)
 	}
 
-	got, stored, schemaDigest, docUpdateVersion, err := versions.Newest(ctx, db.Pool, artifactID)
+	got, stored, docUpdateVersion, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("Newest: %v", err)
 	}
@@ -737,9 +737,9 @@ func TestNewestAndSQLFragments(t *testing.T) {
 		!got.Named || got.Summary == nil || *got.Summary != summary || !got.CreatedAt.Equal(createdAt) ||
 		string(got.Authors) != storedAuthors(t, db, artifactID, 1) ||
 		got.Size == nil || *got.Size != len("first body\n") ||
-		schemaDigest != "" || docUpdateVersion != 7 ||
+		docUpdateVersion != 7 ||
 		stored.RendererVersion == nil || *stored.RendererVersion != renderer {
-		t.Errorf("Newest = %+v, %+v, schema %q, doc update version %d, unexpected fields", got, stored, schemaDigest, docUpdateVersion)
+		t.Errorf("Newest = %+v, %+v, doc update version %d, unexpected fields", got, stored, docUpdateVersion)
 	}
 
 	var text string
@@ -794,12 +794,12 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	if number != 2 {
 		t.Fatalf("the insert returned number %d, want 2, one past the version the document held", number)
 	}
-	got, stored, schemaDigest, _, err := versions.Newest(ctx, db.Pool, artifactID)
+	got, stored, _, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("Newest: %v", err)
 	}
-	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || schemaDigest != "the schema of the second" || got.Summary == nil || *got.Summary != "the second" {
-		t.Errorf("Newest = %+v, %+v, schema %q, want version 2 holding the inserted text, schema version 3, the schema it names and the caller's summary", got, stored, schemaDigest)
+	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
+		t.Errorf("Newest = %+v, %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got, stored)
 	}
 	for number, want := range map[int]string{1: "", 2: "the schema of the second"} {
 		var named string

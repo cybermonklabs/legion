@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,7 +31,7 @@ func TestACheckStateRoundInstallsOvertakeRecomputesUntilNoneDoesBeforePublishing
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			before := apitest.LastEventID(t, rig.Database)
 			computed := 0
-			(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+			(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
 				computed++
 				if events := apitest.CheckStateEventsAfter(t, rig.Database, before); len(events) != 0 {
 					t.Errorf("round %d found %v already published, want none before the round no install overtakes", computed, apitest.EventLines(events))
@@ -41,7 +42,7 @@ func TestACheckStateRoundInstallsOvertakeRecomputesUntilNoneDoesBeforePublishing
 					}
 				}
 			}
-			ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+			ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
 			if !ran || failed || owed {
 				t.Fatalf("settle ran=%t failed=%t owed=%t", ran, failed, owed)
 			}
@@ -111,7 +112,7 @@ func TestAnInstallAfterACISupersessionCommitRepeatsTheRoundAndKeepsItsMarks(t *t
 		},
 	}))
 	ctx := context.WithValue(poolguard.WithTransactionTracking(t.Context()), supersessionSchemaTraceKey{}, true)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
 	if computed < 2 {
 		t.Fatalf("computed %d rounds after a committed mark and an install, want the overtaken round repeated before publication", computed)
 	}
@@ -173,7 +174,7 @@ func TestAnInstallBeforeACISupersessionCommitStoresNoMarkInThatAttempt(t *testin
 		},
 	}))
 	ctx := context.WithValue(poolguard.WithTransactionTracking(t.Context()), supersessionSchemaTraceKey{}, true)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
 	if !ran || failed || owed || computed < 2 {
 		t.Fatalf("settle ran=%t failed=%t owed=%t computed=%d, want the overtaken attempt repeated", ran, failed, owed, computed)
 	}

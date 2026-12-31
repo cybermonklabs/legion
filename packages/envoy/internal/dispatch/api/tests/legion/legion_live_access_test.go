@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -93,7 +94,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -436,7 +437,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -474,7 +475,7 @@ func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 // LIVE-1 is refused NOT_FOUND. His event feed is open, and he is given LIVE: its access list names him, or
 // a group that it names gets him as a member. The feed sends him the event of that change, which is all
 // that tells his page to ask again, and the same subscription, sent again, is answered a snapshot. Control:
-// have eventVisible withhold the event and he hears nothing.
+// have seesEvent withhold the event and he hears nothing.
 func TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed(t *testing.T) {
 	t.Parallel()
 	for event, give := range map[string]func(t *testing.T, world *issueViewWorld){
