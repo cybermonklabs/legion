@@ -493,6 +493,7 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 func (r *backlogStopRig) operatorGiveUps(t *testing.T, held bool) *intake.GiveUps {
 	t.Helper()
 	records := r.w.consumers.Records()
+	records.Spec.Logger = r.w.log
 	records.Spec.ReadDispatchEvent = r.client.IssueEvent
 	records.Spec.PrepareRepository = r.w.prepareRepository
 	r.w.taskIssues.configureIntake(&records.Spec)
