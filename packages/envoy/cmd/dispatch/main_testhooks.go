@@ -69,6 +69,13 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.RoomFaults = boot.RoomFaults
 }
 
+func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
+	if testHooksOff || !boot.RoomOutageRenewalOff {
+		return nil
+	}
+	return documents.DisableAwarenessOutageRenewalForTest()
+}
+
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
 	if testHooksOff {
@@ -184,6 +191,16 @@ func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 		return nil
 	}
 	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+// brokerTokenGiveUpArm ends both waits of the broker-token check, the broker's introspection and the
+// spend of the token's DPoP proof, at DISPATCH_TEST_BROKER_TOKEN_GIVE_UP in place of their own
+// bounds; unset, it is nil and each wait keeps its bound.
+func brokerTokenGiveUpArm(boot bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if boot.BrokerTokenGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.BrokerTokenGiveUp}.WithTimeout
 }
 
 type giveUpTimeouts struct{ at clock.Deadline }
