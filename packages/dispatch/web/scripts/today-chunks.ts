@@ -40,6 +40,12 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 
 const THREADS_DIR = "threads/";
 
+const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
+const IN_DIALOG_PARTS: readonly string[] = [
+  "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx",
+  "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+];
+
 const MODULES_OPTION = "--modules";
 
 const LISTS_MODULES = import.meta.main && process.argv[2] === MODULES_OPTION;
@@ -230,6 +236,13 @@ function main(outDir: string): number {
         }
       }
     }
+  }
+
+  const dialogs = manifest.has(DIALOG_PARTS_SRC) ? chunkOf(DIALOG_PARTS_SRC).modules : [];
+  for (const module of IN_DIALOG_PARTS.filter((path) => !dialogs.includes(path))) {
+    breaks.push(
+      `${module} is not in the chunk of ${DIALOG_PARTS_SRC}, which loads after the first draw`
+    );
   }
 
   const routeRule = routeChunkRule(manifest, ROUTES, (key) => chunkOf(key).modules);
