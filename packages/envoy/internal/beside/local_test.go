@@ -878,7 +878,6 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	var left []any
 	reported, taken := make(chan map[string]any, 1), make(chan struct{})
 	take := sync.OnceFunc(func() { close(taken) })
-	t.Cleanup(take)
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
 		case "/v1/interests/unsubscribe":
@@ -891,6 +890,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 		}
 		return http.StatusOK, registeredAnswer()
 	})
+	t.Cleanup(take) // before the listener's end, which waits for its answers
 	l.DispatchURL, l.last = l.ListenerURL, t.Context()
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
