@@ -1855,8 +1855,6 @@ load_step() {
   upload "$out/step.log" "$out/cgroup-start.txt" "$out/cgroup-end.txt"
   grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
   step_set_aside=$(sed -nE 's/.*(IS SET ASIDE.*)/The step \1/p' "$out/step.log" | tail -n 1)
-  [ -z "$step_set_aside" ] || [ "$mode:${side:-}" = v1-tenfold:base ] ||
-    fail "the step was set aside: its generator did not keep its schedule (step.log)"
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
   gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
 
@@ -1865,6 +1863,8 @@ load_step() {
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
   done
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
+  [ -z "$step_set_aside" ] || [ "$mode:${side:-}" = v1-tenfold:base ] ||
+    fail "the step was set aside: its generator did not keep its schedule (step.log)"
 }
 
 
