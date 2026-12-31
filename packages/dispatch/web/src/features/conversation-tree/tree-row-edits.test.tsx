@@ -664,7 +664,7 @@ for (const { kind, row: id } of EDITS.filter(
 }
 
 for (const { kind, row: id } of EDITS) {
-  test(`Ctrl+Z on a saved ${kind} that shows refused words sends nothing and keeps the words with their note; once the row is emptied, Ctrl+Z puts back the words from before its last stored edit`, () =>
+  test(`Ctrl+Z on a saved ${kind} that shows refused words sends nothing and keeps the words with their note; once the row is emptied, Ctrl+Z puts back the words from before its last stored edit, and never over words somebody else has stored since`, () =>
     withServer(async (server) => {
       const before = textOf(server, id);
       const tree = await openTree();
@@ -704,7 +704,34 @@ for (const { kind, row: id } of EDITS) {
       await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
       act(() => tree.row(id).focus());
       await tree.user.keyboard("{Control>}z{/Control}");
-      await waitFor(() => expect(textOf(server, id)).toBe(before));
+      if (!isNode) {
+        await waitFor(() => expect(textOf(server, id)).toBe(before));
+        return;
+      }
+      await waitFor(() => expect(noteOf(tree.row(id))).toBe(TREE_WORDS.notes.undoChanged));
+      await rest(50);
+      expect(server.sent, "the undo replaced somebody else's words").toHaveLength(sent);
+      expect(textOf(server, id)).toBe(theirs);
+      expect(tree.row(id).textContent).toContain(theirs);
+    }));
+
+  test(`Ctrl+Z twice after two edits of a saved ${kind} puts back the words between them and then the first ones`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const tree = await openTree();
+      for (const more of [" Mine.", " Twice."]) {
+        await tree.user.type(await editRow(tree, id), more);
+        await tree.user.keyboard("{Escape}");
+        await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      }
+      expect(textOf(server, id)).toBe(`${before} Mine. Twice.`);
+      for (const words of [`${before} Mine.`, before]) {
+        act(() => tree.row(id).focus());
+        await tree.user.keyboard("{Control>}z{/Control}");
+        await waitFor(() => expect(textOf(server, id)).toBe(words));
+        await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      }
+      expect(noteOf(tree.row(id))).toBe("");
     }));
 }
 
