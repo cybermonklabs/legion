@@ -95,6 +95,10 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     before it stored its wait (CheckStatesHooks.AfterCompute), so the trigger finds no wait to
 //     wake. The settler's own check after its commit makes it read again by main's first backoff
 //     step and send join's delivery back.
+//   - other_owed_states_publish: while the return waits and nothing moves, the issue's check
+//     states become unpublished at five minutes, an owe that is not the held mark. They are
+//     published by eight minutes (main publishes them at its 7m30s backoff step), and no settle
+//     in that time reads the branch head.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
@@ -116,6 +120,35 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 		}
 		if decision := run.r.Decision(t); decision != "pass" {
 			t.Fatalf("join's receipt is %q after three held hours; want pass", decision)
+		}
+	})
+	t.Run("other_owed_states_publish", func(t *testing.T) {
+		t.Parallel()
+		var unpublished, left int64
+		owed := func(t *testing.T, run *heldRun) int64 {
+			return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states where issue_key = $1 and event_seq = 0`, run.r.f.Issue.Key)
+		}
+		run := newHeldRun(t, heldPath{name: "other_owed_states_publish", events: []heldEvent{
+			{5 * time.Minute, func(t *testing.T, run *heldRun) {
+				unpublished = run.r.h.Exec(`update check_states set event_seq = 0 where issue_key = $1`, run.r.f.Issue.Key).RowsAffected()
+			}},
+			{8 * time.Minute, func(t *testing.T, run *heldRun) { left = owed(t, run) }},
+		}})
+		run.until(t, 9*time.Minute)
+		if unpublished == 0 {
+			t.Fatal("the issue had no check state to make unpublished at 5m0s")
+		}
+		if left != 0 {
+			t.Fatalf("%d of the %d check states made unpublished at 5m0s are still unpublished at 8m0s; main publishes them at 7m30s", left, unpublished)
+		}
+		reads := run.github.branchReads()
+		if len(reads) == 0 || reads[0] > time.Minute {
+			t.Fatalf("the branch head was read at %v; want a read when the head moved", reads)
+		}
+		for _, at := range reads[1:] {
+			if at < 9*time.Minute {
+				t.Fatalf("the branch head was read at %v; want no read while the return waits and nothing moves", reads)
+			}
 		}
 	})
 	for _, held := range []struct {
@@ -151,9 +184,9 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 						break
 					}
 				}
-				if hold := reads[0] - run.staleAt; hold < 0 || hold >= 10*time.Second || next < run.staleAt+30*time.Second || next >= held.after {
-					t.Fatalf("the joined settle was answered stale at %v, the branch head was read at %v and the next joined settle ran at %v; want the stale answer in the round of the first read, and the recheck from %v and before the base write at %v",
-						run.staleAt, reads, next, run.staleAt+30*time.Second, held.after)
+				if hold := reads[0] - run.staleAt; hold < 0 || hold >= 10*time.Second || next < run.staleAt+30*time.Second || next >= run.staleAt+35*time.Second {
+					t.Fatalf("the joined settle was answered stale at %v, the branch head was read at %v and the next joined settle ran at %v; want the stale answer in the round of the first read, and the recheck at main's first backoff step, from %v and before %v",
+						run.staleAt, reads, next, run.staleAt+30*time.Second, run.staleAt+35*time.Second)
 				}
 			}
 			if decision := run.r.Decision(t); decision != "stale" {
