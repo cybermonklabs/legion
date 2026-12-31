@@ -107,7 +107,7 @@ func burstableLiveRuntimeAt(ctx context.Context, cfg config.Config, setting leak
 	if err != nil {
 		return nil, sandbox.Options{}, err
 	}
-	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
+	opts.StreamURL, opts.Store = listener.Addr(), firstLaunchStore{}
 	for _, option := range options {
 		option(opts)
 	}

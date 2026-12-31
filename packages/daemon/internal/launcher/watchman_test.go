@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -25,6 +26,18 @@ const watchmanHelperEnv = "LEGION_LAUNCHER_WATCHMAN"
 
 func init() {
 	helperChildVariables = append(helperChildVariables, watchmanHelperEnv)
+}
+
+type readFixture struct {
+	root, clone, ws string
+	run             fixturegit.Runner
+}
+
+func newReadFixture(t *testing.T, root, home string) readFixture {
+	t.Helper()
+	run := fixturegit.Isolated(t, home)
+	clone, ws := layIssueDisk(t, run, root)
+	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
 type watchmanHelperPlan struct {
@@ -341,7 +354,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	case <-time.After(waitBound(t)):
 		t.Fatalf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
 	}
-	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
+	if left, err := filepath.Glob(filepath.Join(tmp, "legion-watchman-home-*")); err != nil || len(left) != 0 {
 		t.Errorf("the pod's watchman's inits left their homes %v (%v) in their TMPDIR", left, err)
 	}
 }

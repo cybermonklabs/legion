@@ -1,10 +1,7 @@
 package workspace
 
 import (
-	"bytes"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,10 +14,6 @@ import (
 
 func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 	t.Parallel()
-	jj, err := exec.LookPath("jj")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, first := range []string{"a virtual-mode pod that fell back", "a checkout pod", ""} {
 		name := "after " + first
 		if first == "" {
@@ -70,28 +63,13 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 			if want := "virtual workspace unavailable (the issue volume holds the issue's checkout " + checkout.Dir + "); checking out"; !slices.Contains(r.lines(), want) {
 				t.Errorf("the provision logged %q, want %q", r.lines(), want)
 			}
-			runIn := func(at string, args ...string) (string, error) {
-				command := exec.Command(args[0], args[1:]...)
-				command.Dir = at
-				command.Env = setupEnvironment()
-				var stderr bytes.Buffer
-				command.Stderr = &stderr
-				out, err := command.Output()
-				if err != nil {
-					return "", errors.New(stderr.String())
-				}
-				return strings.TrimSpace(string(out)), nil
+			const work = "an hour of the agent's work"
+			if data, err := os.ReadFile(edit); err != nil || string(data) != work+"\n" {
+				t.Errorf("the checkout's work.txt reads %q (%v), want the agent's edit", data, err)
 			}
-			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
-				t.Fatal(err)
-			}
-			_, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			holding := strings.TrimSpace(runSetup(t, next.Clone, "jj", "log", "-r", `all() & files("work.txt")`, "--no-graph", "-T", `commit_id ++ "\n"`, "-R", next.Clone, "--ignore-working-copy"))
-			if holding == "" || (!changed && len(work) == 0) {
-				t.Errorf("the read finds changed=%v work=%v and the commits holding work.txt are %q, want the checkout's edit kept and found", changed, work, holding)
+			runSetup(t, next.Dir, "jj", "status", "-R", next.Dir)
+			if got := jjOut(t, next.Dir, "file", "show", "-r", "@", "work.txt"); got != work {
+				t.Errorf("the checkout's working copy holds work.txt as %q after its snapshot, want the agent's edit", got)
 			}
 		})
 	}

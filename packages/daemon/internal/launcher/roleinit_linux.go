@@ -1073,18 +1073,18 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 	return nil
 }
 
-func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
+func containWatchmanHome(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	reviews, _ := workspace.ReviewRootOf(dir)
 	if err := containEveryRoleCover(cover, reviews, microVM); err != nil {
 		return "", nil, err
 	}
-	home, err = os.MkdirTemp("", "legion-workspace-read-")
+	home, err = os.MkdirTemp("", "legion-watchman-home-")
 	if err != nil {
-		return "", nil, fmt.Errorf("make the read's own home: %w", err)
+		return "", nil, fmt.Errorf("make the watchman's own home: %w", err)
 	}
-	if err := mountTmpfs(home, workspaceReadHome); err != nil {
+	if err := mountTmpfs(home, watchmanHomeMount); err != nil {
 		_ = os.Remove(home)
-		return "", nil, fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+		return "", nil, fmt.Errorf("give the watchman's home a filesystem of its own: %w", err)
 	}
 	return home, func() {
 		_ = unix.Unmount(home, unix.MNT_DETACH)
@@ -1092,7 +1092,7 @@ func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home strin
 	}, nil
 }
 
-const workspaceReadHome = "size=64m,mode=0700"
+const watchmanHomeMount = "size=64m,mode=0700"
 
 func nestedReadStarter(cmd *exec.Cmd) (func(), error) {
 	if cmd.SysProcAttr == nil {

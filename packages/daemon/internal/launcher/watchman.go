@@ -237,6 +237,33 @@ func runWatchman(ctx context.Context, launch func(WatchmanConfig) ([]string, []s
 	return ended
 }
 
+func launcherReadEnv(home string) []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+		"JJ_CONFIG=" + filepath.Join(home, readUserConfig),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_GRAFT_FILE=" + filepath.Join(home, readNoGrafts),
+	}
+}
+
+const readUserConfig = "jj-config.toml"
+
+const readNoGrafts = "no-grafts"
+
+var launcherReadConfig = []string{"--config=git.abandon-unreachable-commits=false"}
+
+func guardRead(dir string) error {
+	if err := workspace.GuardJJ(dir); err != nil {
+		return fmt.Errorf("launcher: the workspace guards refuse the read: %w", err)
+	}
+	return nil
+}
+
 func Watchman(cfg WatchmanConfig) error {
 	if err := cfg.validate(); err != nil {
 		return err
@@ -255,7 +282,7 @@ func Watchman(cfg WatchmanConfig) error {
 	if err != nil {
 		return fmt.Errorf("watchman: no jj on PATH (%s) to make the first snapshot with", os.Getenv("PATH"))
 	}
-	home, release, err := containWorkspaceRead(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
+	home, release, err := containWatchmanHome(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
 	if err != nil {
 		return fmt.Errorf("watchman: %w", err)
 	}
