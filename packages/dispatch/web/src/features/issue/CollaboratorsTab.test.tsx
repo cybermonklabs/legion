@@ -5,7 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
@@ -223,32 +223,40 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
   }
 });
 
-test("the Collaborators tab keeps the list it holds when a later read of it fails, and says so when the first read fails", async () => {
+test("a later read of the collaborators that fails leaves the list and says so, and a refused one takes it", async () => {
   const failed = "Couldn't load who worked this issue.";
-  const tab = renderTab({
+  const stale = "Could not refresh who worked this issue. Showing what was last loaded.";
+  const held: IssueCollaborators = {
     agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
     issue_key: "CORE-1",
     legion_registry: "ok",
     people: [],
-  });
+  };
+  const tab = renderTab(held);
   const collaborators = issueCollaboratorsQuery("CORE-1").queryKey;
+  const readAgain = () =>
+    act(async () => {
+      await tab.client.refetchQueries({ queryKey: collaborators });
+    });
   try {
     const others = await screen.findByRole("region", { name: "Other agents" });
     tab.read.mockRejectedValue(new Error("the list changed during each of 3 readings"));
-    await act(async () => {
-      await tab.client.refetchQueries({ queryKey: collaborators });
-    });
-    await afterFrameAndTasks();
-
-    expect(tab.client.getQueryState(collaborators)?.status).toBe("error");
-    expect(screen.queryByText(failed)).toBeNull();
+    await readAgain();
+    expect(await screen.findByRole("alert")).toHaveTextContent(stale);
     expect(others).toBeInTheDocument();
     expect(sessionsIn(others)).toEqual(["writer"]);
 
-    await act(async () => {
-      await tab.client.resetQueries({ queryKey: collaborators });
-    });
-    await screen.findByText(failed);
+    tab.read.mockResolvedValue(held);
+    await readAgain();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(others).toBeInTheDocument();
+
+    tab.read.mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await readAgain();
+    expect(await screen.findByRole("alert")).toHaveTextContent(failed);
+    expect(others).not.toBeInTheDocument();
   } finally {
     tab.restore();
   }

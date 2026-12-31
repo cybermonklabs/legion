@@ -3,6 +3,7 @@ import { isLegionRole } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
+import { isReadRefusal } from "../../api/client";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { IssueCollaboratorPerson } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -92,7 +93,8 @@ export function IssueCollaboratorList({
   const otherPages = useListPages<HTMLUListElement>();
   const peoplePages = useListPages<HTMLUListElement>();
   const retry = useRetryHandOff(() => owner.current);
-  const failure = standsFailed(query) ? (
+  const refused = isReadRefusal(query.error);
+  const failure = refused || standsFailed(query) ? (
     <DetailsErrorLine
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
@@ -101,7 +103,7 @@ export function IssueCollaboratorList({
       retrying={query.isFetching}
     />
   ) : null;
-  if (query.data === undefined) {
+  if (query.data === undefined || refused) {
     return (
       failure ?? (
         <p className={`text-sm ${pageQuietText}`} {...pageChrome}>

@@ -7,7 +7,7 @@ import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -287,6 +287,36 @@ test("the collaborators' Retry reads busy while its read is out, and a read that
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
   } finally {
     restoreFocus();
+    list.restore();
+  }
+});
+
+test("a later read of the collaborators that Dispatch refuses takes the list, and Retry brings it back", async () => {
+  const list = renderCollaborators({
+    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  });
+  const others = { name: CONTROL_LABELS.collaborators_others };
+  try {
+    const held = await screen.findByRole("region", others);
+    list.read.mockRejectedValueOnce(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await act(async () => {
+      await list.client.refetchQueries({ queryKey: ["issue", "CORE-1", "collaborators"] });
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      ANSWER_LINES.collaborators_unreadable
+    );
+    expect(held).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+    expect(sessionsIn(await screen.findByRole("region", others))).toEqual(["writer"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(list.owner.current);
+  } finally {
     list.restore();
   }
 });

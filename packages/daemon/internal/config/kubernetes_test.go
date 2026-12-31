@@ -457,6 +457,8 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 			want: key + `.service_account is an unfilled placeholder: put the ServiceAccount the cache pods run as in its place`},
 		{name: "a bucket's address rather than its name", body: cache("bucket: gs://example-legion-packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
+		{name: "an S3 bucket holding an underscore", body: cache("bucket: s3://example_legion_packs, service_account: legion-cache"),
+			want: key + `.bucket must be an Amazon S3 bucket in the form s3://<bucket>`},
 		{name: "a bucket in capitals", body: cache("bucket: Example-Legion-Packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
 		{name: "a bucket part past 63 between two dots", body: cache("bucket: example." + strings.Repeat("p", 64) + ", service_account: legion-cache"),
@@ -500,6 +502,26 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 				t.Errorf("the repository cache settles to %+v, want the defaults with the pair %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestAnS3CacheUsesASeparateServiceAccount(t *testing.T) {
+	const bucket = "s3://example-legion-packs"
+	const account = "legion-cache"
+	body := kubernetesFile + "    pod: {service_account: legion-worker}\n" +
+		"    repository_cache: {bucket: " + bucket + ", service_account: " + account + "}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatalf("load S3 cache settings: %v", err)
+	}
+	cache := cfg.Runtime.Kubernetes.RepositoryCache
+	if cache.Bucket != bucket || cache.ServiceAccount != account {
+		t.Fatalf("S3 cache read bucket %q and account %q, want %q and %q", cache.Bucket, cache.ServiceAccount, bucket, account)
+	}
+	sameAccount := strings.Replace(body, "service_account: "+account, "service_account: legion-worker", 1)
+	_, err = LoadForValidation(writeConfigFile(t, sameAccount), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.repository_cache.service_account") {
+		t.Fatalf("cache using the issue account returned %v, want a cache account refusal", err)
 	}
 }
 
@@ -1191,9 +1213,9 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: sessionStoreRefusal,
 		},
 		{
-			name: "session_store none of the two it takes, told neither pvc nor its own name",
+			name: "unknown session_store",
 			body: kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want: "runtime.kubernetes.session_store must be 'postgres' or 'cloudsql-iam'",
+			want: `runtime.kubernetes.session_store "s3" must name a supported database store: 'postgres' or 'cloudsql-iam'`,
 		},
 		{
 			name: "session_store postgres without its key",

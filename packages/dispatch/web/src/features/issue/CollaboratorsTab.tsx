@@ -3,6 +3,7 @@ import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { isReadRefusal } from "../../api/client";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type {
   IssueCollaboratorAgent,
@@ -107,7 +108,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   if (query.isPending) {
     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
   }
-  if (query.data === undefined) {
+  if (query.data === undefined || isReadRefusal(query.error)) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."
@@ -124,6 +125,13 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   const empty = agents.length === 0 && sections.people.length === 0;
   return (
     <div className="min-w-0 space-y-6">
+      {query.isError ? (
+        <QueryError
+          message="Could not refresh who worked this issue. Showing what was last loaded."
+          onRetry={() => query.refetch()}
+          retrying={query.isFetching}
+        />
+      ) : null}
       {unavailable ? (
         <p
           className={`text-sm ${textMutedOnCanvas}`}
