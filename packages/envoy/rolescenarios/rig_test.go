@@ -84,7 +84,7 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies))
+	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies+"."+native.RoleReplyToken))
 	return r
 }
 
