@@ -489,6 +489,46 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 	}
 }
 
+// A complete read that does not get the CODEOWNERS file of its base leaves read_at, as a partial
+// read does, so a repository whose file GitHub refuses gives way once read_at is older than
+// mergewindow.GitHubReadBound and stays given way until GitHub gives the file. A complete read that
+// renewed read_at without the file turned every head waiting for its code owners from that success
+// back to Not judged, and the next partial reads gave way again: a head whose code owners stayed
+// unread flipped between a failure and a success. A refused read at a base whose file is already
+// stored changes nothing, and still counts.
+//
+// Fails where a complete read renews read_at without the file of its base.
+func TestACompleteReadWithoutTheCodeOwnersFileOfItsBaseLeavesReadAt(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	pass := func(name string, refused bool, base string) (time.Time, time.Time) {
+		t.Helper()
+		g.mu.Lock()
+		g.codeOwnersRefused, g.base = refused, base
+		g.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return windowReadAt(t, ctx, r.pool)
+	}
+	read, _ := pass("the complete read that gets the file", false, "base")
+	if again, _ := pass("the complete read refused at the stored file's base", true, "base"); !again.After(read) {
+		t.Errorf("the complete read refused the file at the base whose file is stored left read_at %s, want it past %s", again, read)
+	} else {
+		read = again
+	}
+	if readAt, completeAt := pass("the complete read refused at a new base", true, "base-2"); !readAt.Equal(read) || !completeAt.After(read) {
+		t.Errorf("the complete read refused the file of a new base left read_at %s and complete_read_at %s, want read_at kept at %s and the complete read recorded", readAt, completeAt, read)
+	}
+	if readAt, _ := pass("the complete read that gets the new base's file", false, "base-2"); !readAt.After(read) {
+		t.Errorf("control: the complete read that got the file left read_at %s, want it past %s", readAt, read)
+	}
+}
+
 // A pass that cannot read the stream leaves read_at, since it cannot tell which events are
 // applied, and has the next pass read the repository whole. A complete read brought forward that
 // fails leaves read_at and stays owed: the pass after it reads whole too, renews read_at and ends
