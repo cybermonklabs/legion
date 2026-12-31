@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -24,10 +28,12 @@ const (
 	fixtureParent     = "5b847aab-870b-4af7-b0ab-f19267dffcc8"
 )
 
+// fixtureEngine stands in for the companion engine's Node runtime. It appends its verb and its
+// whole environment to <engine directory>/invocations for each command, for fixtureInvocations.
 const fixtureEngine = `#!/bin/sh
 set -eu
+{ printf 'invocation %s\n' "$3"; env; printf 'end\n'; } >> "$1/../invocations"
 [ -z "${CODEGRAPH_INHERITED_TEST+x}${CODEGRAPH_SHARED_DIR+x}${NODE_OPTIONS+x}" ]
-[ "${CODEGRAPH_VALUE_REFS:-}" = 0 ]
 [ -f "$1/lib/fixture-data" ]
 shift
 [ "$1" = base ]
@@ -116,6 +122,86 @@ func TestPrepareEngineRefusesArchiveTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(in.WorkDir, "escaped")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escape path: %v", err)
+	}
+}
+
+// Ruling 187: the builder accepts the three engine settings, and each reaches every engine
+// command once, in place of the value that the builder's own environment holds.
+func TestEngineSettingsReachEachEngineCommandOnce(t *testing.T) {
+	settings := map[string]string{
+		"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "37",
+		"CODEGRAPH_PARSE_TIMEOUT_MS":       "4321",
+		"CODEGRAPH_VALUE_REFS":             "0",
+	}
+	for name := range settings {
+		t.Setenv(name, "ambient-"+name)
+	}
+	archive := writeReleaseFixture(t, "")
+	in := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
+	in.Settings = settings
+	cg, err := PrepareEngine(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := buildFixtureInputs(t)
+	if _, err := cg.Build(t.Context(), full); err != nil {
+		t.Fatal(err)
+	}
+	update := buildFixtureInputs(t)
+	update.Parent, update.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
+	if _, err := cg.Build(t.Context(), update); err != nil {
+		t.Fatal(err)
+	}
+	var verbs []string
+	for _, invocation := range fixtureInvocations(t, filepath.Join(cg.workDir, "invocations")) {
+		verbs = append(verbs, invocation.verb)
+		for name, value := range settings {
+			if got := invocation.values(name); !slices.Equal(got, []string{value}) {
+				t.Errorf("codegraph base %s ran with %s = %q, want exactly [%q]", invocation.verb, name, got, value)
+			}
+		}
+	}
+	if want := []string{"engine-id", "build", "update"}; !slices.Equal(verbs, want) {
+		t.Fatalf("engine commands = %q, want %q", verbs, want)
+	}
+}
+
+// Ruling 187: "Any other setting is still refused". The refusal comes before the engine
+// download; the accepted settings, run the same way, reach the release server.
+func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
+	archive := writeReleaseFixture(t, "")
+	published := fmt.Sprintf("%x", sha256.Sum256(archive))
+	accepted := map[string]string{
+		"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "37", "CODEGRAPH_PARSE_TIMEOUT_MS": "4321", "CODEGRAPH_VALUE_REFS": "0",
+	}
+	for _, refused := range []string{"", "PATH", "NODE_OPTIONS", "CODEGRAPH_TRACE_PARSE", "CODEGRAPH_SHARED_CONFIG", "codegraph_value_refs"} {
+		name := refused
+		if name == "" {
+			name = "accepted settings only"
+		}
+		t.Run(name, func(t *testing.T) {
+			in, requests := countedEngineFixtureInputs(t, archive, published)
+			in.Settings = maps.Clone(accepted)
+			if refused != "" {
+				in.Settings[refused] = "/refused/value"
+			}
+			_, err := PrepareEngine(t.Context(), in)
+			if refused == "" {
+				if err != nil || requests.Load() == 0 {
+					t.Fatalf("accepted settings: PrepareEngine = %v after %d release requests, want success after a download", err, requests.Load())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(refused)) {
+				t.Fatalf("PrepareEngine with %s = %v, want a refusal that names the setting", refused, err)
+			}
+			if requests.Load() != 0 {
+				t.Fatalf("PrepareEngine sent %d release requests before refusing %s", requests.Load(), refused)
+			}
+			if entries, err := os.ReadDir(in.WorkDir); err != nil || len(entries) != 0 {
+				t.Fatalf("work directory after refusing %s = %v, %v; want it empty", refused, entries, err)
+			}
+		})
 	}
 }
 
@@ -313,7 +399,16 @@ func buildFixtureInputs(t *testing.T) BuildInputs {
 
 func engineFixtureInputs(t *testing.T, archive []byte, published string) EngineInputs {
 	t.Helper()
+	in, _ := countedEngineFixtureInputs(t, archive, published)
+	return in
+}
+
+// countedEngineFixtureInputs also returns the number of requests that reached the release server.
+func countedEngineFixtureInputs(t *testing.T, archive []byte, published string) (EngineInputs, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		switch r.URL.Path {
 		case "/repositories/releases/download/v99-fixture/codegraph-linux-x64.tar.gz":
 			_, _ = w.Write(archive)
@@ -328,7 +423,56 @@ func engineFixtureInputs(t *testing.T, archive []byte, published string) EngineI
 		ReleaseBaseURL: server.URL + "/repositories/releases/download/", Release: "v99-fixture",
 		ArchiveSHA256: fmt.Sprintf("%x", sha256.Sum256(archive)), EngineHash: fixtureEngineHash,
 		WorkDir: t.TempDir(), Settings: map[string]string{"CODEGRAPH_VALUE_REFS": "0"},
+	}, &requests
+}
+
+// fixtureInvocation is one engine command as a fixture engine recorded it: the verb after
+// `base`, and each NAME=VALUE entry of the command's environment.
+type fixtureInvocation struct {
+	verb string
+	env  []string
+}
+
+// values returns the value of each entry for name in the command's environment.
+func (i fixtureInvocation) values(name string) []string {
+	var values []string
+	for _, entry := range i.env {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			values = append(values, value)
+		}
 	}
+	return values
+}
+
+// fixtureInvocations reads the commands that a fixture engine recorded in path, in order.
+func fixtureInvocations(t *testing.T, path string) []fixtureInvocation {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invocations []fixtureInvocation
+	open := false
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
+		switch {
+		case !open:
+			verb, ok := strings.CutPrefix(line, "invocation ")
+			if !ok {
+				t.Fatalf("engine record %s has %q where an invocation starts", path, line)
+			}
+			invocations = append(invocations, fixtureInvocation{verb: verb})
+			open = true
+		case line == "end":
+			open = false
+		default:
+			last := &invocations[len(invocations)-1]
+			last.env = append(last.env, line)
+		}
+	}
+	if open || len(invocations) == 0 {
+		t.Fatalf("engine record %s is incomplete: %q", path, data)
+	}
+	return invocations
 }
 
 func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
