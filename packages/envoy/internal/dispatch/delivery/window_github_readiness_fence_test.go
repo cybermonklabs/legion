@@ -594,7 +594,7 @@ func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: row.run, Conclusion: "success"}}})
+			settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "ci-ok", ID: row.run, Conclusion: "success"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -628,7 +628,7 @@ func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.T) {
 	t.Parallel()
 	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"}}
-	settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +651,7 @@ func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
 	t.Parallel()
 	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"},
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"lint": {22}}}}
-	settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +671,7 @@ func readinessLintRule() map[string]any {
 		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "lint"}}}}
 }
 
-func readinessRollupOf(runs ...cistore.CheckRunRef) map[string]any {
+func readinessRollupOf(runs ...cirecord.CheckRunRef) map[string]any {
 	nodes := make([]any, len(runs))
 	for i, run := range runs {
 		nodes[i] = map[string]any{"__typename": "CheckRun", "id": fmt.Sprintf("run-%d", run.ID), "databaseId": run.ID, "name": run.Name,
@@ -681,14 +681,14 @@ func readinessRollupOf(runs ...cistore.CheckRunRef) map[string]any {
 		"contexts": map[string]any{"totalCount": len(nodes), "pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
 }
 
-func recordReadinessLintRun(t *testing.T, pool *store.Pool, run cistore.CheckRunRef, generation uint64) {
+func recordReadinessLintRun(t *testing.T, pool *store.Pool, run cirecord.CheckRunRef, generation uint64) {
 	t.Helper()
 	failed, passed := []string{}, []string{run.Name}
 	if run.Conclusion == "failure" {
 		failed, passed = passed, failed
 	}
-	payload, err := json.Marshal(cistore.Summary{Kind: "checks", Repo: "acme/widgets", Number: "7", SHA: "head-7", CheckRuns: []cistore.CheckRunRef{run},
-		Generation: generation, Failed: cistore.StatusGroup{Count: len(failed), Checks: failed}, Passed: cistore.StatusGroup{Count: len(passed), Checks: passed}})
+	payload, err := json.Marshal(cirecord.Summary{Kind: "checks", Repo: "acme/widgets", Number: "7", SHA: "head-7", CheckRuns: []cirecord.CheckRunRef{run},
+		Generation: generation, Failed: cirecord.StatusGroup{Count: len(failed), Checks: failed}, Passed: cirecord.StatusGroup{Count: len(passed), Checks: passed}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +737,7 @@ func TestReadinessChecksStayBehindARunWithNoAppANewerRunReplaced(t *testing.T) {
 				asked.Add(1)
 				answerReadinessCheckRun(t, w, app.Load())
 			})
-			passed := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+			passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
 			p := readinessTestPull("MERGEABLE", "base")
 			p["statusCheckRollup"] = readinessRollupOf(passed)
 			fake.pulls = []map[string]any{p}
@@ -745,7 +745,7 @@ func TestReadinessChecksStayBehindARunWithNoAppANewerRunReplaced(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			recordReadinessLintRun(t, r.pool, cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+			recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
 			recordReadinessLintRun(t, r.pool, passed, 2)
 			err := r.sweepGitHubReadiness(ctx)
 			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
@@ -761,7 +761,7 @@ func TestReadinessChecksStayBehindARunWithNoAppANewerRunReplaced(t *testing.T) {
 			case 22:
 				return
 			case 11:
-				p["statusCheckRollup"] = readinessRollupOf(cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, passed)
+				p["statusCheckRollup"] = readinessRollupOf(cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, passed)
 			default:
 				app.Store(22)
 			}
@@ -787,7 +787,7 @@ func TestReadinessChecksEventHoldsALateRunWithNoAppAsTheReadDoes(t *testing.T) {
 	fake.app.handle("GET /repos/acme/widgets/check-runs/100", func(w http.ResponseWriter, _ *http.Request) {
 		answerReadinessCheckRun(t, w, app.Load())
 	})
-	passed := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+	passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
 	p := readinessTestPull("MERGEABLE", "base")
 	p["statusCheckRollup"] = readinessRollupOf(passed)
 	fake.pulls = []map[string]any{p}
@@ -799,7 +799,7 @@ func TestReadinessChecksEventHoldsALateRunWithNoAppAsTheReadDoes(t *testing.T) {
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
 		t.Fatalf("the read beside run 110 did not read #7's head checks: %v", err)
 	}
-	recordReadinessLintRun(t, r.pool, cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+	recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
 	if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil {
 		t.Fatalf("the checks event of run 100 with no App kept #7's head checks %v", got)
 	}
@@ -841,7 +841,7 @@ func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
 				asked.Add(1)
 				answerReadinessCheckRun(t, w, row.app)
 			})
-			later := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+			later := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
 			p := readinessTestPull("MERGEABLE", "base")
 			p["statusCheckRollup"] = readinessRollupOf(later)
 			fake.pulls = []map[string]any{p}
@@ -849,7 +849,7 @@ func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			recordReadinessLintRun(t, r.pool, cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success"}, 1)
+			recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success"}, 1)
 			err := r.sweepGitHubReadiness(ctx)
 			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
 				t.Fatalf("the read beside lone run 100 with no App ended with %v, want it complete = %t", err, row.complete)
@@ -863,7 +863,7 @@ func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
 			if row.complete {
 				return
 			}
-			p["statusCheckRollup"] = readinessRollupOf(cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success", AppID: 11}, later)
+			p["statusCheckRollup"] = readinessRollupOf(cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success", AppID: 11}, later)
 			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
 				t.Fatalf("the read after the rollup showed App 11's run 100 did not read #7's head checks: %v", err)
 			}
@@ -878,9 +878,9 @@ func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
 func TestTheWindowStillJudgesLintByTheRunThatReplacedARunWithNoApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	recordReadinessLintRun(t, pool, cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
-	recordReadinessLintRun(t, pool, cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}, 2)
-	var stored cistore.Summary
+	recordReadinessLintRun(t, pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+	recordReadinessLintRun(t, pool, cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}, 2)
+	var stored cirecord.Summary
 	if err := pool.QueryRow(ctx, `select settlement from pull_request_window_checks
 		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -904,16 +904,16 @@ func TestGitHubReadinessHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *testin
 	for _, row := range []struct {
 		name             string
 		record           cievents.Head
-		behind, caughtUp []cistore.CheckRunRef
+		behind, caughtUp []cirecord.CheckRunRef
 	}{
 		{"a running run", windowRecord(2, windowRecordRun{"lint", 110, ""}),
-			[]cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "success", AppID: 15368}},
-			[]cistore.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "success", AppID: 15368}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
 		{"a run with no App beside a newer run", cievents.Head{Known: true, Generation: 2, Runs: []cievidence.CheckRun{
 			{ID: 100, Name: "lint", CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure, StartedAt: windowRunStart},
 			{ID: 110, Name: "lint", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}},
-			[]cistore.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}},
-			[]cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, {Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, {Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -949,7 +949,7 @@ func TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *t
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
-	passed := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}
+	passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}
 	p := readinessTestPull("MERGEABLE", "base")
 	p["statusCheckRollup"] = readinessRollupOf(passed)
 	fake.pulls = []map[string]any{p}
