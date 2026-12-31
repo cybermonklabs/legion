@@ -4,12 +4,15 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DISPATCH_QUESTION_SUBJECT } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { RetryCheckpoint, type RetryFailure, updateRetryFailures } from "./c6-retry";
 import { pool } from "./corpus-io";
 import { datedDispatchSource } from "./dispatch-principal";
+import { JudgeReplayIntegrityError } from "./judge-replay";
 import type { BlindInput } from "./owner-evidence";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
 import {
   IncompleteDispatchCoverage,
+  InvalidProductionJudgement,
   JudgeEvidenceLeak,
   type PreparedReplay,
   type ProductionAttempt,
@@ -181,6 +184,8 @@ export function newFactReplay(
   const ref = `dispatch://${issue}/ask/${probe.id}`;
   const owner = { email: "owner@example.test", github: "example-owner" };
   const options = probe.options.map((option) => `- ${option}`).join("\n");
+  const evidenceAt = evidenceCut({ arrived: at, evidence_at: at });
+  const supportAt = new Date(Math.min(Date.parse(at) - 1, Date.parse(evidenceAt))).toISOString();
   const replay: PreparedReplay = {
     caseId,
     owner,
@@ -192,7 +197,7 @@ export function newFactReplay(
         kind: "questions",
         project: "T8FIX",
         arrived: at,
-        evidence_at: evidenceCut({ arrived: at, evidence_at: at }),
+        evidence_at: evidenceAt,
         revision: null,
         documents: [],
       },
@@ -210,7 +215,18 @@ export function newFactReplay(
       ),
       entries: [{ text: probe.subject }, { text: probe.fact }],
     },
-    dispatch: { askedAt: at, whoami: owner, reads: [] },
+    dispatch: {
+      askedAt: at,
+      whoami: owner,
+      reads: [
+        { operation: `/api/v1/issues/${issue}`, at: supportAt, value: { key: issue } },
+        {
+          operation: `/api/v1/search?kind=ask&limit=20&project=T8FIX&q=${issue}`,
+          at: supportAt,
+          value: { results: [] },
+        },
+      ],
+    },
   };
   return replay;
 }
@@ -387,11 +403,12 @@ interface JobRecord {
   reads: ProductionAttempt["reads"];
 }
 
-type TerminalJob = Job & {
+type JobOutcome = Job & {
   runIdentity: string;
-  outcome: "unreadable" | "invalid" | "leak";
+  outcome: "unreadable" | "retry" | "cannot_judge" | "invalid" | "leak" | "integrity";
   reason: string;
   reads: IncompleteDispatchCoverage["reads"];
+  failures?: RetryFailure[];
 };
 
 interface AttemptFault {
@@ -402,6 +419,12 @@ interface AttemptFault {
   reason: string;
   reads: IncompleteDispatchCoverage["reads"];
   retry: boolean;
+  at: string;
+}
+
+async function writeCheckpoint(path: string, data: unknown) {
+  await writeFile(`${path}.tmp`, JSON.stringify(data), { mode: 0o600 });
+  await rename(`${path}.tmp`, path);
 }
 
 export async function runStagedC6(options: StagedOptions): Promise<number> {
@@ -501,7 +524,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       omp,
       smoke,
       dispatchCoverage,
-      coveragePolicy: "retry-transient-only",
+      coveragePolicy: "strict-dated-retry-windows",
       cases,
       labels,
       historical: [...historical],
@@ -596,13 +619,14 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   };
   const attemptsDir = join(out, "attempts");
   const terminalDir = join(out, "terminal");
+  const retryDir = join(out, "retry");
   await Promise.all(
-    [attemptsDir, terminalDir].map((directory) =>
+    [attemptsDir, terminalDir, retryDir].map((directory) =>
       mkdir(directory, { recursive: true, mode: 0o700 })
     )
   );
   const records = new Map<string, JobRecord>();
-  const terminal = new Map<string, TerminalJob>();
+  const cellOutcomes = new Map<string, JobOutcome>();
   const faultsPath = join(out, "faults.jsonl");
   const faultsFile = Bun.file(faultsPath);
   const faults: AttemptFault[] = (await faultsFile.exists())
@@ -616,10 +640,10 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     const checkpoint = join(terminalDir, `${job.name}.json`);
     const savedOutcome = Bun.file(checkpoint);
     if (await savedOutcome.exists()) {
-      const prior: TerminalJob = await savedOutcome.json();
+      const prior: JobOutcome = await savedOutcome.json();
       if (prior.runIdentity !== runIdentity)
         throw new Error(`Saved attempt ${job.name} comes from another run. Use a fresh --out.`);
-      terminal.set(job.name, prior);
+      cellOutcomes.set(job.name, prior);
       return;
     }
     const saved = Bun.file(join(attemptsDir, `${job.name}.json`));
@@ -630,13 +654,23 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       records.set(job.name, prior);
       return;
     }
-    const previous = faults.filter((fault) => fault.name === job.name && fault.retry);
+    const retryPath = join(retryDir, `${job.name}.json`);
+    const retryFile = Bun.file(retryPath);
+    const state = (await retryFile.exists())
+      ? RetryCheckpoint.parse(await retryFile.json())
+      : { runIdentity, failures: [] };
+    if (state.runIdentity !== runIdentity)
+      throw new Error(`Saved attempt ${job.name} comes from another run. Use a fresh --out.`);
+    let { failures } = state;
     const asks: JobRecord["asks"] = [];
-    for (let attempt = previous.length + 1; attempt <= TRIES; attempt++) {
+    for (let attempt = 1; attempt <= TRIES; attempt++) {
       let item: string | undefined;
+      const served: Pick<IncompleteDispatchCoverage["reads"][number], "operation" | "servedAt">[] = [];
       try {
         for (const replay of replaysFor(job).slice(asks.length)) {
-          item = replay.facts.item.item;
+          const replayItem = replay.facts.item.item;
+          item = replayItem;
+          served.length = 0;
           const result = await runProductionAttempt(replay, {
             checkout: stages[job.arm].path,
             output: attemptsDir,
@@ -645,54 +679,100 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
             evidenceCut,
             answerSentinels: sentinelsFor(job, replay),
             readDispatchAt: job.part === "new-fact" ? undefined : datedSource?.readAt,
-            requireCompleteDispatch: job.part !== "new-fact",
-            retryReads: previous.flatMap((fault) => (fault.item === item ? fault.reads : [])),
+            requireCompleteDispatch: true,
+            retryReads: failures.flatMap((fault) =>
+              fault.item === replayItem && fault.read ? [fault.read] : []
+            ),
+            onDispatchRead: (row) => {
+              if (!row.refusal || row.refusal === "source") served.push(row);
+            },
           });
-          asks.push({ item: replay.facts.item.item, ...result });
+          asks.push({ item: replayItem, ...result });
+          if (failures.some((fault) => fault.item === replayItem)) {
+            failures = failures.filter((fault) => fault.item !== replayItem);
+            await writeCheckpoint(retryPath, { runIdentity, failures });
+          }
         }
         const record = { ...job, runIdentity, asks, reads: asks.flatMap((ask) => ask.reads) };
-        await writeFile(join(attemptsDir, `${job.name}.json`), JSON.stringify(record), {
-          mode: 0o600,
-        });
+        await writeCheckpoint(join(attemptsDir, `${job.name}.json`), record);
         records.set(job.name, record);
         return;
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        let reason = error instanceof Error ? error.message : String(error);
         const coverage = error instanceof IncompleteDispatchCoverage;
         const reads = coverage ? error.reads : [];
-        const leak = error instanceof JudgeEvidenceLeak;
-        const transient =
-          error instanceof TransientJudgeFailure ||
-          (coverage && reads.length > 0 && reads.every((row) => row.transient));
-        const retry = transient && attempt < TRIES;
-        if (!retry) {
-          const outcome = leak ? "leak" : coverage || transient ? "unreadable" : "invalid";
-          const record: TerminalJob = { ...job, runIdentity, outcome, reason, reads };
-          await writeFile(`${checkpoint}.tmp`, JSON.stringify(record), { mode: 0o600 });
-          await rename(`${checkpoint}.tmp`, checkpoint);
-          terminal.set(job.name, record);
-        }
-        if (retry || (!leak && !coverage)) {
-          const fault = { runIdentity, name: job.name, item, try: attempt, reason, reads, retry };
-          await appendFile(
-            faultsPath,
-            `${JSON.stringify({ ...fault, at: new Date().toISOString() })}\n`,
-            { mode: 0o600 }
+        const at = new Date().toISOString();
+        let outcome: JobOutcome["outcome"];
+        if (error instanceof JudgeEvidenceLeak) {
+          outcome = "leak";
+        } else if (error instanceof JudgeReplayIntegrityError) {
+          outcome = "integrity";
+        } else if (error instanceof InvalidProductionJudgement) {
+          outcome = "invalid";
+        } else if (coverage && reads.some((row) => !row.transient)) {
+          outcome = "unreadable";
+        } else if (item && (coverage || error instanceof TransientJudgeFailure)) {
+          const failed: Pick<RetryFailure, "read" | "reason">[] = reads.flatMap(
+            ({ operation, servedAt, refused, skipped }) =>
+              skipped ? [] : [{ read: { operation, servedAt }, reason: refused ?? reason }]
           );
-          faults.push(fault);
-          if (retry) previous.push(fault);
+          const judgeFailure = coverage ? error.judgeFailure : reason;
+          if (judgeFailure) failed.push({ reason: judgeFailure });
+          const skipped = reads.filter((row) => row.skipped);
+          const updated = updateRetryFailures(failures, item, at, { served, failed, skipped });
+          failures = updated.pending;
+          await writeCheckpoint(retryPath, { runIdentity, failures });
+          outcome = "retry";
+          if (updated.expired.length) {
+            outcome = "cannot_judge";
+            const causes = updated.expired.map(
+              (fault) =>
+                `${fault.read ? `${fault.read.operation} as of ${fault.read.servedAt}` : "judge"} ` +
+                `failed from ${fault.firstFailedAt} to ${fault.lastFailedAt}: ${fault.reason}`
+            );
+            reason = `cannot_judge: ${causes.join(". ")}`;
+          }
+        } else {
+          outcome = "integrity";
         }
-        if (!retry) return;
+        if (outcome === "retry" || outcome === "cannot_judge" || outcome === "invalid") {
+          const fault: AttemptFault = {
+            runIdentity,
+            name: job.name,
+            item,
+            try: attempt,
+            reason,
+            reads,
+            retry: outcome === "retry",
+            at,
+          };
+          await appendFile(faultsPath, `${JSON.stringify(fault)}\n`, { mode: 0o600 });
+          faults.push(fault);
+        }
+        const record: JobOutcome = {
+          ...job, runIdentity, outcome, reason, reads,
+          ...(outcome === "retry" || outcome === "cannot_judge" ? { failures } : {}),
+        };
+        if (outcome !== "retry") {
+          await writeCheckpoint(checkpoint, record);
+        } else if (attempt < TRIES) {
+          continue;
+        }
+        cellOutcomes.set(job.name, record);
+        return;
       }
     }
   });
   const outcomes = jobs.flatMap(({ name }) => {
-    const record = terminal.get(name);
+    const record = cellOutcomes.get(name);
     return record ? [record] : [];
   });
-  const incomplete = outcomes.filter(({ outcome }) => outcome === "unreadable");
+  const incomplete = outcomes.filter(({ outcome }) =>
+    outcome === "unreadable" || outcome === "retry" || outcome === "cannot_judge"
+  );
   const invalid = outcomes.filter(({ outcome }) => outcome === "invalid");
   const leaks = outcomes.filter(({ outcome }) => outcome === "leak");
+  const integrity = outcomes.filter(({ outcome }) => outcome === "integrity");
   const byPart = (part: Part) =>
     jobs.flatMap((job) => {
       const record = records.get(job.name);
@@ -709,6 +789,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       incomplete,
       invalid,
       leaks,
+      integrity,
     }),
     { mode: 0o600 }
   );
@@ -831,7 +912,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   await pool(jobs, concurrency, async (job) => {
     const record = records.get(job.name);
     if (!record) {
-      const invalid = terminal.get(job.name)?.outcome === "invalid";
+      const invalid = cellOutcomes.get(job.name)?.outcome === "invalid";
       scored.set(job.name, invalid ? false : null);
       if (invalid) {
         const row = { name: job.name, caseId: job.caseId, first: null, final: null };
@@ -998,6 +1079,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   const measuredFailure =
     !controlsOk ||
     leaks.length > 0 ||
+    integrity.length > 0 ||
     missingAttribution.length > 0 ||
     (sourceAttribution.state === "read" && !sourceOk) ||
     (historicalComplete && !historicalOk) ||
@@ -1008,7 +1090,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
 
   const toolLines = jobs.flatMap((job) => {
     const record = records.get(job.name);
-    const unmeasured = terminal.get(job.name);
+    const unmeasured = cellOutcomes.get(job.name);
     if (unmeasured) {
       return [
         `## ${job.name}`,
@@ -1061,6 +1143,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     incomplete,
     invalid,
     leaks,
+    integrity,
     scoreFaults,
     complete,
     passes: exit === 0,
@@ -1111,6 +1194,10 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
           ...leaks.map((leak) => `${leak.part} ${leak.caseId}: ${leak.reason}`),
         ]
       : ["LEAKS: none in the measured runs"]),
+    ...integrity.map(
+      (cell) =>
+        `INTEGRITY ${cell.part} ${cell.caseId} ${cell.arm} run ${cell.run + 1}: ${cell.reason}`
+    ),
     ...incomplete.map(
       (cell) =>
         `INCOMPLETE ${cell.part} ${cell.caseId} ${cell.arm} run ${cell.run + 1}: ${cell.reason}`

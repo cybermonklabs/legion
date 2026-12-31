@@ -1,8 +1,13 @@
+import type { SpecVersionSet } from "../../skills/owner-proxy/scripts/lib/spec-round-receipt.ts";
 import type { RoundKind } from "./policy-round";
 import { compareReplayTimes } from "./replay-time";
 
-export type SpecVersionSet = Record<string, string[]>;
+export type { SpecVersionSet } from "../../skills/owner-proxy/scripts/lib/spec-round-receipt.ts";
 export type SpecArm = "previous" | "current";
+
+export type SpecReadSource =
+  | { source: "operator-read-tape"; sha256: string }
+  | { source: "native-dated-dispatch" };
 
 export interface SpecEditReceipt {
   source: string;
@@ -28,6 +33,8 @@ export interface SpecComparisonEvidence {
   current: SpecVersionSet;
   previousAt?: string;
   currentAt?: string;
+  previousReadSource: SpecReadSource;
+  currentReadSource: SpecReadSource;
   scheduledAt: string;
   excluded: SpecExclusion[];
 }

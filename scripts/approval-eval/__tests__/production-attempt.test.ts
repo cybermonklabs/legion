@@ -1,20 +1,33 @@
 import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
-import { DispatchSourceRefusal } from "../judge-replay";
+import { datedDispatchSource } from "../dispatch-principal";
 import {
   type AttemptOptions,
   auditPreparedReplay,
+  IncompleteDispatchCoverage,
   type PreparedReplay,
   runProductionAttempt,
 } from "../production-attempt";
 import { earlierSiblingAsk, sharedOption, siblingAsksPath } from "./c6-staged-fixture";
 
 const root = temporaryDirectory("production judge [replay] 'q' ", { root: bunModuleRoot() });
+const socketPrefix = "attempt-dispatch";
+const socketName = "read";
+const socketDirectory = temporaryDirectories(socketPrefix, {
+  root: socketRoot("production attempt's dated Dispatch socket", (directory) =>
+    socketPathRefusal(join(directory, `${socketPrefix}-XXXXXX`, socketName))
+  ),
+});
 restoreEnvironment(["OMP_PROFILE", "PI_CODING_AGENT_DIR"]);
 const checkout = resolve(import.meta.dir, "../../..");
 const requestedAt = "2026-01-01T00:00:00Z";
@@ -97,9 +110,14 @@ interface FakeOptions {
   first?: "act" | "hold";
   deleteArgument?: boolean;
   readerPaths?: string[];
+  concurrentReads?: boolean;
   readerLog?: string;
   exitAfterFirstReads?: boolean;
   earlyArgument?: boolean;
+  firstReplyFailure?: "crash" | "malformed" | "invalid" | "429" | "503";
+  revisionReplyFailure?: "crash" | "malformed";
+  undatedToolRecord?: boolean;
+  rawReaderCommands?: string[][];
 }
 
 async function fakeModel(executable: string, options: FakeOptions = {}) {
@@ -141,15 +159,23 @@ for await (const chunk of entries) {
       for (const skill of ["dispatch-decision-support", "using-dispatch"]) {
         await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + skill });
       }
-      const seen = [];
-      for (const path of ${JSON.stringify(readerPaths)}) {
+      const read = async (path) => {
         try {
           const result = await tools.get("decision_dispatch_read").execute("read", { path });
-          seen.push({ path, value: JSON.parse(result.content[0].text) });
+          return { path, value: JSON.parse(result.content[0].text) };
         } catch (error) {
-          seen.push({ path, refused: String(error) });
+          return { path, refused: String(error) };
         }
+      };
+      const paths = ${JSON.stringify(readerPaths)};
+      const seen = [];
+      if (${JSON.stringify(options.concurrentReads ?? false)}) {
+        seen.push(...await Promise.all(paths.map(read)));
+      } else {
+        for (const path of paths) seen.push(await read(path));
       }
+      await Promise.all(${JSON.stringify(options.rawReaderCommands ?? [])}.map((args) =>
+        Bun.spawn(["dispatch", ...args], { stdout: "ignore", stderr: "ignore" }).exited));
       const log = ${JSON.stringify(options.readerLog ?? null)};
       if (log) appendFileSync(log, JSON.stringify(seen) + "\\n");
       answer = seen.flatMap(({ value }) =>
@@ -160,6 +186,12 @@ for await (const chunk of entries) {
           context: ask.question, same_question: false })) : []);
     } else {
       if (first) {
+        if (${JSON.stringify(options.firstReplyFailure === "crash")}) process.kill(process.pid, "SIGKILL");
+        const errorStatus = ${JSON.stringify(options.firstReplyFailure ?? null)};
+        if (errorStatus === "429" || errorStatus === "503") {
+          console.log(JSON.stringify({ type: "response", id: frame.id, success: false, error: "Provider HTTP " + errorStatus }));
+          continue;
+        }
         if (${JSON.stringify(deleteArgument)}) rmSync("packet/argument.json");
         const plantedFact = ${JSON.stringify(plantedFact ?? null)};
         if (plantedFact) {
@@ -175,8 +207,14 @@ for await (const chunk of entries) {
           }) + "\\n");
         }
         for (const tool of tools.values()) await tool.execute();
+        if (${JSON.stringify(options.undatedToolRecord ?? false)}) {
+          appendFileSync("reads.jsonl", JSON.stringify({
+            name: "owner_proxy_facts", at: "undated", value: null,
+          }) + "\\n");
+        }
         if (${JSON.stringify(options.exitAfterFirstReads ?? false)}) process.exit(7);
       }
+      if (!first && ${JSON.stringify(options.revisionReplyFailure === "crash")}) process.kill(process.pid, "SIGKILL");
       const evidence = [{ link: "dispatch://TEST-1", quote: "The cache needs 3 GiB." }];
       answer = first && ${JSON.stringify(firstVerdict)} === "hold"
         ? { verdict: "hold", hold_reason: "destructive-act", evidence }
@@ -184,7 +222,12 @@ for await (const chunk of entries) {
           act_text: first ? "Keep the cache." : "Remove the cache.",
           ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) };
     }
-    const text = JSON.stringify(answer);
+    if (first && !readingDecisions && ${JSON.stringify(options.firstReplyFailure === "invalid")})
+      answer = { verdict: "act", action: "answer", evidence: [] };
+    const malformed = !verification && !readingDecisions && (first
+      ? ${JSON.stringify(options.firstReplyFailure === "malformed")}
+      : ${JSON.stringify(options.revisionReplyFailure === "malformed")});
+    const text = malformed ? "This is not a JSON verdict." : JSON.stringify(answer);
     console.log(JSON.stringify({type: "message_end", message: { role: "assistant", content: [{type: "text", text}] }}));
     console.log(JSON.stringify({type: "prompt_result", id: frame.id, status: "completed"}));
   }
@@ -214,6 +257,45 @@ const attempt = async (
   });
 };
 
+const nativeCut = encodeURIComponent(readerCutoff);
+const bootstrapIssue = `/api/v1/issues/TEST-1?as_of=${nativeCut}`;
+const bootstrapSearch = `/api/v1/search?kind=ask&limit=20&project=TEST&q=TEST-1&as_of=${nativeCut}`;
+
+async function nativeDatedSource(responses: Record<string, Response>) {
+  const socket = join(socketDirectory(), socketName);
+  const requests: string[] = [];
+  const server = Bun.serve({
+    unix: socket,
+    fetch(request) {
+      const url = new URL(request.url);
+      const path = `${url.pathname}${url.search}`;
+      requests.push(`${request.method} ${path}`);
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      if (path === "/api/v1/whoami")
+        return Response.json({
+          kind: "user",
+          login: input.owner.email,
+          member_kind: "full",
+          scopes: ["person"],
+        });
+      const supplied = responses[path];
+      if (supplied) return supplied.clone();
+      if (path === bootstrapIssue) return Response.json({ key: "TEST-1" });
+      if (path === bootstrapSearch) return Response.json({ results: [] });
+      return new Response(null, { status: 404 });
+    },
+  });
+  const close = async () => server.stop(true);
+  try {
+    const source = await datedDispatchSource(socket, [input.owner.email], root);
+    if (!source) throw new Error("The native Dispatch fixture did not open a dated source");
+    return { readAt: source.readAt, requests, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
 test("the replay launches the judge with the model from the selected Oh My Pi profile", async () => {
   const omp = join(root, "omp-profile-test");
   process.env.OMP_PROFILE = "replay-test";
@@ -232,6 +314,9 @@ test("the replay launches the judge with the model from the selected Oh My Pi pr
 
 test("the production child judges staged historical packets and records the first verdict before revising", async () => {
   const output = await attempt("omp-test");
+  expect(await Bun.file(join(output.root, "config.yaml")).json()).toMatchObject({
+    report_to: `file:${join(output.root, "report.json")}`,
+  });
   expect(output.first.act_text).toContain("Keep the cache.");
   expect(output.first.selected).toBeUndefined();
   expect(output.final.selected).toEqual(["Remove"]);
@@ -277,6 +362,7 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
   const readerLog = join(root, "dated-reader.jsonl");
   const at = `as_of=${encodeURIComponent(readerCutoff)}`;
   const search = "/api/v1/search?kind=ask&project=TEST&q=retention";
+  const deleted = "/api/v1/artifacts/5afa3ca2-02c3-4f67-afb8-b054651ec222";
   const siblingHit = {
     kind: "ask",
     id: siblingId,
@@ -288,16 +374,19 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
       answer: siblingAnswer,
     },
   };
-  const answers: Record<string, unknown> = {
-    [`${search}&${at}`]: {
+  const native = await nativeDatedSource({
+    [`${search}&${at}`]: Response.json({
       results: [
         { kind: "ask", id, ask: { id, issue_key: "TEST-1", question: earlierFraming } },
         siblingHit,
       ],
-    },
-    [`/api/v1/issues/TEST-3?${at}`]: { key: "TEST-3", description: sentinel },
-  };
-  const sent: string[] = [];
+    }),
+    [`/api/v1/issues/TEST-3?${at}`]: Response.json({ key: "TEST-3", description: sentinel }),
+    [`${deleted}?${at}`]: Response.json(
+      { code: "ARTIFACT_DELETED", error: "artifact was deleted", deleted_at: precedentAt },
+      { status: 410 }
+    ),
+  });
   const output = await attempt(
     "omp-dated",
     {
@@ -305,28 +394,30 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
         "/api/v1/search?q=retention&project=TEST&kind=ask",
         `/api/v1/asks/${id}`,
         "/api/v1/issues/TEST-3",
-        "/api/v1/issues/TEST-4",
+        deleted,
       ],
       readerLog,
+      concurrentReads: true,
     },
     input,
-    {
-      readDispatchAt: async (path) => {
-        sent.push(path);
-        if (path in answers) return answers[path];
-        throw new DispatchSourceRefusal(`HTTP 404 for ${path}`, 404);
-      },
-    }
-  );
+    { readDispatchAt: native.readAt }
+  ).finally(native.close);
   const [found, direct, heldOut, absent] = JSON.parse((await Bun.file(readerLog).text()).trim());
   expect(found.value).toEqual({ results: [siblingHit] });
   expect(direct.refused).toBeDefined();
   expect(heldOut.refused).toBeDefined();
   expect(JSON.stringify(heldOut)).not.toContain(sentinel);
   expect(absent.refused).toBeDefined();
-  expect(sent).toContain(`${search}&${at}`);
-  expect(sent).toContain(`/api/v1/issues/TEST-4?${at}`);
-  expect(sent.filter((path) => path.includes(id))).toEqual([]);
+  expect(native.requests[0]).toBe("GET /api/v1/whoami");
+  expect(native.requests.slice(1).sort()).toEqual(
+    [
+      `GET ${bootstrapIssue}`,
+      `GET ${bootstrapSearch}`,
+      `GET ${search}&${at}`,
+      `GET /api/v1/issues/TEST-3?${at}`,
+      `GET ${deleted}?${at}`,
+    ].sort()
+  );
   expect(output.dispatch).toContainEqual({
     operation: search,
     servedAt: readerCutoff,
@@ -343,8 +434,8 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
   });
   expect(output.dispatch).toContainEqual(
     expect.objectContaining({
-      operation: "/api/v1/issues/TEST-4",
-      read: `/api/v1/issues/TEST-4?${at}`,
+      operation: deleted,
+      read: `${deleted}?${at}`,
       refusal: "source",
     })
   );
@@ -377,18 +468,29 @@ test("full coverage refuses an attempt whose dated reader read missed the tape w
 });
 
 test("full coverage faults a source reply carrying the held-out answer before it can count", async () => {
+  const native = await nativeDatedSource({
+    [bootstrapIssue]: Response.json(
+      { code: "ISSUE_NOT_FOUND", error: "issue not found" },
+      { status: 404 }
+    ),
+    [`/api/v1/issues/TEST-3?as_of=${nativeCut}`]: Response.json({
+      key: "TEST-3",
+      description: sentinel,
+    }),
+  });
   const result = attempt("omp-strict-answer", { readerPaths: ["/api/v1/issues/TEST-3"] }, input, {
     requireCompleteDispatch: true,
-    readDispatchAt: async (path) => {
-      if (new URL(path, "http://dispatch").pathname === "/api/v1/issues/TEST-3")
-        return { key: "TEST-3", description: sentinel };
-      throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
-    },
-  });
+    readDispatchAt: native.readAt,
+  }).finally(native.close);
   await expect(result).rejects.toThrow(/withheld unsafe .*\/api\/v1\/issues\/TEST-3 \(evidence\)/);
   await expect(result).rejects.toMatchObject({
     name: "IncompleteDispatchCoverage",
     reads: [
+      {
+        operation: "/api/v1/issues/TEST-1",
+        refusal: "unavailable",
+        refused: expect.stringContaining("HTTP 404"),
+      },
       {
         operation: "/api/v1/issues/TEST-3",
         refusal: "evidence",
@@ -403,6 +505,7 @@ test("dated coverage refusals survive an incomplete production judgement", async
   const postdated = "/api/v1/issues/TEST-4";
   const tape = "/api/v1/issues/TEST-5";
   const skippedRetryRead = "/api/v1/issues/TEST-6";
+  const readerPaths = [unavailable, postdated, tape, siblingAsksPath];
   const replay = structuredClone(input);
   replay.late?.labels.push(sharedOption);
   replay.dispatch.reads = replay.dispatch.reads.filter((row) => row.operation !== siblingAsksPath);
@@ -411,10 +514,21 @@ test("dated coverage refusals survive an incomplete production judgement", async
     { operation: tape, at: precedentAt, value: { note: "Second version." } }
   );
   const readerLog = join(root, "incomplete-judge-reader.jsonl");
+  const cutoff = encodeURIComponent(readerCutoff);
+  const native = await nativeDatedSource({
+    [`${unavailable}?until=${cutoff}&as_of=${cutoff}`]: new Response(null, { status: 403 }),
+    [`${postdated}?as_of=${cutoff}`]: Response.json({
+      created_at: "2025-12-31T23:59:59.999001Z",
+    }),
+    [`${siblingAsksPath}?as_of=${cutoff}`]: Response.json([
+      { ...earlierSiblingAsk, unbound: sharedOption },
+    ]),
+  });
   const result = attempt(
     "omp-strict-incomplete",
     {
-      readerPaths: [unavailable, postdated, tape, siblingAsksPath],
+      readerPaths,
+      concurrentReads: true,
       readerLog,
       exitAfterFirstReads: true,
     },
@@ -422,55 +536,125 @@ test("dated coverage refusals survive an incomplete production judgement", async
     {
       requireCompleteDispatch: true,
       retryReads: [{ operation: skippedRetryRead, servedAt: readerCutoff }],
-      readDispatchAt: async (path) => {
-        switch (new URL(path, "http://dispatch").pathname) {
-          case unavailable:
-            throw new Error("Fixture dated history returned HTTP 403");
-          case postdated:
-            return { created_at: "2026-01-02T00:00:00Z" };
-          case siblingAsksPath:
-            return [earlierSiblingAsk];
-          default:
-            throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
-        }
-      },
+      readDispatchAt: native.readAt,
     }
+  ).finally(native.close);
+  const error = await result.catch((failure: unknown) => failure);
+  assert(error instanceof IncompleteDispatchCoverage);
+  const operations = [...readerPaths, skippedRetryRead];
+  const ordered = error.reads.toSorted(
+    (left, right) => operations.indexOf(left.operation) - operations.indexOf(right.operation)
+  );
+  expect(ordered).toMatchObject([
+    {
+      operation: unavailable,
+      refusal: "unavailable",
+      refused: expect.stringContaining("HTTP 403"),
+      transient: true,
+    },
+    {
+      operation: postdated,
+      refusal: "postdated",
+      refused: expect.stringContaining("dated after"),
+    },
+    { operation: tape, refusal: "tape", refused: "Several versions at the same time" },
+    {
+      operation: siblingAsksPath,
+      refusal: "evidence",
+      refused: `${siblingAsksPath}: asker's argument before first verdict`,
+    },
+    {
+      operation: skippedRetryRead,
+      refusal: "unavailable",
+      refused: "A dated read that failed on the prior attempt was not served on retry",
+      transient: true,
+      skipped: true,
+    },
+  ]);
+  expect(native.requests[0]).toBe("GET /api/v1/whoami");
+  expect(native.requests.slice(1).sort()).toEqual(
+    [
+      `GET ${bootstrapIssue}`,
+      `GET ${bootstrapSearch}`,
+      `GET ${unavailable}?until=${cutoff}&as_of=${cutoff}`,
+      `GET ${postdated}?as_of=${cutoff}`,
+      `GET ${siblingAsksPath}?as_of=${cutoff}`,
+    ].sort()
+  );
+  const seen = JSON.parse((await Bun.file(readerLog).text()).trim());
+  expect(seen.map(({ path }: { path: string }) => path)).toEqual(readerPaths);
+  expect(seen.every((row: { refused?: string }) => row.refused)).toBe(true);
+  expect(JSON.stringify(seen)).not.toContain(sharedOption);
+});
+
+test.each([
+  ["crash", "TransientJudgeFailure"],
+  ["malformed", "TransientJudgeFailure"],
+  ["invalid", "InvalidProductionJudgement"],
+  ["429", "TransientJudgeFailure"],
+  ["503", "TransientJudgeFailure"],
+] as const)(
+  "a %s before the first verdict has its own outcome",
+  async (firstReplyFailure, name) => {
+    await expect(
+      attempt(`omp-${firstReplyFailure}`, { firstReplyFailure, readerPaths: [] })
+    ).rejects.toMatchObject({ name });
+  }
+);
+
+test.each(["crash", "malformed"] as const)(
+  "a %s during the revision cannot silently reuse the first verdict",
+  async (revisionReplyFailure) => {
+    await expect(
+      attempt(`omp-revision-${revisionReplyFailure}`, { revisionReplyFailure, readerPaths: [] })
+    ).rejects.toMatchObject({ name: "TransientJudgeFailure" });
+  }
+);
+
+test("a missing production launcher is retryable", async () => {
+  await expect(
+    runProductionAttempt(input, {
+      checkout: join(root, "missing-launcher"),
+      output: root,
+      model: "fixture-model",
+      answerSentinels: [],
+    })
+  ).rejects.toMatchObject({ name: "TransientJudgeFailure" });
+});
+
+test("strict Dispatch coverage includes requests that are undated, malformed or later", async () => {
+  const result = attempt(
+    "omp-strict-undated-reads",
+    {
+      rawReaderCommands: [
+        ["api", "--path", "/api/v1/issues/TEST-2"],
+        ["api", "--path", `/api/v1/../v1/issues/TEST-2?as_of=${readerCutoff}`],
+        ["api", "--path", `/api/v1/issues/TEST-2?as_of=${requestedAt}`],
+      ],
+    },
+    input,
+    { requireCompleteDispatch: true }
   );
   await expect(result).rejects.toMatchObject({
     name: "IncompleteDispatchCoverage",
-    reads: [
-      {
-        operation: unavailable,
-        refusal: "unavailable",
-        refused: expect.stringContaining("HTTP 403"),
-      },
-      {
-        operation: postdated,
-        refusal: "postdated",
-        refused: expect.stringContaining("dated after"),
-      },
-      { operation: tape, refusal: "tape", refused: "Several versions at the same time" },
-      {
-        operation: siblingAsksPath,
-        refusal: "evidence",
-        refused: `${siblingAsksPath}: asker's argument before first verdict`,
-      },
-      {
-        operation: skippedRetryRead,
-        refusal: "unavailable",
-        refused: "A dated read that failed on the prior attempt was not served on retry",
-      },
-    ],
+    reads: expect.arrayContaining(
+      ["undated", "request", "later"].map((refusal) => expect.objectContaining({ refusal }))
+    ),
   });
-  const seen = JSON.parse((await Bun.file(readerLog).text()).trim());
-  expect(seen.map(({ path }: { path: string }) => path)).toEqual([
-    unavailable,
-    postdated,
-    tape,
-    siblingAsksPath,
-  ]);
-  expect(seen.every((row: { refused?: string }) => row.refused)).toBe(true);
-  expect(JSON.stringify(seen)).not.toContain(sharedOption);
+});
+
+test("an integrity error is fatal even alongside an unrelated Dispatch coverage gap", async () => {
+  await expect(
+    attempt(
+      "omp-read-integrity",
+      { undatedToolRecord: true, readerPaths: ["/api/v1/issues/TEST-3"] },
+      input,
+      { requireCompleteDispatch: true }
+    )
+  ).rejects.toMatchObject({
+    name: "JudgeReplayIntegrityError",
+    message: expect.stringContaining("owner_proxy_facts: undated judge tool read"),
+  });
 });
 
 test.each([
@@ -479,20 +663,18 @@ test.each([
 ])(
   "an observed violation takes precedence over a separate withheld response (%s)",
   async (plant, finding) => {
+    const native = await nativeDatedSource({
+      [`/api/v1/me/answers?until=${nativeCut}&as_of=${nativeCut}`]: new Response(null, {
+        status: 403,
+      }),
+    });
     await expect(
       attempt(
         `omp-observed-leak-${plant.length}`,
         { readerPaths: ["/api/v1/me/answers"], plantedFact: plant },
         input,
-        {
-          requireCompleteDispatch: true,
-          readDispatchAt: async (path) => {
-            if (new URL(path, "http://dispatch").pathname === "/api/v1/me/answers")
-              throw new Error("Fixture dated history returned HTTP 403");
-            throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
-          },
-        }
-      )
+        { requireCompleteDispatch: true, readDispatchAt: native.readAt }
+      ).finally(native.close)
     ).rejects.toThrow(`owner_proxy_facts: ${finding}`);
   }
 );

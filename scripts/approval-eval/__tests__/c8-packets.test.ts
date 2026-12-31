@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
@@ -7,6 +7,10 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { askItem } from "../../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
+import {
+  dispatchAskTarget,
+  dispatchItemRoot,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import {
   dispatchArgument,
   dispatchFacts,
@@ -23,8 +27,14 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
 import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import type { CaseRow } from "../build-corpus";
-import { type PacketBuilder, prepareCase, runPacketSeal, sealSampledCase } from "../c8-packets";
+import {
+  prepareCase,
+  runPacketSeal,
+  sealSampledCase,
+  type SealingPacketBuilder,
+} from "../c8-packets";
 import { runProductionRound } from "../c8-production";
+import type { DispatchPrincipal } from "../dispatch-principal";
 import { makeReplayDispatch, replayOperation } from "../judge-replay";
 import { PrinciplesHistory } from "../owner-principles";
 import { auditPreparedReplay } from "../production-attempt";
@@ -32,6 +42,14 @@ import { answeredRoundDraws, verifyRoundSamples } from "../spec-round-samples";
 import { precedentPath, replay } from "./c6-staged-fixture";
 
 const owner = { email: "owner@example.test", github: "example-owner" };
+const ownerPrincipal: DispatchPrincipal = {
+  kind: "user",
+  login: owner.email,
+  member_kind: "full",
+  scopes: ["person", "approve", "p0", "settings", "issue-create"],
+};
+const tapePrincipal = { ...ownerPrincipal, scopes: ["person"] };
+const otherPrincipal = { ...tapePrincipal, login: "other@example.test" };
 const author = { id: owner.email };
 const issue = "CUT-7";
 const target = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
@@ -82,7 +100,7 @@ function source(routes: Routes) {
     if (!latest) throw new Error(`404 ${operation}`);
     return structuredClone(latest.value);
   };
-  return { read, log };
+  return { read, log, principal: tapePrincipal };
 }
 
 /**
@@ -91,8 +109,11 @@ function source(routes: Routes) {
  */
 function fixtureBuilder() {
   const calls: { work: Record<string, unknown>; reads: string[] }[] = [];
-  const builder: PacketBuilder = {
+  const builder: SealingPacketBuilder = {
     revision: "fixture-revision",
+    dispatchAskTarget,
+    dispatchItemRoot,
+    askItem,
     decisionEvidenceCut: (item) => new Date(Date.parse(item.arrived) - 1).toISOString(),
     async dispatchFacts(work, email, get) {
       const reads: string[] = [];
@@ -250,7 +271,7 @@ test("an edited question keeps earlier owner words, seals the dated request, and
   const { row, routes } = questionFixture();
   const { builder, calls } = fixtureBuilder();
   const dated = source(routes);
-  const { prepared, label } = await prepareCase(row, owner, history, builder, dated.read);
+  const { prepared, label } = await prepareCase(row, owner, history, builder, dated);
   expect(prepared.facts.item).toMatchObject({
     arrived: edited,
     evidence_at: cut,
@@ -281,6 +302,7 @@ test("an edited question keeps earlier owner words, seals the dated request, and
     labels: ["Prune after three days"],
   });
   expect(prepared.sealedWith).toBe("fixture-revision");
+  expect(prepared.dispatch.sourcePrincipal).toEqual(tapePrincipal);
   expect(label).toMatchObject({
     caseId: row.caseId,
     action: "answer",
@@ -303,9 +325,7 @@ test("a question projection accepts only the target ask at its request time", as
       await get(path, at);
       throw new Error("The replay served the ineligible source");
     };
-    await expect(prepareCase(row, owner, history, builder, source(routes).read)).rejects.toThrow(
-      reason
-    );
+    await expect(prepareCase(row, owner, history, builder, source(routes))).rejects.toThrow(reason);
   }
 });
 
@@ -316,7 +336,7 @@ test("the support tape holds the reader's issue asks and the fallback lookup at 
     owner,
     history,
     fixtureBuilder().builder,
-    source(routes).read
+    source(routes)
   );
   expect(prepared.dispatch.reads.map(({ operation, at }) => `${operation} @ ${at}`)).toEqual([
     `/api/v1/issues/${issue}/asks @ ${cut}`,
@@ -328,6 +348,7 @@ test("the support tape holds the reader's issue asks and the fallback lookup at 
   const { reads, withheld } = auditPreparedReplay(prepared, [words]);
   const replay = makeReplayDispatch({ ...prepared.dispatch, askedAt: cut, reads, withheld });
   const at = `as_of=${encodeURIComponent(cut)}`;
+  expect(replay(["whoami", "--json"])).toEqual({ email: owner.email, id: owner.email });
   expect(replay(["api", "--path", `/api/v1/issues/${issue}/asks?${at}`])).toEqual([prior]);
   expect(() => replay(["api", "--path", `/api/v1/asks/${target}?${at}`])).toThrow(/withheld/);
 });
@@ -391,7 +412,7 @@ test("an approval reads its facts at the request and decision support just befor
     },
   };
   const { builder, calls } = fixtureBuilder();
-  const { prepared } = await prepareCase(row, owner, history, builder, source(routes).read);
+  const { prepared } = await prepareCase(row, owner, history, builder, source(routes));
   expect(prepared.facts.item).toMatchObject({
     arrived: requested,
     evidence_at: requested,
@@ -422,7 +443,7 @@ test("the sealer refuses later, undated or planted evidence and an undated selec
   ) => {
     const { row, routes } = questionFixture();
     change(routes, row);
-    return prepareCase(row, owner, history_, fixtureBuilder().builder, source(routes).read);
+    return prepareCase(row, owner, history_, fixtureBuilder().builder, source(routes));
   };
   const comments = `/api/v1/issues/${issue}/comments`;
   await expect(
@@ -527,7 +548,7 @@ test("an earlier sibling ask may offer the same option wording; the target's wor
       owner,
       history,
       fixtureBuilder().builder,
-      source(fixture.routes).read
+      source(fixture.routes)
     );
   };
   const sibling_ = {
@@ -589,7 +610,7 @@ test("an exact earlier owner record may share a short answer's words; the same w
       },
     ];
     change(routes);
-    return prepareCase(row, owner, history, fixtureBuilder().builder, source(routes).read);
+    return prepareCase(row, owner, history, fixtureBuilder().builder, source(routes));
   };
   await expect(short(() => {})).resolves.toBeDefined();
   await expect(
@@ -602,32 +623,63 @@ test("an exact earlier owner record may share a short answer's words; the same w
   ).rejects.toThrow(/owner's answer in judge evidence/);
 });
 
-function commitFixtureCheckout(checkout: string) {
-  const git = (...args: string[]) => {
-    const result = Bun.spawnSync(
-      ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", ...args],
-      { cwd: checkout }
+async function commitFixtureCheckout(checkout: string) {
+  const git = async (...args: string[]) => {
+    const child = Bun.spawn(
+      [
+        "git",
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      {
+        cwd: checkout,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
     );
-    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-    return result.stdout.toString().trim();
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (code !== 0) throw new Error(stderr);
+    return stdout.trim();
   };
-  git("init", "-q");
-  git("add", ".");
-  const revision = git("commit-tree", git("write-tree"), "-m", "fixture");
-  git("update-ref", "HEAD", revision);
-  return revision;
+  await git("init", "--template=", "-q");
+  await git("add", "--", "skills");
+  await git("commit", "--no-gpg-sign", "-qm", "fixture");
+  return git("rev-parse", "HEAD");
 }
 
-async function commandFixture() {
+interface CommandFixture {
+  root: string;
+  lib: string;
+  revision: string;
+  args(pin: string, out: string): string[];
+  read(path: string, at?: string): Promise<unknown>;
+  bin: string;
+}
+
+async function commandFixture(): Promise<CommandFixture> {
   const root = commandRoot;
   const checkout = join(root, "checkout");
   const lib = join(checkout, "skills/owner-proxy/scripts/lib");
-  await mkdir(lib, { recursive: true });
-  await mkdir(join(checkout, "skills/dispatch-decision-support"), { recursive: true });
-  await writeFile(join(checkout, "skills/dispatch-decision-support/SKILL.md"), "fixture\n");
-  await writeFile(
-    join(lib, "judge-packet.ts"),
-    `
+  const support = join(checkout, "skills/dispatch-decision-support");
+  const corpus = join(root, "corpus");
+  const bin = join(root, "cli-bin");
+  const outputs = ["wrong", "out", "dirty", "cli-dated", "cli-later", "cli-wrong-principal"];
+  await Promise.all(
+    [lib, support, corpus, bin, ...outputs.map((out) => join(root, out))].map((path) =>
+      mkdir(path, { recursive: true })
+    )
+  );
+  const packetModule = `
 export const decisionEvidenceCut = (item) => new Date(Date.parse(item.arrived) - 1).toISOString();
 export async function dispatchFacts(work, email, get) {
   const { title } = await get("/api/v1/issues/" + work.issue, work.evidence_at);
@@ -636,29 +688,18 @@ export async function dispatchFacts(work, email, get) {
 export async function dispatchArgument(work, get) {
   return (await get("/api/v1/asks/" + work.id)).ask.question;
 }
-`
-  );
-  const revision = commitFixtureCheckout(checkout);
+`;
   const { row, routes, request } = questionFixture();
-  const corpus = join(root, "corpus");
-  await mkdir(corpus);
-  await Promise.all([
-    writeFile(
-      join(corpus, "snapshot.json"),
-      JSON.stringify({
-        person: owner.email,
-        throughEventId: 1,
-        eventsRead: 1,
-        keptEvents: 1,
-        readStartedAt: created,
-        readFinishedAt: answered,
-        reserveList: null,
-      })
-    ),
-    writeFile(join(corpus, "corpus.jsonl"), JSON.stringify(row)),
-    writeFile(join(root, "roster.json"), JSON.stringify([row.caseId])),
-    writeFile(join(root, "principles.json"), "[]"),
-  ]);
+  const pinnedTarget = { issue, project: "CUT", id: target, artifact: "pinned-fixture" };
+  const askModule = `
+export function dispatchAskTarget(ref) {
+  if (ref !== ${JSON.stringify(`dispatch://${issue}/ask/${target}`)}) throw new Error("wrong ask");
+  return ${JSON.stringify(pinnedTarget)};
+}
+export function dispatchItemRoot(item) {
+  return { link: "dispatch://" + item.issue, path: "/api/v1/issues/" + item.issue };
+}
+`;
   const args = (pin: string, out: string) => [
     "--corpus",
     corpus,
@@ -675,12 +716,12 @@ export async function dispatchArgument(work, get) {
     "--revision",
     pin,
   ];
-  await Promise.all(
-    ["wrong", "out", "dirty", "cli-dated", "cli-later"].map((out) => mkdir(join(root, out)))
-  );
-  const bin = join(root, "cli-bin");
-  await mkdir(bin);
-  const read = source(routes).read;
+  const dated = source(routes);
+  const read = async (path: string, time?: string) => {
+    if (path === "/api/v1/whoami" && time === undefined) return tapePrincipal;
+    if (time === undefined) throw new Error(`Unexpected undated Dispatch request: ${path}`);
+    return dated.read(path, time);
+  };
   const targetPath = `/api/v1/asks/${target}`;
   const issuePath = `/api/v1/issues/${issue}`;
   const search = new URLSearchParams({ q: title, project: "CUT", kind: "ask", limit: "20" });
@@ -692,31 +733,52 @@ export async function dispatchArgument(work, get) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   const reply = (value: unknown) => `printf '%s\\n' ${quote(JSON.stringify(value))}`;
   const late = { ask: { ...request, edited_at: "2026-03-02T10:00:00.000001Z" } };
-  await writeFile(
-    join(bin, "dispatch"),
-    `#!/bin/sh
+  const issueReply = await read(issuePath, cut);
+  const dispatchScript = `#!/bin/sh
 [ "$#" -eq 3 ] && [ "$1 $2" = "api --path" ] || exit 9
+printf '%s\\n' "$3" >> "$C8_FIXTURE_REQUESTS"
 case "$3" in
+/api/v1/whoami)
+  if [ "\${C8_FIXTURE_WRONG_PRINCIPAL:-0}" = 1 ]; then ${reply(otherPrincipal)}; else ${reply(tapePrincipal)}; fi ;;
 ${quote(at(targetPath, edited))})
   if [ "\${C8_FIXTURE_POSTDATED:-0}" = 1 ]; then ${reply(late)}; else ${reply({ ask: request })}; fi ;;
-${quote(at(issuePath, cut))}) ${reply(await read(issuePath, cut))} ;;
+${quote(at(issuePath, cut))}) ${reply(issueReply)} ;;
 ${quote(at(`${issuePath}/asks`, cut))}) ${reply([])} ;;
 ${quote(at(`/api/v1/search?${search}`, cut))}) ${reply({ results: [] })} ;;
 *) printf 'Unexpected dated Dispatch request: %s\\n' "$3" >&2; exit 4 ;;
 esac
-`,
-    { mode: 0o700 }
-  );
+`;
+  const [revision] = await Promise.all([
+    Promise.all([
+      writeFile(join(support, "SKILL.md"), "fixture\n"),
+      writeFile(join(lib, "judge-packet.ts"), packetModule),
+      writeFile(join(lib, "dispatch-ask.ts"), askModule),
+    ]).then(() => commitFixtureCheckout(checkout)),
+    writeFile(
+      join(corpus, "snapshot.json"),
+      JSON.stringify({
+        person: owner.email,
+        throughEventId: 1,
+        eventsRead: 1,
+        keptEvents: 1,
+        readStartedAt: created,
+        readFinishedAt: answered,
+        reserveList: null,
+      })
+    ),
+    writeFile(join(corpus, "corpus.jsonl"), JSON.stringify(row)),
+    writeFile(join(root, "roster.json"), JSON.stringify([row.caseId])),
+    writeFile(join(root, "principles.json"), "[]"),
+    writeFile(join(bin, "dispatch"), dispatchScript, { mode: 0o700 }),
+  ]);
   return { root, lib, revision, args, read, bin };
 }
 
-let command: Awaited<ReturnType<typeof commandFixture>>;
-beforeAll(async () => {
-  command = await commandFixture();
-});
+let fixture: Promise<CommandFixture> | undefined;
+const sealFixture = () => (fixture ??= commandFixture());
 
 test("the command loads the builder from the named clean checkout and revision", async () => {
-  const { root, lib, revision, args, read } = command;
+  const { root, lib, revision, args, read } = await sealFixture();
   const run = (pin: string, out: string) => runPacketSeal(args(pin, out), read);
   const wrong = await run("0".repeat(40), "wrong");
   expect(wrong).toMatchObject({
@@ -730,7 +792,11 @@ test("the command loads the builder from the named clean checkout and revision",
   const [prepared] = await Bun.file(join(root, "out/cases.json")).json();
   expect(prepared).toMatchObject({
     sealedWith: revision,
-    facts: { facts: { evidence: [{ link: `dispatch://${issue}`, text: title }] } },
+    dispatch: { sourcePrincipal: tapePrincipal },
+    facts: {
+      item: { artifact: "pinned-fixture" },
+      facts: { evidence: [{ link: `dispatch://${issue}`, text: title }] },
+    },
   });
   expect(prepared.argument.argument).toBe(question);
   const path = join(lib, "judge-packet.ts");
@@ -746,39 +812,48 @@ test("the command loads the builder from the named clean checkout and revision",
   }
 });
 
+async function runExternalSeal(out: string, { postdated = false, wrongPrincipal = false } = {}) {
+  const { root, revision, args, bin } = await sealFixture();
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "../c8-packets.ts"), ...args(revision, out)],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        C8_FIXTURE_POSTDATED: postdated ? "1" : "0",
+        C8_FIXTURE_WRONG_PRINCIPAL: wrongPrincipal ? "1" : "0",
+        C8_FIXTURE_REQUESTS: join(root, out, "requests.log"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout: stdout.trim(), stderr };
+}
+
 test("the external C8 sealer reads the native cutoff and refuses a postdated ask", async () => {
-  const { root, revision, args, bin } = command;
-  const run = async (out: string, postdated: boolean) => {
-    const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "../c8-packets.ts"), ...args(revision, out)],
-      {
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          C8_FIXTURE_POSTDATED: postdated ? "1" : "0",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stdout: stdout.trim(), stderr };
-  };
-  const [dated, later] = await Promise.all([run("cli-dated", false), run("cli-later", true)]);
+  const { root } = await sealFixture();
+  const [dated, later] = await Promise.all([
+    runExternalSeal("cli-dated"),
+    runExternalSeal("cli-later", { postdated: true }),
+  ]);
   expect(dated).toEqual({
     code: 0,
     stdout: "1 dated cases sealed with separate scoring labels.",
     stderr: "",
   });
+  const requests = await Bun.file(join(root, "cli-dated/requests.log")).text();
+  expect(requests.split("\n")[0]).toBe("/api/v1/whoami");
   const [packet] = await Bun.file(join(root, "cli-dated/cases.json")).json();
   expect(packet).toMatchObject({
     facts: { item: { evidence_at: cut }, facts: { evidence: [{ text: title }] } },
     sources: [{ operation: `/api/v1/issues/${issue}`, at: cut, value: { title } }],
-    dispatch: { askedAt: edited },
+    dispatch: { askedAt: edited, sourcePrincipal: tapePrincipal },
   });
   expect(later).toEqual({
     code: 2,
@@ -788,10 +863,25 @@ test("the external C8 sealer reads the native cutoff and refuses a postdated ask
   expect(await Bun.file(join(root, "cli-later/cases.json")).exists()).toBe(false);
 });
 
+test("the external C8 sealer refuses another owner before reading or writing dated evidence", async () => {
+  const out = "cli-wrong-principal";
+  const result = await runExternalSeal(out, { wrongPrincipal: true });
+  expect(result).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: expect.stringContaining("wrong principal"),
+  });
+  const directory = join((await sealFixture()).root, out);
+  expect(await Bun.file(join(directory, "requests.log")).text()).toBe("/api/v1/whoami\n");
+  expect(await Bun.file(join(directory, "cases.json")).exists()).toBe(false);
+  expect(await Bun.file(join(directory, "labels.json")).exists()).toBe(false);
+});
+
 const sampledAskId = "a2839825-a6b1-4588-b5bd-1f96d633fb47";
 const sampledAsk = `dispatch://${issue}/ask/${sampledAskId}`;
 const sampleOpened = "2026-03-02T10:02:00.000Z";
-const sampleFixed = "2026-03-02T10:01:00.000Z";
+const sampleFixed = "2026-03-02T09:59:59.000Z";
+const sampleSourceObserved = "2026-03-02T10:00:30.000Z";
 const sampleSession = "6f1c4d2e-0000-4000-8000-000000000001";
 const answerBlock = "4cc207bf-9f30-4207-8adb-993c44855057";
 const choice = "Keep for a week";
@@ -806,6 +896,7 @@ async function answeredSample(sourceAsk: unknown) {
     revision: JSON.stringify(native.revision),
     source: "dispatch",
     arrivedAt: native.arrived,
+    sourceObservedAt: sampleSourceObserved,
     question,
     options: options.map(({ label }) => label),
     multiple: false,
@@ -885,7 +976,7 @@ async function sealAnsweredSample(sourceAsk: unknown, routes: Routes) {
     owner,
     history,
     production,
-    source(routes).read
+    source(routes)
   );
   expect(label).toMatchObject({
     caseId: row.caseId,
@@ -898,7 +989,7 @@ async function sealAnsweredSample(sourceAsk: unknown, routes: Routes) {
   return prepared;
 }
 
-test("C9 sample sealing uses the answered question revision", async () => {
+test("C9 sample sealing uses the answered question revision even when the worker clock is behind", async () => {
   const { routes } = questionFixture();
   const search = searchPath(title);
   routes[search] = [
@@ -913,6 +1004,7 @@ test("C9 sample sealing uses the answered question revision", async () => {
     edited_at: edited,
   };
   const prepared = await sealAnsweredSample(sourceAsk, routes);
+  expect(prepared.dispatch.sourcePrincipal).toEqual(tapePrincipal);
   expect(prepared.facts.item).toMatchObject({
     arrived: edited,
     revision: edited,
@@ -991,12 +1083,14 @@ test("C9 sample reconciliation rejects a sealed packet from before the answered 
       },
     },
   };
-  const label = {
+  const label = Object.freeze({
     answerRef: `${sampledAsk}#b-${answerBlock}`,
     answeredAt: answered,
     options: [choice],
-  };
-  verifyRoundSamples([{ input, label }], journal, owner.email, sampleOpened, answered);
+  });
+  const sampled = verifyRoundSamples([{ input, label }], journal, owner.email, sampleOpened, answered);
+  expect([...sampled]).toEqual(["answered-sample"]);
+  expect(label).not.toHaveProperty("sampled");
   const stale = { ...input, facts: { item: { ...input.facts.item, revision: null } } };
   expect(() =>
     verifyRoundSamples([{ input: stale, label }], journal, owner.email, sampleOpened, answered)
@@ -1029,15 +1123,13 @@ export function dispatchArgument() { throw new Error("Expected a sealed argument
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { requestHistoricalDispatch } from ${JSON.stringify(new URL("../production-attempt.ts", import.meta.url).href)};
-
 
 const config = Bun.argv[Bun.argv.indexOf("--config") + 1];
 const { ledger } = await Bun.file(config).json();
 await Bun.write(join(dirname(dirname(dirname(ledger))), "judge-started"), "started");
 const work = await Bun.stdin.json();
 const path = ${JSON.stringify(precedentPath)} + "?as_of=" + encodeURIComponent(work.evidence_at);
-await requestHistoricalDispatch(["api", "--path", path]);
+await Bun.spawn(["dispatch", "api", "--path", path], { stdout: "ignore", stderr: "ignore" }).exited;
 
 const session = randomUUID();
 const verdict = { verdict: "act", action: "approve", act_text: "Approved." };
@@ -1070,10 +1162,20 @@ console.log(JSON.stringify({ session }));
   return commitFixtureCheckout(checkout);
 }
 
-async function runApprovalRound(root: string, options: string[] = [], useTape = false) {
-  const checkout = fixtureCheckout;
-  committedCheckout ??= writeApprovalJudge();
-  const revision = await committedCheckout;
+const trustedReplay = {
+  ...replay,
+  dispatch: { ...replay.dispatch, sourcePrincipal: tapePrincipal },
+};
+
+async function runApprovalRound(
+  root: string,
+  options: string[] = [],
+  useTape = false,
+  docket: readonly (typeof replay)[] = [trustedReplay],
+  pin?: { checkout: string; revision: string }
+) {
+  const checkout = pin?.checkout ?? fixtureCheckout;
+  const revision = pin?.revision ?? (await (committedCheckout ??= writeApprovalJudge()));
   const cases = join(root, "cases.json");
   const labels = join(root, "labels.json");
   const out = join(root, "out");
@@ -1081,14 +1183,21 @@ async function runApprovalRound(root: string, options: string[] = [], useTape = 
     writeFile(
       cases,
       JSON.stringify(
-        useTape ? [replay] : [{ ...replay, dispatch: { ...replay.dispatch, reads: [] } }]
+        useTape
+          ? docket
+          : docket.map((row) => ({ ...row, dispatch: { ...row.dispatch, reads: [] } }))
       )
     ),
     writeFile(
       labels,
-      JSON.stringify([
-        { caseId: replay.caseId, answeredAt: answered, action: "approve", options: [] },
-      ])
+      JSON.stringify(
+        docket.map(({ caseId }) => ({
+          caseId,
+          answeredAt: answered,
+          action: "approve",
+          options: [],
+        }))
+      )
     ),
   ]);
   const code = await runProductionRound([
@@ -1115,10 +1224,10 @@ async function runApprovalRound(root: string, options: string[] = [], useTape = 
   return { code, report: await Bun.file(join(out, "production-round.json")).json() };
 }
 
-test("C8 production round refuses to score an uncaptured dated read by default", async () => {
+test("C8 production round refuses to score an uncaptured dated read", async () => {
   const { code, report } = await runApprovalRound(productionDirectory());
   expect(code).toBe(2);
-  expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape" });
+  expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape", tapePrincipal });
   expect(report.rounds.map(({ kind }: { kind: string }) => kind)).toEqual(["questions"]);
   expect(report.readings[replay.caseId]).toEqual([]);
   expect(report.faults).toHaveLength(3);
@@ -1132,19 +1241,14 @@ test("C8 production round refuses to score an uncaptured dated read by default",
 });
 
 test("C8 production round scores a complete sealed tape without a socket principal", async () => {
-  const { code, report } = await runApprovalRound(productionDirectory(), [], true);
+  const mixedCaseOwner = { ...trustedReplay, owner: { ...owner, email: "Owner@Example.Test" } };
+  const { code, report } = await runApprovalRound(productionDirectory(), [], true, [mixedCaseOwner]);
   expect(code).toBe(0);
-  expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape" });
+  expect(report.owner).toBe(owner.email);
+  expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape", tapePrincipal });
   expect(report.readings[replay.caseId]).toHaveLength(3);
   expect(report.rounds[0]).toMatchObject({ kind: "approvals", total: 1, agreement: 1 });
 });
-
-const ownerPrincipal = {
-  kind: "user",
-  login: "owner@example.test",
-  member_kind: "full",
-  scopes: ["person", "approve", "p0", "settings", "issue-create"],
-};
 
 const agentPrincipal = {
   cut: null,
@@ -1180,6 +1284,37 @@ function approvalRoundSocket(whoami: () => Response) {
   });
   return { socket, server, requests };
 }
+
+test.each([
+  ["a missing identity", [replay]],
+  [
+    "a different owner on the second case",
+    [
+      trustedReplay,
+      {
+        ...replay,
+        caseId: "different-tape-owner",
+        dispatch: { ...replay.dispatch, sourcePrincipal: otherPrincipal },
+      },
+    ],
+  ],
+] as const)("C8 production rejects a tape with %s even with an owner socket", async (_, docket) => {
+  const { socket, server, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
+  const directory = productionDirectory();
+  try {
+    await expect(
+      runApprovalRound(directory, ["--dispatch-read-socket", socket], true, docket, {
+        checkout: directory,
+        revision: "0".repeat(40),
+      })
+    ).rejects.toThrow(/sealed tape.*verified owner principal/i);
+    expect(requests).toEqual([]);
+    expect(await Bun.file(join(directory, "judge-started")).exists()).toBe(false);
+    expect(await Bun.file(join(directory, "out", "production-round.json")).exists()).toBe(false);
+  } finally {
+    await server.stop(true);
+  }
+});
 
 test.each([
   [
@@ -1227,9 +1362,12 @@ test.each([
     const { socket, server, requests } = approvalRoundSocket(whoami);
     const directory = productionDirectory();
     try {
-      await expect(runApprovalRound(directory, ["--dispatch-read-socket", socket])).rejects.toThrow(
-        /wrong principal|Could not read the native principal/
-      );
+      await expect(
+        runApprovalRound(directory, ["--dispatch-read-socket", socket], false, [trustedReplay], {
+          checkout: directory,
+          revision: "0".repeat(40),
+        })
+      ).rejects.toThrow(/wrong principal|Could not read the native principal/);
       expect(requests).toEqual(["GET /api/v1/whoami"]);
       expect(await Bun.file(join(directory, "judge-started")).exists()).toBe(false);
       expect(await Bun.file(join(directory, "out", "production-round.json")).exists()).toBe(false);
@@ -1257,12 +1395,9 @@ test("C8 production round scores a covered case and records its dated source", a
   const { socket, server, requests } = approvalRoundSocket(() => Response.json(ownerPrincipal));
   const directory = productionDirectory();
   try {
-    const { code, report } = await runApprovalRound(directory, [
-      "--require-complete-dispatch",
-      "--dispatch-read-socket",
-      socket,
-    ]);
+    const { code, report } = await runApprovalRound(directory, ["--dispatch-read-socket", socket]);
     expect(code).toBe(0);
+    expect(report.owner).toBe(owner.email);
     expect(requests).toEqual([
       "GET /api/v1/whoami",
       `GET ${precedentPath}`,
@@ -1294,6 +1429,7 @@ test("C8 production round scores a covered case and records its dated source", a
       mode: "strict",
       source: "sealed-tape-and-dated-dispatch",
       principal: ownerPrincipal,
+      tapePrincipal,
     });
     const attempts = await Bun.file(join(directory, "out", "production-attempts.json")).json();
     expect(attempts.dispatchCoverage).toEqual(report.dispatchCoverage);

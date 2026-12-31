@@ -91,6 +91,7 @@ function publicationReport() {
     revision: "b".repeat(40),
     model: "evaluation/fixture",
     k: 3,
+    owner: tapePrincipal.login,
     measuredAt: "2026-01-02T00:01:00Z",
     principles: null,
     rounds: [approval, question],
@@ -99,10 +100,18 @@ function publicationReport() {
 
 const publicationSource = "dispatch://EXAMPLE-1/artifact/measured-round";
 
+const tapePrincipal = {
+  kind: "user",
+  login: "owner@example.test",
+  member_kind: "full",
+  scopes: ["person", "approve", "p0", "settings", "issue-create"],
+};
+const tapeCoverage = { mode: "strict", source: "sealed-tape", tapePrincipal };
+
 test("publication carries actual model and repeat metadata into the comparison receipt", () => {
   const raw = {
     ...publicationReport(),
-    dispatchCoverage: { mode: "strict", source: "sealed-tape" },
+    dispatchCoverage: tapeCoverage,
   };
   const publication = evalRoundPublication(raw, publicationSource);
   expect(publication.measured).toHaveLength(2);
@@ -114,7 +123,8 @@ test("publication carries actual model and repeat metadata into the comparison r
 
 test.each([
   undefined,
-  { mode: "lenient", source: "sealed-tape" },
+  { ...tapeCoverage, mode: "lenient" },
+  { mode: "strict", source: "sealed-tape" },
   { mode: "strict" },
   { mode: "strict", source: "unverified" },
   { mode: "strict", source: "sealed-tape-and-dated-dispatch" },
@@ -127,17 +137,16 @@ test.each([
 const socketCoverage = {
   mode: "strict",
   source: "sealed-tape-and-dated-dispatch",
-  principal: {
-    kind: "user",
-    login: "owner@example.test",
-    member_kind: "full",
-    scopes: ["person", "approve", "p0", "settings", "issue-create"],
-  },
+  tapePrincipal,
+  principal: { ...tapePrincipal, scopes: ["person"] },
 };
 
 test("publication accepts a strict dated Dispatch report with its native owner principal", () => {
   const raw = { ...publicationReport(), dispatchCoverage: socketCoverage };
   expect(evalRoundPublication(raw, publicationSource).payload.readings).toHaveLength(8);
+  expect(() =>
+    evalRoundPublication({ ...raw, owner: "another-owner@example.test" }, publicationSource)
+  ).toThrow(/strict Dispatch coverage/);
 });
 
 test.each([
@@ -150,6 +159,25 @@ test.each([
     expect(() =>
       evalRoundPublication(
         { ...publicationReport(), dispatchCoverage: { ...socketCoverage, principal } },
+        publicationSource
+      )
+    ).toThrow(/strict Dispatch coverage/);
+  }
+);
+
+test.each([
+  undefined,
+  { ...tapePrincipal, member_kind: "restricted" },
+  { ...tapePrincipal, login: "another-owner@example.test" },
+])(
+  "publication requires the tape to prove the same owner as the dated socket (%j)",
+  (principal) => {
+    expect(() =>
+      evalRoundPublication(
+        {
+          ...publicationReport(),
+          dispatchCoverage: { ...socketCoverage, tapePrincipal: principal },
+        },
         publicationSource
       )
     ).toThrow(/strict Dispatch coverage/);
@@ -257,6 +285,8 @@ test("both Spec scores use the same skill and exclude the contributing draw", ()
         arm,
         previous: before,
         current: after,
+        previousReadSource: { source: "operator-read-tape", sha256: "c".repeat(64) },
+        currentReadSource: { source: "native-dated-dispatch" },
         excluded,
         scheduledAt: "2026-01-02T00:00:00.000Z",
       },
@@ -287,6 +317,15 @@ test("both Spec scores use the same skill and exclude the contributing draw", ()
     excluded_cases: 1,
   });
   expect(makeRoundReceipt(current, { ...writer, at: "2026-01-03T00:02:00Z" })).toEqual(receipt);
+  const remeasured = {
+    ...current,
+    measuredAt: "2026-01-02T00:01:30.000Z",
+    platformRun: `${current.platformRun}-remeasured`,
+  };
+  const laterReceipt = makeRoundReceipt(remeasured, writer);
+  expect(laterReceipt.arrived).toBe(receipt.arrived);
+  expect(laterReceipt.id).not.toBe(receipt.id);
+  expect(makeRoundReceipt(remeasured, writer).id).toBe(laterReceipt.id);
   expect(receipt.arrived).toBe(current.specComparison?.scheduledAt);
   expect(() => makeRoundReceipt(previous, writer)).toThrow(/current Spec/);
 });
@@ -323,7 +362,7 @@ test("C8 learning exclusion refuses a bare proof against a later answer to the s
   expect(() => excludeLearningAnswers([later], [{ ...edit, source: ask }])).toThrow();
 });
 
-test("C8 learning exclusion matches a proved bare citation to its exact historical answer time", async () => {
+test("C8 binds a bare citation through the native v1 ask history at the learning cutoff", async () => {
   const { ask, later, edit } = sameAskLearningAnswers();
   const original = {
     input: { ...later.input, caseId: "earlier-answer" },
@@ -332,22 +371,39 @@ test("C8 learning exclusion matches a proved bare citation to its exact historic
   const owner = "owner@example.test";
   const learningAt = "2026-01-02T00:00:00Z";
   const cutoff = "2026-01-04T00:00:00Z";
-  const editPath = `/api/v2/asks/${edit.ask.split("/").at(-1)}?as_of=${encodeURIComponent(cutoff)}`;
-  const answerPath = `/api/v2/asks/${ask.split("/").at(-1)}?include=thread&as_of=${encodeURIComponent(learningAt)}`;
+  const editId = "324ad576-b63f-43bb-87cf-7645c59e1d9c";
+  const sourceId = "6d4a11e9-f5f9-4d0b-a67f-f6a906baa31f";
+  const artifactId = "5afa3ca2-02c3-4f67-afb8-b054651ec222";
+  const editPath = `/api/v1/asks/${editId}?as_of=2026-01-04T00%3A00%3A00Z`;
+  const documentPath = `/api/v1/artifacts/${artifactId}?as_of=2026-01-04T00%3A00%3A00Z`;
+  const answerPath = `/api/v1/asks/${sourceId}?as_of=2026-01-02T00%3A00%3A00Z`;
   const answeredAt = "2026-01-01T10:00:00.000Z";
-  const bind = (answers: unknown[]) =>
+  const bind = (answers: unknown[], issue = "DEMO-2") =>
     bindLearnedAnswers(
-      [{ ...edit, source: ask }],
+      [{ ...edit, ask: `dispatch://LEARN/artifact/learning-md/ask/${editId}`, source: ask }],
       [later.label.answerRef],
       owner,
       cutoff,
       async (path) => {
-        if (path === editPath) return { ref: edit.ask, created_at: learningAt };
-        if (path === answerPath) return { ref: ask, thread: { answers } };
+        if (path === editPath)
+          return {
+            ask: { id: editId, issue_key: null, artifact_id: artifactId, created_at: learningAt },
+          };
+        if (path === documentPath)
+          return { id: artifactId, issue_key: null, project: "LEARN", slug: "learning-md" };
+        if (path === answerPath)
+          return {
+            ask: { id: sourceId, issue_key: issue, created_at: "2026-01-01T08:00:00Z" },
+            answers,
+          };
         throw new Error(`Unexpected read ${path}`);
       }
     );
-  const [proof] = await bind([{ user: owner, at: answeredAt }]);
+  const [proof] = await bind([
+    { user: owner, at: answeredAt, selected: [], text: "The earlier answer." },
+    { user: owner, at: "2026-01-01T11:00:00Z", act: { kind: "agent" } },
+    { user: "other@example.test", at: "2026-01-01T12:00:00Z" },
+  ]);
   expect(proof.answerAt).toBe(answeredAt);
   await expect(
     bind([
@@ -355,6 +411,10 @@ test("C8 learning exclusion matches a proved bare citation to its exact historic
       { user: owner, at: "2026-01-01T11:00:00Z" },
     ])
   ).rejects.toThrow(/needs one exact owner's answer/);
+  await expect(bind([{ user: owner, at: answeredAt }], "DEMO-3")).rejects.toThrow();
+  await expect(bind([{ user: owner, at: "2026-01-02T00:00:00.000001Z" }])).rejects.toThrow(
+    /Unreadable dated answer history/
+  );
   expect(excludeLearningAnswers([later], [proof]).selected).toEqual([later]);
   expect(excludeLearningAnswers([original, later], [proof]).excluded).toMatchObject([
     { caseId: "earlier-answer", source: ask },
@@ -367,8 +427,9 @@ test("the registered baseline receipt carries the Spec version the judge measure
     specSnapshot: {
       at: "2026-01-02T00:00:00Z",
       versions: { DEMO: ["dispatch://DEMO/artifact/policy@v3"] },
+      readSource: { source: "operator-read-tape" as const, sha256: "c".repeat(64) },
     },
-    dispatchCoverage: { mode: "strict", source: "sealed-tape" },
+    dispatchCoverage: tapeCoverage,
   };
   const {
     measured: [record],

@@ -321,9 +321,20 @@ test("requires a met round and the report answered before the same file was edit
     "decide"
   );
   for (const at of ["2026-05-31T23:00:00.000Z", editedAt, "2026-06-05T00:00:00.000Z"]) {
-    const records = [history, measured, report(measured, { answered_at: at }), ...grant];
+    const records = [history, measured, report(measured, { at }), ...grant];
     expect(effectiveMode(loaded, records, "approvals")).toBe("shadow");
   }
+  for (const [opened_at, answered_at] of [
+    ["2026-05-31T22:00:00Z", "2026-05-31T23:00:00Z"],
+    ["2026-06-05T00:00:00Z", "2026-06-05T00:00:00.000001Z"],
+  ]) {
+    const acknowledged = report(measured, { opened_at, answered_at });
+    expect(effectiveMode(loaded, [history, measured, acknowledged, ...grant], "approvals")).toBe(
+      "decide"
+    );
+  }
+  const invalid = report(measured, { opened_at: answeredAt, answered_at: answeredAt });
+  expect(effectiveMode(loaded, [history, measured, invalid, ...grant], "approvals")).toBe("shadow");
 });
 
 test("a qualifying historical round and its own receipt cannot replace a shadow round", () => {
@@ -387,7 +398,29 @@ test.each([
   ).toBe("shadow");
 });
 
-test("adopting an older met historical comparison cannot restore decide", () => {
+test("a late receipt for an older historical measurement cannot restore decide", () => {
+  const loaded = config(base + dispatchCredentials);
+  const shadow = round();
+  const records = [shadow, report(shadow), ...checkedGrant()];
+  const met = historicalRound({
+    at: "2026-06-07T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00Z",
+    spec_guidance_at: "2026-06-03T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v3"] } },
+  });
+  const unmet = historicalRound({
+    state: "unmet",
+    at: "2026-06-06T03:00:00Z",
+    measured_at: "2026-06-06T03:00:00Z",
+    spec_guidance_at: "2026-06-02T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v2"] } },
+  });
+  expect(effectiveMode(loaded, [...records, met], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, unmet, met], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, met, unmet], "approvals")).toBe("shadow");
+});
+
+test("a newer unmet round without Spec pins outranks an older met pinned round", () => {
   const loaded = config(base + dispatchCredentials);
   const shadow = round();
   const records = [shadow, report(shadow), ...checkedGrant()];
@@ -396,14 +429,57 @@ test("adopting an older met historical comparison cannot restore decide", () => 
     spec_guidance_at: "2026-06-02T03:00:00Z",
     spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v2"] } },
   });
+  const newerUnmet = historicalRound({ state: "unmet", at: "2026-06-06T03:00:00Z" });
+  expect(effectiveMode(loaded, [...records, met], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, newerUnmet], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, met, newerUnmet], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, newerUnmet, met], "approvals")).toBe("shadow");
+});
+
+test.each([
+  ["the same Spec pins", true],
+  ["no Spec pins", false],
+] as const)("a later met historical remeasurement using %s restores decide", (_name, pinned) => {
+  const loaded = config(base + dispatchCredentials);
+  const shadow = round();
+  const records = [shadow, report(shadow), ...checkedGrant()];
+  const pins = {
+    spec_guidance_at: "2026-06-02T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v2"] } },
+  };
+  const unmet = historicalRound({
+    ...pins,
+    state: "unmet",
+    at: "2026-06-07T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000001Z",
+  });
+  const met = historicalRound({
+    ...(pinned ? pins : {}),
+    at: "2026-06-06T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000002Z",
+  });
+  expect(effectiveMode(loaded, [...records, unmet], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, unmet, met], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, met, unmet], "approvals")).toBe("decide");
+});
+
+test("an older unmet measurement without Spec pins cannot cancel a newer met pinned round", () => {
+  const loaded = config(base + dispatchCredentials);
+  const shadow = round();
+  const records = [shadow, report(shadow), ...checkedGrant()];
   const unmet = historicalRound({
     state: "unmet",
-    at: "2026-06-04T03:00:00Z",
-    spec_guidance_at: "2026-06-03T03:00:00Z",
-    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v3"] } },
+    at: "2026-06-07T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00Z",
   });
-  expect(effectiveMode(loaded, [...records, met], "approvals")).toBe("decide");
-  expect(effectiveMode(loaded, [...records, unmet, met], "approvals")).toBe("shadow");
+  const met = historicalRound({
+    at: "2026-06-06T03:00:00Z",
+    measured_at: "2026-06-06T03:00:00Z",
+    spec_guidance_at: "2026-06-03T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v2"] } },
+  });
+  expect(effectiveMode(loaded, [...records, unmet, met], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, met, unmet], "approvals")).toBe("decide");
 });
 
 test.each(["code_owner_reviews", "deployments"] as const)(

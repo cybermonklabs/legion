@@ -19,11 +19,13 @@ export interface SampleItem {
   revision: string;
   source: (typeof SAMPLE_SOURCES)[number];
   arrivedAt: string;
+  sourceObservedAt?: string;
   question: string;
   options: string[];
   multiple?: boolean;
   verdict: { choice: string; text: string; category?: SampleVerdict };
   verdictEntry?: string;
+  judgeSession?: string;
   mode?: SampleMode;
   samplingWakeId?: string;
 }
@@ -42,6 +44,7 @@ export interface EligibleSample extends SampleIdentity {
   mode: SampleMode;
   source: SampleItem["source"];
   arrivedAt: string;
+  sourceObservedAt?: string;
   age: (typeof SAMPLE_AGES)[number];
   verdict: SampleVerdict;
 }
@@ -74,6 +77,8 @@ export interface SampleAnswer {
   user: string;
   at: string;
   choice: string;
+  selected?: string[];
+  text?: string | null;
 }
 
 export interface FixedSample {
@@ -252,4 +257,6 @@ export interface SampleWake {
   authScope: string;
   session: string;
   candidates: readonly SampleCandidate[];
+  /** Deliver the journal's existing selections without creating or recovering a draw. */
+  recordedOnly?: true;
 }

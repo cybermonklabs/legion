@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   neutralSampleAsk,
   sampleRequestKey,
@@ -11,12 +13,12 @@ import {
   type SampleJournalRecord,
   type SampleWakePorts,
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import { readSampleJournalInput } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
 import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import { auditSampling } from "../sampling-audit";
 import {
   chooseSamples,
   fixSample,
-  openSample,
   type SampleAnswer,
   type SampleItem,
   scoreShadow,
@@ -33,6 +35,7 @@ const item: SampleItem = {
   revision: "edit-2",
   source: "dispatch",
   arrivedAt: "2026-01-01T23:00:00Z",
+  sourceObservedAt: fixedAt,
   question: "Retain the cache for this release?",
   options: ["Keep", "Remove"],
   verdict: { choice: "keep", text: "Keep it until deployment." },
@@ -63,6 +66,7 @@ async function skewedWakeJournal() {
       revision: '"edit-1"',
       source: "dispatch",
       arrivedAt: "2026-03-01T09:30:00Z",
+      sourceObservedAt: wokeAt,
       question: `Which cache policy should ${name} use?`,
       options: ["Keep", "Remove"],
       mode: "shadow",
@@ -125,19 +129,36 @@ async function skewedWakeJournal() {
   return { journal, candidates };
 }
 
+test("a round reads the same evidence from the private JSON Lines journal and its array export", async () => {
+  const { journal } = await skewedWakeJournal();
+  const directory = temporaryDirectory("round-sample-journal-");
+  const exported = join(directory, "journal.json");
+  const native = join(directory, "journal.jsonl");
+  const opening = journal.find((record) => record.type === "opening");
+  const outcome = journal.find((record) => record.type === "opened");
+  if (!opening || !outcome) throw new Error("Fixture did not open a sample");
+  const nativeOutcome = {
+    type: "native_outcome",
+    key: opening.key,
+    authScope: opening.authScope,
+    issue: opening.request.issue,
+    outcome: { status: "opened", id: outcome.ask.split("/").at(-1) },
+  };
+  const lines = [...journal, nativeOutcome].map((row) => JSON.stringify(row)).join("\n");
+  await Promise.all([
+    Bun.write(exported, JSON.stringify(journal)),
+    Bun.write(native, `${lines}\n`),
+  ]);
+  expect(await readSampleJournalInput(exported)).toEqual(journal);
+  expect(await readSampleJournalInput(native)).toEqual(journal);
+  await Bun.write(native, lines);
+  await expect(readSampleJournalInput(native)).rejects.toThrow("Incomplete sample journal record");
+});
+
 test("F2 audits the production journal with the worker clock ahead of Dispatch", async () => {
   const { journal, candidates } = await skewedWakeJournal();
   const input = { journal, owner, movedKinds: [] };
   const report = await auditSampling(input);
-  const [first] = readSampleJournal(journal).opened;
-  if (!first) throw new Error("sample ask missing");
-  await expect(
-    openSample(
-      first.sample,
-      async (commitment) => commitment,
-      async () => ({ ask: first.sample.ask, openedAt: first.sample.openedAt })
-    )
-  ).rejects.toThrow("open after its stored commitment");
   const reordered = [...journal];
   [reordered[2], reordered[3]] = [reordered[3], reordered[2]];
   await expect(auditSampling({ ...input, journal: reordered })).rejects.toThrow("commitment");
@@ -227,41 +248,6 @@ test("every eligible item draws against the same share regardless of source and 
     { item: population[1], draw: 0.1 },
   ]);
   expect(chooseSamples(population, 0, () => 0)).toEqual([]);
-});
-
-test("the owner ask opens after a successful private commit and contains no verdict", async () => {
-  const sample = fixSample(item, fixedAt);
-  const order: string[] = [];
-  const opened = await openSample(
-    sample,
-    async (record) => {
-      order.push("save");
-      return structuredClone(record);
-    },
-    async (publicAsk) => {
-      order.push("open");
-      expect(publicAsk).toEqual({
-        item: item.key,
-        revision: item.revision,
-        question: item.question,
-        options: item.options,
-      });
-      return { ask: "dispatch://EXAMPLE-1/ask/sample1", openedAt };
-    }
-  );
-  expect(order).toEqual(["save", "open"]);
-  expect(opened.hash).toBe(sample.hash);
-  await expect(
-    openSample(
-      sample,
-      async () => {
-        throw new Error("disk full");
-      },
-      async () => {
-        throw new Error("opened without a commitment");
-      }
-    )
-  ).rejects.toThrow(/disk full/);
 });
 
 test("shadow reporting uses only direct, later owner answers and lists unanswered samples", async () => {

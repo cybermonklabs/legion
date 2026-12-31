@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { datedDispatchSource } from "../dispatch-principal";
 import {
-  DispatchSourceRefusal,
   type DispatchTrace,
   dispatchSocketReader,
   earlierRecords,
@@ -207,7 +207,7 @@ test("a dated tape miss reaches the dated source, and only a checked answer reac
     readAt: async (path) => {
       sent.push(path);
       if (path in answers) return answers[path];
-      throw new DispatchSourceRefusal(`HTTP 404 for ${path}`, 404);
+      throw new Error(`HTTP 404 for ${path}`);
     },
   });
   const read = (path: string) => dated.serve(["api", "--path", path]);
@@ -231,7 +231,7 @@ test("a dated tape miss reaches the dated source, and only a checked answer reac
     await expect(read(path)).rejects.toThrow("Dispatch could not serve the dated read");
   }
   await expect(read(`/api/v1/issues/TEST-404?${at}`)).rejects.toThrow(
-    "Dispatch refused the dated read (HTTP 404)"
+    "Dispatch could not serve the dated read"
   );
   await expect(read(`/api/v1/projects?${at}`)).rejects.toThrow(/No dated version/);
   expect(sent).not.toContain(`/api/v1/projects?${at}`);
@@ -247,7 +247,7 @@ test("a dated tape miss reaches the dated source, and only a checked answer reac
     "undated",
     "evidence",
     "postdated",
-    "source",
+    "unavailable",
     "miss",
     "dated",
   ]);
@@ -263,7 +263,7 @@ test("a dated tape miss reaches the dated source, and only a checked answer reac
     servedAt: supportAt,
     read: `/api/v1/issues/TEST-404?${at}`,
     refused: `HTTP 404 for /api/v1/issues/TEST-404?${at}`,
-    refusal: "source",
+    refusal: "unavailable",
   });
   expect(rows).toContainEqual(
     expect.objectContaining({ operation: "/api/v1/projects", read: `/api/v1/projects?${at}` })
@@ -319,28 +319,46 @@ const deletedDocument = {
   deleted_by: { kind: "user", id: "owner@example.test" },
 };
 
-async function readDatedSocket(operation: string, response: Response) {
+async function readDatedSocket(
+  operation: string,
+  response?: Response,
+  { ownerVerified = false, required = false }: { ownerVerified?: boolean; required?: boolean } = {}
+) {
+  const owner = "owner@example.test";
   const socket = join(socketDirectory(), socketName);
   const bound = operation.startsWith("/api/v1/me/") ? "until" : "as_of";
   const read = `${operation}?${bound}=${encodeURIComponent(socketCut)}`;
   const sent: string[] = [];
-  const server = Bun.serve({
-    unix: socket,
-    fetch(request) {
-      const url = new URL(request.url);
-      sent.push(`${request.method} ${url.pathname}${url.search}`);
-      return response;
-    },
-  });
+  const server =
+    response &&
+    Bun.serve({
+      unix: socket,
+      fetch(request) {
+        const url = new URL(request.url);
+        sent.push(`${request.method} ${url.pathname}${url.search}`);
+        if (url.pathname === "/api/v1/whoami")
+          return Response.json({
+            kind: "user",
+            member_kind: "full",
+            login: owner,
+            scopes: ["person"],
+          });
+        return response;
+      },
+    });
   try {
     const rows: DispatchTrace[] = [];
+    const readAt = ownerVerified
+      ? (await datedDispatchSource(socket, [owner], socketDirectory()))?.readAt
+      : dispatchSocketReader(socket);
     const dated = makeDatedDispatch(
       { askedAt: fixedAt, whoami: {}, reads: [] },
       {
         target: { id: target },
         answer: [],
         argument: [],
-        readAt: dispatchSocketReader(socket),
+        readAt,
+        requiredRead: () => required,
         log: (row) => rows.push(row),
       }
     );
@@ -349,11 +367,13 @@ async function readDatedSocket(operation: string, response: Response) {
       (error: unknown) => ({ error })
     );
     const upstream = bound === "until" ? `${read}&as_of=${encodeURIComponent(socketCut)}` : read;
-    expect(sent).toEqual([`GET ${upstream}`]);
+    expect(sent).toEqual(
+      response ? [...(ownerVerified ? ["GET /api/v1/whoami"] : []), `GET ${upstream}`] : []
+    );
     expect(rows).toHaveLength(1);
     return { outcome, trace: rows[0] };
   } finally {
-    await server.stop(true);
+    if (server) await server.stop(true);
   }
 }
 
@@ -382,9 +402,91 @@ test.each(["answers", "reviews"])(
   }
 );
 
+test("dated owner answers may omit an unset waiter and unknown token scopes", async () => {
+  const nativeCutoff = "2026-02-01T00:00:00.123456Z";
+  const value = { rows: [{ at: nativeCutoff, ask_state: "answered", current: true }] };
+  const headers = {
+    "Dispatch-As-Of": nativeCutoff,
+    "Dispatch-As-Of-Absent": "/rows/*/through_token/scopes,/rows/*/waiting_on_person",
+  };
+  const { outcome } = await readDatedSocket(
+    "/api/v1/me/answers",
+    Response.json(value, { headers })
+  );
+  expect(outcome).toEqual({ value });
+});
+
+test("a native dated ask needs the exact cutoff and refuses missing wording", async () => {
+  const route = `/api/v1/asks/${sibling}`;
+  const value = { ask: { id: sibling, issue_key: "TEST-1", created_at: earlierInstant } };
+  expect((await readDatedSocket(route, Response.json(value))).trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("did not confirm"),
+  });
+  const headers = { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": "/route_holder" };
+  expect((await readDatedSocket(route, Response.json(value, { headers }))).outcome).toEqual({
+    value,
+  });
+  headers["Dispatch-As-Of-Absent"] = "/ask/question,/route_holder";
+  expect((await readDatedSocket(route, Response.json(value, { headers }))).trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("/ask/question"),
+  });
+});
+
+test("a partial dated issue response cannot qualify as covered", async () => {
+  const headers = { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": "/description" };
+  const { trace } = await readDatedSocket(path, Response.json({ key: "TEST-1" }, { headers }));
+  expect(trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("/description"),
+  });
+  expect(trace).not.toHaveProperty("value");
+});
+
+test("dated issue evidence for another issue is refused as a mismatch", async () => {
+  const { outcome, trace } = await readDatedSocket(
+    path,
+    Response.json({ key: "TEST-2", created_at: earlierInstant })
+  );
+  expect(outcome).toMatchObject({ error: { message: "Dispatch returned a different item" } });
+  expect(trace).toMatchObject({ refusal: "unavailable" });
+  expect(trace).not.toHaveProperty("value");
+});
+
 test("a dated source HTTP 503 is distinguished from an unavailable object", async () => {
   const { trace } = await readDatedSocket(path, new Response(null, { status: 503 }));
   expect(trace).toMatchObject({ refusal: "unavailable", transient: true });
+});
+
+test.each([400, 401, 408, 409, 422, 429])(
+  "a dated source HTTP %i remains retryable",
+  async (status) => {
+    const { trace } = await readDatedSocket(path, new Response(null, { status }));
+    expect(trace).toMatchObject({
+      refusal: "unavailable",
+      refused: expect.stringContaining(`HTTP ${status}`),
+      transient: true,
+    });
+  }
+);
+
+test("a dated source with malformed JSON remains retryable", async () => {
+  const { trace } = await readDatedSocket(path, new Response("{"));
+  expect(trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("invalid JSON"),
+    transient: true,
+  });
+});
+
+test("a dated source with no listening socket remains retryable", async () => {
+  const { trace } = await readDatedSocket(path);
+  expect(trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("could not reach"),
+    transient: true,
+  });
 });
 
 test("dated socket serves earlier timestamps, the exact cut, nullable fields and a scheduled due date", async () => {
@@ -394,7 +496,8 @@ test("dated socket serves earlier timestamps, the exact cut, nullable fields and
     updated_at: socketCut,
     closed_at: null,
     due_date: "2026-02-02",
-    children: [{ due_date: null, takeable_at: null }],
+    snoozed_until: laterInstant,
+    children: [{ due_date: null, takeable_at: laterInstant, from: 10, to: 20 }],
     open_asks: [{ asked_of_at: null, answer: { at: earlierInstant } }],
   };
   expect(await readDatedSocket(path, Response.json(value))).toMatchObject({
@@ -410,7 +513,13 @@ test.each([
   ["a later deleted_at", "deleted_at", laterInstant],
   ["a later asked_of_at", "asked_of_at", laterInstant],
   ["a later active_at", "active_at", laterInstant],
-  ["a later takeable_at", "takeable_at", laterInstant],
+  ["an invalid takeable_at", "takeable_at", "later"],
+  ["a later since", "since", laterInstant],
+  ["a later phase_since", "phase_since", laterInstant],
+  ["a later last_seen", "last_seen", laterInstant],
+  ["a later when", "when", laterInstant],
+  ["a later timestamp used as from", "from", laterInstant],
+  ["a later timestamp used as to", "to", laterInstant],
   ["a timestamp without T", "created_at", "2026-01-31 23:59:59Z"],
   ["a timestamp with a lowercase z", "edited_at", "2026-01-31T23:59:59z"],
   ["a numeric epoch", "answered_at", 1_769_904_000],
@@ -514,7 +623,8 @@ test.each([
     refused: expect.stringContaining(`HTTP ${status}`),
   });
   expect(trace).not.toHaveProperty("value");
-  expect(trace).not.toHaveProperty("transient");
+  if (status === 403) expect(trace?.transient).toBe(true);
+  else expect(trace).not.toHaveProperty("transient");
 });
 
 test("dated socket preserves a proved artifact deletion as a typed absence", async () => {
@@ -523,10 +633,27 @@ test("dated socket preserves a proved artifact deletion as a typed absence", asy
     Response.json(deletedDocument, { status: 410 })
   );
   expect(outcome).toMatchObject({
-    error: { refusal: "source", message: "Dispatch refused the dated read (HTTP 410)" },
+    error: { refusal: "source", message: "Dispatch: not found (HTTP 410)" },
   });
   expect(trace).toMatchObject({ operation: documentPath, servedAt: socketCut, refusal: "source" });
   expect(trace).not.toHaveProperty("value");
+});
+
+test("a typed 404 is an absence for a verified free read and a gap for a required read", async () => {
+  const reply = () =>
+    Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 });
+  const free = await readDatedSocket(path, reply(), { ownerVerified: true });
+  expect(free.outcome).toMatchObject({
+    error: { refusal: "source", message: "Dispatch: not found (HTTP 404)" },
+  });
+  const required = await readDatedSocket(path, reply(), { ownerVerified: true, required: true });
+  expect(required.trace).toMatchObject({
+    refusal: "unavailable",
+    refused: expect.stringContaining("HTTP 404"),
+  });
+  expect(required.trace).not.toHaveProperty("transient");
+  const unrelated = await readDatedSocket(documentPath, reply(), { ownerVerified: true });
+  expect(unrelated.trace).toMatchObject({ refusal: "unavailable" });
 });
 
 test("earlier records come only from dated reads that show them before the request", () => {
@@ -605,7 +732,11 @@ test("late labels guard early tool reads except the fixed instructions, and earl
       answer,
       argument: [],
       labels: ["Remove"],
-      earlier: [{ link: "dispatch://TEST-1/comment/c-1", at: "2026-01-10T00:00:00Z", text: "Yes" }],
+      earlier: ["Yes", "Remove"].map((text) => ({
+        link: "dispatch://TEST-1/comment/c-1",
+        at: "2026-01-10T00:00:00Z",
+        text,
+      })),
     });
   const early = "2026-02-01T12:00:00Z";
   expect(() =>
@@ -622,6 +753,10 @@ test("late labels guard early tool reads except the fixed instructions, and earl
     { name: "owner_proxy_facts", at: early, value: { evidence: [{ link, text }] } },
   ];
   expect(audit(comment("Yes"), ["Yes"])).toHaveLength(1);
+  expect(audit(comment("Remove"))).toHaveLength(1);
+  expect(() => audit(comment("Remove", "dispatch://TEST-1/comment/c-2"))).toThrow(
+    /owner_proxy_facts: asker's argument before first verdict/
+  );
   expect(() => audit(comment("Yes", "dispatch://TEST-1/comment/c-2"), ["Yes"])).toThrow(
     /owner_proxy_facts: owner's answer/
   );

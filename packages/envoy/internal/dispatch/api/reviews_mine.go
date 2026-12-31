@@ -137,11 +137,11 @@ func myReviewsAtCut(where string) string {
 	return `with eligible as materialized (
    select review.*, ar.project_key, ar.slug, ar.name, ar.issue_key,
           ` + myReviewAt + ` as at, e.id as event_id,
-          case when review.event_seq is not null and e.id is null then null
-               when review.kind = 'parent_owner' then (` + myParentReview + `)
+          case when review.kind = 'parent_owner' then (` + myParentReview + `)
                else true end as mine` +
 		myReviewsFrom + `
-   where (` + myDirectReview + ` or review.kind = 'parent_owner') ` + where + `
+   where (` + myDirectReview + ` or review.kind = 'parent_owner')
+     and (review.event_seq is null or e.id is not null) ` + where + `
  ), counted as (
    select count(*) filter (where mine) as total, coalesce(bool_or(mine is null), false) as incomplete
    from eligible

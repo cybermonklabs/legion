@@ -30,6 +30,7 @@ async function population(
     wakeId = "receipt-fixture-wake",
     share = 1,
     openedAt = "2026-01-02T00:01:00Z",
+    answersAt = [] as readonly string[],
     eventOffset = 0,
   } = {}
 ) {
@@ -44,6 +45,7 @@ async function population(
     source: dispatch ? "dispatch" : "github",
     mode: "shadow",
     arrivedAt: "2026-01-01T00:00:00Z",
+    sourceObservedAt: "2026-01-02T00:00:00Z",
     question: "Release the change?",
     options: ["Release", "Wait"],
     verdict: { choice: "Release", text: "The build has passed.", category: "act" },
@@ -99,12 +101,20 @@ async function population(
         ask,
         actor: { kind: "user", id: owner },
         user: owner,
-        at: "2026-01-02T00:04:00Z",
+        at: answersAt[index] ?? "2026-01-02T00:04:00Z",
         choice: "Release",
       },
     });
   }
-  return { kind, project: "EXAMPLE", report, measuredAt, owner, journal };
+  return {
+    kind,
+    project: "EXAMPLE",
+    report,
+    measuredAt,
+    dispatchMeasuredAt: measuredAt,
+    owner,
+    journal,
+  };
 }
 
 for (const kind of SHADOW_KINDS) {
@@ -247,4 +257,52 @@ test("F2 issues a round receipt for a journal whose Dispatch clock is behind the
     owner_answers: 45,
     total: 47,
   });
+});
+
+test("a shadow round counts answers through its Dispatch cutoff at full precision", async () => {
+  const evidence = await population("questions", 2, {
+    answersAt: ["2026-01-03T00:00:00.050001Z", "2026-01-03T00:00:00.050002Z"],
+  });
+  const dispatchMeasuredAt = "2026-01-03T00:00:00.050001Z";
+  const round = await makeShadowRoundReceipt({ ...evidence, dispatchMeasuredAt }, writer, 1);
+  expect(round).toMatchObject({
+    owner_answers: 1,
+    total: 4,
+    disagreements: 0,
+    dispatch_measured_at: dispatchMeasuredAt,
+  });
+});
+
+test("the report acknowledgement keeps Dispatch order across worker clock skew", async () => {
+  const evidence = await population("questions", 1);
+  const round = await makeShadowRoundReceipt(evidence, writer, 1);
+  const counts = {
+    kind: evidence.kind,
+    project: evidence.project,
+    report,
+    sampled: 3,
+    answered: 1,
+    matched: 1,
+    interval: { lower: 0, upper: 1, confidence: 0.9 },
+  };
+  const dispatchNow = Date.now() + 60_000;
+  for (const [openedAt, answeredAt] of [
+    ["2026-01-03T23:59:59.950Z", "2026-01-03T23:59:59.951Z"],
+    [new Date(dispatchNow).toISOString(), new Date(dispatchNow + 1).toISOString()],
+    ["2026-01-04T00:02:00.000001Z", "2026-01-04T00:02:00.000002Z"],
+  ]) {
+    const ask = {
+      ...acknowledgement,
+      openedAt,
+      answer: { ...acknowledgement.answer, at: answeredAt },
+    };
+    expect(makeShadowReportReceipt(counts, round, ask, writer, owner, 1)).toMatchObject({
+      round_id: round.id,
+      opened_at: openedAt,
+      answered_at: answeredAt,
+    });
+    expect(() =>
+      makeShadowReportReceipt(counts, round, { ...ask, openedAt: answeredAt }, writer, owner, 1)
+    ).toThrow(/owner's direct Dispatch answer/);
+  }
 });

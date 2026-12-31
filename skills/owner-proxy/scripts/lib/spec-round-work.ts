@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
+import { compareDatedTimes } from "./dated-time.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import type { SpecVersionSet } from "./spec-round-receipt.ts";
 import {
-  compareSpecTimes,
+  compareHistoricalRounds,
   firstSpecReviewAfter,
-  latestHistoricalRound,
+  type MeasuredSpecSet,
   measuredSpecSet,
   type SpecVersion,
   specVersionRef,
@@ -72,26 +74,28 @@ export async function nextSpecRoundWork(
   projects: readonly string[],
   read: ReadSpec
 ): Promise<WorkItem | undefined> {
-  const rounds = records.filter(
-    (row) =>
-      row.type === "round" &&
-      kinds.includes(row.kind) &&
-      row.measurement === "historical" &&
-      row.project === undefined &&
-      measuredSpecSet(row) !== undefined
-  );
-  const latest = kinds.map((kind) =>
-    rounds.reduce<ProxyEntry | undefined>(
-      (previous, row) => (row.kind === kind ? latestHistoricalRound(previous, row) : previous),
-      undefined
-    )
-  );
-  const prior = latest
-    .flatMap((row) => {
-      const measured = row && measuredSpecSet(row);
-      return row && measured ? [{ row, ...measured }] : [];
-    })
-    .sort((a, b) => compareSpecTimes(a.at, b.at))[0];
+  const latestByKind = new Map<string, MeasuredSpecSet & { row: ProxyEntry }>();
+  for (const row of records) {
+    if (
+      row.type !== "round" ||
+      !kinds.includes(row.kind) ||
+      row.measurement !== "historical" ||
+      row.project !== undefined
+    ) {
+      continue;
+    }
+    const measured = measuredSpecSet(row);
+    if (!measured) continue;
+    const prior = latestByKind.get(row.kind);
+    const order = prior
+      ? compareDatedTimes(measured.at, prior.at) || compareHistoricalRounds(row, prior.row)
+      : 1;
+    if (order >= 0) latestByKind.set(row.kind, { row, ...measured });
+  }
+  const prior = kinds
+    .map((kind) => latestByKind.get(kind))
+    .filter((round) => round !== undefined)
+    .sort((a, b) => compareDatedTimes(a.at, b.at))[0];
   if (!prior) return;
   async function select(at: string) {
     return Promise.all(
@@ -101,7 +105,7 @@ export async function nextSpecRoundWork(
       }))
     );
   }
-  const versionSet = (selected: readonly ProjectSpecs[]) =>
+  const versionSet = (selected: readonly ProjectSpecs[]): SpecVersionSet =>
     Object.fromEntries(
       selected.map(({ project, documents }) => [project, documents.map(specVersionRef)])
     );
@@ -133,10 +137,10 @@ export async function nextSpecRoundWork(
       documents.filter(
         (document) =>
           !previous[project]?.includes(specVersionRef(document)) &&
-          compareSpecTimes(document.approvedAt, previousAt) > 0
+          compareDatedTimes(document.approvedAt, previousAt) > 0
       )
     )
-    .sort((a, b) => compareSpecTimes(a.approvedAt, b.approvedAt));
+    .sort((a, b) => compareDatedTimes(a.approvedAt, b.approvedAt));
   const first = changes[0];
   if (!first) return;
   const scheduledAt = slot(high);

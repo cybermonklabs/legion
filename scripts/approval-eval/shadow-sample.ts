@@ -23,7 +23,6 @@ export type {
 export {
   chooseSamples,
   fixSample,
-  openSample,
   recordSampleWake,
   SAMPLING_STRATA,
   SHADOW_KINDS,
@@ -46,7 +45,12 @@ export function readShadowJournal(records: readonly SampleJournalRecord[], owner
   const populations = new Set<string>();
   const selections = new Set<string>();
   for (const record of records) {
-    if (record.type === "population") populations.add(record.wakeId);
+    if (record.type === "population") {
+      if (record.eligible.some(({ sourceObservedAt }) => sourceObservedAt === undefined)) {
+        throw new Error(`Sampling wake ${record.wakeId} has no source observation for its age strata`);
+      }
+      populations.add(record.wakeId);
+    }
     if (record.type === "selection") {
       if (!populations.has(record.wakeId))
         throw new Error(`Selection without a preceding population for ${record.wakeId}`);

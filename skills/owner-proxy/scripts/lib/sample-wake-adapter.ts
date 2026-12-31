@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
+import type { ProxyConfig } from "./config.ts";
+import { type Ledger, stopIsCurrent } from "./ledger.ts";
+import { appendRunReport } from "./run-report-file.ts";
+import { sampleOpeningAdmission } from "./sample-admission.ts";
+import { prepareSampleCandidate } from "./sample-candidates.ts";
+import { type SampleDispatchRuntime, sampleDispatch } from "./sample-dispatch-port.ts";
+import { sampleJournalPath, withSampleJournalFile } from "./sample-journal-file.ts";
+import { readSampleJournal } from "./sample-journal.ts";
+import { drawKey, identityOf, samplingPopulation } from "./sample-population.ts";
+import type { SampleCandidate, SampleJournalRecord } from "./sample-types.ts";
+import { recordWakeSampleDraws } from "./sample-wake-draw.ts";
+import { completedSampleCohorts } from "./sample-wake-verdicts.ts";
+import { runSampleWake } from "./sample-wake.ts";
+
+interface ActiveSampleWake {
+  config: ProxyConfig;
+  ledger: Ledger;
+  now: Date;
+  session: string;
+}
+
+interface SampleWakeAdapterOptions {
+  dispatch: SampleDispatchRuntime;
+  journalPath?(config: ProxyConfig): string | Promise<string>;
+  readSource?: DispatchRead;
+  random?: () => number;
+  clock?: () => string;
+}
+
+export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
+  const readSource = options.readSource ?? readAsDispatchOwner;
+  return {
+    async beforeWork(input: ActiveSampleWake): Promise<readonly string[]> {
+      const { config, ledger, now, session } = input;
+      if (!config.report_to) throw new Error("The owner proxy config requires report_to");
+      const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(config.report_to)?.[1];
+      const path = await (options.journalPath?.(config) ?? sampleJournalPath(config.path));
+      return withSampleJournalFile(path, async (journal) => {
+        const stored = await journal.read();
+        const prior = readSampleJournal(stored);
+        const sampleAsks = new Set(await journal.receiptedAsks());
+        for (const { sample } of prior.opened) sampleAsks.add(sample.ask);
+        if (stopIsCurrent(await ledger.readDays())) return [...sampleAsks];
+        await recordWakeSampleDraws(input, options.random, sampleAsks);
+        const staged: SampleJournalRecord[] = [];
+        const candidates: SampleCandidate[] = [];
+        const snapshot = await ledger.readDays();
+        const cohorts = [...completedSampleCohorts(snapshot)];
+        for (const cohort of cohorts) {
+          const { wakeId, wokeAt, share, draws } = cohort;
+          if (!cohort.complete || draws.length === 0) continue;
+          const selected = draws.filter(({ draw }) => draw.sampled);
+          const previous = prior.populations.get(wakeId)?.record;
+          if (!prior.selections.has(wakeId)) {
+            const population = samplingPopulation({ wakeId, wokeAt, share, items: draws.map(({ item }) => item) });
+            if (previous && !isDeepStrictEqual(previous, population)) {
+              throw new Error(`Interrupted sampling wake ${wakeId} no longer matches its population`);
+            }
+            if (!previous) staged.push(population);
+            staged.push({ type: "selection", wakeId, selected: selected.map(({ item }) => identityOf(item)) });
+          }
+          if (!issue) continue;
+          for (const draw of selected) {
+            if (prior.fixed.has(drawKey(wakeId, draw.item))) continue;
+            try {
+              candidates.push(await prepareSampleCandidate(draw, config, snapshot, readSource));
+            } catch {
+              await appendRunReport({ type: "sample_evidence_unavailable", at: now.toISOString(), item: draw.item.key });
+            }
+          }
+        }
+        const replay = staged.length ? readSampleJournal([...stored, ...staged]) : prior;
+        if (staged.length) await journal.appendAll(staged);
+        const opened = new Set(replay.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item)));
+        const pending = [...replay.selections].some(([wakeId, items]) => items.some((item) => {
+          const key = drawKey(wakeId, item);
+          return !opened.has(key) && !replay.landed.has(key) && replay.fixed.has(key);
+        }));
+        const unanswered = replay.opened.some(({ sample }) => !replay.settled.has(sample.ask));
+        if (issue && (candidates.length || pending || unanswered)) {
+          try {
+            const checkBeforeOpen = sampleOpeningAdmission(config, ledger, journal, readSource);
+            const transport = await sampleDispatch(session, journal, checkBeforeOpen, options.dispatch);
+            const result = await runSampleWake({
+              wakeId: randomUUID(), wokeAt: now.toISOString(), share: config.sample,
+              owner: config.owner.email, issue, authScope: transport.authScope, session, candidates,
+              recordedOnly: true,
+            }, {
+              journal, dispatch: transport.dispatch, now: options.clock,
+            });
+            for (const { ask } of result.opened) sampleAsks.add(ask);
+            if (result.blocked.length) {
+              await appendRunReport({ type: "sample_blocked", at: now.toISOString(), items: result.blocked });
+            }
+          } catch {
+            await appendRunReport({ type: "sample_delivery_unavailable", at: now.toISOString() });
+          }
+          for (const ask of await journal.receiptedAsks()) sampleAsks.add(ask);
+        }
+        return [...sampleAsks];
+      });
+    },
+  };
+}

@@ -2,9 +2,10 @@ import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { askItem } from "../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
+import type { WireKind } from "../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
+import type { SourceItem } from "../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
-import {
+import type {
   dispatchAskTarget,
   dispatchItemRoot,
 } from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
@@ -12,6 +13,7 @@ import type {
   DispatchItem,
   JudgeFacts,
 } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { readSampleJournalInput } from "../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
 import { approvalOf, type CaseRow, questionArtifactId } from "./build-corpus";
 import {
   approvalTargetVersion,
@@ -23,6 +25,7 @@ import {
   recordOf,
   verdictOf,
 } from "./corpus-io";
+import { type DispatchPrincipal, ownerViewPrincipal } from "./dispatch-principal";
 import { type DispatchReplay, replayOperation, servedValue } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
 import { PrinciplesHistory, principlesAt } from "./owner-principles";
@@ -35,12 +38,23 @@ type DatedGet = (path: string, cut?: string) => Promise<unknown>;
 type DatedRead = (operation: string, at: string) => Promise<unknown>;
 type HistoricalItem = PreparedReplay["facts"]["item"];
 
+interface PacketSource {
+  read: DatedRead;
+  principal: DispatchPrincipal;
+}
+
 /** The production judge's own packet functions, loaded from the pinned checkout. */
 export interface PacketBuilder {
   revision: string;
   decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string;
   dispatchFacts(work: DispatchItem, owner: string, get: DatedGet): Promise<JudgeFacts>;
   dispatchArgument(work: DispatchItem, get: DatedGet): Promise<string>;
+}
+
+export interface SealingPacketBuilder extends PacketBuilder {
+  dispatchAskTarget: typeof dispatchAskTarget;
+  dispatchItemRoot: typeof dispatchItemRoot;
+  askItem(value: unknown, kind: WireKind): SourceItem | Promise<SourceItem>;
 }
 
 const PINNED_SKILLS = ["skills/owner-proxy", "skills/dispatch-decision-support"];
@@ -74,9 +88,35 @@ export async function loadPacketBuilder(
   };
 }
 
-async function readAt(operation: string, at: string) {
+async function loadSealingPacketBuilder(
+  checkout: string,
+  revision: string
+): Promise<SealingPacketBuilder> {
+  const root = resolve(checkout);
+  const packet = await loadPacketBuilder(root, revision);
+  const { dispatchAskTarget, dispatchItemRoot } = await import(
+    pathToFileURL(join(root, "skills/owner-proxy/scripts/lib/dispatch-ask.ts")).href
+  );
+  if (typeof dispatchAskTarget !== "function" || typeof dispatchItemRoot !== "function")
+    throw new Error("The pinned checkout cannot resolve Dispatch ask targets and roots");
+  return {
+    ...packet,
+    dispatchAskTarget,
+    dispatchItemRoot,
+    async askItem(value, kind) {
+      const { askItem } = await import(
+        pathToFileURL(join(root, "skills/owner-proxy/scripts/kinds/dispatch/shape.ts")).href
+      );
+      if (typeof askItem !== "function")
+        throw new Error("The pinned checkout cannot resolve the Dispatch ask revision");
+      return askItem(value, kind);
+    },
+  };
+}
+
+async function readDispatch(operation: string, at?: string) {
   const url = new URL(operation, "https://example.invalid");
-  url.searchParams.set("as_of", at);
+  if (at !== undefined) url.searchParams.set("as_of", at);
   const result = await captureCommand(
     ["dispatch", "api", "--path", `${url.pathname}${url.search}`],
     { timeoutMs: 45_000 }
@@ -89,6 +129,8 @@ async function readAt(operation: string, at: string) {
       result.timedOut ? "timed out" : `exit ${result.code}`,
       ...(status ? [`HTTP ${status}`] : []),
     ].join(", ");
+    if (at === undefined)
+      throw new Error(`The Dispatch source refused ${url.pathname} (${detail})`);
     throw new Error(`The as-of source refused ${url.pathname} at ${at} (${detail})`);
   }
   return JSON.parse(result.stdout.replace(/^Left out at [^\n]+: nothing\r?\n/, ""));
@@ -159,8 +201,8 @@ export async function prepareCase(
   row: CaseRow,
   owner: PreparedReplay["owner"],
   history: PrinciplesHistory,
-  production: PacketBuilder,
-  read: DatedRead = readAt,
+  production: SealingPacketBuilder,
+  { read, principal }: PacketSource,
   sourceRef?: string
 ) {
   const { caseId, issueKey, askId, decisionRequestedAt: at, askCreatedAt, answeredAt } = row;
@@ -175,7 +217,7 @@ export async function prepareCase(
     throw new Error(`${caseId}: no dated request for this owner answer`);
   }
   const ref = sourceRef ?? `dispatch://${issueKey}/ask/${askId}`;
-  const target = dispatchAskTarget(ref);
+  const target = production.dispatchAskTarget(ref);
   const askPath = `/api/v1/asks/${askId}`;
   const envelope = await read(askPath, at);
   const ask = recordOf(recordOf(envelope)?.ask);
@@ -253,7 +295,7 @@ export async function prepareCase(
     projectRequest(item.evidence_at, sources)
   );
   if (facts.cannotRead) throw new Error(`${caseId}: ${facts.cannotRead}`);
-  const root = dispatchItemRoot(item);
+  const root = production.dispatchItemRoot(item);
   const commentLink = `${root.link}/comment/`;
   for (const { link } of facts.evidence) {
     if (!link.includes("/comment/")) continue;
@@ -312,7 +354,12 @@ export async function prepareCase(
       labels: offered.filter((label) => !holdsPhrase(early, label)),
     },
     sources,
-    dispatch: { askedAt: at, whoami: { email: owner.email, id: owner.email }, reads: support },
+    dispatch: {
+      askedAt: at,
+      whoami: { email: owner.email, id: owner.email },
+      sourcePrincipal: principal,
+      reads: support,
+    },
   };
   auditPreparedReplay(
     prepared,
@@ -344,17 +391,17 @@ export async function sealSampledCase(
   draw: AnsweredRoundDraw,
   owner: { email: string; github: string },
   history: PrinciplesHistory,
-  production: PacketBuilder,
-  read: DatedRead = readAt
+  production: SealingPacketBuilder,
+  { read, principal }: PacketSource
 ) {
   const { sample } = draw;
   const item = sample.item;
-  const target = dispatchAskTarget(item.key);
+  const target = production.dispatchAskTarget(item.key);
   const revision: unknown = JSON.parse(item.revision);
   const at = item.kind === "questions" && typeof revision === "string" ? revision : item.arrivedAt;
   if (
     item.project !== target.project ||
-    !(compareReplayTimes(item.arrivedAt, at) <= 0 && compareReplayTimes(at, sample.fixedAt) <= 0)
+    !(compareReplayTimes(item.arrivedAt, at) <= 0 && compareReplayTimes(at, item.sourceObservedAt) <= 0)
   )
     throw new Error(`${item.key}: the sample has no matching request date or project`);
   const path = `/api/v1/asks/${target.id}`;
@@ -372,7 +419,7 @@ export async function sealSampledCase(
   ) {
     throw new Error(`${item.key}: no matching unanswered request at the sample's request time`);
   }
-  const recorded = askItem(ask, kind);
+  const recorded = await production.askItem(ask, kind);
   if (recorded.item !== item.key || JSON.stringify(recorded.revision) !== item.revision)
     throw new Error(
       `${item.key}: the dated request differs from the revision of the answered draw`
@@ -396,10 +443,13 @@ export async function sealSampledCase(
     owner,
     history,
     production,
-    (request, cut) =>
-      request === path && compareReplayTimes(cut, at) === 0
-        ? Promise.resolve(envelope)
-        : read(request, cut),
+    {
+      principal,
+      read: (request, cut) =>
+        request === path && compareReplayTimes(cut, at) === 0
+          ? Promise.resolve(envelope)
+          : read(request, cut),
+    },
     item.key
   );
   return {
@@ -412,7 +462,7 @@ export async function sealSampledCase(
   };
 }
 
-export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
+export async function runPacketSeal(argv: string[], read: DatedGet = readDispatch) {
   try {
     const { values } = parseArgs({
       args: argv,
@@ -442,7 +492,7 @@ export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
         "Use --corpus <corpus output> --out <private directory> --owner-github <login> --principles <history JSON> --roster <case IDs JSON> --checkout <pinned production checkout> --revision <commit>"
       );
     }
-    const production = await loadPacketBuilder(values.checkout, values.revision);
+    const production = await loadSealingPacketBuilder(values.checkout, values.revision);
     const out = await outDirectory(values.out);
     const corpus = await readCorpus(values.corpus);
     const owner = { email: corpus.snapshot.person, github: values["owner-github"] };
@@ -455,7 +505,7 @@ export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
       if (!values["sample-from"] || !values["sample-through"]) {
         throw new Error("A sample journal needs --sample-from and --sample-through");
       }
-      const journal = await Bun.file(values["sample-journal"]).json();
+      const journal = await readSampleJournalInput(values["sample-journal"]);
       for (const draw of answeredRoundDraws(
         journal,
         owner.email,
@@ -473,6 +523,13 @@ export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
         if (!roster.includes(caseId)) roster.push(caseId);
       }
     }
+    const whoami = await read("/api/v1/whoami");
+    const principal = ownerViewPrincipal(whoami, [owner.email]);
+    if (!principal)
+      throw new Error(
+        "The packet sealer's Dispatch source has the wrong principal. It must authenticate the corpus owner with their full person view."
+      );
+    const source = { read, principal };
     const result = new Map<string, Awaited<ReturnType<typeof prepareCase>>>();
     await pool(roster, 4, async (id) => {
       const row = corpus.byCaseId.get(id);
@@ -481,8 +538,8 @@ export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
       result.set(
         id,
         sample
-          ? await sealSampledCase(row, sample, owner, history, production, read)
-          : await prepareCase(row, owner, history, production, read)
+          ? await sealSampledCase(row, sample, owner, history, production, source)
+          : await prepareCase(row, owner, history, production, source)
       );
     });
     const ordered = roster.map((id) => {

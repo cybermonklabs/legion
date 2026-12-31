@@ -167,8 +167,6 @@ export class ReplayRead {
 
   private inspect(key: string, text: string, argumentAllowed: boolean) {
     const normalized = normalizeEvidence(text);
-    // An earlier record's own words may share wording with the answer or the argument; they are
-    // left out only where the record's own id binds them. Late labels still see the whole text.
     const scoped = this.earlier.length
       ? normalizeEvidence(withoutEarlier(text, this.earlier))
       : normalized;
@@ -178,7 +176,7 @@ export class ReplayRead {
     if (
       !argumentAllowed &&
       (this.argumentTexts.some((value) => scoped.includes(value)) ||
-        this.labels.some((label) => label.test(normalized)))
+        this.labels.some((label) => label.test(scoped)))
     ) {
       throw new Error(`${key}: asker's argument before first verdict`);
     }

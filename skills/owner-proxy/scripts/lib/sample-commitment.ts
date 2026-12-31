@@ -5,7 +5,6 @@ import {
   type EligibleSample,
   type FixedSample,
   type NeutralSampleAsk,
-  type OpenedSample,
   SAMPLE_SOURCES,
   SAMPLE_VERDICTS,
   type SampleIdentity,
@@ -13,8 +12,10 @@ import {
 } from "./sample-types.ts";
 
 export function fixSample(item: SampleItem, fixedAt: string): FixedSample {
-  if (!item.key || !item.revision || !(Date.parse(item.arrivedAt) <= Date.parse(fixedAt))) {
-    throw new Error("A sample commitment needs its item, revision and ordered source times");
+  const times = [item.arrivedAt, fixedAt];
+  if (item.sourceObservedAt !== undefined) times.push(item.sourceObservedAt);
+  if (!item.key || !item.revision || !times.every((time) => Number.isFinite(Date.parse(time)))) {
+    throw new Error("A sample commitment needs its item, revision and valid times");
   }
   const fixed = structuredClone(item);
   const hash = createHash("sha256")
@@ -29,11 +30,13 @@ export function fixSample(item: SampleItem, fixedAt: string): FixedSample {
         options: fixed.options,
         multiple: fixed.multiple,
         arrivedAt: fixed.arrivedAt,
+        sourceObservedAt: fixed.sourceObservedAt,
         fixedAt,
         choice: fixed.verdict.choice,
         text: fixed.verdict.text,
         category: fixed.verdict.category,
         verdictEntry: fixed.verdictEntry,
+        judgeSession: fixed.judgeSession,
         mode: fixed.mode,
         samplingWakeId: fixed.samplingWakeId,
       })
@@ -51,25 +54,6 @@ export function storedCommitment(sample: FixedSample, saved: FixedSample | undef
     throw new Error("The stored sample commitment does not match");
   }
   return saved;
-}
-
-export async function openSample(
-  sample: FixedSample,
-  persistAndReadBack: (entry: FixedSample) => Promise<FixedSample>,
-  open: (ask: {
-    item: string;
-    revision: string;
-    question: string;
-    options: string[];
-  }) => Promise<{ ask: string; openedAt: string }>
-): Promise<OpenedSample> {
-  const saved = storedCommitment(sample, await persistAndReadBack(structuredClone(sample)));
-  const { key, revision, question, options } = saved.item;
-  const response = await open({ item: key, revision, question, options: [...options] });
-  if (!response.ask || !(Date.parse(saved.fixedAt) < Date.parse(response.openedAt))) {
-    throw new Error("The sample ask must open after its stored commitment");
-  }
-  return { ...saved, ...response };
 }
 
 export function neutralSampleAsk(item: SampleItem, owner: string, issue: string): NeutralSampleAsk {
@@ -109,11 +93,13 @@ export function validCandidate(item: SampleItem): boolean {
     (item.project === undefined || typeof item.project === "string") &&
     SAMPLE_SOURCES.some((source) => source === item.source) &&
     Number.isFinite(Date.parse(item.arrivedAt)) &&
+    (item.sourceObservedAt === undefined || Number.isFinite(Date.parse(item.sourceObservedAt))) &&
     (item.mode === "shadow" || item.mode === "decide") &&
     typeof verdict?.choice === "string" &&
     typeof verdict.text === "string" &&
     SAMPLE_VERDICTS.some((name) => name === category) &&
-    nonEmpty(item.verdictEntry)
+    nonEmpty(item.verdictEntry) &&
+    (item.judgeSession === undefined || nonEmpty(item.judgeSession))
   );
 }
 
@@ -130,6 +116,7 @@ export function commitmentFits(
     row.project === item.project &&
     row.source === item.source &&
     row.arrivedAt === item.arrivedAt &&
+    row.sourceObservedAt === item.sourceObservedAt &&
     row.mode === item.mode &&
     row.verdict === item.verdict.category &&
     nonEmpty(sample.fixedAt) &&

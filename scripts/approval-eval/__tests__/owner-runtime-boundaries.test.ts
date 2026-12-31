@@ -260,6 +260,7 @@ test("private scorer packets stay outside arm homes and config uses the actual p
   const arm = await run.prepare("skill", "case", 0, "Public packet", [], []);
   expect(await Bun.file(join(arm.home, ".config/legion/owner-proxy.yaml")).json()).toMatchObject({
     owner: { email: "decision-maker@example.com" },
+    report_to: `file:${join(arm.directory, "report.json")}`,
   });
   const scorer = await run.prepare(
     "none",

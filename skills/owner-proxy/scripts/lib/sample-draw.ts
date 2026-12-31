@@ -1,4 +1,4 @@
-export { fixSample, openSample } from "./sample-commitment.ts";
+export { fixSample } from "./sample-commitment.ts";
 export { sampleChoice } from "./sample-dispatch.ts";
 export { readSampleJournal, sampleDecision } from "./sample-journal.ts";
 export {

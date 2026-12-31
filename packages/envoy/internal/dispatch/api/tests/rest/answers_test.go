@@ -553,3 +553,82 @@ func TestMyAnswersUsesTheHistoricalOwnerAndAnswerAtTheCut(t *testing.T) {
 		t.Fatalf("empty page at the cut = %+v, want the total before pagination", page)
 	}
 }
+
+func TestMyAnswersNamesOnlyUnrecordedRecipientAndScopesAsAbsent(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const project = "HIST"
+	apitest.CreateDefaultAssigneeProject(t, handler, project, "Historical answers")
+	issue := apitest.CreatedIssue(t, "create an unassigned issue", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": project, "title": "Unassigned work", "spec": "A spec", "unassigned": true,
+		}, "alice"))
+	scopes := []string{model.ScopePerson, model.ScopeApprove}
+	token := apitest.MintPersonalToken(t, handler, "alice", "history-proxy", scopes)
+	missing := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Question with no recorded recipient")
+	known := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Question with a recorded recipient")
+	apitest.HandAskOn(t, handler, known.ID, "bob", "alice")
+	const session, text = "session-history-proxy", "Recorded answer"
+	for _, ask := range []model.Ask{missing, known} {
+		apitest.WantStatus(t, "answer through the proxy", apitest.AnswerAsToken(t, handler, ask.ID, token.Token,
+			session, map[string]any{"text": text}), http.StatusOK)
+	}
+	tag, err := database.Pool.Exec(t.Context(), `update events
+		set actor = actor #- '{act,scopes}', payload = payload #- '{answer,act,scopes}'
+		where type = 'ask.answered' and payload->>'id' = $1`, missing.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the act's legacy shape: %d rows, %v", tag.RowsAffected(), err)
+	}
+	cut := apitest.DatabaseCut(t, database)
+	apitest.PutDefaultAssignee(t, handler, project, "bob")
+	tag, err = database.Pool.Exec(t.Context(), `update events set payload = payload - 'thread_logins'
+		where type = 'settings.project_default_assignee.updated' and project_key = $1 and created_at > $2`, project, cut.Time())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the setting event's legacy shape: %d rows, %v", tag.RowsAffected(), err)
+	}
+	tag, err = database.Pool.Exec(t.Context(), `update agent_tokens set scopes = array['person'] where id = $1`, token.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("narrow the current token: %d rows, %v", tag.RowsAffected(), err)
+	}
+
+	const route = "/api/v1/me/answers?project=" + project
+	read := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+	}
+	present := apitest.DecodeBody[displaymodel.MyAnswersResponse](t, read(route))
+	if len(present.Rows) != 2 || present.Rows[1].AskID != missing.ID || present.Rows[1].WaitingOnPerson != "bob" ||
+		present.Rows[1].ThroughToken == nil || !reflect.DeepEqual(present.Rows[1].ThroughToken.Scopes, []string{model.ScopePerson}) {
+		t.Fatalf("the present answer must show the later fallback and token scopes: %+v", present)
+	}
+	response := read(testserver.WithAsOf(t, route, cut))
+	if got := response.Header().Get("Dispatch-As-Of"); got != cut.String() {
+		t.Fatalf("answer cut = %q, want %q", got, cut.String())
+	}
+	const wantAbsent = "/rows/*/through_token/scopes,/rows/*/waiting_on_person"
+	if got := response.Header().Get("Dispatch-As-Of-Absent"); got != wantAbsent {
+		t.Fatalf("absent fields = %q, want %q: %s", got, wantAbsent, response.Body)
+	}
+	page := apitest.DecodeBody[displaymodel.MyAnswersResponse](t, response)
+	if page.Total != 2 || len(page.Rows) != 2 || page.Rows[0].AskID != known.ID || page.Rows[1].AskID != missing.ID {
+		t.Fatalf("historical answers did not retain both rows in order: %s", response.Body)
+	}
+	if row := page.Rows[0]; row.WaitingOnPerson != "bob" || row.ThroughToken == nil ||
+		!reflect.DeepEqual(row.ThroughToken.Scopes, scopes) {
+		t.Fatalf("historical answer lost its recorded recipient or scopes: %s", response.Body)
+	}
+	if row := page.Rows[1]; row.Question != missing.Question || row.Answer == nil || row.Answer.Text == nil ||
+		*row.Answer.Text != text || !row.Current || row.EventID == nil || row.ThroughToken == nil ||
+		row.ThroughToken.TokenName != "history-proxy" || row.ThroughToken.Session != session {
+		t.Fatalf("historical answer lost evidence beside its absent fields: %s", response.Body)
+	}
+	raw := apitest.DecodeBody[struct {
+		Rows []struct {
+			Recipient json.RawMessage            `json:"waiting_on_person"`
+			Token     map[string]json.RawMessage `json:"through_token"`
+		} `json:"rows"`
+	}](t, response)
+	if legacy := raw.Rows[1]; legacy.Recipient != nil || legacy.Token["scopes"] != nil {
+		t.Fatalf("unrecorded recipient and scopes must be absent from the row: %s", response.Body)
+	}
+}

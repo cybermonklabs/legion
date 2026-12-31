@@ -15,23 +15,30 @@ function canonicalLogin(value: string) {
   return value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-export function ownerViewPrincipal(value: unknown): DispatchPrincipal | undefined {
+export function ownerViewPrincipal(
+  value: unknown,
+  ownerEmails?: readonly string[]
+): DispatchPrincipal | undefined {
   const reply = asObject(value);
+  const login = reply?.login;
   if (
     reply?.kind !== "user" ||
     reply.member_kind !== "full" ||
     reply.project_scope !== undefined ||
-    typeof reply.login !== "string" ||
-    !reply.login ||
-    reply.login !== canonicalLogin(reply.login) ||
+    typeof login !== "string" ||
+    !login ||
+    login !== canonicalLogin(login) ||
     !isStrings(reply.scopes) ||
-    !reply.scopes.includes("person")
+    !reply.scopes.includes("person") ||
+    (ownerEmails !== undefined &&
+      (!ownerEmails.length ||
+        ownerEmails.some((email) => typeof email !== "string" || canonicalLogin(email) !== login)))
   ) {
     return undefined;
   }
   return {
     kind: "user",
-    login: reply.login,
+    login,
     member_kind: "full",
     scopes: reply.scopes,
     ...(isStrings(reply.visible_projects) ? { visible_projects: reply.visible_projects } : {}),
@@ -76,12 +83,8 @@ export async function datedDispatchSource(
   const whoami = await readAt("/api/v1/whoami").catch((cause: unknown) => {
     throw new Error("Could not read the native principal on the dated Dispatch socket", { cause });
   });
-  const principal = ownerViewPrincipal(whoami);
-  if (
-    !principal ||
-    !ownerEmails.length ||
-    ownerEmails.some((email) => canonicalLogin(email) !== principal.login)
-  ) {
+  const principal = ownerViewPrincipal(whoami, ownerEmails);
+  if (!principal) {
     await mkdir(output, { recursive: true, mode: 0o700 });
     await writeFile(
       join(output, "dispatch-principal-refusal.json"),
@@ -92,5 +95,5 @@ export async function datedDispatchSource(
       "Dated Dispatch socket has the wrong principal. It must authenticate the owner of every replay case with their full person view."
     );
   }
-  return { principal, readAt };
+  return { principal, readAt: dispatchSocketReader(socket, principal)! };
 }

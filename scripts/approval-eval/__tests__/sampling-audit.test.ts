@@ -23,6 +23,7 @@ function item(key: string, fields: Partial<SamplingItem> = {}): SamplingItem {
     mode: "decide",
     source: "dispatch",
     arrivedAt: "2020-01-01T23:55:00Z",
+    sourceObservedAt: wokeAt,
     question: "Which color should the test fixture use?",
     options: ["blue", "red"],
     verdict: { category: "act", choice: "blue", text: "Private fixture verdict." },
@@ -52,7 +53,7 @@ function fixtureDraws(size: number, count: number, random: () => number) {
   return indices.map((_, index) => (selected.has(index) ? 0.01 : 0.9));
 }
 
-test("C9 sampling persists eligible identities before any draw and selected identities before an ask", async () => {
+test("C9 sampling persists eligible identities before drawing and records selected identities", async () => {
   expect(typeof sampler.recordSampleWake).toBe("function");
   const { records, persist } = recorder();
   const items = [
@@ -78,6 +79,7 @@ test("C9 sampling persists eligible identities before any draw and selected iden
               mode: "decide",
               source: "dispatch",
               arrivedAt: "2020-01-01T23:55:00Z",
+              sourceObservedAt: wokeAt,
               age: "under_1h",
               verdict: "act",
             },
@@ -88,6 +90,7 @@ test("C9 sampling persists eligible identities before any draw and selected iden
               mode: "decide",
               source: "github",
               arrivedAt: "2020-01-01T23:55:00Z",
+              sourceObservedAt: wokeAt,
               age: "under_1h",
               verdict: "act",
             },
@@ -98,25 +101,11 @@ test("C9 sampling persists eligible identities before any draw and selected iden
     }
   );
   expect(samples.map(({ key }) => key)).toEqual(["fixture:c9:drawn"]);
-  const fixed = sampler.fixSample(samples[0], fixedAt);
-  await sampler.openSample(
-    fixed,
-    async (commitment) => commitment,
-    async (ask) => {
-      expect(records[1]).toEqual({
-        type: "selection",
-        wakeId: "fixture-wake",
-        selected: [{ key: "fixture:c9:drawn", revision: "fixture-revision", kind: "questions" }],
-      });
-      expect(ask).toEqual({
-        item: "fixture:c9:drawn",
-        revision: "fixture-revision",
-        question: "Which color should the test fixture use?",
-        options: ["blue", "red"],
-      });
-      return { ask: "fixture:c9:sample-ask", openedAt };
-    }
-  );
+  expect(records[1]).toEqual({
+    type: "selection",
+    wakeId: "fixture-wake",
+    selected: [{ key: "fixture:c9:drawn", revision: "fixture-revision", kind: "questions" }],
+  });
   await expect(
     sampler.recordSampleWake(
       { wakeId: "fixture-write-failure", wokeAt, share: 1, items: [item("blocked")] },

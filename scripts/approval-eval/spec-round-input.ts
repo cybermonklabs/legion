@@ -1,14 +1,18 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { dispatchAskTarget } from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import {
+  type DispatchAskTarget,
+  dispatchAskTarget,
+} from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import { asObject } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import {
   firstSpecReviewAfter,
   specVersionRef,
 } from "../../skills/owner-proxy/scripts/lib/spec-round-versions.ts";
 import { compareReplayTimes, replayNanoseconds } from "./replay-time";
-import type { SpecEditReceipt, SpecVersionSet } from "./spec-round";
+import type { SpecEditReceipt, SpecReadSource, SpecVersionSet } from "./spec-round";
 
 type Read = (path: string) => Promise<unknown>;
 
@@ -35,7 +39,7 @@ interface ApprovedSpec {
   nativeVersion?: number;
   markdown?: string;
   approvedAt: string;
-  learnedSources: SpecEditReceipt[];
+  learnedSources?: SpecEditReceipt[];
 }
 
 type SelectSpecGuidance = (
@@ -55,7 +59,9 @@ interface Snapshot {
   reads?: Record<string, unknown>;
 }
 
-export type SpecSnapshotEvidence = Pick<Snapshot, "at" | "versions">;
+export type SpecSnapshotEvidence = Pick<Snapshot, "at" | "versions"> & {
+  readSource: SpecReadSource;
+};
 
 function stringLists(raw: unknown, problem: string): Record<string, string[]> {
   const value = asObject(raw);
@@ -86,6 +92,52 @@ function snapshot(value: unknown): Snapshot {
     reads,
     versions: stringLists(raw.versions, "Expected each pinned Spec version set"),
   };
+}
+
+function specReplayResponse(path: string, value: unknown) {
+  const { pathname, searchParams } = new URL(path, "http://localhost");
+  if (
+    /^\/api\/v1\/(?:artifacts|issues)\/[^/]+\/events$/.test(pathname) &&
+    searchParams.get("order") === "desc" &&
+    Array.isArray(value)
+  ) {
+    // Keep the approval inputs and enough of the other events for the selector to verify paging.
+    return value.map((raw) => {
+      const { seq, type, created_at, payload } = asObject(raw) ?? {};
+      if (type !== "artifact.approved") return { seq, type };
+      const { artifact_id, version, kind, actor, carries_version } = asObject(payload) ?? {};
+      const identity = asObject(actor);
+      return {
+        seq,
+        type,
+        created_at,
+        payload: {
+          artifact_id,
+          version,
+          kind,
+          actor: { kind: identity?.kind, id: identity?.id },
+          carries_version,
+        },
+      };
+    });
+  }
+  const record = asObject(value);
+  let fields: string[];
+  if (/^\/api\/v1\/artifacts\/[^/]+\/versions\/\d+$/.test(pathname)) {
+    fields = ["number", "created_at", "markdown"];
+  } else if (
+    /^\/api\/v1\/(?:artifacts\/[^/]+|(?:projects|issues)\/[^/]+\/artifacts\/[^/]+)$/.test(pathname)
+  ) {
+    fields = ["id", "kind", "project", "issue_key", "slug", "name"];
+  } else if (/^\/api\/v1\/issues\/[^/]+$/.test(pathname)) {
+    fields = ["key", "primary_artifact_id"];
+  } else {
+    throw new Error(`The pinned Spec replay requested a private or unsupported read at ${path}`);
+  }
+  if (!record) throw new Error(`The pinned Spec replay needs a Spec record at ${path}`);
+  return Object.fromEntries(
+    fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]])
+  );
 }
 
 export async function freezeSpecComparison(
@@ -159,8 +211,8 @@ export async function freezeSpecSnapshot(
   const input = asObject(raw);
   if (!input) throw new Error("Expected a fixed Spec snapshot");
   const pin = snapshot(input);
-  const { byProject } = await freezeSnapshot(input, pin, checkout, owner, readNative);
-  return { byProject, evidence: { at: pin.at, versions: pin.versions } };
+  const { byProject, evidence } = await freezeSnapshot(input, pin, checkout, owner, readNative);
+  return { byProject, evidence };
 }
 
 async function freezeSnapshot(
@@ -172,6 +224,27 @@ async function freezeSnapshot(
 ) {
   const specs = stringLists(input.specs, "Expected the configured Spec documents by project");
   const learningTo = typeof input.learningTo === "string" ? input.learningTo : undefined;
+  const { at, versions, reads: tape } = pin;
+  // Hash the entire input tape, including the private proof reads, in stable JSON key order.
+  const readSource: SpecReadSource = tape
+    ? {
+        source: "operator-read-tape",
+        sha256: createHash("sha256")
+          .update(
+            JSON.stringify(
+              { at, versions, owner, specs, learningTo, reads: tape },
+              (_, value: unknown) => {
+                const record = asObject(value);
+                return record
+                  ? Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]))
+                  : value;
+              }
+            )
+          )
+          .digest("hex"),
+      }
+    : { source: "native-dated-dispatch" };
+  const evidence: SpecSnapshotEvidence = { at, versions, readSource };
   const module = await import(
     pathToFileURL(join(checkout, "skills/owner-proxy/scripts/lib/judge-spec-guidance.ts")).href
   );
@@ -188,9 +261,9 @@ async function freezeSnapshot(
   const privateReads = new Map<string, unknown>();
   async function read(path: string) {
     if (privateReads.has(path)) return privateReads.get(path);
-    const value = pin.reads
-      ? Object.hasOwn(pin.reads, path)
-        ? pin.reads[path]
+    const value = tape
+      ? Object.hasOwn(tape, path)
+        ? tape[path]
         : undefined
       : await readNative?.(path);
     if (value === undefined) throw new Error(`The Spec snapshot lacks ${path}`);
@@ -203,6 +276,11 @@ async function freezeSnapshot(
       read,
       proofRead: read,
     });
+    for (const { ref, version, learnedSources } of documents) {
+      if (!Array.isArray(learnedSources))
+        throw new Error(`The pinned Spec selector omitted learnedSources for ${ref}@v${version}`);
+      learned.push(...learnedSources);
+    }
     const replayPins = documents.map(({ ref, artifact, version, nativeVersion, approvedAt }) => ({
       ref,
       artifact,
@@ -215,8 +293,11 @@ async function freezeSnapshot(
       replayPins,
       guidanceAt: pin.at,
       async read(path) {
-        if (!reads.has(path)) reads.set(path, await read(path));
+        if (!reads.has(path)) reads.set(path, specReplayResponse(path, await read(path)));
         return reads.get(path);
+      },
+      async proofRead(path) {
+        throw new Error(`The pinned Spec replay requested private learning proof at ${path}`);
       },
     });
     const material = ({ ref, artifact, version, markdown }: ApprovedSpec) => ({
@@ -230,12 +311,35 @@ async function freezeSnapshot(
     byProject.set(project, { at: pin.at, specs, learningTo, reads, documents: replayPins });
     documentsByProject.set(project, documents);
     selected[project] = documents.map(specVersionRef);
-    learned.push(...documents.flatMap(({ learnedSources }) => learnedSources));
   }
   if (!isDeepStrictEqual(pin.versions, selected)) {
     throw new Error(`The approved Spec versions read at ${pin.at} differ from their pins`);
   }
-  return { byProject, documentsByProject, learned, read };
+  return { byProject, documentsByProject, learned, read, evidence };
+}
+
+async function readLearningAsk(target: DispatchAskTarget, ref: string, cut: string, read: Read) {
+  const suffix = `?as_of=${encodeURIComponent(cut)}`;
+  const envelope = asObject(await read(`/api/v1/asks/${target.id}${suffix}`));
+  const ask = asObject(envelope?.ask);
+  const mismatch = `Cannot bind the dated ask to ${ref}`;
+  if (!ask || ask.id !== target.id || ask.issue_key !== (target.issue ?? null))
+    throw new Error(mismatch);
+  if (!target.issue) {
+    const artifact = ask.artifact_id;
+    if (typeof artifact !== "string" || !/^[0-9a-f-]{36}$/.test(artifact))
+      throw new Error(mismatch);
+    const document = asObject(await read(`/api/v1/artifacts/${artifact}${suffix}`));
+    if (
+      !document ||
+      document.id !== artifact ||
+      document.project !== target.project ||
+      document.issue_key !== null ||
+      (target.artifact !== artifact && target.artifact !== document.slug)
+    )
+      throw new Error(mismatch);
+  }
+  return { ask, answers: envelope?.answers };
 }
 
 export async function bindLearnedAnswers(
@@ -253,21 +357,12 @@ export async function bindLearnedAnswers(
       if (base !== receipt.source && !answerRefs.includes(base)) return receipt;
       const source = dispatchAskTarget(base);
       const edit = dispatchAskTarget(receipt.ask);
-      const learning = asObject(
-        await read(`/api/v2/asks/${edit.id}?as_of=${encodeURIComponent(cut)}`)
-      );
-      const opened = learning?.created_at;
-      if (
-        learning?.ref !== receipt.ask ||
-        typeof opened !== "string" ||
-        !(compareReplayTimes(opened, cut) <= 0)
-      )
+      const learning = await readLearningAsk(edit, receipt.ask, cut, read);
+      const opened = learning.ask.created_at;
+      if (typeof opened !== "string" || !(compareReplayTimes(opened, cut) <= 0))
         throw new Error(`Cannot date the learning ask ${receipt.ask} for ${receipt.source}`);
-      const original = asObject(
-        await read(`/api/v2/asks/${source.id}?include=thread&as_of=${encodeURIComponent(opened)}`)
-      );
-      const history = asObject(original?.thread)?.answers;
-      if (original?.ref !== base || !Array.isArray(history))
+      const { ask, answers: history } = await readLearningAsk(source, base, opened, read);
+      if (!(compareReplayTimes(ask.created_at, opened) <= 0) || !Array.isArray(history))
         throw new Error(`No dated answer history for learning source ${receipt.source}`);
       const times = new Set<string>();
       for (const raw of history) {

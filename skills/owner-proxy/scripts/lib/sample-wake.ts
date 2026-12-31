@@ -50,15 +50,17 @@ export async function runSampleWake(
   const random = ports.random ?? Math.random;
   const prior = readSampleJournal(await journal.read());
   checkWake(wake);
-  const fresh = wake.candidates.filter(
-    (item) =>
-      drawStatus(prior, sampleIdentityKey(item), policyKey(item.mode, wake.share)) === "undrawn"
-  );
+  const fresh = wake.recordedOnly
+    ? []
+    : wake.candidates.filter(
+        (item) =>
+          drawStatus(prior, sampleIdentityKey(item), policyKey(item.mode, wake.share)) === "undrawn"
+      );
   if (fresh.length && prior.populations.has(wake.wakeId)) {
     const keys = fresh.map(({ key }) => key).join(", ");
     throw new Error(`Sampling wake ${wake.wakeId} already recorded its population; not ${keys}`);
   }
-  for (const [wakeId, { record }] of prior.populations) {
+  for (const [wakeId, { record }] of wake.recordedOnly ? [] : prior.populations) {
     if (prior.selections.has(wakeId)) continue;
     const drawn = chooseSamples(record.eligible, record.share, random);
     const selected = drawn.map(({ item }) => identityOf(item));
@@ -105,7 +107,10 @@ export async function runSampleWake(
         result.lapsed.push(identity);
         return;
       }
-      const sample = fixSample({ ...item, samplingWakeId: wakeId }, now());
+      const sample = fixSample(
+        { ...item, sourceObservedAt: row.sourceObservedAt, samplingWakeId: wakeId },
+        now()
+      );
       await journal.append({ type: "fixed", wakeId, sample: structuredClone(sample) });
       commitment = storedCommitment(sample, readSampleJournal(await journal.read()).fixed.get(key));
     }

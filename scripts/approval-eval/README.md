@@ -76,12 +76,14 @@ bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
 ```
 
 Take the minimum counts from the measured owner's configuration.
+Run the sealer with the corpus owner's full person credential. It verifies the native `GET /api/v1/whoami` response before reading any history and records the identity in each case.
+Reseal cases that lack the source identity before scoring them.
 The runner starts the production `judge --work-json -` in a fresh shadow session for each attempt. It refuses undated Dispatch requests and carries the prompt inputs, tool reads, session IDs and both verdicts in private output.
 The evaluator serves sealed tool replies first.
 `--dispatch-read-socket` supplies a private Dispatch source for other reads. The same socket must pass through the native `GET /api/v1/whoami` and dated requests under the measured owner's full person view.
-A wrong principal stops the run before the first judgment. `dispatch-principal-refusal.json` records the authenticated identity and the visible project set that Dispatch reports.
+A wrong socket principal stops the run before the first judgment. `dispatch-principal-refusal.json` records the identity returned by Dispatch, including project visibility when the response provides it.
 Owner answer and review history must carry `Dispatch-As-Of` for the exact cutoff. An ambiguous missing object or a partial owner-history response makes the affected kind incomplete.
-The evaluator checks, redacts and logs each served reply. The private report records strict coverage and the verified principal when a socket is used.
+The evaluator checks, redacts and logs each served reply. The private report records the verified tape identity as `tapePrincipal` and the verified socket identity, when supplied, as `principal`.
 The scorer keeps the owner's labels outside the files read by the judge.
 The first attempt per case supplies the bound. Later attempts show how the answer varies. A hold or a cannot-judge verdict does not count toward the bound.
 
@@ -93,8 +95,8 @@ The registered current receipt carries the checked set and its read cutoff so th
 For an approved Spec edit, use `--spec-comparison <file>` on a checkout with the approved-Spec selector.
 The comparison input has `specs` from the owner's config, `learningTo` when learning is configured, `editedAt` from the approval evidence, and `reviewAt` from `review_at`.
 Its `previous` and `current` objects each carry `at` and `versions`. `versions` maps each project to its ordered list of versioned Dispatch document links. The previous set is the one the last measured round scored. The current set is fixed at the first `review_at` after the edit.
-An arm may include `reads`, a map from the selector's exact native API requests to their captured responses. Without a tape, the command resolves that arm through `--dispatch-read-socket`.
-Pass the private draw journal as `--sample-journal` for a Spec comparison. Use an empty array when the source journal contains no draws in the measurement window.
+An arm may include `reads`, a map from the selector's exact native API requests to their captured responses. The report identifies the read source and records the digest of any supplied capture. Otherwise the command resolves that arm through `--dispatch-read-socket`.
+Pass the private draw journal as `--sample-journal` for a Spec comparison. The command accepts the runtime's JSON Lines journal or a JSON array export. Use an empty array when the source journal contains no draws in the measurement window.
 Pass the same journal to `c8-packets.ts` with `--sample-from <cut>` and `--sample-through <scheduled review time>`.
 The sealer joins each draw's answer to the original request at the revision recorded in the journal.
 It keeps the sample answer's identity in the private labels.
@@ -111,7 +113,7 @@ bun scripts/approval-eval/compare-rounds.ts --previous "$R/previous/registration
   --session '<session>' --actor '<actor>'
 ```
 
-The publisher requires a strict coverage report and reads back its metrics from the evaluation platform before it writes the receipt.
+The publisher requires strict coverage and checks that its source identities match the report's owner. It reads back the metrics from the evaluation platform before it writes the receipt.
 For a skill change, put both reports beside the pull request's verification.
 For a Spec comparison, the output names both version sets. After both registrations are read back, each prepared receipt can be written through `owner-proxy record --entry-json -` for the active ledger.
 Record the linked comparison on the owning issue in production. Use the scratch issue for isolated acceptance.
@@ -226,10 +228,10 @@ The no-guidance arm starts from the same revision with the owner-proxy guide rem
 Ten framed questions and three locked new-fact cases score the first and final verdicts separately. Full runs use the pinned judge's exact evidence cutoff and require the pre-recorded new-fact digest.
 Keep real-model pilots in a separate output directory by setting `--case-ids`.
 The staged run keeps completed attempts in `attempts/` and reports their first-verdict hashes and dated reads in `staged-attempts.json` and `tool-calls.md`.
-An unavailable historical or framing read makes that cell incomplete and leaves it out of the score.
-The runner retries only transient transport failures, records each retry, and requires the retry to complete the failed reads. It scores an invalid judgment as wrong.
-The runner saves terminal outcomes, including leaks, before scoring. To resume a counted run, use its original inputs, dated source and output directory.
-The synthetic new-fact cases use only their fixture evidence.
+The runner retries failed evidence reads and judge infrastructure failures. A cell stays unscored until the failure clears. After 30 minutes of continuous failure it is recorded as incomplete, with the cause and failure times.
+The runner scores a parsed judgment that violates the verdict contract as wrong. A replay integrity error or observed leak fails the run.
+The runner saves terminal outcomes before scoring. To resume a counted run, use its original inputs, dated source and output directory so it retries pending cells.
+The synthetic new-fact cases must complete every evidence read from their dated fixtures.
 `--source-acts` is a private array of `{check, act, proposed, source, source_link}` records for C19 and C20, with the proposed text and independent source read.
 
 For one-packet historical archives, seal the original case and framing files with read-only sources.

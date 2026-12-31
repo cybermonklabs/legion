@@ -62,7 +62,7 @@ export function verifyRoundSamples(
   owner: string,
   from: string,
   through?: string
-): void {
+): ReadonlySet<string> {
   const sampled = new Set<string>();
   for (const { sample, answer } of answeredRoundDraws(records, owner, from, through)) {
     const matches = cases.filter(
@@ -87,6 +87,6 @@ export function verifyRoundSamples(
     if (label.sampled && !sampled.has(input.caseId)) {
       throw new Error(`No matching answered draw for ${input.caseId}`);
     }
-    if (sampled.has(input.caseId)) label.sampled = true;
   }
+  return sampled;
 }

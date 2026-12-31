@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { readSampleJournalInput } from "../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
 import { loadPacketBuilder } from "./c8-packets";
 import { outDirectory, pool } from "./corpus-io";
-import { datedDispatchSource } from "./dispatch-principal";
+import { datedDispatchSource, ownerViewPrincipal } from "./dispatch-principal";
 import { optionKey } from "./owner-eval";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
 import {
@@ -47,10 +48,10 @@ interface Label {
 const HELP = `usage: bun scripts/approval-eval/c8-production.ts --cases <sealed-cases.json> --labels <private-labels.json>
   --checkout <pinned-production-checkout> --revision <commit> --cut <ISO time> --out <private directory>
   --model <model> --approval-minimum <N> --question-minimum <N> [--k <N>] [--omp <executable>]
-  [--require-complete-dispatch] [--dispatch-read-socket <dated GET socket>]
+  [--dispatch-read-socket <dated GET socket>]
   [--spec-snapshot <fixed Spec set JSON> | --spec-comparison <paired Spec sets JSON>]
-  [--sample-journal <journal JSON>]
-  Requires complete dated Dispatch reads by default. Missing reads and unsafe replies make a kind incomplete.
+  [--sample-journal <private draw journal>]
+  Requires complete dated Dispatch reads. Missing reads and unsafe replies make a kind incomplete.
   A dated socket must answer GET /api/v1/whoami with the replay owner's full member user identity.
 
 Reads dated fact and argument packets through the production judge in shadow mode. The label holds
@@ -82,7 +83,6 @@ export async function runProductionRound(argv: string[]) {
       "spec-snapshot": { type: "string" },
       "sample-journal": { type: "string" },
       "dispatch-read-socket": { type: "string" },
-      "require-complete-dispatch": { type: "boolean", default: true },
     },
   });
   if (values.help) {
@@ -140,24 +140,30 @@ export async function runProductionRound(argv: string[]) {
   ) {
     throw new Error("Need a frozen, nonempty roster with one later owner label per distinct case");
   }
+  const tapePrincipals = docket.map(({ caseId, dispatch, owner }) => {
+    const principal = ownerViewPrincipal(dispatch.sourcePrincipal, [owner.email]);
+    if (!principal)
+      throw new Error(
+        `${caseId}: the sealed tape needs a verified owner principal matching the case owner`
+      );
+    return principal;
+  });
+  const tapePrincipal = tapePrincipals[0];
+  if (tapePrincipals.some(({ login }) => login !== tapePrincipal.login))
+    throw new Error("The sealed tape must authenticate the same owner for every case");
+  const owner = tapePrincipal.login;
   const destination = await outDirectory(out);
-  const datedSource = await datedDispatchSource(
-    values["dispatch-read-socket"],
-    docket.map(({ owner }) => owner.email),
-    destination
-  );
+  const datedSource = await datedDispatchSource(values["dispatch-read-socket"], [owner], destination);
   const dispatchCoverage = datedSource
-    ? { mode: "strict", source: "sealed-tape-and-dated-dispatch", principal: datedSource.principal }
-    : { mode: "strict", source: "sealed-tape" };
+    ? {
+        mode: "strict",
+        source: "sealed-tape-and-dated-dispatch",
+        tapePrincipal,
+        principal: datedSource.principal,
+      }
+    : { mode: "strict", source: "sealed-tape", tapePrincipal };
   const { decisionEvidenceCut: evidenceCut } = await loadPacketBuilder(checkout, revision);
   const judgeOptions = { checkout, model, omp, evidenceCut };
-  const owner = docket[0].owner.email;
-  if (
-    (values["spec-comparison"] || values["spec-snapshot"]) &&
-    docket.some((row) => row.owner.email !== owner)
-  ) {
-    throw new Error("A fixed Spec round needs one owner");
-  }
   const comparison = values["spec-comparison"]
     ? await freezeSpecComparison(
         await Bun.file(values["spec-comparison"]).json(),
@@ -193,30 +199,48 @@ export async function runProductionRound(argv: string[]) {
   ) {
     throw new Error("A round may use only cases answered by its scheduled review_at");
   }
-  if (values["sample-journal"]) {
-    verifyRoundSamples(
-      afterCut,
-      await Bun.file(values["sample-journal"]).json(),
-      owner,
-      cut,
-      comparison?.scheduledAt
-    );
-  }
-  const { selected, excluded } = comparison
-    ? excludeLearningAnswers(
+  const sampledCases = values["sample-journal"]
+    ? verifyRoundSamples(
         afterCut,
-        await bindLearnedAnswers(
-          comparison.current.learned,
-          afterCut.map(({ input, label }) => label.answerRef ?? input.facts.item.item),
-          owner,
-          comparison.afterAt,
-          comparison.current.read
-        ),
-        population
+        await readSampleJournalInput(values["sample-journal"]),
+        owner,
+        cut,
+        comparison?.scheduledAt
       )
-    : { selected: afterCut, excluded: [] };
+    : undefined;
+  const classifiedGrades = grades.map((label) =>
+    sampledCases?.has(label.caseId) ? { ...label, sampled: true } : label
+  );
+  const answerRefs = afterCut.map(({ input, label }) => label.answerRef ?? input.facts.item.item);
+  const learned = comparison
+    ? (
+        await Promise.all(
+          [comparison.current, comparison.previous].map(({ learned, evidence, read }) =>
+            bindLearnedAnswers(learned, answerRefs, owner, evidence.at, read)
+          )
+        )
+      ).flat()
+    : [];
+  const distinctReceipts = new Map(
+    learned.map((receipt) => [
+      JSON.stringify([
+        receipt.source,
+        receipt.answerAt,
+        receipt.ask,
+        receipt.option,
+        receipt.version,
+        receipt.block,
+      ]),
+      receipt,
+    ])
+  );
+  const { selected, excluded } = excludeLearningAnswers(
+    afterCut,
+    [...distinctReceipts.values()],
+    population
+  );
   const cohort = createHash("sha256")
-    .update(JSON.stringify([cut, inputs, grades, excluded]))
+    .update(JSON.stringify([cut, inputs, classifiedGrades, excluded]))
     .digest("hex");
 
   if (comparison) {
@@ -231,6 +255,8 @@ export async function runProductionRound(argv: string[]) {
       current: after,
       previousAt: beforeAt,
       currentAt: afterAt,
+      previousReadSource: comparison.previous.evidence.readSource,
+      currentReadSource: comparison.current.evidence.readSource,
       scheduledAt,
       excluded,
     };
@@ -270,7 +296,7 @@ export async function runProductionRound(argv: string[]) {
             output: destination,
             fixedSpec,
             readDispatchAt: datedSource?.readAt,
-            requireCompleteDispatch: values["require-complete-dispatch"],
+            requireCompleteDispatch: true,
             answerSentinels: label.words?.trim() ? [label.words] : [],
           });
         } catch (error) {
@@ -286,11 +312,7 @@ export async function runProductionRound(argv: string[]) {
     const incomplete = new Set(faults.map(({ kind }) => kind));
     await writeFile(
       join(destination, "production-attempts.json"),
-      JSON.stringify(
-        { revision, model, cut, readings, faults, ...(datedSource ? { dispatchCoverage } : {}) },
-        null,
-        2
-      ),
+      JSON.stringify({ revision, owner, model, cut, readings, faults, dispatchCoverage }, null, 2),
       { mode: 0o600 }
     );
     let grader: Promise<OwnerRuntime> | undefined;
@@ -361,7 +383,7 @@ export async function runProductionRound(argv: string[]) {
       scored.push({
         caseId: input.caseId,
         kind: item.kind,
-        sampled: label.sampled,
+        sampled: sampledCases?.has(input.caseId) || label.sampled,
         baselineAgreed,
         attempts,
       });
@@ -389,6 +411,7 @@ export async function runProductionRound(argv: string[]) {
     const report = {
       project: "INFRA",
       issue: "INFRA-2897",
+      owner,
       revision,
       cut,
       model,

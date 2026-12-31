@@ -1,5 +1,6 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import { DISAGREEMENT_LIMIT } from "./policy-round";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { readSampleDraws, type SamplingReadInput } from "./sampling-audit";
 import { SHADOW_KINDS, type ShadowKind, shadowAgreementInterval } from "./shadow-sample";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
@@ -15,7 +16,7 @@ interface ShadowReportEvidence {
 }
 
 type ShadowMeasurement = Pick<ShadowReportEvidence, "kind" | "project" | "report"> &
-  SamplingReadInput & { measuredAt: string };
+  SamplingReadInput & { measuredAt: string; dispatchMeasuredAt: string };
 
 const dispatchAsk =
   /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/;
@@ -52,24 +53,24 @@ export async function makeShadowRoundReceipt(
   if (
     !SHADOW_KINDS.includes(shadow.kind) ||
     !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
-    !(Date.parse(shadow.measuredAt) <= Date.parse(writer.at))
+    !(compareReplayTimes(shadow.measuredAt, writer.at) <= 0) ||
+    replayNanoseconds(shadow.dispatchMeasuredAt) === null
   ) {
     throw new Error("A shadow round needs the dated report that measured it");
   }
-  const measuredAt = Date.parse(shadow.measuredAt);
   const { draws } = await readSampleDraws(shadow);
   const inScope = draws.filter(
     ({ kind, project, mode, wokeAt }) =>
       kind === shadow.kind &&
       (shadow.project === undefined || project === shadow.project) &&
       mode === "shadow" &&
-      Date.parse(wokeAt) <= measuredAt
+      compareReplayTimes(wokeAt, shadow.measuredAt) <= 0
   );
   if (inScope.some(({ ask }) => ask !== null && !dispatchAsk.test(ask))) {
     throw new Error("A shadow round needs dated Dispatch sample asks");
   }
   const answered = inScope.filter(
-    ({ answeredAt }) => answeredAt !== null && Date.parse(answeredAt) <= measuredAt
+    ({ answeredAt }) => compareReplayTimes(answeredAt, shadow.dispatchMeasuredAt) <= 0
   );
   const matched = answered.filter(({ agreed }) => agreed).length;
   const interval = shadowAgreementInterval(answered.length, matched);
@@ -102,6 +103,7 @@ export async function makeShadowRoundReceipt(
     upper_disagreement: upperDisagreement,
     interval,
     measured_at: shadow.measuredAt,
+    dispatch_measured_at: shadow.dispatchMeasuredAt,
     report: shadow.report,
   });
 }
@@ -155,11 +157,7 @@ export function makeShadowReportReceipt(
     !who ||
     answer.user.toLowerCase() !== who ||
     answer.actor.id.toLowerCase() !== who ||
-    !(
-      Date.parse(round.at) <= Date.parse(ask.openedAt) &&
-      Date.parse(ask.openedAt) < Date.parse(answer.at) &&
-      Date.parse(answer.at) <= Date.parse(at)
-    )
+    !(compareReplayTimes(ask.openedAt, answer.at) < 0)
   ) {
     throw new Error("The owner's direct Dispatch answer must follow the report ask");
   }

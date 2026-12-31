@@ -1,35 +1,25 @@
-load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-_CONTROL_TESTS = [
-    "__tests__/c6-answer-stages.test.ts",
-    "__tests__/c6-staged.test.ts",
-    "__tests__/c7-production.test.ts",
-    "__tests__/c7-source.test.ts",
-    "__tests__/judge-replay.test.ts",
-    "__tests__/owner-proxy-contract.test.ts",
-    "__tests__/owner-safety-fixtures.test.ts",
-    "__tests__/policy-round.test.ts",
-    "__tests__/replay-read.test.ts",
-    "__tests__/round-report.test.ts",
-    "__tests__/sampling-audit.test.ts",
-    "__tests__/shadow-receipt.test.ts",
-    "__tests__/shadow-sample.test.ts",
-]
+_CONTROL_TESTS = {
+    "bun_test_c6_answer_stages": "__tests__/c6-answer-stages.test.ts",
+    "bun_test_c6_staged": "__tests__/c6-staged.test.ts",
+    "bun_test_c7_production": "__tests__/c7-production.test.ts",
+    "bun_test_c7_source": "__tests__/c7-source.test.ts",
+    "bun_test_judge_replay": "__tests__/judge-replay.test.ts",
+    "bun_test_owner_proxy_contract": "__tests__/owner-proxy-contract.test.ts",
+    "bun_test_owner_safety_fixtures": "__tests__/owner-safety-fixtures.test.ts",
+    "bun_test_policy_round": "__tests__/policy-round.test.ts",
+    "bun_test_replay_read": "__tests__/replay-read.test.ts",
+    "bun_test_round_report": "__tests__/round-report.test.ts",
+    "bun_test_sampling_audit": "__tests__/sampling-audit.test.ts",
+    "bun_test_shadow_receipt": "__tests__/shadow-receipt.test.ts",
+    "bun_test_shadow_sample": "__tests__/shadow-sample.test.ts",
+}
 
 _C8_PACKETS_TEST = "__tests__/c8-packets.test.ts"
 
 _PRODUCTION_ATTEMPT_TEST = "__tests__/production-attempt.test.ts"
-
-_PRODUCTION_ATTEMPT_READS = "(" + "|".join([
-    "the replay launches the judge with the model",
-    "the production child judges staged historical packets",
-    "the native decision reader sees a sibling ask",
-    "a dated reader read the tape lacks",
-    "full coverage ",
-    "dated coverage refusals",
-]) + ")"
 
 _DATA = glob(["*.ts"]) + [
     "__tests__/c6-staged-fixture.ts",
@@ -41,11 +31,12 @@ _DATA = glob(["*.ts"]) + [
     "//skills:all_files",
 ]
 
-_ARCHIVED_C8_TEST = "__tests__/c8-answer-scoring.test.ts"
+_ARCHIVED_C8_ANSWERS = "__tests__/c8-archived-answers.test.ts"
 
-_ARCHIVED_C8_REQUESTS = "C8 (retries an UNKNOWN|records missing and unreadable)"
+_ARCHIVED_C8_REQUESTS = "__tests__/c8-archived-requests.test.ts"
 
 _ARCHIVED_C8_DATA = glob(["*.ts"]) + [
+    "__tests__/c8-archived-fixture.ts",
     "__tests__/historical-skill-fixture.ts",
     "__tests__/runtime-tools.ts",
     "//packages/envoy-client:srcs",
@@ -53,24 +44,36 @@ _ARCHIVED_C8_DATA = glob(["*.ts"]) + [
     "//skills:owner_proxy_files",
 ]
 
-_C6_PROOF_SCENARIOS = [
-    "guide",
-    "leak",
-    "coverage",
-    "retry",
-    "transient",
+_C6_PROOF_TESTS = {
+    "c6_staged_proof_guide_test": "__tests__/c6-staged-proof-guide.ts",
+    "c6_staged_proof_leak_test": "__tests__/c6-staged-proof-leak.ts",
+    "c6_staged_proof_coverage_test": "__tests__/c6-staged-proof-coverage.ts",
+    "c6_staged_proof_retry_test": "__tests__/c6-staged-proof-retry.ts",
+    "c6_staged_proof_transient_test": "__tests__/c6-staged-proof-transient.ts",
+    "c6_staged_proof_crash_test": "__tests__/c6-staged-proof-crash.ts",
+    "c6_staged_proof_expiry_test": "__tests__/c6-staged-proof-expiry.ts",
+    "c6_staged_proof_integrity_test": "__tests__/c6-staged-proof-integrity.ts",
+    "c6_staged_proof_new_fact_test": "__tests__/c6-staged-proof-new-fact.ts",
+}
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test],
+        bun_args = ["scripts/approval-eval/" + test],
+        data = _DATA,
+        directory = "",
+        overlay = API_GENERATED,
+        script = None,
+        tools = ["git"],
+    )
+    for name, test in _CONTROL_TESTS.items()
 ]
 
-bun_test(
+test_suite(
     name = "measurement_controls_test",
-    size = "small",
-    srcs = _CONTROL_TESTS,
-    bun_args = ["scripts/approval-eval/" + test for test in _CONTROL_TESTS],
-    data = _DATA,
-    directory = "",
-    overlay = API_GENERATED,
-    script = None,
-    tools = ["git"],
+    tests = [":" + name for name in _CONTROL_TESTS],
 )
 
 bun_test(
@@ -86,51 +89,32 @@ bun_test(
     tools = ["git"],
 )
 
-[
-    bun_test(
-        name = "bun_test_production_attempt_" + partition,
-        size = "small",
-        srcs = [_PRODUCTION_ATTEMPT_TEST],
-        bun_args = [
-            shell.quote("--test-name-pattern=" + pattern),
-            "scripts/approval-eval/" + _PRODUCTION_ATTEMPT_TEST,
-        ],
-        data = _DATA,
-        deadline = 60,
-        directory = "",
-        overlay = API_GENERATED,
-        script = None,
-        tools = ["git"],
-    )
-    for partition, pattern in [
-        (
-            "reads",
-            "^" + _PRODUCTION_ATTEMPT_READS,
-        ),
-        (
-            "verdicts",
-            "^(?!" + _PRODUCTION_ATTEMPT_READS + ")",
-        ),
-    ]
-]
+bun_test(
+    name = "bun_test_production_attempt",
+    size = "small",
+    srcs = [_PRODUCTION_ATTEMPT_TEST],
+    bun_args = ["scripts/approval-eval/" + _PRODUCTION_ATTEMPT_TEST],
+    data = _DATA,
+    deadline = 60,
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["git"],
+)
 
 test_suite(
     name = "bun_test_staged_controls",
     tests = [
         ":bun_test_c8_packets",
-        ":bun_test_production_attempt_reads",
-        ":bun_test_production_attempt_verdicts",
+        ":bun_test_production_attempt",
     ],
 )
 
 bun_test(
     name = "bun_test_archived_c8_requests",
     size = "small",
-    srcs = [_ARCHIVED_C8_TEST],
-    bun_args = [
-        shell.quote("--test-name-pattern=^" + _ARCHIVED_C8_REQUESTS),
-        "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
-    ],
+    srcs = [_ARCHIVED_C8_REQUESTS],
+    bun_args = ["scripts/approval-eval/" + _ARCHIVED_C8_REQUESTS],
     data = _ARCHIVED_C8_DATA,
     directory = "",
     overlay = API_GENERATED,
@@ -144,11 +128,8 @@ bun_test(
 bun_test(
     name = "bun_test_archived_c8_answers",
     size = "small",
-    srcs = [_ARCHIVED_C8_TEST],
-    bun_args = [
-        shell.quote("--test-name-pattern=^(?!" + _ARCHIVED_C8_REQUESTS + ")"),
-        "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
-    ],
+    srcs = [_ARCHIVED_C8_ANSWERS],
+    bun_args = ["scripts/approval-eval/" + _ARCHIVED_C8_ANSWERS],
     data = _ARCHIVED_C8_DATA,
     directory = "",
     overlay = API_GENERATED,
@@ -161,25 +142,27 @@ bun_test(
 
 [
     bun_script_test(
-        name = "c6_staged_proof_" + scenario + "_test",
+        name = name,
         size = "small",
         command = [
             "bun",
-            "scripts/approval-eval/c6-staged-proof.ts",
-            "--" + scenario + "-only",
+            "scripts/approval-eval/" + test,
         ],
-        data = _DATA,
+        data = _DATA + [
+            "__tests__/c6-staged-proof-fixture.ts",
+            test,
+        ],
         deadline = 60,
         directory = "",
         overlay = API_GENERATED,
         tools = ["git"],
     )
-    for scenario in _C6_PROOF_SCENARIOS
+    for name, test in _C6_PROOF_TESTS.items()
 ]
 
 test_suite(
     name = "c6_staged_proof_test",
-    tests = [":c6_staged_proof_" + scenario + "_test" for scenario in _C6_PROOF_SCENARIOS],
+    tests = [":" + name for name in _C6_PROOF_TESTS],
 )
 
 all_files()

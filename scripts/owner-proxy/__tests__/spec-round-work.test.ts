@@ -117,3 +117,20 @@ test("delayed adoption of an older receipt cannot repeat a completed slot", asyn
     await nextSpecRoundWork(config, rows, new Date(delayedAt), ["DEMO"], read)
   ).toBeUndefined();
 });
+
+test("a later measurement of an older Spec cutoff cannot reopen a completed slot", async () => {
+  const measuredAt = "2026-01-03T04:00:00Z";
+  const retrospective = receipts(previous, before).map((row) => ({
+    ...row,
+    at: measuredAt,
+    measured_at: measuredAt,
+  }));
+  const [approval, question] = receipts(current, scheduledAt);
+  const now = new Date(measuredAt);
+  expect(
+    await nextSpecRoundWork(config, [...retrospective, approval], now, ["DEMO"], read)
+  ).toMatchObject({ free_at: scheduledAt, revision: { previous, current } });
+  expect(
+    await nextSpecRoundWork(config, [approval, question, ...retrospective], now, ["DEMO"], read)
+  ).toBeUndefined();
+});

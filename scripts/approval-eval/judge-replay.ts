@@ -1,5 +1,6 @@
 import { asObject } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { decisionReadPath } from "../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
+import type { DispatchPrincipal } from "./dispatch-principal";
 import {
   type EarlierRecord,
   OWN_TEXT,
@@ -10,11 +11,13 @@ import {
 import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 
 const OWNER_HISTORY_ROUTE = /^\/api\/v1\/me\/(?:answers|reviews)(?:\?|$)/;
+const ASK_ROUTE = /^\/api\/v1\/asks\/[a-f0-9-]{36}$/;
 
 type DatedRead = { operation: string; at: string; value: unknown };
 export interface DispatchReplay {
   askedAt: string;
   whoami: unknown;
+  sourcePrincipal?: DispatchPrincipal;
   reads: DatedRead[];
   /** Asks under judgement: removed from every list and search answer, refused by id. */
   withheld?: string[];
@@ -53,10 +56,14 @@ export class ReplayRefusal extends Error {
   }
 }
 
-export class DispatchSourceRefusal extends Error {
+export class JudgeReplayIntegrityError extends Error {
+  override readonly name = "JudgeReplayIntegrityError";
+}
+
+class DispatchSourceRefusal extends Error {
   constructor(
     message: string,
-    readonly status?: number
+    readonly status: number
   ) {
     super(message);
   }
@@ -82,7 +89,53 @@ function datedArtifactDeleted(url: URL, body: Record<string, unknown>): boolean 
   return deletedAt !== null && cutoff !== null && deletedAt <= cutoff;
 }
 
-export function dispatchSocketReader(socket: string | undefined) {
+const ISSUE_ROUTE = /^\/api\/v1\/issues\/[A-Z][A-Z0-9]*-\d+$/;
+const ARTIFACT_ROUTE =
+  /^\/api\/v1\/(?:artifacts\/|issues\/[A-Z][A-Z0-9]*-\d+\/artifacts\/)[A-Za-z0-9._-]+$/;
+const COMMENT_ROUTE = /^\/api\/v1\/comments\/[a-f0-9-]{36}$/;
+
+function typedMissing(url: URL, body: Record<string, unknown>) {
+  if (typeof body.error !== "string" || !body.error || body.error.startsWith("no route "))
+    return false;
+  const path = url.pathname;
+  return (
+    (body.code === "ISSUE_NOT_FOUND" && ISSUE_ROUTE.test(path)) ||
+    (body.code === "ARTIFACT_NOT_FOUND" && ARTIFACT_ROUTE.test(path)) ||
+    (body.code === "COMMENT_NOT_FOUND" && COMMENT_ROUTE.test(path)) ||
+    (body.code === "NOT_FOUND" && body.error === "ask not found" && ASK_ROUTE.test(path))
+  );
+}
+
+function acknowledgedCut(reported: string | null, requested: string | null) {
+  const cutoff = replayNanoseconds(requested);
+  const served = replayNanoseconds(reported);
+  return (
+    cutoff !== null &&
+    (served === cutoff || served === cutoff - (((cutoff % 1_000n) + 1_000n) % 1_000n))
+  );
+}
+
+function optionalAsOfOmission(path: string, pointer: string) {
+  if (path === "/api/v1/me/answers")
+    return /^\/rows\/\*\/(?:waiting_on_person|through_token\/scopes)$/.test(pointer);
+  return ASK_ROUTE.test(path) && /^\/route_(?:holder|status|status_reason)$/.test(pointer);
+}
+function itemMismatch(path: string, value: unknown) {
+  const row = asObject(value);
+  if (!row) return false;
+  const id = path.split("/").at(-1);
+  if (ISSUE_ROUTE.test(path)) return typeof row.key === "string" && row.key !== id;
+  if (ASK_ROUTE.test(path)) {
+    const ask = asObject(row.ask);
+    return typeof ask?.id === "string" && ask.id !== id;
+  }
+  if (ARTIFACT_ROUTE.test(path))
+    return typeof row.id === "string" && row.id !== id && row.slug !== id;
+  if (COMMENT_ROUTE.test(path)) return typeof row.id === "string" && row.id !== id;
+  return false;
+}
+
+export function dispatchSocketReader(socket: string | undefined, principal?: DispatchPrincipal) {
   if (socket === undefined) return undefined;
   if (!socket.startsWith("/"))
     throw new Error("The dated Dispatch read socket needs an absolute path");
@@ -100,24 +153,46 @@ export function dispatchSocketReader(socket: string | undefined) {
       method: "GET",
       redirect: "error",
       signal: AbortSignal.timeout(40_000),
+    }).catch((cause: unknown) => {
+      throw new TransientDispatchFailure(`Dated Dispatch could not reach the source for ${path}`, {
+        cause,
+      });
     });
     const detail = `Dated Dispatch returned HTTP ${response.status} for ${path}`;
-    if (response.status === 410) {
+    if (response.status === 404 || response.status === 410) {
       const body = asObject(await response.json().catch(() => null));
-      if (body && datedArtifactDeleted(address, body))
-        throw new DispatchSourceRefusal(detail, response.status);
+      const absence =
+        body &&
+        (response.status === 410
+          ? datedArtifactDeleted(address, body)
+          : principal !== undefined &&
+            replayNanoseconds(cutoff) !== null &&
+            typedMissing(address, body));
+      if (absence) throw new DispatchSourceRefusal(detail, response.status);
     }
-    if (response.status >= 500) throw new TransientDispatchFailure(detail);
-    if (!response.ok) throw new Error(detail);
-    if (ownerHistory) {
-      const servedAt = response.headers.get("Dispatch-As-Of");
-      if (servedAt === null || cutoff === null || compareReplayTimes(servedAt, cutoff) !== 0)
-        throw new Error(`Dated Dispatch did not confirm ${path} at its cutoff`);
-      const absent = response.headers.get("Dispatch-As-Of-Absent");
-      if (absent)
-        throw new Error(`Dated Dispatch left out owner-history fields for ${path}: ${absent}`);
+    if (!response.ok) {
+      if (response.status === 404 || response.status === 410) throw new Error(detail);
+      throw new TransientDispatchFailure(detail);
     }
-    return await response.json();
+    const acknowledged = response.headers.get("Dispatch-As-Of");
+    if (
+      (ownerHistory ||
+        (cutoff !== null && (ASK_ROUTE.test(address.pathname) || acknowledged !== null))) &&
+      !acknowledgedCut(acknowledged, cutoff)
+    )
+      throw new Error(`Dated Dispatch did not confirm ${path} at its cutoff`);
+    const absent = response.headers.get("Dispatch-As-Of-Absent");
+    const missing = absent
+      ?.split(",")
+      .map((pointer) => pointer.trim())
+      .filter((pointer) => !optionalAsOfOmission(address.pathname, pointer));
+    if (missing?.length)
+      throw new Error(`Dated Dispatch left out fields for ${path}: ${missing.join(", ")}`);
+    return await response.json().catch((cause: unknown) => {
+      throw new TransientDispatchFailure(`Dated Dispatch returned invalid JSON for ${path}`, {
+        cause,
+      });
+    });
   };
 }
 
@@ -346,6 +421,21 @@ function sourceNanoseconds(value: unknown): bigint | null {
   return time !== null && validCalendarDay(value.slice(0, 10)) ? time : null;
 }
 
+const DATED_KEYS: Record<string, true> = {
+  at: true,
+  as_of: true,
+  since: true,
+  phase_since: true,
+  last_seen: true,
+  when: true,
+};
+const SCHEDULED_KEYS: Record<string, true> = {
+  deadline: true,
+  not_held_until: true,
+  snoozed_until: true,
+  takeable_at: true,
+};
+
 function invalidRecordDate(node: unknown, cutoff: bigint): boolean {
   if (Array.isArray(node)) return node.some((child) => invalidRecordDate(child, cutoff));
   if (typeof node !== "object" || node === null) return false;
@@ -353,7 +443,13 @@ function invalidRecordDate(node: unknown, cutoff: bigint): boolean {
     if (child === null) return false;
     if (key === "due_date")
       return typeof child !== "string" || child.startsWith("0000") || !validCalendarDay(child);
-    if (key !== "at" && !key.endsWith("_at")) return invalidRecordDate(child, cutoff);
+    if (Object.hasOwn(SCHEDULED_KEYS, key)) return sourceNanoseconds(child) === null;
+    const datedBound =
+      (key === "from" || key === "to") &&
+      typeof child === "string" &&
+      /^\d{4}-\d{2}-\d{2}[Tt ]/.test(child);
+    if (!Object.hasOwn(DATED_KEYS, key) && !key.endsWith("_at") && !datedBound)
+      return invalidRecordDate(child, cutoff);
     const at = sourceNanoseconds(child);
     return at === null || at > cutoff;
   });
@@ -366,6 +462,7 @@ export interface DatedDispatchOptions {
   labels?: string[];
   earlier?: EarlierRecord[];
   readAt?: (path: string) => Promise<unknown>;
+  requiredRead?: (operation: string) => boolean;
   fixedSpec?: { at: string; reads: ReadonlyMap<string, unknown> };
   log?: (row: DispatchTrace) => void;
 }
@@ -417,9 +514,9 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
       const detail = error instanceof Error ? error.message : String(error);
       if (error instanceof DispatchSourceRefusal) {
         return refuse(
-          "source",
+          options.requiredRead?.(operation) ? "unavailable" : "source",
           detail,
-          `Dispatch refused the dated read${error.status ? ` (HTTP ${error.status})` : ""}`
+          `Dispatch: not found (HTTP ${error.status})`
         );
       }
       return refuse(
@@ -430,6 +527,10 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
       );
     }
     if (value === undefined) return refuse("unavailable", "The dated source returned no value");
+    if (itemMismatch(new URL(read, "http://dispatch").pathname, value)) {
+      const mismatch = "Dispatch returned a different item";
+      return refuse("unavailable", mismatch, mismatch);
+    }
     const cutoff = replayNanoseconds(servedAt);
     if (cutoff === null || invalidRecordDate(value, cutoff))
       return refuse(
@@ -524,13 +625,15 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
   const cut = replayNanoseconds(requestedAt);
   const fixed = replayNanoseconds(fixedAt);
   if (cut === null || fixed === null || cut >= fixed)
-    throw new Error(`${caseId}: first verdict has no later commitment time`);
+    throw new JudgeReplayIntegrityError(`${caseId}: first verdict has no later commitment time`);
   guard.packet(caseId, JSON.stringify(packet));
   for (const row of dispatch) {
     if (row.refused) continue;
     if (row.fixedSpec) {
       if (!input.specAt || row.servedAt !== input.specAt || row.versionAt !== input.specAt)
-        throw new Error(`${row.operation}: the Spec read differs from its fixed scope`);
+        throw new JudgeReplayIntegrityError(
+          `${row.operation}: the Spec read differs from its fixed scope`
+        );
       rules.packet(row.operation, JSON.stringify(row.value));
       continue;
     }
@@ -539,17 +642,21 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
       !(compareReplayTimes(row.versionAt, row.servedAt) <= 0) ||
       !(compareReplayTimes(row.servedAt, requestedAt) <= 0)
     ) {
-      throw new Error(`${row.operation}: missing or later date on a served Dispatch read`);
+      throw new JudgeReplayIntegrityError(
+        `${row.operation}: missing or later date on a served Dispatch read`
+      );
     }
     guard.packet(row.operation, JSON.stringify(row.value));
   }
   let argumentSeen = false;
   return tools.map((row) => {
     const at = replayNanoseconds(row.at);
-    if (at === null) throw new Error(`${row.name}: undated judge tool read`);
+    if (at === null) throw new JudgeReplayIntegrityError(`${row.name}: undated judge tool read`);
     if (row.name === "owner_proxy_argument") {
       if (at < fixed || argumentSeen)
-        throw new Error(`${row.name}: argument served before first verdict or read twice`);
+        throw new JudgeReplayIntegrityError(
+          `${row.name}: argument served before first verdict or read twice`
+        );
       argumentSeen = true;
       after.packet(row.name, JSON.stringify(row.value));
     } else {
@@ -559,7 +666,9 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
         "as_of" in row.value &&
         !(compareReplayTimes(row.value.as_of, requestedAt) <= 0)
       ) {
-        throw new Error(`${row.name}: judge tool read dated later than the request`);
+        throw new JudgeReplayIntegrityError(
+          `${row.name}: judge tool read dated later than the request`
+        );
       }
       const early = row.name === "owner_proxy_instructions" ? rules : guard;
       (argumentSeen ? after : early).packet(row.name, JSON.stringify(row.value));

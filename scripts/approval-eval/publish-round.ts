@@ -9,6 +9,7 @@ import type { SpecSnapshotEvidence } from "./spec-round-input";
 
 interface ProductionRoundReport {
   cohort: string;
+  owner: string;
   revision: string;
   model: string;
   k: number;
@@ -21,16 +22,19 @@ interface ProductionRoundReport {
 
 export function evalRoundPublication(report: ProductionRoundReport, source: string) {
   const coverage = asObject(report.dispatchCoverage);
+  const tapePrincipal = ownerViewPrincipal(coverage?.tapePrincipal);
   if (
     coverage?.mode !== "strict" ||
+    !tapePrincipal ||
+    tapePrincipal.login !== report.owner ||
     !(
       (coverage.source === "sealed-tape" && coverage.principal === undefined) ||
       (coverage.source === "sealed-tape-and-dated-dispatch" &&
-        ownerViewPrincipal(coverage.principal))
+        ownerViewPrincipal(coverage.principal, [report.owner]))
     )
   ) {
     throw new Error(
-      "Registration needs strict Dispatch coverage and a verified owner for dated reads"
+      "Registration needs strict Dispatch coverage with a tape principal and any dated socket principal matching the report owner"
     );
   }
   if (

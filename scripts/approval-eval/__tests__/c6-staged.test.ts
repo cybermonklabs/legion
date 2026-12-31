@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { type RetryFailure, updateRetryFailures } from "../c6-retry";
 import {
   attributed,
   attributedAtSource,
@@ -93,3 +94,45 @@ test("the leak controls name the planted packet, the planted tool answer and the
     },
   ]);
 });
+
+test("C6 retry windows belong to the failed read and only a matching success retires one", () => {
+  const item = "dispatch://TEST-1/ask/item-one";
+  const other = "dispatch://TEST-1/ask/item-two";
+  const first = "2026-01-01T00:00:00.000Z";
+  const before = "2026-01-01T00:29:59.999Z";
+  const boundary = "2026-01-01T00:30:00.000Z";
+  const answers = { operation: "/api/v1/me/answers", servedAt: requestedCut };
+  const thread = { operation: "/api/v1/issues/TEST-1/comments", servedAt: requestedCut };
+  const judgeFailure = "Production judge exited with SIGKILL";
+  const readFailure = (read: typeof answers, reason = "HTTP 403") => ({ read, reason });
+  let failures: RetryFailure[] = updateRetryFailures([], item, first, {
+    failed: [readFailure(answers), { reason: judgeFailure }],
+  }).pending;
+  failures = updateRetryFailures(failures, other, first, {
+    failed: [readFailure(thread)],
+  }).pending;
+  const retry = updateRetryFailures(failures, item, before, {
+    served: [{ ...answers, servedAt: "2025-12-31T19:00:00-05:00" }],
+    failed: [readFailure(thread)],
+  });
+  expect(retry.expired).toEqual([]);
+  expect(retry.pending).toEqual([
+    { item: other, read: thread, reason: "HTTP 403", firstFailedAt: first, lastFailedAt: first },
+    { item, read: thread, reason: "HTTP 403", firstFailedAt: before, lastFailedAt: before },
+  ]);
+  const next = updateRetryFailures(retry.pending, other, boundary, {
+    failed: [readFailure(thread, "HTTP 429")],
+  });
+  expect(next.expired).toEqual([
+    { item: other, read: thread, reason: "HTTP 429", firstFailedAt: first, lastFailedAt: boundary },
+  ]);
+  expect(next.pending).toContainEqual(retry.pending[1]);
+  const skipped = updateRetryFailures(retry.pending, other, boundary, {
+    skipped: [thread],
+    failed: [],
+  });
+  expect(skipped.expired).toEqual([retry.pending[0]]);
+  expect(skipped.expired[0].lastFailedAt).toEqual(first);
+});
+
+const requestedCut = "2026-01-01T00:00:00Z";

@@ -13,6 +13,7 @@ import {
   type SampleWakePorts,
   sampleDecision,
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import { samplingPopulation } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 
 type Row = Record<string, unknown>;
 
@@ -33,6 +34,7 @@ function candidate(name: string, fields: Partial<SampleCandidate> = {}): SampleC
     revision: '"edit-1"',
     source: "dispatch",
     arrivedAt: "2026-03-01T09:30:00Z",
+    sourceObservedAt: "2026-03-01T10:00:00Z",
     question: `Which cache policy should ${name} use?`,
     options: ["Keep", "Remove"],
     mode: "decide",
@@ -292,6 +294,24 @@ test("a drawn verdict is stored and read back before its ask opens; changed text
   }
 });
 
+test("a failed private commitment append sends no Dispatch request", async () => {
+  const { journal, posts, ports } = world([0.01]);
+  await expect(
+    runSampleWake(wake("wake-1", [candidate("drawn")]), {
+      ...ports,
+      journal: {
+        ...ports.journal,
+        append: async (record) => {
+          if (record.type === "fixed") throw new Error("disk full");
+          await ports.journal.append(record);
+        },
+      },
+    })
+  ).rejects.toThrow("disk full");
+  expect(types(journal)).toEqual(["population", "selection"]);
+  expect(posts).toEqual([]);
+});
+
 test("the Dispatch ask carries the item's question and option labels alone", async () => {
   const item = candidate("neutral", { multiple: true });
   const { posts, ports, journal } = world([0.01]);
@@ -350,6 +370,7 @@ test("an invalid or contradictory journal is refused before any write and before
     mode: "decide" as const,
     source: "dispatch" as const,
     arrivedAt: "2026-03-01T09:30:00Z",
+    sourceObservedAt: "2026-03-01T10:00:00Z",
     age,
     verdict: "act" as const,
   });
@@ -985,7 +1006,11 @@ test("a rerun draws no recorded item again and draws a population left without i
       },
     })
   ).rejects.toThrow("ledger unavailable");
-  await runSampleWake(wake("wake-2", items, session, 0.1), broken.ports);
+  const seenAgain = items.map((item) => ({
+    ...item,
+    sourceObservedAt: "2026-03-01T10:00:10Z",
+  }));
+  await runSampleWake(wake("wake-2", seenAgain, session, 0.1), broken.ports);
   expect(
     broken.journal.map((record) => [record.type, "wakeId" in record ? record.wakeId : null])
   ).toEqual([
@@ -1001,6 +1026,25 @@ test("a rerun draws no recorded item again and draws a population left without i
     items[0].key,
     "wake-1",
   ]);
+  expect(fixed.sample.item.sourceObservedAt).toBe(items[0].sourceObservedAt);
+});
+
+test("delivery of a ledger-backed draw leaves older uncommitted populations undrawn", async () => {
+  const current = candidate("ledger-selected");
+  const w = world();
+  const older = [candidate("interrupted")];
+  w.journal.push(
+    samplingPopulation({ wakeId: "older", wokeAt, share: 0.1, items: older }),
+    samplingPopulation({ wakeId: "recorded", wokeAt, share: 0.1, items: [current] }),
+    { type: "selection", wakeId: "recorded", selected: [id(current)] }
+  );
+  const resumed = { ...wake("resume", [current], session, 0.2), recordedOnly: true };
+  const result = await runSampleWake(resumed, {
+    ...w.ports,
+    random() { throw new Error("delivery cannot draw"); },
+  });
+  expect(result.opened.map(({ item }) => item.key)).toEqual([current.key]);
+  expect([...readSampleJournal(w.journal).selections.keys()]).toEqual(["recorded"]);
 });
 
 test("a selected revision gone before its commitment lapses, and its new revision is drawn on its own", async () => {
@@ -1057,7 +1101,7 @@ test("the journal reads back as the audit's population, opened draws and direct 
   ]);
   expect(read.opened[0]?.sample.item.verdict.text).toBe("Private verdict for x.");
   expect(read.answers).toEqual([
-    { ask: askRef(1), actor: { kind: "user", id: owner }, user: owner, at, choice: "Keep" },
+    { ask: askRef(1), actor: { kind: "user", id: owner }, user: owner, at, choice: "Keep", selected: ["Keep"], text: null },
   ]);
   const tampered: [string, (record: SampleJournalRecord) => SampleJournalRecord][] = [
     ["no commitment", (record) => record],
@@ -1250,6 +1294,45 @@ test("a receipt that Dispatch's clock dates before the local commitment is still
     false,
     ["population", "selection", "fixed", "opening"],
   ]);
+});
+
+test("a source arrival ahead of the worker clock remains eligible for a commitment", async () => {
+  const arrivedAt = "2026-03-01T10:00:01.050Z";
+  const sourceObservedAt = "2026-03-01T10:00:01.051Z";
+  const item = candidate("source-ahead", { arrivedAt, sourceObservedAt });
+  const { journal, ports } = world([0.01]);
+  const result = await runSampleWake(wake("wake-1", [item]), ports);
+  const recorded = readSampleJournal(journal);
+  expect(recorded.populations.get("wake-1")?.record.eligible).toMatchObject([
+    { key: item.key, arrivedAt, sourceObservedAt, age: "under_1h" },
+  ]);
+  expect(result.opened).toMatchObject([{ item: { arrivedAt, sourceObservedAt }, fixedAt: at(1) }]);
+  expect(types(journal)).toEqual(["population", "selection", "fixed", "opening", "opened"]);
+});
+
+test("sample age uses the source read at the one-hour and 24-hour boundaries", async () => {
+  const sourceObservedAt = "2026-03-02T11:00:00.000001Z";
+  const ages = [
+    ["2026-03-02T10:00:00.000002Z", "under_1h"],
+    ["2026-03-02T10:00:00.000001Z", "1h_to_24h"],
+    ["2026-03-02T10:00:00.000000Z", "1h_to_24h"],
+    ["2026-03-01T11:00:00.000002Z", "1h_to_24h"],
+    ["2026-03-01T11:00:00.000001Z", "24h_or_more"],
+    ["2026-03-01T11:00:00.000000Z", "24h_or_more"],
+  ] as const;
+  const items = ages.map(([arrivedAt], index) =>
+    candidate(`age-${index}`, { arrivedAt, sourceObservedAt })
+  );
+  const { journal, ports } = world();
+  await runSampleWake(wake("wake-1", items, session, 0), ports);
+  const population = readSampleJournal(journal).populations.get("wake-1")?.record;
+  expect(population?.eligible.map(({ age }) => age)).toEqual(ages.map(([, expected]) => expected));
+  const unseen = candidate("unseen", {
+    arrivedAt: "2026-03-02T11:00:00.000002Z",
+    sourceObservedAt,
+  });
+  await expect(runSampleWake(wake("wake-2", [unseen]), ports)).rejects.toThrow(/source observation/);
+  expect(journal.map(({ type }) => type)).toEqual(["population", "selection"]);
 });
 
 test("a revision drawn under one sampling policy is drawn again under the next; a selected one keeps its ask", async () => {

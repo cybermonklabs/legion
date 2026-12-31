@@ -189,18 +189,23 @@ export function parseEntry(value: unknown): ProxyEntry {
   return { ...entry, ...validator?.(entry), type, kind, id, at, session, actor };
 }
 
-export function newEntry(fields: Record<string, unknown>): ProxyEntry {
-  const supplied = Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined)
-  );
-  const now = new Date();
+export function encodeEntryId(at: Date, entropy: string): string {
   const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-  let value = (BigInt(now.valueOf()) << 80n) | BigInt(`0x${randomBytes(10).toString("hex")}`);
+  let value = (BigInt(at.valueOf()) << 80n) | BigInt(`0x${entropy}`);
   let id = "";
   for (let index = 0; index < 26; index++) {
     id = alphabet[Number(value & 31n)] + id;
     value >>= 5n;
   }
+  return id;
+}
+
+export function newEntry(fields: Record<string, unknown>): ProxyEntry {
+  const supplied = Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined)
+  );
+  const now = new Date();
+  const id = encodeEntryId(now, randomBytes(10).toString("hex"));
   return parseEntry({ id, at: now.toISOString(), ...supplied });
 }
 

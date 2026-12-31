@@ -1,5 +1,6 @@
 import type { Kind, Mode, ProxyConfig } from "./config.ts";
 import { credentialFor } from "./config-credentials.ts";
+import { compareDatedTimes, datedNanoseconds } from "./dated-time.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { latestHistoricalRound } from "./spec-round-versions.ts";
@@ -64,8 +65,6 @@ function measuredMode(
   ) {
     return { mode: "shadow", reason: `Shadow round requires at least ${minimum} owner answers` };
   }
-  const roundAt = Date.parse(round.at);
-  const configAt = Date.parse(config.changed_at);
   const answered = records.some((record) => {
     if (
       record.type !== "shadow_report" ||
@@ -73,16 +72,20 @@ function measuredMode(
       record.project !== round.project ||
       record.round_id !== round.id ||
       record.report !== round.report ||
-      typeof record.answered_at !== "string"
+      datedNanoseconds(record.answered_at) === null ||
+      (record.opened_at !== undefined &&
+        !(compareDatedTimes(record.opened_at, record.answered_at) < 0))
     )
       return false;
-    const answeredAt = Date.parse(record.answered_at);
-    return roundAt <= answeredAt && answeredAt < configAt;
+    return (
+      compareDatedTimes(round.at, record.at) <= 0 &&
+      compareDatedTimes(record.at, config.changed_at) < 0
+    );
   });
   if (!answered) {
     return {
       mode: "shadow",
-      reason: "No matching shadow report was answered before the config edit",
+      reason: "No matching shadow report acknowledgement was recorded before the config edit",
     };
   }
 

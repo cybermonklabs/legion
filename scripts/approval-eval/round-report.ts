@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { encodeEntryId } from "../../skills/owner-proxy/scripts/lib/entry.ts";
+import type { HistoricalRoundReceipt } from "../../skills/owner-proxy/scripts/lib/spec-round-receipt.ts";
 import type { PolicyRound } from "./policy-round";
 import type { SpecComparisonEvidence } from "./spec-round";
 import type { SpecSnapshotEvidence } from "./spec-round-input";
@@ -151,19 +153,15 @@ export function readRoundMetrics(measured: MeasuredRound): Reading[] {
   }));
 }
 
-function scheduledRoundId(kind: string, at: string): string {
-  const entropy = createHash("sha256").update(`${kind}\n${at}`).digest("hex").slice(0, 20);
-  let value = (BigInt(Date.parse(at)) << 80n) | BigInt(`0x${entropy}`);
-  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-  let id = "";
-  for (let digit = 0; digit < 26; digit++) {
-    id = alphabet[Number(value & 31n)] + id;
-    value >>= 5n;
-  }
-  return id;
+function scheduledRoundId(kind: string, at: string, platformRun: string): string {
+  const entropy = createHash("sha256").update(`${kind}\n${at}\n${platformRun}`).digest("hex");
+  return encodeEntryId(new Date(at), entropy.slice(0, 20));
 }
 
-export function makeRoundReceipt(measured: MeasuredRound, writer: ReceiptWriter) {
+export function makeRoundReceipt(
+  measured: MeasuredRound,
+  writer: ReceiptWriter
+): HistoricalRoundReceipt {
   const evidence = registeredSummary(measured);
   const spec = measured.specComparison;
   if (spec && spec.arm !== "current")
@@ -180,7 +178,7 @@ export function makeRoundReceipt(measured: MeasuredRound, writer: ReceiptWriter)
   return {
     ...writer,
     ...(spec && {
-      id: scheduledRoundId(kind, spec.scheduledAt),
+      id: scheduledRoundId(kind, spec.scheduledAt, evidence.platformRun),
       at: measured.measuredAt,
       arrived: spec.scheduledAt,
     }),

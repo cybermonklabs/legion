@@ -341,6 +341,7 @@ export async function prepareOwnerRun(
             "Offline single-item replay. The sealed packet supplies all evidence. Record startup, judgement and stop locally; do not access live sources. Only read and write inside this judgement directory.",
           principles: principlesPath,
           ledger,
+          report_to: `file:${join(directory, "report.json")}`,
           sample: 0,
           kinds: {
             approvals: "shadow",

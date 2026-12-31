@@ -1,6 +1,8 @@
 import { field } from "./json.ts";
+import { samplingAge } from "./sample-age.ts";
 import {
   type EligibleSample,
+  SAMPLING_STRATA,
   SAMPLE_SOURCES,
   SAMPLE_VERDICTS,
   type SampleIdentity,
@@ -43,14 +45,6 @@ export function policyKey(mode: unknown, share: unknown): string {
   return JSON.stringify([mode, share]);
 }
 
-function samplingAge(arrivedAt: string, wokeAt: string): EligibleSample["age"] {
-  const hours = (Date.parse(wokeAt) - Date.parse(arrivedAt)) / 3_600_000;
-  if (!(hours >= 0)) throw new Error("An eligible sample must arrive by its sampling wake");
-  if (hours < 1) return "under_1h";
-  if (hours < 24) return "1h_to_24h";
-  return "24h_or_more";
-}
-
 export function checkShare(share: number) {
   if (!Number.isFinite(share) || share < 0 || share > 1) {
     throw new Error("The sample share needs a number from 0 to 1");
@@ -72,7 +66,9 @@ export function samplingPopulationIndex(record: SamplingPopulation) {
       !SAMPLE_SOURCES.includes(item.source) ||
       !SAMPLE_VERDICTS.includes(item.verdict) ||
       (item.mode !== "shadow" && item.mode !== "decide") ||
-      item.age !== samplingAge(item.arrivedAt, record.wokeAt)
+      (item.sourceObservedAt === undefined
+        ? !SAMPLING_STRATA.age.includes(item.age)
+        : item.age !== samplingAge(item.arrivedAt, item.sourceObservedAt))
     ) {
       throw new Error(`Invalid eligible sample strata for ${item.key}`);
     }
@@ -82,11 +78,11 @@ export function samplingPopulationIndex(record: SamplingPopulation) {
   return items;
 }
 
-function samplingPopulation(wake: {
+export function samplingPopulation(wake: {
   wakeId: string;
   wokeAt: string;
   share: number;
-  items: readonly SamplingItem[];
+  items: readonly Omit<SamplingItem, "question" | "options">[];
 }): SamplingPopulation {
   const { wakeId, wokeAt, share } = wake;
   const population: SamplingPopulation = {
@@ -95,7 +91,7 @@ function samplingPopulation(wake: {
     wokeAt,
     share,
     eligible: wake.items.map(
-      ({ key, kind, revision, project, mode, source, arrivedAt, verdict }) => ({
+      ({ key, kind, revision, project, mode, source, arrivedAt, sourceObservedAt, verdict }) => ({
         key,
         kind,
         revision,
@@ -103,7 +99,8 @@ function samplingPopulation(wake: {
         mode,
         source,
         arrivedAt,
-        age: samplingAge(arrivedAt, wokeAt),
+        sourceObservedAt,
+        age: samplingAge(arrivedAt, sourceObservedAt),
         verdict: verdict.category,
       })
     ),

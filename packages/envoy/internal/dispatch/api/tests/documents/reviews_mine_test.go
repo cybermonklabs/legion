@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -263,5 +264,64 @@ func TestMyReviewsUsesHistoricalAssignmentBeforeCountingAndPaging(t *testing.T) 
 	}
 	if got := read(testserver.WithAsOf(t, route, cut), "bob", true); got.Total != 0 || len(got.Rows) != 0 {
 		t.Fatalf("Bob saw a review he would not have received at the cut: %+v", got)
+	}
+}
+
+func TestMyReviewsSkipsASequencedReviewWithoutAnEventAtTheCut(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "HIST", "Historical reviews", "A spec")
+	document := testserver.CreateProjectDocument(t, handler, "HIST", "Independent review", "# Review\n")
+	review := func(artifactID, reason string) model.ArtifactReview {
+		t.Helper()
+		response := apitest.WantStatus(t, reason, apitest.DispatchRequest(t, handler, http.MethodPost,
+			"/api/v1/artifacts/"+artifactID+"/reviews", map[string]string{"state": "changes_requested", "reason": reason},
+			"alice"), http.StatusCreated)
+		return apitest.DecodeBody[model.ArtifactReview](t, response)
+	}
+	older := review(issue.PrimaryArtifactID, "Earlier review")
+	newer := review(document.ID, "Later review")
+	cut := apitest.DatabaseCut(t, database)
+	future := review(document.ID, "Review written after the cut")
+	tag, err := database.Pool.Exec(t.Context(), `update artifact_reviews
+		set created_at = $2 where id = $1 and event_seq is not null and created_at > $2`, future.ID, cut.Time())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("put only the candidate row at the cut: %d rows, %v", tag.RowsAffected(), err)
+	}
+
+	const route = "/api/v1/me/reviews?project=HIST&limit=1"
+	type page struct {
+		Rows   []model.ArtifactReview `json:"rows"`
+		Total  int                    `json:"total"`
+		Limit  int                    `json:"limit"`
+		Offset int                    `json:"offset"`
+	}
+	read := func(path string, historical bool) page {
+		t.Helper()
+		response := apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		if historical && response.Header().Get("Dispatch-As-Of") != cut.String() {
+			t.Fatalf("review cut = %q, want %q", response.Header().Get("Dispatch-As-Of"), cut.String())
+		}
+		return apitest.DecodeBody[page](t, response)
+	}
+	if present := read(route, false); present.Total != 3 || len(present.Rows) != 1 ||
+		present.Rows[0].ID != future.ID || !present.Rows[0].CreatedAt.After(cut.Time()) {
+		t.Fatalf("present history must show the future candidate by its event time: %+v", present)
+	}
+	for offset, want := range []model.ArtifactReview{newer, older, {}} {
+		path := testserver.WithAsOf(t, route+"&offset="+strconv.Itoa(offset), cut)
+		got := read(path, true)
+		if got.Total != 2 || got.Limit != 1 || got.Offset != offset {
+			t.Fatalf("historical review page %d has the wrong bounds: %+v", offset, got)
+		}
+		if want.ID == "" {
+			if len(got.Rows) != 0 {
+				t.Fatalf("the past page after both dated reviews is not empty: %+v", got)
+			}
+		} else if len(got.Rows) != 1 || got.Rows[0].ID != want.ID || got.Rows[0].ArtifactID != want.ArtifactID ||
+			got.Rows[0].Reason == nil || want.Reason == nil || *got.Rows[0].Reason != *want.Reason ||
+			got.Rows[0].CreatedAt.After(cut.Time()) {
+			t.Fatalf("historical review page %d = %+v, want review %+v", offset, got, want)
+		}
 	}
 }
