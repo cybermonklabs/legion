@@ -673,3 +673,23 @@ func TestWouldTakeRefusesStandingGateFailureInBothCIModes(t *testing.T) {
 		})
 	}
 }
+
+func TestTheBotsKeptAnswerMovesWhenTheProjectGatesOtherSteps(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	w, asked := claimTakesWindow(t)
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	before := asked()
+	if before != 1 {
+		t.Fatalf("setup: the first pass read #1's results %d times; want 1", before)
+	}
+	if tag := w.h.Exec(`update projects set gated_steps = array['spec'] where key = 'ACME'`); tag.RowsAffected() != 1 {
+		t.Fatalf("setup: updated %d projects, want ACME alone", tag.RowsAffected())
+	}
+	w.h.Pass()
+	w.requireHooked(t, "the pass after ACME gated its spec step", 2)
+	if got := asked(); got == before {
+		t.Fatalf("ACME's new gated steps left #1's kept WouldTake answer standing: %d results reads of #1, want a new read", got)
+	}
+}
