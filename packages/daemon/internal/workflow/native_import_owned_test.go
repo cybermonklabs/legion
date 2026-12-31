@@ -20,6 +20,7 @@ const (
 	noNativeImport nativeImportStage = iota
 	stagedForNativeImport
 	importedByNativeImport
+	stagedAtAnEarlierGeneration
 )
 
 var nativeImportCases = []struct {
@@ -28,6 +29,7 @@ var nativeImportCases = []struct {
 }{
 	{name: "an issue the upgrade staged for the native import", stage: stagedForNativeImport},
 	{name: "an issue the native import imported", stage: importedByNativeImport},
+	{name: "an issue whose import row names an earlier generation", stage: stagedAtAnEarlierGeneration},
 	{name: "control: an issue with no import row", stage: noNativeImport},
 }
 
@@ -36,9 +38,16 @@ func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	if stage == noNativeImport {
 		return
 	}
+	importGeneration := int64(generation)
+	if stage == stagedAtAnEarlierGeneration {
+		if generation == 0 {
+			t.Fatalf("%s stands at generation 0, so no import row can name an earlier one", key)
+		}
+		importGeneration--
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-			values ($1, 'LEGION', gen_random_uuid(), $2, '[]', '{}')`, key, int64(generation)); err != nil {
+			values ($1, 'LEGION', gen_random_uuid(), $2, '[]', '{}')`, key, importGeneration); err != nil {
 			return err
 		}
 		if stage != importedByNativeImport {
@@ -101,7 +110,8 @@ func legacyImplementerStart(t *testing.T) *attestationFixture {
 }
 
 // The boot hands back a start the deployment refused for a lost model (handBackRefusedStarts) only for an issue the
-// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import.
+// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import, whatever
+// generation the row names.
 func TestTheBootHandsBackNoRefusedStartOfAnIssueTheNativeImportOwns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range nativeImportCases {
@@ -131,7 +141,8 @@ func TestTheBootHandsBackNoRefusedStartOfAnIssueTheNativeImportOwns(t *testing.T
 }
 
 // The boot stops a task whose step's model the deployment no longer lists (stopLostRoles) only for an issue the
-// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import.
+// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import, whatever
+// generation the row names.
 func TestTheBootStopsNoTaskOfAnIssueTheNativeImportOwns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range nativeImportCases {

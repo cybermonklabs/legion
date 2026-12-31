@@ -92,11 +92,11 @@ func TestSeparateMergeTakesOnlyItsOwnPullRequestBesideWaitingDependents(t *testi
 	}
 	s.Tasks = append(s.Tasks, Task{ID: "other", State: TaskRunning, At: 1, PassedHead: "other-head",
 		Line: []LineStep{takeOwnImplStep("LEG-7/impl-other"), {Phase: Merging, Role: Merger, Claim: cMerger}}})
-	s, effects := Step(s, NewSettle(200))
+	s, _ = Step(s, NewSettle(200))
 	s.Tasks[0].PullState = PullRequestMerged
 	s.PullRequest.State = PullRequestMerged
 	s.CloseHeld = true
-	s, effects = Step(s, NewReport(300, retroReport(4, "fit")))
+	s, effects := Step(s, NewReport(300, retroReport(4, "fit")))
 	if a := taskIn(t, s, "a"); a.State != TaskDone || a.At != 6 {
 		t.Fatalf("after its own merge, a = %s at %d; want only a settled at its merge", a.State, a.At)
 	}
