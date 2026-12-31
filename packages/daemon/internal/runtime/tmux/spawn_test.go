@@ -125,7 +125,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
-		"-e", "PI_CONFIG_FILES=:",
+		"-e", "PI_CONFIG_FILES=",
 		"-e", "GIT_TERMINAL_PROMPT=0",
 		"-e", "PERSON_SIGNIN_TRADE=off",
 		"-e", "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-43,legion.role=tester",
@@ -262,14 +262,13 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 func TestPaneVariablesLeavesTheStateDirectoryUntouched(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	for _, spec := range []runtime.SpawnSpec{testSpec(), controllerSpec(t, "omp")} {
-		variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != ":" {
-			t.Errorf("PaneVariables gives the %s PI_CONFIG_FILES=%q (set %t), want a list that names no file", spec.Role, got, set)
-		}
+	spec := testSpec()
+	variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
 	}
 	entries, err := os.ReadDir(stateDir)
 	if err != nil {

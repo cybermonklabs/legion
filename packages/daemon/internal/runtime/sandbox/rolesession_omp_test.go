@@ -79,7 +79,7 @@ func TestPodLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
 				argv[i] = strings.ReplaceAll(arg, from, mounted+"/")
 			}
 			argv = append(argv, "--", probe.Script)
-			probe.Check(t, argv, env, testbin.RoleMaxRetries, probe.Operator, probe.Role)
+			probe.Check(t, argv, env, testbin.RoleMaxRetries, filepath.Join(mounted, runtime.OMPWorkerSettingsFile), probe.Operator, probe.Role)
 		})
 	}
 }

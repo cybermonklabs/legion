@@ -55,7 +55,7 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 		Script: filepath.Join(dir, "probe"), Operator: filepath.Join(dir, "operator.yml"), Role: filepath.Join(dir, "role.yml"),
 	}
 	for file, content := range map[string]string{
-		p.Operator: fmt.Sprintf("retry:\n  maxRetries: %d\nasync:\n  maxJobs: %d\n", OperatorMaxRetries, operatorMaxJobs),
+		p.Operator: fmt.Sprintf("retry:\n  maxRetries: %d\nasync:\n  maxJobs: %d\ntools:\n  textToolCalls: true\n", OperatorMaxRetries, operatorMaxJobs),
 		p.Role:     fmt.Sprintf("retry:\n  maxRetries: %d\n", RoleMaxRetries),
 	} {
 		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
@@ -64,7 +64,7 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 	}
 	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
 set -eu
-for name in retry.maxRetries async.maxJobs; do
+for name in retry.maxRetries async.maxJobs tools.textToolCalls task.crossInstance; do
   "$LEGION_PROBE_OMP" config get "$name" --json > "$LEGION_PROBE_OUTPUT/$name"
 done
 printf '%s' "${PI_CONFIG_FILES-}" >"$LEGION_PROBE_OUTPUT/overlays"
@@ -86,7 +86,7 @@ printf '%s' "${PI_CONFIG_FILES-}" >"$LEGION_PROBE_OUTPUT/overlays"
 func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries int, wantOverlays ...string) {
 	t.Helper()
 	if overlays := filepath.SplitList(shimwire.EnvValue(env, "PI_CONFIG_FILES")); !slices.Equal(overlays, wantOverlays) {
-		t.Errorf("launch overlays = %q, want the configured files alone: %q", overlays, wantOverlays)
+		t.Errorf("launch overlays = %q, want the daemon's settings and then the configured files: %q", overlays, wantOverlays)
 	}
 	ctx := testwait.Context(t)
 	deadline, _ := ctx.Deadline()
@@ -127,14 +127,17 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries i
 	if err := testwait.Receive(t, "the worker shim to use the daemon connection", acked); err != nil {
 		t.Fatalf("worker shim connection: %v", err)
 	}
-	for name, want := range map[string]int{"retry.maxRetries": wantRetries, "async.maxJobs": operatorMaxJobs} {
+	for name, want := range map[string]any{
+		"retry.maxRetries": float64(wantRetries), "async.maxJobs": float64(operatorMaxJobs),
+		"tools.textToolCalls": true, "task.crossInstance": false,
+	} {
 		raw, err := os.ReadFile(filepath.Join(output, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var setting struct{ Value int }
+		var setting struct{ Value any }
 		if err := json.Unmarshal(raw, &setting); err != nil || setting.Value != want {
-			t.Errorf("wrapped Oh My Pi: %s = %s, want %d (%v)", name, raw, want, err)
+			t.Errorf("wrapped Oh My Pi: %s = %s, want %v (%v)", name, raw, want, err)
 		}
 	}
 }

@@ -365,6 +365,9 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 	spec := claudeWorkerSpec(t)
 	start := launcherCommand(launchOf(t, r, spec), r)
+	if settings, carried := start.Files[runtime.OMPWorkerSettingsFile]; carried {
+		t.Errorf("the Claude launch carries Oh My Pi's settings: %q", settings)
+	}
 	raw, carried := start.Files[claudeMCPFile]
 	if !carried {
 		t.Fatalf("the start command carries the files %v, want %s among them", slices.Sorted(maps.Keys(start.Files)), claudeMCPFile)

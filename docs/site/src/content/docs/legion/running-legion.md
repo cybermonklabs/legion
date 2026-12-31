@@ -1443,6 +1443,10 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
+  The daemon stages a settings file of its own for each launch on Oh My Pi, the controller's included, and lists it before the operator, role, experiment and memory overlays, so each of those wins over it.
+  It turns on `tools.intentTracing`, with which Dispatch's live view titles a tool call in the agent's own words.
+  It turns off `task.crossInstance`, with which one agent could read another's output and start a turn in it, and `tools.textToolCalls`.
+
   Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
   It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.

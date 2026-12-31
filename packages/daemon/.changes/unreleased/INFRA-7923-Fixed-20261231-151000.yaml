@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A role whose configuration names no Oh My Pi settings overlay no longer takes one from the repository: Oh My Pi reads an empty or absent `PI_CONFIG_FILES` from an `.env` file, the checkout's first, so a repository could name settings that count as the operator's. Both runtimes now start such a role, the controller included, with a list that names no file. A `PI_CONFIG_FILES` in the operator's own `~/.env` has no effect on a role any more: name the file in `runtime.tmux.pi_config_files`, `runtime.kubernetes.pod.env` or `role_config_files`.
+  A role whose configuration names no Oh My Pi settings overlay no longer takes one from the repository: Oh My Pi reads an empty or absent `PI_CONFIG_FILES` from an `.env` file, the checkout's first, so a repository could name settings that count as the operator's. Each launch on Oh My Pi, the controller's included, now names a settings file of the daemon's, so its list is never empty. A `PI_CONFIG_FILES` in the operator's own `~/.env` has no effect on a role any more: name the file in `runtime.tmux.pi_config_files`, `runtime.kubernetes.pod.env` or `role_config_files`.
 time: 2026-12-31T15:10:00Z
 custom:
   Issue: INFRA-7923

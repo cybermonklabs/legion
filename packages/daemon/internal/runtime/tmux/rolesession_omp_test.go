@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -41,8 +42,8 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 	if err := json.Unmarshal(raw, &result); err != nil || result.Value == nil {
 		t.Fatalf("omp config get printed %q (%v), want a boolean setting", raw, err)
 	}
-	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != ":" {
-		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want a list that names no file", got, set)
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
 	}
 }
 
@@ -65,7 +66,11 @@ func TestAPaneWithNoOverlayTakesNoneFromTheCheckout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: checkout}, nil)
+	settings, err := runtime.WriteOMPWorkerSettings(dir, testSpec(), paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: checkout, OMPSettingsFile: settings}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +140,8 @@ func TestPaneLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
 			}
 			_, env := newWindow(t, f, spec)
 			argv := []string{"/bin/sh", "-c", f.paneCommand(t)}
-			probe.Check(t, argv, env, tc.want, configured...)
+			settings := runtime.SecretFilePath(f.stateDir, runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile))
+			probe.Check(t, argv, env, tc.want, append([]string{settings}, configured...)...)
 		})
 	}
 }

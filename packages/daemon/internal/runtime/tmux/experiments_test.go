@@ -108,7 +108,7 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 				spec := drawnIntoBoth(t, f, dir, role, tc.reversed)
 				argv, pairs := newWindow(t, f, spec)
 				launches++
-				checkWorkerPaneOverlays(t, pairs, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays)...)
+				checkWorkerPaneOverlays(t, pairs, f.stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays)...)
 				prompt := panePrompt(t, role, argv)
 				tail := "Deployment instructions."
 				for _, name := range tc.prompt {
@@ -155,7 +155,7 @@ func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.
 		t.Errorf("a control tree's system prompt =\n%s\nwant the one a tree in no experiment gets:\n%s", controlPrompt, nonePrompt)
 	}
 	for _, pairs := range [][]string{controlPairs, nonePairs} {
-		checkWorkerPaneOverlays(t, pairs, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester])...)
+		checkWorkerPaneOverlays(t, pairs, stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester])...)
 	}
 }
 
@@ -177,10 +177,7 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 			})
 			_, pairs := newWindow(t, f, controllerSpec(t, "omp"))
 			read++
-			want := "PI_CONFIG_FILES=" + strings.Join(slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleController]), ":")
-			if !slices.Contains(pairs, want) {
-				t.Errorf("the controller's pairs = %q, want %q: it is in no experiment", pairs, want)
-			}
+			checkWorkerPaneOverlays(t, pairs, f.stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleController])...)
 		})
 	}
 	if read != 2 {

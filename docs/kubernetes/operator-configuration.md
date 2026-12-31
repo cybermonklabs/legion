@@ -350,7 +350,9 @@ each issue's pod (every role of it alike) and the image probe's.
   It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
   The current configuration may name files under mounts that the pod was created too early to have.
   Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
-  When no configured entry survives filtering, the list is `:`, which names no file.
+  The daemon also sends its own settings file with each launch on Oh My Pi, including a relaunch in a kept pod, and lists it first.
+  The launcher stages the file in the role's private generation directory.
+  When no configured entry survives filtering, that file is the only entry.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
@@ -907,9 +909,13 @@ If the volume fills, a new key write can fail for any slot without deleting the 
 - **Settings order.**
   Oh My Pi reads `PI_CONFIG_FILES` in order.
   Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
-  The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
-  With no file to name, the list is `:`, which names no file: Oh My Pi fills an empty list from the checkout's or the home's `.env`.
+  The list starts with the daemon's own settings file, then the operator's files, then the role's own files, then the unit's experiment or memory overlays.
+  The daemon stages its file for every launch on Oh My Pi, the controller's and one in a kept pod included, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
+  The file sets `tools.intentTracing` to `true`, so that Dispatch's live view titles a tool call with the agent's own words, `task.crossInstance` to `false`, so that no agent reads another's output or starts a turn in it past the daemon, and `tools.textToolCalls` to `false`.
+  An operator's file that names one of these keys wins.
+  For a kept pod that still runs Oh My Pi 18, it also sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`; Oh My Pi 19.9 has no such settings.
   The shim passes the list through.
+  A launch on another program receives no such file.
   Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:

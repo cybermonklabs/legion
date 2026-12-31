@@ -107,7 +107,7 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 		promptFile := runtime.SecretFilePath(stateDir, runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile))
 		atState := shellprefix.Word(strings.Replace(promptFile, stateDir, baselineStateDir, 1))
 		baseline[string(role)] = launchBaseline{
-			PiConfigFiles:      told,
+			PiConfigFiles:      strings.Replace(told, stateDir, baselineStateDir, 1),
 			AppendSystemPrompt: strings.Replace(word, shellprefix.Word(promptFile), atState, 1),
 		}
 	}

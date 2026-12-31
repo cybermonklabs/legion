@@ -4,17 +4,25 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -158,28 +166,82 @@ func TestAPanesWorkerSettingsSurviveBootAndLeaveOnRelease(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			stateDir := t.TempDir()
-			token, err := claim.NewToken("omp", "LEGION-1", claim.RoleTester)
+			capture := filepath.Join(stateDir, "overlay-path")
+			bin := filepath.Join(stateDir, "tmux")
+			paneProcess := exec.Command("sh", "-c", "while kill -0 "+strconv.Itoa(os.Getpid())+" 2>/dev/null; do sleep 0.05; done")
+			if err := paneProcess.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = paneProcess.Process.Kill()
+				_ = paneProcess.Wait()
+			})
+			script := fmt.Sprintf(`#!/bin/sh
+shift 2
+case "$1" in
+  has-session|set-option) exit 0 ;;
+  new-window)
+    for entry do
+      case "$entry" in PI_CONFIG_FILES=*) printf '%%s' "${entry#PI_CONFIG_FILES=}" > %s ;; esac
+    done
+    printf '@1 %%s %%s\n' '%%1' %d
+    ;;
+  *) exit 2 ;;
+esac
+`, shellprefix.Word(capture), paneProcess.Process.Pid)
+			if err := execfile.Write(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			rt, err := tmux.New(tmux.Options{
+				Project: "omp", StateDir: stateDir, TmuxPath: bin, StreamAddress: "unix:///fixture",
+				DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2", Conns: fake.NewConns(),
+				Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp")},
+				StopGrace: time.Second, ProbeInterval: time.Second, Environ: []string{"PATH=" + stateDir},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const issue = "LEGION-1"
+			token, err := claim.NewToken("omp", issue, claim.RoleTester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompt := filepath.Join(stateDir, "prompt.md")
+			if err := os.WriteFile(prompt, []byte("Run the fixture."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loc, err := rt.Spawn(t.Context(), runtime.SpawnSpec{
+				Claim: token, Project: "omp", Issue: issue, Tree: issue, Role: claim.RoleTester, Generation: 1,
+				BootToken: "fixture", Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(capture)
 			if err != nil {
 				t.Fatal(err)
 			}
 			dir := runtime.SecretsDir(stateDir)
-			settings := runtime.SecretFilePath(stateDir, runtime.ClaimFile(token, "omp-worker-settings.yml"))
-			writeFile(t, settings)
-			before, err := os.ReadFile(settings)
+			paths := filepath.SplitList(string(raw))
+			if len(paths) != 1 || filepath.Dir(paths[0]) != dir {
+				t.Fatalf("the pane's PI_CONFIG_FILES = %q, want one file staged under %q", raw, dir)
+			}
+			overlay := paths[0]
+			before, err := os.ReadFile(overlay)
 			if err != nil || len(before) == 0 {
-				t.Fatalf("read the staged settings %q: %d bytes, %v", settings, len(before), err)
+				t.Fatalf("read the staged settings %q: %d bytes, %v", overlay, len(before), err)
 			}
 			if boot {
 				orphan := filepath.Join(dir, "unowned-fixture")
-				writeFile(t, orphan)
-				pruneAllBut(dir, []supervise.Claim{{Token: token, Locator: &runtime.Locator{
-					Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
-				}}}, quietLogger())
+				if err := os.WriteFile(orphan, []byte("orphan"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pruneAllBut(dir, []supervise.Claim{{Token: token, Locator: &loc}}, quietLogger())
 				if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("boot left the unowned control file: %v", err)
 				}
-				if after, err := os.ReadFile(settings); err != nil || !bytes.Equal(after, before) {
-					t.Errorf("boot lost the settings that an earlier daemon staged for the running pane: %v", err)
+				if after, err := os.ReadFile(overlay); err != nil || !bytes.Equal(after, before) {
+					t.Errorf("boot lost the running pane's settings %q: %v", overlay, err)
 				}
 				return
 			}
@@ -187,8 +249,8 @@ func TestAPanesWorkerSettingsSurviveBootAndLeaveOnRelease(t *testing.T) {
 			if _, _, err := store.ReleaseHolds(t.Context(), supervise.Claim{Token: token}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(settings); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("release left the settings that an earlier daemon staged: stat returned %v", err)
+			if _, err := os.Stat(overlay); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("release left the pane's settings %q: stat returned %v", overlay, err)
 			}
 		})
 	}

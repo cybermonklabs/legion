@@ -52,7 +52,7 @@ func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]st
 	return nil, nil
 }
 
-func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
+func TestAMemoryGroupPaneNamesTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	instructions := filepath.Join(t.TempDir(), "memory-instructions.md")
@@ -65,7 +65,7 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: instructions}}
 
 	argv, pairs := newWindow(t, f, spec)
-	checkWorkerPaneOverlays(t, pairs, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
+	checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
 		"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml")
 	want := "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
 	if prompt := panePrompt(t, claim.RoleTester, argv); prompt != want {
@@ -97,7 +97,7 @@ func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
 		t.Errorf("a no-memory tree's system prompt under the block =\n%s\nwant the one a daemon with no block writes:\n%s", withPrompt, withoutPrompt)
 	}
 	for _, pairs := range [][]string{withoutPairs, withPairs} {
-		checkWorkerPaneOverlays(t, pairs, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml")
+		checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml")
 	}
 }
 
@@ -105,10 +105,7 @@ func TestTheControllersPaneNamesNoMemoryOverlay(t *testing.T) {
 	t.Parallel()
 	f := memoryRuntime(t, t.TempDir(), memoryOverlays)
 	_, pairs := newWindow(t, f, controllerSpec(t, "omp"))
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"
-	if !slices.Contains(pairs, want) {
-		t.Errorf("the controller's pairs = %q, want %q", pairs, want)
-	}
+	checkWorkerPaneOverlays(t, pairs, f.stateDir, "/etc/legion-operator/overlay.yml")
 
 	refused := controllerSpec(t, "omp")
 	refused.Variants = memoryDraw()

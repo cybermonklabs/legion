@@ -20,10 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-func checkWorkerPaneOverlays(t *testing.T, pairs []string, configured ...string) {
+func checkWorkerPaneOverlays(t *testing.T, pairs []string, stateDir string, configured ...string) {
 	t.Helper()
-	if raw, found := pairValue(pairs, "PI_CONFIG_FILES"); !found || !slices.Equal(filepath.SplitList(raw), configured) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want %q", raw, configured)
+	raw, found := pairValue(pairs, "PI_CONFIG_FILES")
+	files := filepath.SplitList(raw)
+	if !found || len(files) != len(configured)+1 || !slices.Equal(files[1:], configured) {
+		t.Fatalf("worker PI_CONFIG_FILES = %q, want the staged settings file followed by %q", raw, configured)
+	}
+	if path := files[0]; filepath.Dir(path) != filepath.Join(stateDir, "secrets") {
+		t.Errorf("worker's first overlay %q is outside the pane's secrets directory", path)
 	}
 }
 
@@ -287,7 +292,7 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 	if want := "LAKE_CACHE_DIR=/legion/lake-cache"; !slices.Contains(pairs, want) {
 		t.Errorf("the pane's pairs = %q, want %q", pairs, want)
 	}
-	checkWorkerPaneOverlays(t, pairs, "/etc/legion-operator/overlay.yml")
+	checkWorkerPaneOverlays(t, pairs, f.stateDir, "/etc/legion-operator/overlay.yml")
 	for _, pair := range pairs {
 		if strings.HasPrefix(pair, "PATH=") {
 			t.Errorf("PATH rode a -e pair: %q", pair)
@@ -352,6 +357,15 @@ func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
 	}
 }
 
+func TestAPaneWithNoOverlayNamesTheDaemonsSettingsAlone(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, nil, nil, func(*Options) {})
+	for _, spec := range []runtime.SpawnSpec{f.spec(t, claim.RoleTester), controllerSpec(t, "omp")} {
+		_, pairs := newWindow(t, f, spec)
+		checkWorkerPaneOverlays(t, pairs, f.stateDir)
+	}
+}
+
 func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 	t.Parallel()
 	own := map[claim.Role][]string{
@@ -383,18 +397,16 @@ func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 		return nil, nil
 	}
 	_, tester := launch(t, own, claim.RoleTester)
-	checkWorkerPaneOverlays(t, tester, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml", "/etc/legion-operator/tester.yml")
+	checkWorkerPaneOverlays(t, tester, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml", "/etc/legion-operator/tester.yml")
 	_, controller := launch(t, own, claim.RoleController)
-	if want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/fallback.yml"; !slices.Contains(controller, want) {
-		t.Errorf("the controller's pane pairs = %q, want %q", controller, want)
-	}
+	checkWorkerPaneOverlays(t, controller, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
 		with, pairs := launch(t, own, role)
 		without, _ := launch(t, nil, role)
 		if !slices.Equal(with, without) {
 			t.Errorf("the %s's new-window with another role's overlays =\n%q\nwant the one without the key:\n%q", role, with, without)
 		}
-		checkWorkerPaneOverlays(t, pairs, "/etc/legion-operator/overlay.yml")
+		checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml")
 	}
 }
 

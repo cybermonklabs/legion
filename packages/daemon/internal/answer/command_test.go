@@ -373,9 +373,15 @@ func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testin
 		FallbackChains struct {
 			Value map[string]any `json:"value"`
 		} `json:"retry.fallbackChains"`
+		CrossInstance struct {
+			Value *bool `json:"value"`
+		} `json:"task.crossInstance"`
 	}
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatalf("omp config list --json printed no settings: %v", err)
+	}
+	if read := listed.CrossInstance.Value; read == nil || *read {
+		t.Errorf("Oh My Pi does not read task.crossInstance false, which the daemon sets for every agent, from the answer's settings")
 	}
 	var wantRoles, wantChains map[string]any
 	if err := json.Unmarshal([]byte(rawRoles), &wantRoles); err != nil {
