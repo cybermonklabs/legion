@@ -657,7 +657,7 @@ impl Store {
             all.iter().for_each(|record| show(unit, &record.outputs));
         }
         for one in &self.waiting {
-            one.file.units().for_each(|unit| one.file.outputs(unit).iter().for_each(|outputs| show(unit, outputs)));
+            one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs));
         }
     }
 

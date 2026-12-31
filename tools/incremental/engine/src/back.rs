@@ -4,7 +4,7 @@
 //! thought of. So this knows each file that was put back, whatever leads to it. A unit is said to be restored only while all of
 //! its files are the ones that the engine wrote.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -36,8 +36,6 @@ struct One {
 pub struct Back {
     /// Each output of the units that are put back in this round, by the unit and its name. Nobody was told of them yet.
     now: BTreeMap<(String, String), One>,
-    /// The unit of each file that was put back for a unit that was given out.
-    given: HashMap<(u64, u64), String>,
 }
 
 /// This and all that is below it.
@@ -79,21 +77,5 @@ impl Back {
             }
         }
         changed
-    }
-
-    /// This unit is given out, so from now on somebody can rest on what was put back for it.
-    pub fn gives(&mut self, unit: &str) {
-        let from = (unit.to_owned(), String::new());
-        for (_, one) in self.now.range(from..).take_while(|((of, _), _)| of == unit) {
-            let files = one.files.iter().flatten().filter(|(_, mark)| mark.wrote.is_some());
-            self.given.extend(files.map(|(_, mark)| (mark.file, unit.to_owned())));
-        }
-    }
-
-    /// Whether this file was put back for another unit than this one, which was given out. An older one of the unit's own can go
-    /// where another result of it is wanted later in the run.
-    pub fn is_of_another(&self, unit: &str, at: &Path) -> bool {
-        let file = fs::symlink_metadata(at).ok().map(|there| Mark::of(&there).file);
-        file.and_then(|file| self.given.get(&file)).is_some_and(|other| other != unit)
     }
 }

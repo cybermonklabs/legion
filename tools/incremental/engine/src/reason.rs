@@ -44,6 +44,13 @@ pub enum NotUsed {
     Lacks,
     /// What its unit saw through a view can not be compared with what it sees now.
     View,
+    /// Its unit looked where a file lies that a result of another one left, and that may not be there from nothing.
+    LeftBehind {
+        /// The file.
+        path: String,
+        /// The unit whose result left it.
+        unit: String,
+    },
     /// An output of it can not be put back or used where it is. The gap is one of those that name an output.
     Output(Gap),
 }
