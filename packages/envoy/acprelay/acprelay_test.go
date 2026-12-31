@@ -524,19 +524,22 @@ func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
 	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
 }
 
-// The program ends with the agent, and closes its connection to NATS then.
+// The program ends with the agent, and closes its connection to NATS then. What NATS has not read by then
+// is lost: the kernel resets a connection that is closed while it holds lines for the program.
 func TestWhatTheAgentSaidLastComesWhenTheProgramEndsWithIt(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url, testnats.ProxyLatency(100*time.Millisecond))
 	last := strings.Repeat("0123456789abcdef", 3*roomEach/16)
 	ending := make(chan struct{})
 	ctx, end := context.WithCancel(t.Context())
-	nc := testnats.Connect(t, url)
+	nc := testnats.Connect(t, proxy.URL())
 	ended, before := make(chan error, 1), nc.NumSubscriptions()
 	go func() {
 		err := Serve(ctx, nc, session, func(context.Context) (io.ReadWriteCloser, error) {
 			return gone{waiting{ending, strings.NewReader(last)}}, nil
 		}, slog.New(slog.DiscardHandler))
+		proxy.Cut()
 		nc.Close()
 		ended <- err
 	}()

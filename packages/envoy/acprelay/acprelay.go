@@ -98,7 +98,8 @@ func under(name, prefix string) bool {
 }
 
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
-// It returns when each viewer has ended, and so before the caller closes nc.
+// It returns when each viewer has ended and NATS has read what was sent to them, so the caller can close nc
+// then. It waits for NATS until restWait after the end of ctx.
 func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context.Context) (io.ReadWriteCloser, error), log *slog.Logger) error {
 	free := make(chan struct{}, viewersMost)
 	in, err := nc.Subscribe(Subject(session, "open"), func(asked *nats.Msg) {
@@ -128,9 +129,12 @@ func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context
 	}
 	<-ctx.Done()
 	err = errors.Join(ctx.Err(), in.Unsubscribe())
+	rest, stop := context.WithTimeout(context.WithoutCancel(ctx), restWait)
+	defer stop()
 	for range viewersMost {
 		free <- struct{}{}
 	}
+	_ = nc.FlushWithContext(rest)
 	return err
 }
 
