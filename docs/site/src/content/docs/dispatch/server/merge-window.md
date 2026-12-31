@@ -160,10 +160,11 @@ A pull request eligible for a full readiness read gets one retry 15 seconds afte
 When a census covers a recorded push and first sees pending mergeability for a pull outside a staging run, the retry is due after five minutes.
 An owed census can cover that retry.
 If a census request fails, the repair can read the pull by number while the census backs off.
-A pull request ineligible for a full read gets at most one five-minute retry while its head and base stay the same.
+A pull request ineligible for a full read gets at most one five-minute retry while its head and base stay the same, unless it lands with unknown mergeability.
 A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
 A landing pull targeting the default branch remains due while mergeability is unknown, subject to the repair worker's minimum interval and any retry delay for the same base.
-A landing pull targeting another branch is due at once when a push leaves its mergeability unknown, and an unknown answer from GitHub is retried as pending mergeability.
+A landing pull targeting another branch is due at once when a push marks its mergeability unknown.
+Any other unknown mergeability of a landing pull, such as GitHub's own unknown answer or a test merge that stands on an older commit, is read again five minutes after the last read.
 When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
 The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.
 If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
@@ -179,6 +180,7 @@ A census that still reports the old default-branch tip leaves the newer tip owed
 A push to any target branch stores its pushed commit as the branch's tip, also when it arrives before the push that made its parent commit.
 Only a branch deletion leaves the tip unknown.
 A push marks the mergeability of its branch's pull requests unknown, except where their evidence already names the pushed commit, or where the branch is the default branch and the repository's record of it already holds that commit.
+On any branch, evidence that names the pushed commit is marked unknown too if it was read before the branch's stored tip that the push replaces.
 For ten minutes after a push, Dispatch does not believe a read that names another commit for that branch, because GitHub's answer can still be stale.
 A newer push of the commit already stored, such as a push back to it, starts the ten minutes again.
 After ten minutes the read wins.
@@ -188,10 +190,11 @@ The wait also holds when the pull request's evidence already names the stored co
 The count starts again when the pull's head or the stored commit changes.
 A census whose answer for a branch is not believed keeps that branch's push owed for another census after five minutes.
 A write that makes a pull request open in a watched repository, or moves an open pull request's head or target branch, wakes the readiness reader only while an event's invalidation of that pull request is unread.
-So a head row stored after its delivery's window part ran is still read, and a delivery that stores its head row first is read once, when its window part's invalidation wakes the reader.
+So a head row stored after its delivery's window part ran is still read, and a delivery that stores its head row first is read when its window part's invalidation wakes the reader, once more if a wake of another repository comes between the head write and the window part.
+A new head that comes without an unread invalidation, such as one that a `labeled` event brings after a lost `synchronize`, is read when its evidence falls due.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
-The census worker checks deadlines in PostgreSQL at least every five minutes.
+The census worker checks deadlines in PostgreSQL at least every five minutes, and so does the repair worker, which sends no GitHub request when nothing is due.
 Workers share the five-minute census retry deadline after a request fails.
 A finished listing that leaves a pull request uncovered waits five minutes before another census.
 The repair can still read that pull request by number.

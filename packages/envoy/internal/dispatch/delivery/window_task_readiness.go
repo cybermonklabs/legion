@@ -53,17 +53,24 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 	return moved, believed, err
 }
 
-func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
-	_, err := tx.Exec(ctx, `
-		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
-		select $1, $2, nullif($4, ''), clock_timestamp(), case when $4 <> '' then clock_timestamp() end
-		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
-		on conflict (repo, base_ref) do update
-		set sha = excluded.sha, observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
-		where case when held.sha is not distinct from excluded.sha then held.sha is not null
-				and (held.pushed_at is null or $5::timestamptz > held.pushed_at)
-			else held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5 end`, repo, base, before, after, at)
-	return err
+func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) (priorSHA *string, priorAt *time.Time, err error) {
+	err = tx.QueryRow(ctx, `
+		with prior as materialized (
+			select sha, observed_at from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2 for update
+		), advanced as (
+			insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
+			select $1, $2, nullif($4, ''), clock_timestamp(), case when $4 <> '' then clock_timestamp() end
+			where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
+			on conflict (repo, base_ref) do update
+			set sha = excluded.sha, observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
+			where case when held.sha is not distinct from excluded.sha then held.sha is not null
+					and (held.pushed_at is null or $5::timestamptz > held.pushed_at)
+				else held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5 end
+		)
+		select (select sha from prior), (select case when isfinite(observed_at) then observed_at end from prior)`,
+		repo, base, before, after, at).Scan(&priorSHA, &priorAt)
+	return priorSHA, priorAt, err
 }
 
 // TakeWindowTaskReadinessWakes ties each typed wake to the settlement transaction that reads the observation.

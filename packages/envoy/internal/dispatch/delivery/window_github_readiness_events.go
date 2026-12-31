@@ -437,10 +437,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if commitid.Zero(after) {
 			after = ""
 		}
-		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
+		priorSHA, priorAt, err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"]))
+		if err != nil {
 			return err
 		}
-		if err := resetWindowReadinessTarget(ctx, tx, source.repo, branch, after); err != nil {
+		if err := resetWindowReadinessTarget(ctx, tx, source.repo, branch, after, priorSHA, priorAt); err != nil {
 			return err
 		}
 		return recordWindowReadinessPush(ctx, tx, source.repo, branch)
@@ -616,25 +617,28 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	return err
 }
 
-func resetWindowReadinessTarget(ctx context.Context, tx pgx.Tx, repo, branch, after string) error {
+func resetWindowReadinessTarget(ctx context.Context, tx pgx.Tx, repo, branch, after string, priorSHA *string, priorAt *time.Time) error {
 	_, err := tx.Exec(ctx, `
 		with locked as (
 			select f.number from pull_request_window_facts f
 			where f.repo = $1 and f.github_readiness->>'base_ref' = $2
-			and f.github_readiness->>'base' is distinct from $3
-			and not exists (select from merge_window_repositories w
-				where w.repo = $1 and w.default_branch = $2 and w.base_sha = $3)
+			and (f.github_readiness->>'base' is distinct from $3
+				and not exists (select from merge_window_repositories w
+					where w.repo = $1 and w.default_branch = $2 and w.base_sha = $3)
+				or f.github_readiness->>'base' = $3 and $5::text is distinct from $3
+					and (f.github_readiness->>'read_at')::timestamptz < $6::timestamptz)
 			and (f.github_readiness->>'conflict' is distinct from 'UNKNOWN'
+				or f.github_readiness->>'base_pushed' is distinct from 'true'
 				or f.github_readiness ?| array['mergeability_pending', 'merge_checks', 'non_candidate'])
 			order by f.number for update of f
 		), reset as (
 			update pull_request_window_facts f
 			set github_readiness = (f.github_readiness - array['mergeability_pending', 'merge_checks', 'non_candidate'])
-				|| '{"conflict":"UNKNOWN"}'::jsonb
+				|| '{"conflict":"UNKNOWN","base_pushed":true}'::jsonb
 			from locked where f.repo = $1 and f.number = locked.number
 			returning f.number
 		)
-		select pg_notify($4, $1) where exists (select from reset)`, repo, branch, after, mergewindow.MergeWindowChannel)
+		select pg_notify($4, $1) where exists (select from reset)`, repo, branch, after, mergewindow.MergeWindowChannel, priorSHA, priorAt)
 	return err
 }
 

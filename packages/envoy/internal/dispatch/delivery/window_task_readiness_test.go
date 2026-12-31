@@ -310,7 +310,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			if err := sweep.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := advanceWindowTaskBase(ctx, push, repository, "main", "base", "new-tip", nil); err != nil {
+			if _, _, err := advanceWindowTaskBase(ctx, push, repository, "main", "base", "new-tip", nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := push.Commit(ctx); err != nil {
