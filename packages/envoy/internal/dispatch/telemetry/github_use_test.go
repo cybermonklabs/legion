@@ -966,9 +966,9 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	store.FlushLogs(t)
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
-		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+
+		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code, read_rows FROM system.query_log "+
 			"WHERE log_comment = '"+comment+"' AND type != 'QueryStart' AND query_start_time_microseconds >= toDateTime64('"+since+"', 6, 'UTC') ORDER BY event_time_microseconds DESC LIMIT 1"), "\t")
-		if len(got) != 3 {
+		if len(got) != 4 {
 			t.Errorf("UNKNOWN: system.query_log holds no end of the panel's read, %s", read.label)
 			continue
 		}
@@ -983,7 +983,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		if read.code == 0 && took >= 30_000 {
 			t.Errorf("the panel's read, %s, took %d ms, want under Grafana's 30 s", read.label, took)
 		}
-		t.Logf("the panel's read, %s: %.1f MB read in %d ms, exception %s", read.label, float64(bytes)/1e6, took, got[2])
+		t.Logf("the panel's read, %s: %.1f MB read in %d ms, exception %s (%s rows, %d bytes)", read.label, float64(bytes)/1e6, took, got[2], got[3], bytes)
 	}
 	githubUseLivePanel(t, store, before["github_use_hourly"])
 }
