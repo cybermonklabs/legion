@@ -52,13 +52,16 @@ func (state State) marshal() (buf, list []byte, err error) {
 	if state.runsMissing && !state.RunsWhole {
 		state.Suites = state.suitesMarkedPacked()
 	}
-	plain, err := json.Marshal(stateAlias(state))
-	if err != nil || len(plain) <= maxRecordBytes || len(state.Runs) == 0 {
-		return plain, nil, err
+	if leastRunBytes(state.Runs) <= maxRecordBytes {
+		plain, err := json.Marshal(stateAlias(state))
+		if err != nil || len(plain) <= maxRecordBytes || len(state.Runs) == 0 {
+			return plain, nil, err
+		}
 	}
 	packed, list, err := packRuns(state.Runs)
 	if errors.Is(err, errNotPacked) {
-		return plain, nil, nil
+		plain, err := json.Marshal(stateAlias(state))
+		return plain, nil, err
 	}
 	if err != nil {
 		return nil, nil, err
@@ -95,6 +98,17 @@ func (state State) suitesMarkedPacked() map[string]Suite {
 	}
 	held[packedSuiteID] = Suite{ID: packedSuiteID, AppID: contracts.GithubActionsAppID, Status: "packed"}
 	return held
+}
+
+func leastRunBytes(runs map[string][]Check) int {
+	least := 0
+	for _, held := range runs {
+		for _, run := range held {
+			least += len(run.Name) + len(run.URL) + len(run.Status) + len(run.Conclusion) + len(run.ObservedAt) +
+				len(run.AppID) + len(run.SuiteID) + len(run.StartedAt) + len(run.CompletedAt)
+		}
+	}
+	return least
 }
 
 var errNotPacked = errors.New("cistore: a packed run list names each run and unpacks within its bound")

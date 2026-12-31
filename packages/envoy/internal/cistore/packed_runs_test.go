@@ -1027,6 +1027,31 @@ func TestAWriteAfterAPackedRecordWithAnInvalidByteDecodesTheStoredRecord(t *test
 	}
 }
 
+func TestARecordIsPackedFromTheFirstBytePastItsBoundOn(t *testing.T) {
+	t.Parallel()
+	for _, past := range []int{0, 1, 2 * maxRecordBytes} {
+		st := State{Owner: "example-org", Repo: "example-repo", Number: "226", SHA: heldCommit, RunsWhole: true, Runs: map[string][]Check{}}
+		for i := range 1500 {
+			st.Runs["test"] = append(st.Runs["test"], Check{CheckRunID: checkRunID(i + 1), URL: "x", Status: "completed"})
+		}
+		st.Runs["test"][0].URL = strings.Repeat("x", 1+maxRecordBytes+past-plainLen(t, st))
+		raw, _, err := sealRecord("at the bound", &st, false, 0)
+		if err != nil {
+			t.Fatalf("a record %d bytes past its bound: %v", past, err)
+		}
+		if packed := bytes.Contains(raw, []byte(`"packed_runs"`)); packed != (past > 0) || !packed && len(raw) != maxRecordBytes {
+			t.Fatalf("a record %d bytes past its bound is stored packed %t in %d bytes, want it packed only past the bound", past, packed, len(raw))
+		}
+		var stored State
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatalf("decode the record %d bytes past its bound: %v", past, err)
+		}
+		if !reflect.DeepEqual(stored.Runs, st.Runs) || !stored.RunsWhole {
+			t.Fatalf("the record %d bytes past its bound gives back %d runs, whole %t, want each of its %d", past, len(stored.Runs["test"]), stored.RunsWhole, len(st.Runs["test"]))
+		}
+	}
+}
+
 // A record whose run list no packing brings within its bound is refused openly, and keeps the runs
 // it held.
 func TestARunListThatPackingCannotFitIsRefused(t *testing.T) {
@@ -1035,8 +1060,9 @@ func TestARunListThatPackingCannotFitIsRefused(t *testing.T) {
 	for i := range 2600 {
 		st.Runs["test"] = append(st.Runs["test"], Check{CheckRunID: checkRunID(i + 1), URL: strings.Repeat("x", 1700), Status: "completed"})
 	}
-	if _, _, err := sealRecord("past the cap", &st, false, "", 0); !errors.Is(err, bus.ErrTooLarge) {
-		t.Fatalf("a run list past what a read unpacks answered %v, want a size refusal", err)
+	size := fmt.Sprintf("would be %d bytes", plainLen(t, st))
+	if _, _, err := sealRecord("past the cap", &st, false, 0); !errors.Is(err, bus.ErrTooLarge) || !strings.Contains(err.Error(), size) {
+		t.Fatalf("a run list past what a read unpacks answered %v, want a refusal that says the record %s", err, size)
 	}
 
 	conn, cleanup := connectNATS(t)

@@ -224,6 +224,43 @@ func TestAMergeWindowRunBetweenTheTwoReadsOfAFirstSendGetsASettlement(t *testing
 	}
 }
 
+func TestAMergeWindowRunBeforeARefusedRetryGetsASettlement(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp)
+	h.answer(t, h.request, h.ciOK, h.window)
+	var sent []contracts.Envelope
+	pub := settlementCopyPublisher(func(env contracts.Envelope, _ func(string, bool, bool)) error {
+		sent = append(sent, env)
+		switch len(sent) {
+		case 1:
+			return bus.ErrUnacknowledged
+		case 2:
+			return bus.ErrRefused
+		}
+		return nil
+	})
+	logger := logging.New("test")
+	pass := func() { h.z.pass(t.Context(), pub, logger, h.fake.Now().UnixMilli()) }
+	pass()
+	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+	h.fake.Advance(authorizationRetry)
+	pass()
+	st, _ := recordRunsStored(t, h.s)
+	if len(sent) != 2 || strings.Contains(sent[1].Payload, `"id":3`) || st.Claim != nil {
+		t.Fatalf("the head made %d sends and left claim %+v, want the prepared settlement, built before the run, refused at its retry", len(sent), st.Claim)
+	}
+	if st.RefusedHash != "" {
+		t.Fatal("the refusal of an event built before the merge window's run holds back the event with that run")
+	}
+	waitHeadCached(t, func(cached State) bool { return cached.Generation == st.Generation && cached.Claim == nil }, h.s)
+	pass()
+	answer(t, h.writer, asked(t, h.z), h.s)
+	pass()
+	if len(sent) != 3 || !strings.Contains(sent[2].Payload, `"id":3`) {
+		t.Fatalf("after the refusal the head made %d sends, want a third with the merge window's run", len(sent))
+	}
+}
+
 func TestAVerifiedEventPastItsBoundIsNeitherPreparedNorTriedAgain(t *testing.T) {
 	t.Parallel()
 	h := claimWindowHead(t, windowApp)

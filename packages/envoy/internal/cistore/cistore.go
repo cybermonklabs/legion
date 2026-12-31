@@ -563,6 +563,7 @@ type Store struct {
 
 	combineMu sync.Mutex
 	combiners map[string]*keyCombiner
+	gaps      map[string]chan struct{}
 
 	logger *logging.Logger
 
@@ -695,6 +696,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	s := &Store{
 		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
 		combiners:      map[string]*keyCombiner{},
+		gaps:           map[string]chan struct{}{},
 		commits:        map[string]map[string]struct{}{},
 		rewatched:      make(chan struct{}),
 		changedWake:    make(chan struct{}, 1),
@@ -806,6 +808,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners:    map[string]*keyCombiner{},
+		gaps:         map[string]chan struct{}{},
 		rewatched:    make(chan struct{}),
 		logger:       logger,
 		clock:        o.clock,
@@ -3204,10 +3207,7 @@ func (s *Store) markSettled(key string, published State, publication settlementP
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
-	window := publication.MergeWindowHash
-	if publication.revision == 0 {
-		window = s.mergeWindowHash(published)
-	}
+	window := s.publishedWindow(published, publication)
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
@@ -3228,6 +3228,13 @@ func (s *Store) markSettled(key string, published State, publication settlementP
 		return true, nil
 	})
 	return marked, err
+}
+
+func (s *Store) publishedWindow(published State, publication settlementPublication) string {
+	if publication.revision != 0 {
+		return publication.MergeWindowHash
+	}
+	return s.mergeWindowHash(published)
 }
 
 func (s *Store) mergeRun(run Check) bool {
@@ -3258,12 +3265,13 @@ type windowResult struct {
 	status, conclusion string
 }
 
-func (s *Store) refuseSettlement(key string, claim *SettlementClaim) error {
+func (s *Store) refuseSettlement(key string, published State, publication settlementPublication) error {
+	claim, window := published.Claim, s.publishedWindow(published, publication)
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt) {
 			return false, nil
 		}
-		if state.Generation == claim.Generation {
+		if state.Generation == claim.Generation && s.mergeWindowHash(*state) == window {
 			state.RefusedHash = claim.Hash
 		}
 		state.Claim = nil

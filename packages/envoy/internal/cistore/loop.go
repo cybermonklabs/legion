@@ -620,7 +620,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		err = settlementRefusal(key, size)
 	}
 	if err != nil {
-		return z.notSent(logger, key, state, env.Topic, requested != 0 && retrying, err)
+		return z.notSent(logger, key, state, publication, env.Topic, requested != 0 && retrying, err)
 	}
 	if requested != 0 && !retrying {
 		write, cancel := store.clock.WithTimeout(context.Background(), RecordWait)
@@ -651,7 +651,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
 	} else if err != nil {
 		keep := requested != 0 && (confirmed || errors.Is(err, bus.ErrUnacknowledged) || retrying)
-		return z.notSent(logger, key, state, env.Topic, keep, err)
+		return z.notSent(logger, key, state, publication, env.Topic, keep, err)
 	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
@@ -690,11 +690,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	return publishEnded
 }
 
-func (z *summarizer) notSent(logger *logging.Logger, key string, state State, topic string, keep bool, err error) publishOutcome {
+func (z *summarizer) notSent(logger *logging.Logger, key string, state State, publication settlementPublication, topic string, keep bool, err error) publishOutcome {
 	fields := []slog.Attr{slog.String("error", err.Error()), slog.String("topic", topic), slog.String("sha", state.SHA)}
 	if settlementRefused(err) {
 		logger.Error("checks settlement refused", fields...)
-		if err := z.store.refuseSettlement(key, state.Claim); err != nil {
+		if err := z.store.refuseSettlement(key, state, publication); err != nil {
 			logger.Warn("checks refusal not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded
