@@ -23,8 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -75,7 +74,7 @@ func TestTheListenersNATSUserChangesNoRoom(t *testing.T) {
 		return startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 			NATSURL: hub.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour,
 			Env: map[string]string{
-				bus.ServiceTokenFileEnvVar:           hub.dispatchToken,
+				natscred.ServiceTokenFileEnvVar:      hub.dispatchToken,
 				"DISPATCH_TEST_ROOM_REREAD":          "off",
 				"DISPATCH_TEST_ROOM_QUERY_DEADLINE":  clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 				"DISPATCH_TEST_STORE_DELIVERY_LIMIT": testwait.UntilGiveUp(t).String(),
@@ -99,7 +98,7 @@ func TestTheListenersNATSUserChangesNoRoom(t *testing.T) {
 		testwait.Eventually(t, "process "+pair.name(process)+" to answer on the room bus", func() bool { return asker.Probe(t.Context(), id) == nil })
 	}
 
-	listener, err := bus.Dial(t.Name()+"/listener", []string{hub.URL()}, tokenEnvironment(hub.listenerToken))
+	listener, err := envoybustest.Dial(t.Name()+"/listener", []string{hub.URL()}, tokenEnvironment(hub.listenerToken))
 	if err != nil {
 		t.Fatalf("connect as the listener's user: %v", err)
 	}
@@ -218,7 +217,7 @@ func (f forgery) requireListenersReplayChangesNothing(t *testing.T) {
 	var relay roombus.Relay
 	var wire []byte
 	f.withStreamChangedByListener(t, func(config *natsgo.StreamConfig) {
-		config.Subjects = append(slices.Clone(config.Subjects), bus.RoomSubjectPrefix+">")
+		config.Subjects = append(slices.Clone(config.Subjects), envoybus.RoomSubjectPrefix+">")
 	}, func() {
 		plain, relay = trial.relayOf(t, captured)
 		wire = f.lastStoredForListener(t, trial.subject)
@@ -248,14 +247,14 @@ func (f forgery) requireListenersReplayChangesNothing(t *testing.T) {
 
 func (f forgery) withStreamChangedByListener(t *testing.T, change func(*natsgo.StreamConfig), during func()) {
 	t.Helper()
-	info, err := f.hub.js.StreamInfo(bus.Stream)
+	info, err := f.hub.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	original := info.Config
 	changed := original
 	change(&changed)
-	f.requestAsListener(t, "$JS.API.STREAM.UPDATE."+bus.Stream, changed)
+	f.requestAsListener(t, "$JS.API.STREAM.UPDATE."+testnatsstream.NotificationsStream, changed)
 	during()
 	if _, err := f.hub.js.UpdateStream(&original); err != nil {
 		t.Fatalf("put the notification stream back: %v", err)
@@ -271,7 +270,7 @@ func (f forgery) lastStoredForListener(t *testing.T, subject string) []byte {
 				Data    []byte `json:"data"`
 			} `json:"message"`
 		}
-		answer, err := f.listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream,
+		answer, err := f.listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+testnatsstream.NotificationsStream,
 			encodeRoomMessage(t, map[string]string{"last_by_subj": subject}))
 		if err != nil || json.Unmarshal(answer.Data, &read) != nil {
 			return nil, false
@@ -328,7 +327,7 @@ func (f forgery) requireForgedQueryChangesNothing(t *testing.T, deliver deliverF
 
 func (f forgery) byDirectGet(t *testing.T, subject, key string, body []byte) {
 	t.Helper()
-	stored := "$KV." + bus.InterestBucket + ".forged-" + key
+	stored := "$KV." + envoybustest.InterestBucket + ".forged-" + key
 	if err := f.listener.Publish(stored, body); err != nil {
 		t.Fatalf("store the forged bytes as the listener's user: %v", err)
 	}
@@ -337,7 +336,7 @@ func (f forgery) byDirectGet(t *testing.T, subject, key string, body []byte) {
 		entry, err := f.hub.interest.Get("forged-" + key)
 		return err == nil && bytes.Equal(entry.Value(), body)
 	})
-	if err := f.listener.PublishRequest("$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+stored, subject, nil); err != nil {
+	if err := f.listener.PublishRequest("$JS.API.DIRECT.GET.KV_"+envoybustest.InterestBucket+"."+stored, subject, nil); err != nil {
 		t.Fatalf("ask for the forged bytes with the room's subject as the reply: %v", err)
 	}
 	f.flushRefused(t)
@@ -380,12 +379,12 @@ func (f forgery) pushStored(t *testing.T, stored, subject string, body []byte) {
 	if err := f.hub.admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("subscribe to the room's exact subject, without which the hub starts no push consumer to it: %v", err)
 	}
-	durable := bus.ListenerDurable(forgeryMachine)
-	f.requestAsListener(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable, map[string]any{"stream_name": bus.Stream, "config": map[string]any{
+	durable := envoybustest.ListenerDurable(forgeryMachine)
+	f.requestAsListener(t, "$JS.API.CONSUMER.CREATE."+testnatsstream.NotificationsStream+"."+durable, map[string]any{"stream_name": testnatsstream.NotificationsStream, "config": map[string]any{
 		"durable_name": durable, "deliver_subject": subject, "filter_subject": stored, "ack_policy": "none", "deliver_policy": "last",
 	}})
 	defer func() {
-		if err := f.hub.js.DeleteConsumer(bus.Stream, durable); err != nil {
+		if err := f.hub.js.DeleteConsumer(testnatsstream.NotificationsStream, durable); err != nil {
 			t.Errorf("delete the push consumer: %v", err)
 		}
 	}()
@@ -554,24 +553,24 @@ func startForgeryHub(t *testing.T) forgeryHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: testnatsstream.Subjects()})
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: testnatsstream.Subjects()})
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision private-projects bucket: %v", err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket})
+	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: envoybustest.InterestBucket})
 	return forgeryHub{Hub: hub, admin: admin, js: js, interest: interest, dispatchToken: dispatchToken, listenerToken: listenerToken}
 }
 
 func tokenEnvironment(file string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == bus.ServiceTokenFileEnvVar {
+		if name == natscred.ServiceTokenFileEnvVar {
 			return file, true
 		}
 		return "", false
