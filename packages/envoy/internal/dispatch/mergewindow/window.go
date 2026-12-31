@@ -1274,7 +1274,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		answer, ok := a[q.key]
-		if !q.noHead && answer.Verdict == conflicts.VerdictClean {
+		if !q.noHead && (answer.Verdict == conflicts.VerdictClean || answer.Verdict == conflicts.VerdictConflict) {
 			continue
 		}
 		x, other := &w.prs[q.x], &w.prs[q.q]
