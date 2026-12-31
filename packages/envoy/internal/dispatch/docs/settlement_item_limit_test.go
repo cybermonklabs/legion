@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -74,6 +75,50 @@ func TestASettlementKeepsADocumentWithinItsItemLimit(t *testing.T) {
 			}
 			assertStoredOrder(t, full.service, full.id)
 			full.requireLoads(test.roomAfter, test.withoutIDs)
+		})
+	}
+}
+
+func TestTheWindowsOfAFullDocumentHoldEachBlockWhoseIDFits(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		stored string
+		typed  string
+		fits   bool
+	}{
+		{name: "the block ids do not fit", stored: limitedText, typed: typedThree},
+		{name: "the block id fits and the repair does not", stored: limitedText + limitedAsk, typed: "Typed one.\n", fits: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			full := newLimitedDocument(t, testItemLimit, test.stored, test.typed, 1)
+			live := docMarkdown(loadDocument(t, NewPgVersioned(full.database), full.id).Doc)
+			if _, err := full.database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id, live); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := full.database.Pool.Exec(t.Context(), `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id); err != nil {
+				t.Fatal(err)
+			}
+			requireTyped := func(want bool, when string) {
+				t.Helper()
+				texts := strings.Join(slices.Collect(maps.Values(windowTextsOf(t, full.database, refs.DocumentWindowKind, full.id))), "\n")
+				if !strings.Contains(texts, strings.TrimSpace(limitedText)) || strings.Contains(texts, "Typed one.") != want {
+					t.Errorf("%s the windows read %q, want the kept paragraph, and the typed one %t", when, texts, want)
+				}
+			}
+			passWindows(t, full.service, full.id, "before the settlement")
+			requireTyped(false, "before the settlement")
+
+			settleNow(full.service, full.id)
+			full.requireOwed(true, "after its repair was refused")
+			if owed := owesWindows(t, full.database, full.id); owed != test.fits {
+				t.Fatalf("after its repair was refused the document owes its windows: %t, want %t", owed, test.fits)
+			}
+			if test.fits {
+				passWindows(t, full.service, full.id, "after the block id was stored alone")
+			}
+			requireTyped(test.fits, "after its repair was refused")
 		})
 	}
 }

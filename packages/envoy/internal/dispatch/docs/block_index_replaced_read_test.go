@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -101,4 +102,27 @@ func TestAPassThatReadAnUnreadableDocumentLeavesItsReplacementOwed(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestAPassThatReadADocumentBeforeItsBlockIDWasStoredLeavesItOwed(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	holdRoomsResident(t, writer)
+	document := writeIndexedDocument(t, database, writer, "named-before-the-lock", "First paragraph.\n\nLast paragraph.\n")
+	settle(t, database, document)
+	retypeLastParagraph(t, writer, document, func(*pmdoc.Node) string { return "" })
+	oweWindows(t, database, document, "the edited document")
+	deps := testServiceDeps(database)
+	deps.Persistence = replacedAfterFirstLoad{NewPgVersioned(database), sync.OnceFunc(func() { settleCurrentGeneration(t, writer, document) })}
+	reader := newSeamService(t, deps)
+
+	windowed, err := reader.windowDocument(t.Context(), document)
+	if pending, pendingErr := settlementPending(t.Context(), database.Pool, document); pending || pendingErr != nil {
+		t.Fatalf("after the pass's read the document's settlement is pending %t (%v): this case proves nothing", pending, pendingErr)
+	}
+	if err != nil || windowed || !owesWindows(t, database, document) {
+		t.Fatalf("the pass that read the document without the ID answered %t, %v and left it owed %t, want nothing written and the document owed", windowed, err, owesWindows(t, database, document))
+	}
+	passWindows(t, reader, document, "after the ID was stored")
+	requireEveryBlockCovered(t, reader, document, 2)
 }

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A paragraph that a person deletes and types again no longer drops out of meaning search for a time. The new paragraph has no block ID until its settlement, and the window pass wrote the document's windows without it. The pass now leaves the document owed while that settlement is pending.
+  A paragraph that a person deletes and types again no longer stays out of meaning search until the document's next version. The new paragraph has no block ID until the document settles, so the document's windows are first written without it. Each write that stores a block ID now has the windows written again, and the paragraph is back in meaning search after the next pass.
 time: 2026-12-31T09:40:00Z
 custom:
   Issue: INFRA-7301

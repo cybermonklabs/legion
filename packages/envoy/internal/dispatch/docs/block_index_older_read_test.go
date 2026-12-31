@@ -913,16 +913,6 @@ func windowHeldOf(t *testing.T, database *store.Store, document string) windowHe
 	return held
 }
 
-func oweWindows(t *testing.T, database *store.Store, document, name string) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		update document_block_versions set windows_owed_at = coalesce(windows_owed_at, now())
-		where artifact_id = $1 returning true
-	`, document).Scan(new(bool)); err != nil {
-		t.Fatalf("mark %s owed its windows: %v", name, err)
-	}
-}
-
 func retireOwingWindows(t *testing.T, database *store.Store, d *retiredDocument) windowHeld {
 	t.Helper()
 	oweWindows(t, database, d.id, d.name)

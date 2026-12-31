@@ -182,6 +182,7 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 type closeStamp struct {
 	schema        pmdoc.Schema
 	read, stamped *pmdoc.Node
+	minted        int
 	renamed       []stampedAsk
 }
 
@@ -194,7 +195,7 @@ func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp,
 	made := closeStamp{schema: schema, read: valid.Node()}
 	_, err = op.change(func() error {
 		var stampErr error
-		made.stamped, _, made.renamed, stampErr = stampBlockIDsWith(op.fork, nil, mint, func(rewrite liveRewrite) error {
+		made.stamped, made.minted, made.renamed, stampErr = stampBlockIDsWith(op.fork, nil, mint, func(rewrite liveRewrite) error {
 			return op.fork.TransactE(rewrite.uncounted, nil)
 		})
 		return stampErr
@@ -337,6 +338,11 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		}
 		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err
+		}
+		if stamp.minted > 0 {
+			if err := oweDocumentWindows(ctx, tx, room); err != nil {
+				return err
+			}
 		}
 	} else {
 		write.rendered, write.renderingStored = rendered, true

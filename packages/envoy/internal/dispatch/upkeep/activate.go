@@ -468,6 +468,9 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
+	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, LockInputs); err != nil {
 		return err
 	}

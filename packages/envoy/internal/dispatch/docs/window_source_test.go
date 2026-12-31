@@ -1,8 +1,8 @@
 package docs
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func namedBlocks(t *testing.T, markdown string, ids ...string) (string, []pmdoc.BlockOffset) {
@@ -145,60 +146,96 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 	}
 }
 
-func TestTheWindowPassWaitsForTheSettlementThatNamesALiveBlock(t *testing.T) {
+func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []bool{true, false} {
-		t.Run(fmt.Sprintf("settlement pending %t", pending), func(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		store func(*testing.T, *Service, string)
+	}{
+		{"by the document's settlement", settleCurrentGeneration},
+		{"by the close of its issue", func(t *testing.T, service *Service, _ string) {
+			t.Helper()
+			if err := joinedWrite(service, func(ctx context.Context) error { return service.PrepareIssueClose(ctx, "CORE-1", nil) }); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"by the backfill of block IDs", func(t *testing.T, service *Service, document string) {
+			t.Helper()
+			if report := service.backfillBlockIDs(t.Context(), document); report.Err != nil || report.Stamped != 1 {
+				t.Fatalf("the backfill reports %+v, want one block ID stored", report)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
 			holdRoomsResident(t, service)
 			document := writeIndexedDocument(t, database, service, "retyped", "First paragraph.\n\nLast paragraph.\n")
 			settle(t, database, document)
-			pass := func(when string, want bool) {
-				t.Helper()
-				if windowed, err := service.windowDocument(t.Context(), document); err != nil || windowed != want {
-					t.Fatalf("%s the pass answered %t, %v, want %t", when, windowed, err, want)
-				}
-				owed, err := refs.DocumentsOwedWindows(t.Context(), database.Pool, "", 10)
-				if err != nil || slices.Contains(owed, document) == want {
-					t.Errorf("%s the owed documents are %v (%v), want this one among them %t", when, owed, err, !want)
-				}
-			}
-			change := func(sql string) {
-				t.Helper()
-				if _, err := database.Pool.Exec(t.Context(), sql, document); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pass("before the edit", true)
-			texts := windowTextsOf(t, database, refs.DocumentWindowKind, document)
+			passWindows(t, service, document, "before the edit")
 
 			retypeLastParagraph(t, service, document, func(*pmdoc.Node) string { return "" })
-			if !pending {
-				change(`delete from doc_settlements_pending where artifact_id = $1`)
-			}
-			change(`update document_block_versions set windows_owed_at = now() where artifact_id = $1`)
-			pass("with a block that has no ID", !pending)
-			if !pending {
-				return
-			}
-			if got := windowTextsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(got, texts) {
-				t.Errorf("the pass before the settlement left the windows %q, want %q", got, texts)
+			oweWindows(t, database, document, "the edited document")
+			passWindows(t, service, document, "with a block that has no ID")
+			if covered := coveredBlocks(t, database, document); len(covered) != 1 {
+				t.Fatalf("with a block that has no ID the windows cover %q, want the first paragraph alone", covered)
 			}
 
-			settleCurrentGeneration(t, service, document)
-			pass("after the settlement", true)
-			_, blocks, err := service.TextWithBlocks(t.Context(), document)
-			if err != nil || len(blocks) != 2 {
-				t.Fatalf("after the settlement the live document has the blocks %v (%v), want two", blocks, err)
+			test.store(t, service, document)
+			if !owesWindows(t, database, document) {
+				t.Error("the write that stored the block ID left the document's windows unowed")
 			}
-			covered := slices.Concat(slices.Collect(maps.Values(windowsOf(t, database, refs.DocumentWindowKind, document)))...)
-			for _, block := range blocks {
-				if !slices.Contains(covered, block.ID) {
-					t.Errorf("after the settlement the windows cover %q, and not the live block %s", covered, block.ID)
-				}
-			}
+			passWindows(t, service, document, "after the ID was stored")
+			requireEveryBlockCovered(t, service, document, 2)
 		})
+	}
+}
+
+func oweWindows(t *testing.T, database *store.Store, document, name string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		update document_block_versions set windows_owed_at = coalesce(windows_owed_at, now())
+		where artifact_id = $1 returning true
+	`, document).Scan(new(bool)); err != nil {
+		t.Fatalf("mark %s owed its windows: %v", name, err)
+	}
+}
+
+func owesWindows(t *testing.T, database *store.Store, document string) bool {
+	t.Helper()
+	owed, err := refs.DocumentsOwedWindows(t.Context(), database.Pool, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Contains(owed, document)
+}
+
+func passWindows(t *testing.T, service *Service, document, when string) {
+	t.Helper()
+	if windowed, err := service.windowDocument(t.Context(), document); err != nil || !windowed {
+		t.Fatalf("%s the pass answered %t, %v, want the windows written", when, windowed, err)
+	}
+	if owesWindows(t, service.store, document) {
+		t.Errorf("%s the pass left the document owed", when)
+	}
+}
+
+func coveredBlocks(t *testing.T, database *store.Store, document string) []string {
+	t.Helper()
+	return slices.Concat(slices.Collect(maps.Values(windowsOf(t, database, refs.DocumentWindowKind, document)))...)
+}
+
+func requireEveryBlockCovered(t *testing.T, service *Service, document string, want int) {
+	t.Helper()
+	_, blocks, err := service.TextWithBlocks(t.Context(), document)
+	if err != nil || len(blocks) != want {
+		t.Fatalf("the live document has the blocks %v (%v), want %d", blocks, err, want)
+	}
+	covered := coveredBlocks(t, service.store, document)
+	for _, block := range blocks {
+		if !slices.Contains(covered, block.ID) {
+			t.Errorf("the windows cover %q, and not the live block %q", covered, block.ID)
+		}
 	}
 }
 
