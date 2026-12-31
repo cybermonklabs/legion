@@ -633,6 +633,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		}
 		return true, "", nil
 	}
+	marks := supervise.Claim{LastStartRow: released.LastStartRow, StoppedStartRow: released.StoppedStartRow}
 	facts, slots, _ := taskGraphInputs(snapshot, local, team, r.now())
 	var unknown string
 	for _, action := range taskgraph.Decide(facts) {
@@ -640,16 +641,18 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			continue
 		}
 		slot := slots[action.Task]
-		_, pending, err := st.PendingTaskTake(ctx, issue.Key, slot.Key)
+		take, pending, err := st.PendingTaskTake(ctx, issue.Key, slot.Key)
 		if err != nil {
 			return false, "", err
 		}
 		if taskSlotTakes(slot, pending) {
 			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
-			if architect {
+			unknown = cmp.Or(unknown, why)
+			// The attempt Dispatch opens keeps its take's outbox position, at which the roster's launch lifts a stop
+			// or keeps it (LiftStopBefore). A take the roster reserves now comes after every stop.
+			if architect && !(pending && marks.StopHoldsTake(take.ReservedOutboxRow)) {
 				return starts()
 			}
-			unknown = cmp.Or(unknown, why)
 			continue
 		}
 		if !taskSlotRunsOn(slot, team) {
@@ -670,8 +673,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if chosen.claim != token {
 			continue
 		}
-		held, err := chosen.stopHeld(ctx, st, issue.Key, slot, attempt,
-			supervise.Claim{LastStartRow: released.LastStartRow, StoppedStartRow: released.StoppedStartRow})
+		held, err := chosen.stopHeld(ctx, st, issue.Key, slot, attempt, marks)
 		if err != nil {
 			return false, "", err
 		}
