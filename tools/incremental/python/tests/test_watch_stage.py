@@ -807,6 +807,72 @@ def test_what_a_look_found_is_in_the_record(look: str, root: pathlib.Path, stage
     assert stage(work)["got"] == FOUND[look]
 
 
+LONG = "n" * 300
+BEYOND = {
+    f"os.path.exists('{LONG}')": {},
+    f"open('{LONG}')": {},
+    f"os.access('{LONG}', os.R_OK)": {},
+    f"os.listdir('{LONG}')": {},
+    f"open('{LONG}', 'w')": {},
+    "os.path.exists('a\\0b')": {},
+    "os.path.exists('/' + 'n' * 300)": {},
+    "os.path.exists('n/' * 500_000)": {},
+    f"os.path.exists('notes/{LONG}')": {"notes": "directory"},
+    f"open('notes/{LONG}')": {"notes": "directory"},
+    f"os.listdir('notes/{LONG}')": {"notes": "directory"},
+    f"os.path.exists('notes/{LONG}/below')": {"notes": "directory"},
+    "os.path.exists('notes/' * 1000)": {"notes": "directory"},
+    "os.path.exists('loop/below')": {"loop": "nowhere"},
+    "open('loop/below')": {"loop": "nowhere"},
+    "os.listdir('loop/below')": {"loop": "nowhere"},
+    f"os.path.exists('notes/{LONG}'); os.listdir('notes')": {},
+    f"os.path.exists('notes/{LONG}'); os.path.exists('notes')": {"notes": "directory"},
+    f"open('notes/made', 'w'); os.path.exists('notes/{LONG}')": {"notes": "directory"},
+    f"os.path.exists('notes'); open('notes/made', 'w'); os.path.exists('notes/{LONG}')": {
+        "notes": "directory"
+    },
+    f"os.path.exists('notes/no'); os.path.exists('notes/{LONG}')": {
+        "notes": "directory",
+        "notes/no": None,
+    },
+    "os.path.exists('no'); os.path.exists('\u00fc' * 200)": {"no": None},  # each two bytes
+    "os.path.exists('led/' + 'n' * 300)": {},
+    "os.path.exists('to come'); os.mkdir('to come'); os.path.exists('to come/' + 'n' * 300)": {},
+}
+
+
+@pytest.mark.parametrize("look", BEYOND, ids=lambda look: look.replace(LONG, "LONG"))
+def test_a_path_at_which_nobody_can_look_leaves_the_way_there(
+    look: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    (root / "loop").symlink_to("loop")
+    (root / "led").symlink_to("notes")
+    time.sleep(2 * _stage._TICK_NS / 1e9)  # whoever sees the links knows that they are older
+
+    def work() -> None:
+        with contextlib.suppress(OSError):
+            exec(look, {"os": os})
+
+    record = stage(work)
+    assert record["got"] == BEYOND[look]
+    assert record["links"] == [*BEYOND[look], *(["led"] if "led" in look else [])]
+    assert len(repr(record)) < 2000  # the path is nowhere in it
+    assert (record["missed"], record["earlier"]) == ([], [])
+
+
+def test_a_path_at_which_nobody_can_look_leaves_the_way_there_for_later_stages(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    watch.before_stages(str(root), str(root / ".scratch"))
+    os.path.exists(f"notes/{LONG}")
+    for _ in range(2):
+        record = stage(lambda: None)
+        assert (record["links"], record["earlier"]) == (["notes"], ["notes"])
+        assert record["got"] == {"notes": "directory"}
+
+
 def test_a_look_at_a_directory_that_is_listed_too_says_nothing_more(
     root: pathlib.Path, stage: Finish
 ) -> None:
