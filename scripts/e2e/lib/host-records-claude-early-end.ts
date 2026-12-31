@@ -4556,7 +4556,8 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, own);
   await host.start();
-  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const opening = `before-it-${randomUUID()}`;
+  await answered(scenarios, host, opening);
   const first = serverStandings(host).flatMap(({ listens }) => listens);
   const asked = model.requests.length;
   const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
@@ -4588,6 +4589,10 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
   })();
   void watching.catch(() => undefined);
   let move: Json | null = null;
+  const hasMoved = (): boolean => {
+    const listens = sockets.at(-1)?.listens ?? [];
+    return listens.length > 0 && !listens.some((each) => first.includes(each));
+  };
   try {
     if (isHeld) steer("mod-moves", "hold");
     else await sends("agent", host.id, "just-before-the-clear");
@@ -4605,17 +4610,24 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
       const typed = tag("typed-in-the-move");
       await host.prompt(typed);
       const left = (): number => Math.max(0, heldAt + HELD_AT_MOST_MS - 500 - Date.now());
-      const isAnswered = await soon(() => model.requests.slice(asked).some((each) => reads(each, typed)), left());
-      const hasEnded = isAnswered && (await soon(async () => !(await isBusy(host)), left()));
+      // The agent's answer stands in the conversation, so the turn is over, and not only its request.
+      const isAnswered = async (): Promise<boolean> => {
+        const rows = jsonl(await next.stored("transcript"));
+        const at = rows.findIndex((each) => JSON.stringify(each).includes(typed));
+        return at >= 0 && rows.slice(at + 1).some(({ type }) => type === "assistant");
+      };
+      const hasEnded = (await soon(isAnswered, left())) && (await soon(async () => !(await isBusy(host)), left()));
       await Bun.sleep(Math.min(500, left()));
       const wereRead = sent.filter(hasIt).map(({ words }) => words);
       letGo();
-      move = { startsAfterMs: heldAt - clearedAt, heldMs: Date.now() - heldAt, listens, isAnswered, hasEnded, wereRead };
+      move = { startsAfterMs: heldAt - clearedAt, heldMs: Date.now() - heldAt, letGoAt: Date.now(), listens, hasEnded, wereRead };
     } else
       for (let count = 0; count < 24; count++) {
         await sends(SENDERS[count % 2]!, session, `one-after-another-${count}`);
         await Bun.sleep(500);
       }
+    // A build that never moves goes on here, and fails at the end.
+    await soon(hasMoved, COMES_WITHIN_MS);
     await sends("agent", session, "after-the-move-of-an-agent");
     await sends("person", session, "after-the-move-of-a-person");
     await Bun.sleep(FAILS_WITHIN_MS);
@@ -4643,8 +4655,8 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     await goOn(scenarios, next, "after-the-restart");
     await Bun.sleep(QUIET_MS);
     const early = taken.filter((each) => each.session === host.id);
-    const wasReadBeforeTheClear = early.every(hasIt);
-    if (!wasReadBeforeTheClear) {
+    const wasReadWithoutAResume = early.every(hasIt);
+    if (!wasReadWithoutAResume) {
       // It belongs to the session before the `/clear`, so it waits for that one.
       await next.prompt(`/resume ${host.id}`);
       await soon(() => early.every(hasIt), COMES_AGAIN_MS);
@@ -4652,6 +4664,10 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     }
     await next.capture("final");
     const movedAfterMs = sockets.find(({ listens }) => listens.length > 0 && !listens.some((each) => first.includes(each)))?.afterMs ?? null;
+    const readAt = (words: string): number => model.requests.slice(asked).find((request) => reads(request, words))?.at ?? Number.NaN;
+    // The conversations whose requests hold the message: the one before the `/clear`, which begins with its own first message, and the one after it.
+    const conversationsWith = (words: string): number =>
+      new Set(model.requests.slice(asked).filter((request) => reads(request, words)).map((request) => holds(request, opening))).size;
     const seen = {
       isHeld,
       sessions: { before: host.id, next: session },
@@ -4659,13 +4675,14 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
       sockets,
       movedAfterMs,
       move,
-      wasReadBeforeTheClear,
+      wasReadWithoutAResume,
       messages: sent.map((each) => ({
         words: each.words,
         afterMs: each.at - clearedAt,
         ...(each.refusal === undefined ? {} : { refusal: each.refusal }),
         most: whatTheAgentHad(scenarios, each.words, asked),
-        readAfterMs: (model.requests.slice(asked).find((request) => reads(request, each.words))?.at ?? Number.NaN) - each.at,
+        conversations: conversationsWith(each.words),
+        readAfterMs: readAt(each.words) - each.at,
         isReadByItself: byThemselves.has(each.words),
         isDone: areDone[ofTheNext.indexOf(each)] ?? null,
       })),
@@ -4676,13 +4693,17 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     assert(movedAfterMs !== null, `The server does not leave the socket of the session before the /clear: ${said}`);
     if (isHeld && (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000)) throw new Refusal(`The move was not held with both sockets open: ${said}`);
     const during = ofTheNext.filter(({ at }) => at - clearedAt < movedAfterMs).length;
-    if (during < 2 || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
+    if (isHeld && (during < 2 || ofTheNext.length - during < 2)) throw new Refusal(`Too few messages came before or after the move: ${said}`);
     for (const each of seen.messages.filter(({ refusal }) => refusal === undefined)) {
       const { itself, quotes } = each.most;
       assert(itself + quotes > 0, `The agent never has ${each.words}: ${said}`);
-      assert(itself <= 1 && quotes <= 1, `The agent has ${each.words} twice: ${said}`);
+      assert(itself <= 1 && quotes <= 1 && each.conversations === 1, `The agent has ${each.words} twice: ${said}`);
     }
     assert(ofTheNext.every(({ words }) => byThemselves.has(words)), `A message waits until the person types: ${said}`);
+    // Envoy sends a message again whose hand-over got no answer for half a minute, so a lost one still comes, but late.
+    if (isHeld)
+      for (const { words, at } of ofTheNext.slice(0, 2))
+        assert(readAt(words) - move!.letGoAt < 20_000, `${words}, sent ${at - clearedAt} ms after the /clear, comes late after the move: ${said}`);
     assert(areDone.every(Boolean), `A message is read and does not count as handled: ${said}`);
     if (isHeld && !move!.hasEnded) throw new Refusal(`No turn ended while the move was held: ${said}`);
   } finally {
