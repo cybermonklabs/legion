@@ -269,7 +269,7 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 			t.Fatalf("the pool closed backend %d, which ran the aborted link start, want it kept", backend)
 		}
 		idle := false
-		for _, conn := range rig.served.Pool.AcquireAllIdle(ctx) {
+		for _, conn := range storetest.IdleConnections(t, ctx, rig.served.Pool) {
 			idle = idle || conn.Conn().PgConn().PID() == backend
 			conn.Release()
 		}
