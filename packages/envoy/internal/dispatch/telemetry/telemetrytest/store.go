@@ -441,6 +441,9 @@ func flushLogs(t testing.TB, admin *telemetry.Client) {
 	}
 }
 
+// StopServer stops one of the store's two replicas through the service controller, as KillServer
+// kills it. On clickhouse_replicas_first_migrated a test can stop or kill only the second one:
+// telemetrytest knows the first by its name in clickhouse_replicas.
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }
