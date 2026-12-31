@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { type ExecFileException, execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
@@ -51,6 +52,17 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
 
 const execFileAsync = promisify(execFile);
 
+class MissingDirectoryError extends Error {}
+
+function failureDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const { stderr, code, signal }: ExecFileException = error;
+  const said = stderr?.trim();
+  if (said) return said;
+  const ended = signal ? ` (${signal})` : typeof code === "number" ? ` (exit code ${code})` : "";
+  return `${error.message.trim()}${ended}`;
+}
+
 export function jjWithin(limitMs: number): JjRunner {
   return async (args, cwd) => {
     const limit = AbortSignal.timeout(limitMs);
@@ -69,14 +81,28 @@ export function jjWithin(limitMs: number): JjRunner {
             "Then send this call again. If jj is stopped again, tell the issue's architect."
         );
       }
-      const detail =
-        error !== null && typeof error === "object" && "stderr" in error
-          ? String(error.stderr).trim()
-          : error instanceof Error
-            ? error.message
-            : String(error);
+      if (!existsSync(cwd)) {
+        throw new MissingDirectoryError(
+          `jj ${args.join(" ")} failed: the directory ${cwd} does not exist`
+        );
+      }
+      const detail = failureDetail(error);
       const note = await staleGitLockNote(detail);
       throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
+    }
+  };
+}
+
+function inStepCopy(jj: JjRunner, step: StepCopy | undefined): JjRunner {
+  if (step === undefined) return jj;
+  return async (args, cwd) => {
+    try {
+      return await jj(args, cwd);
+    } catch (error) {
+      if (!(error instanceof MissingDirectoryError)) throw error;
+      throw new Error(
+        `${error.message}. It is the working copy of your task's branch, ${step.bookmark}: run the \`legion working-copy --branch ${step.bookmark}\` command of your brief, which makes it and prints its path, commit and push your work there, then send this call again`
+      );
     }
   };
 }
@@ -265,7 +291,7 @@ export async function findPushedBranchHead(input: {
   readonly jj?: JjRunner;
 }): Promise<string> {
   const { env } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const purpose = "ready_for_update cannot find the branch head to report";
   const workspace = stepWorkspace(env, input.step, purpose);
   const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
@@ -285,7 +311,7 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
 
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env, report } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
