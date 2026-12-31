@@ -135,8 +135,11 @@ func (w *window) completionIndex() completionIndex {
 		}
 		counted := false
 		if (w.subject(i) || p.Draft && x.viable[i]) && !w.queued(i) && !w.recorded(p.Number) {
-			x.firstSeats[i] = w.subject(i) && slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
-				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j) || w.keptAsRecorded(j))
+			// A pull request at a head that the queue holds takes a place first (queuecap.go). A draft
+			// whose state is unread may be ready there, and a pull request whose queue place is unread
+			// may be in the queue whatever else it reads, so either may make a first seat.
+			x.firstSeats[i] = slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
+				return w.onItsWayIn(j) || w.subject(j) && (w.queued(j) || w.keptAsRecorded(j))
 			})
 			if x.viable[i] || x.firstSeats[i] {
 				places++
