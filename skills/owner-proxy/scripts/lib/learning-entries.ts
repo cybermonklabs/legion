@@ -1,5 +1,6 @@
 import { type ProxyEntry, registerEntryType, utcTime } from "./entry.ts";
 import "./learning-daily-entries.ts";
+import "./learning-daily-followups-entries.ts";
 import { decisionInterval } from "./learning-times.ts";
 
 function hasText(value: unknown): value is string {

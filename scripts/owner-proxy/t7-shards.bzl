@@ -149,10 +149,10 @@ _SHARDS = {
         ]],
     },
     "daily_selection_answer": {
-        "t7-daily-learning": ["daily learning refuses an unproved owner selection with %s" % reason for reason in [
-            "wrong ticks",
-            "delegated answer",
-        ]],
+        "t7-daily-learning": ["daily learning refuses an unproved owner selection with wrong ticks"],
+    },
+    "daily_selection_delegated_answer": {
+        "t7-daily-learning": ["daily learning refuses an unproved owner selection with delegated answer"],
     },
     "daily_selection_wording": {
         "t7-daily-learning": ["daily learning refuses an unproved owner selection with changed answer choices"],
@@ -204,10 +204,120 @@ _SHARDS = {
     "daily_legacy": {
         "t7-daily-learning": ["daily learning replays legacy receipts without using old lines or publishing to old destinations"],
     },
+    "daily_issue_config": {
+        "t7-daily-learning": ["daily learning rejects a %s issue destination before reading sources" % name for name in ["missing", "file"]],
+    },
+    "daily_issue_route": {
+        "t7-daily-learning": ["daily learning opens on learning_to when report_to names another issue"],
+    },
+    "daily_issue_recovery": {
+        "t7-daily-learning": ["daily learning reads the recorded issue receipt and direct answer after restart"],
+    },
+    "daily_issue_hold": {
+        "t7-daily-learning": ["daily learning keeps its interrupted issue ask with the owner"],
+    },
+    "daily_destination_change": {
+        "t7-daily-learning": ["daily learning cannot apply an old approval after learning_to changes"],
+    },
+    "daily_packing": {
+        "t7-daily-learning": ["daily learning finds the fewest asks under the option count and UTF-16 wording limits"],
+    },
+    "daily_proposal_document": {
+        "t7-daily-learning": ["daily learning pins each oversized proposal to one exact document version"],
+    },
+    "daily_proposal_documents": {
+        "t7-daily-learning": ["daily learning gives each oversized choice its own version link"],
+    },
+    "daily_proposal_recovery": {
+        "t7-daily-learning": ["daily learning waits for a fixed proposal and reads back a known upload without its receipt"],
+    },
+    "daily_proposal_changed": {
+        "t7-daily-learning": ["daily learning does not write if the version linked in a selected option cannot prove its wording"],
+    },
+    "daily_proposal_selection": {
+        "t7-daily-learning": ["daily learning applies an oversized choice after verifying its fixed version"],
+    },
+    "daily_issue_selection": {
+        "t7-daily-learning": ["daily learning refuses an unproved owner selection with %s" % name for name in [
+            "different issue event",
+            "changed opening choices",
+        ]],
+    },
+    "daily_draft_race": {
+        "t7-daily-learning": ["daily learning offers to keep or revert a draft edit that landed after approval"],
+        "t7-draft-history": ["orders a native owner approval against the exact draft version"],
+    },
+    "daily_public_replay": {
+        "t7-approved-spec-replay": [
+            "Spec replay preserves every byte outside the exact substituted paragraph",
+            "Spec replay appends exactly one separated paragraph",
+        ],
+        "t7-public-spec-receipt": [
+            "a fresh reader verifies the selected edit against its proposal base and the approved predecessor",
+            "a later direct Keep answer verifies the exact raced version through public history",
+            "native version summaries name the ask and choice and recover the independent write key",
+        ],
+    },
+    "daily_find_check": {
+        "t7-find-check": ["daily check starts a second model process with validated native citations"],
+    },
+    "daily_source_store": {
+        "t7-daily-source-store": [
+            "reconciles duplicate store deliveries with one exact native event",
+            "detects a partial store read and a row tied to a different native issue",
+            "keeps an authorization failure distinct from a jointly confirmed empty window",
+            "admits a direct answer and excludes the proxy's exact receipt, a delegated actor and a learning ask",
+            "uses the native standalone review reason and leaves a linked review to the ask answer",
+            "keeps the cursor before the first deferred event even if a higher ID was written before midnight",
+        ] + ["rejects a malformed or out-of-capture store row %s" % json.encode(fields) for fields in [
+            {"event_id": "9007199254740993"},
+            {"event_id": "15"},
+            {"actor_id": "other@example.test"},
+            {"issued_at": "2026-12-31 00:00:00.000"},
+            {"chose": "Preserve"},
+        ]],
+    },
+    "daily_run_inputs": {
+        "t7-daily-run-input": [
+            "resumes at the completed cut across a skipped day and leaves the unsettled suffix for the next run",
+            "resumes a legacy numeric cursor and leaves a partial or unproved empty read without a completed cut",
+            "reads a late direct owner edit from both exact versions and protects only its changed block",
+            "does not attribute proxy, delegated, other-user, unverified or jointly authored edits to the owner",
+            "reports an unreadable edit with different immutable text",
+            "reports an unreadable edit with no addressable blocks",
+        ],
+    },
+    "daily_spec_approval_followups": {
+        "t7-spec-followups": [
+            "empty verified input makes no follow-up calls",
+            "requests only the newest verified version on new request",
+            "requests only the newest verified version on hand-back",
+            "recovers native committed approval under one durable key",
+            "recovers native lost approval under one durable key",
+            "rejects an approval event written with a delegated token",
+            "does not knowingly request approval of an unverified newer version",
+        ],
+    },
+    "daily_spec_backlink_followups": {
+        "t7-spec-followups": [
+            "notifies the exact issue Spec owner once for direct paragraph backlinks",
+            "replays an interrupted notice without posting a second comment",
+            "settles another project when one project is refused",
+            "settles another project when one project is unreadable",
+            "sends a known notice while another backlink project's issue is unreadable",
+        ],
+    },
+    "daily_standalone_stop": {
+        "t7-daily-learning": ["daily run edits an unapproved Spec and requests approval while wakes are stopped"],
+    },
+    "daily_standalone_checkpoint": {
+        "t7-daily-learning": ["daily run resumes a skipped day and protects the owner’s direct Spec wording"],
+    },
 }
 
 _COMMAND_TIMEOUTS = {
     "learn-dispatch": "--timeout=35000",
+    "t7-daily-learning": "--timeout=30000",
 }
 
 

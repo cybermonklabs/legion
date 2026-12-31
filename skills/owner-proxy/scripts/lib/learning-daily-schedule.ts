@@ -1,13 +1,11 @@
-import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
-import { dailyWindow, windowForDay } from "./daily-schedule.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { isStrings } from "./json.ts";
 import { recoverDailyAsk } from "./learning-daily-asks.ts";
-import { batchRows, dailyBatches } from "./learning-daily-batches.ts";
+import { batchRows, type DailyPlan, dailyBatches } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
-import { type Ledger, stopIsCurrent } from "./ledger.ts";
+import type { Ledger } from "./ledger.ts";
 import type { WakeState } from "./wake-state.ts";
 
 const dayId = /^\d{4}-\d\d-\d\d$/;
@@ -21,7 +19,7 @@ export function isLearningDay(value: unknown): value is string {
   );
 }
 
-export function dayPlans(records: readonly ProxyEntry[], owner: string) {
+export function dayPlans(records: readonly ProxyEntry[], owner: string): DailyPlan[] {
   return records.flatMap((row) =>
     row.type === "learning_day" &&
     row.learning_owner === owner &&
@@ -30,7 +28,9 @@ export function dayPlans(records: readonly ProxyEntry[], owner: string) {
       ? [
           {
             day: row.day,
+            issue: typeof row.learning_issue === "string" ? row.learning_issue : undefined,
             edits: row.edits as DailyEdit[],
+            drafts: Array.isArray(row.draft_edits) ? (row.draft_edits as DailyEdit[]) : [],
             cursor: typeof row.source_cursor === "number" ? row.source_cursor : undefined,
             sourceIds: isStrings(row.source_ids) ? row.source_ids : [],
           },
@@ -48,47 +48,20 @@ export function unfinishedBatch(records: readonly ProxyEntry[], key: string) {
   );
 }
 
-export function dailyLearningWork(
-  config: ProxyConfig,
-  records: readonly ProxyEntry[],
-  now: Date
-): WorkItem[] {
-  if (config.learning !== "propose" || stopIsCurrent(records)) return [];
-  const owner = config.owner.email.toLowerCase();
-  const plans = dayPlans(records, owner);
-  const window = dailyWindow(now, config.review_at);
-  const pending = plans.findLast(
-    ({ day, edits }) =>
-      windowForDay(day, config.review_at).to <= now &&
-      dailyBatches(day, edits, owner).some(({ write }) => unfinishedBatch(records, write.key))
-  );
-  const day = window?.day ?? pending?.day;
-  if (!day || (!pending && plans.some((plan) => plan.day === day))) return [];
-  return [
-    {
-      kind: "proxy",
-      reason: "learning",
-      project: "",
-      entry_id: day,
-      item: "dispatch://owner-proxy/daily-learning",
-      revision: day,
-      mode: "shadow",
-      arrived: windowForDay(day, config.review_at).to.toISOString(),
-      free_at: now.toISOString(),
-    },
-  ];
-}
-
 export async function* pendingDailyAsks(
   records: readonly ProxyEntry[],
   owner: string,
   item?: string
-): AsyncGenerator<{ id: string } | { roots: string[]; key: string; error: unknown }> {
+): AsyncGenerator<
+  { id: string } | { roots: string[]; project: string; key: string; error: unknown }
+> {
   const candidate = item?.toLowerCase();
-  for (const { day, edits } of dayPlans(records, owner)) {
-    for (const batch of dailyBatches(day, edits, owner)) {
+  for (const plan of dayPlans(records, owner)) {
+    for (const batch of dailyBatches(plan, owner, records) ?? []) {
       const { project, slug } = batch.edits[0];
-      const roots = [batch.write.ref, `dispatch://${project}/artifact/${slug}`];
+      const roots = batch.issue
+        ? [batch.write.ref]
+        : [batch.write.ref, `dispatch://${project}/artifact/${slug}`];
       if (candidate && !roots.some((root) => candidate.startsWith(`${root.toLowerCase()}/ask/`)))
         continue;
       const rows = batchRows(records, batch);
@@ -98,7 +71,12 @@ export async function* pendingDailyAsks(
         const ask = await recoverDailyAsk(batch, owner, rows);
         if (ask) yield { id: ask.id.toLowerCase() };
       } catch (error) {
-        yield { roots, key: batch.write.key, error };
+        yield {
+          roots,
+          project: batch.issue?.split("-")[0] ?? project,
+          key: batch.write.key,
+          error,
+        };
       }
     }
   }

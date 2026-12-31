@@ -75,3 +75,49 @@ export async function* learningEvents(head: number, cursor: number | undefined, 
       throw new Error("Dispatch did not reach the captured source event");
   }
 }
+
+type ScopedLearningEvent = Record<string, unknown> & { id: number; seq: number };
+
+async function scopedEventPage(root: string, query: string, limit: number) {
+  const values = await getLearning(`${root}/events?${query}`);
+  if (!Array.isArray(values) || values.length > limit)
+    throw new Error(`Dispatch did not return a valid event page for ${root}`);
+  return values.map((value): ScopedLearningEvent => {
+    const event = asObject(value);
+    const { id, seq } = event ?? {};
+    if (
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id < 1 ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 1
+    )
+      throw new Error(`Dispatch returned an invalid event ID or sequence for ${root}`);
+    return { ...event, id, seq };
+  });
+}
+
+export async function scopedLearningEvent(root: string, id: number) {
+  const [event] = await scopedEventPage(root, `ids=${id}`, 1);
+  if (event && event.id !== id) throw new Error(`Dispatch did not return event ${id} for ${root}`);
+  return event;
+}
+
+export async function* scopedLearningEvents(root: string, from = 0) {
+  let after = from;
+  for (;;) {
+    const page = await scopedEventPage(
+      root,
+      `after=${after}&order=asc&limit=${pageSize}`,
+      pageSize
+    );
+    for (const event of page) {
+      if (event.seq <= after)
+        throw new Error(`Dispatch returned events out of sequence for ${root}`);
+      after = event.seq;
+      yield event;
+    }
+    if (page.length < pageSize) return;
+  }
+}

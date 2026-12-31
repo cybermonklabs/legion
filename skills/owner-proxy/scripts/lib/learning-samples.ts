@@ -132,7 +132,7 @@ export function isSelectedSample(
   return samples.selected.has(JSON.stringify([kind, item, stableRevision(revision)]));
 }
 
-function sampleFields(lesson: SampleLesson) {
+export function sampleLearningFields(lesson: SampleLesson) {
   const { answer, verdict } = lesson;
   return {
     kind: verdict.kind,
@@ -155,7 +155,7 @@ function sampleFields(lesson: SampleLesson) {
 function matchesSample(entry: ProxyEntry, lesson: SampleLesson) {
   return (
     entry.type === "owner_answer" &&
-    Object.entries(sampleFields(lesson)).every(([field, value]) =>
+    Object.entries(sampleLearningFields(lesson)).every(([field, value]) =>
       isDeepStrictEqual(entry[field], value)
     )
   );
@@ -208,7 +208,7 @@ export async function recordSampleLearning(
         records.push(
           await ledger.append(
             newEntry({
-              ...sampleFields(lesson),
+              ...sampleLearningFields(lesson),
               type: "owner_answer",
               state: "final",
               mode,

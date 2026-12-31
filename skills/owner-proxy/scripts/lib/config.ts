@@ -5,6 +5,7 @@ import {
   ConfigError,
   deploymentRepositories,
   durationMs,
+  learningIssueOf,
   mapping,
   modeOf,
   nonemptyString,
@@ -51,6 +52,7 @@ export interface ProxyConfig {
   sample: number;
   shadow_minimum_answers: Record<Kind, number>;
   learning: "off" | "propose";
+  learning_to?: string;
   review_at: string;
   due: { approval: number; answer: number; code_owner_review: number; deployment: number };
   instructions?: string;
@@ -146,6 +148,7 @@ export function loadConfig(path?: string): ProxyConfig {
     if (learning !== "off" && learning !== "propose") {
       throw new ConfigError("learning must be off or propose");
     }
+    const learning_to = learningIssueOf(raw.learning_to, learning);
     const review_at = optionalString(raw.review_at, "review_at") ?? "03:00Z";
     if (!/^(?:[01]\d|2[0-3]):[0-5]\dZ$/.test(review_at)) {
       throw new ConfigError("review_at must be a UTC time such as 03:00Z");
@@ -178,6 +181,7 @@ export function loadConfig(path?: string): ProxyConfig {
       sample,
       shadow_minimum_answers,
       learning,
+      learning_to,
       review_at,
       due: {
         approval: durationMs(due.approval, "due.approval", 14_400_000),

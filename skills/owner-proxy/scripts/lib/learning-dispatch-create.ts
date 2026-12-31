@@ -37,7 +37,13 @@ type LearningCreateOutcome =
 export interface LearningDispatchCreate {
   key: string;
   ref: string;
-  operation: "learning_daily_ask" | "learning_daily_edit" | "review_repair";
+  operation:
+    | "learning_daily_ask"
+    | "learning_daily_edit"
+    | "learning_daily_proposal"
+    | "learning_daily_approval"
+    | "learning_daily_notice"
+    | "review_repair";
 }
 
 export class LearningWriteRefused extends Error {

@@ -1,22 +1,29 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
-import { windowForDay } from "./daily-schedule.ts";
 import { newEntry } from "./entry.ts";
 import { proxySession, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { getLearning } from "./learning-daily-events.ts";
+import { followUpDailySpecEdits } from "./learning-daily-followups.ts";
 import { planDailyEdits } from "./learning-daily-plans.ts";
+import { dailyPublications } from "./learning-daily-publication.ts";
 import { dayPlans } from "./learning-daily-schedule.ts";
 import { settleLearningBatches } from "./learning-daily-settle.ts";
 import { LearningUnattributedError } from "./learning-dispatch-create.ts";
 import { type Ledger, LedgerConflictError, stopIsCurrent } from "./ledger.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 
-export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day: string) {
+export async function runDailyLearning(
+  config: ProxyConfig,
+  ledger: Ledger,
+  day: string,
+  startedAt = new Date()
+) {
   if (config.learning !== "propose") return { state: "off" };
+  const issue = config.learning_to;
+  if (!issue) throw new Error("learning: propose requires learning_to to name a Dispatch issue");
   const records = await ledger.readDays();
-  if (stopIsCurrent(records)) return { state: "stopped" };
   const session = proxySession();
   const owner = config.owner.email.toLowerCase();
   const journal: LearningJournal = {
@@ -29,8 +36,8 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
       if (
         current.learning !== "propose" ||
         current.owner.email.toLowerCase() !== owner ||
-        current.ledger !== config.ledger ||
-        stopIsCurrent(await ledger.readDays())
+        current.learning_to !== issue ||
+        current.ledger !== config.ledger
       ) {
         throw new Error("The daily learning worker is no longer active for this owner and ledger");
       }
@@ -44,8 +51,7 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
     },
     async append(fields) {
       const row = await ledger.append(
-        newEntry({ ...fields, kind: "proxy", session, actor: `agent:${session}` }),
-        { ifRunning: true }
+        newEntry({ ...fields, kind: "proxy", session, actor: `agent:${session}` })
       );
       records.push(row);
       return row;
@@ -60,9 +66,9 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
     failures.set(cause, items);
   }
   const plans = dayPlans(records, owner);
-  let pending = await settleLearningBatches(journal, plans, failed);
+  let pending = await settleLearningBatches(journal, plans, issue, failed);
   if (!plans.some((plan) => plan.day === day)) {
-    const window = windowForDay(day, config.review_at);
+    const sourceStart = new Date(Date.parse(day) - 86_400_000);
     try {
       records.splice(0, records.length, ...(await ledger.readDays()));
       const initial = records.find(
@@ -73,16 +79,14 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
         await journal.append({
           type: "learning_source",
           learning_owner: owner,
-          source_from: window.from.toISOString(),
+          source_from: sourceStart.toISOString(),
         });
       }
-      const from =
-        typeof initial?.source_from === "string" ? new Date(initial.source_from) : window.from;
-      const { edits, sourceCursor, sourceIds } = await planDailyEdits(
+      const { edits, drafts, sourceCursor, sourceCursorAt, sourceIds } = await planDailyEdits(
         config,
         records,
         day,
-        from,
+        startedAt,
         failed
       );
       await journal.beforeWrite();
@@ -99,13 +103,16 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
               mode: "shadow",
               day,
               learning_owner: owner,
+              learning_issue: issue,
               edits,
+              draft_edits: drafts,
               source_cursor: sourceCursor,
+              source_cursor_at: sourceCursorAt,
               source_ids: sourceIds,
-              arrived: window.to.toISOString(),
+              arrived: startedAt.toISOString(),
               state: "final",
             }),
-            { ifRunning: true, ifLatest: null }
+            { ifLatest: null }
           )
         );
       } catch (error) {
@@ -115,15 +122,30 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
       pending += await settleLearningBatches(
         journal,
         dayPlans(records, owner).filter((plan) => plan.day === day),
+        issue,
         failed
       );
     } catch (error) {
       failed(`dispatch://owner-proxy/daily-learning/${day}`, error);
     }
   }
+  pending += await followUpDailySpecEdits(
+    journal,
+    dailyPublications(records, owner, dayPlans(records, owner)),
+    failed
+  );
   for (const [cause, items] of failures) {
     const key = dispatchCreateKey("learning-daily-failure", owner, day, cause);
     if (records.some((row) => row.type === "report" && row.failure_key === key)) continue;
+    if (stopIsCurrent(await ledger.readDays())) {
+      await journal.append({
+        type: "report",
+        failure_type: "learning_daily_failed",
+        failure_key: key,
+        message: `${cause}\n\n${[...items].join("\n")}`,
+      });
+      continue;
+    }
     await reportUsingLedger(
       config,
       {

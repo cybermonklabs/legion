@@ -309,6 +309,11 @@ const QUERY_WRITTEN: Readonly<Partial<Record<string, string>>> = {
 
 describe("a request", () => {
   test.each([
+    ["/api/v2/events?sort=-id&limit=1", { items: [{ id: 42 }], total: null }],
+    [
+      "/api/v2/events?sort=id&after=40&before=43&limit=100",
+      { items: [{ id: 41 }, { id: 42 }], total: null },
+    ],
     ["/api/v2/events/42?assignee=me&kind=ask", { id: 42, type: "ask.answered" }],
     [
       "/api/v2/asks/843b4aec-2804-42a5-9459-c60603000003/my-answers?limit=2",

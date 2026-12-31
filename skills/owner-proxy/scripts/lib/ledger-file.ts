@@ -44,14 +44,6 @@ async function insertFile(
   }
 }
 
-if (import.meta.main) {
-  const path = process.argv[2] as string;
-  const input = JSON.parse(await Bun.stdin.text());
-  console.log(
-    JSON.stringify(await insertFile(path, input.token, input.day, input.section, input.rendered))
-  );
-}
-
 export function fileBackend(ref: string): LedgerBackend {
   const path = resolve(ref);
   return {
@@ -65,35 +57,24 @@ export function fileBackend(ref: string): LedgerBackend {
     },
     async insert(snapshot, day, section, rendered) {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const child = Bun.spawn(
-        [
-          "flock",
-          "--exclusive",
-          "--wait",
-          "5",
-          "--conflict-exit-code",
-          "75",
-          "--no-fork",
-          `${path}.lock`,
-          process.execPath,
-          import.meta.path,
-          path,
-        ],
-        {
-          stdin: new Blob([JSON.stringify({ token: snapshot.token, day, section, rendered })]),
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
-      const [end, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
-      return end === 0
-        ? (JSON.parse(stdout) as InsertResult)
-        : { status: "ambiguous", reason: stderr.trim() };
+      const file = await open(`${path}.lock`, "a", 0o600);
+      try {
+        // flock locks the shared open file description. The lock stays held until we close it.
+        const lock = Bun.spawn(
+          ["flock", "--exclusive", "--wait", "5", "--conflict-exit-code", "75", "0"],
+          {
+            stdin: file.fd,
+            stdout: "ignore",
+            stderr: "pipe",
+          }
+        );
+        const [end, stderr] = await Promise.all([lock.exited, new Response(lock.stderr).text()]);
+        if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
+        if (end !== 0) return { status: "ambiguous", reason: stderr.trim() };
+        return await insertFile(path, snapshot.token, day, section, rendered);
+      } finally {
+        await file.close();
+      }
     },
   };
 }

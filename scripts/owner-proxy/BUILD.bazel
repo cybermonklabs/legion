@@ -22,17 +22,12 @@ _ROW_DEADLINE = [
 ]
 
 _SEPARATE_TESTS = {
-    "heartbeat-reports": ["--timeout=30000"],
     "judge-processes": [],
     "ledger-switch": [],
     "lifecycle-config": [],
-    "lifecycle-route-cli": ["--timeout=20000"],
     "lifecycle-start-boundary": [],
-    "lifecycle-start-cli": ["--timeout=40000"],
-    "lifecycle-stop-cli": ["--timeout=40000"],
     "lifecycle-write-grants": [],
     "wake-report-limit": [],
-    "wake-source-reports": ["--timeout=45000"],
 }
 
 _GROUPED_TEST_FILES = {

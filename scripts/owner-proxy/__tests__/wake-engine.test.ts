@@ -184,7 +184,7 @@ describe("one owner-proxy wake", () => {
       const ledger = join(dir, "record.md");
       await writeFile(
         path,
-        `owner:\n  email: owner@example.test\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledger}\nreport_to: file\nlearning: propose\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n`
+        `owner:\n  email: owner@example.test\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledger}\nreport_to: file\nlearning: propose\nlearning_to: dispatch://LEARN-1\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n`
       );
       const day = "2026-12-29";
       registerWakeHooks({

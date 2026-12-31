@@ -21,6 +21,7 @@ Judge one item using the owner's instructions, principles and recorded decisions
 Leave the proxy's learning asks for the owner to answer personally.
 
 For a parent wake or an owner start, stop or status message, use `skill://owner-proxy/references/wake.md`.
+On an `owner-proxy daily-run` message, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" daily-run --config <path>`. This run has a separate schedule and can proceed while wakes are stopped.
 
 1. **Read the config and records.** Use `skill://owner-proxy/references/config.md` for scope and mode. An item in `off` gets no source read. In `shadow`, record the verdict. In `decide`, an eligible `act` verdict can proceed to a write. The parent records a pull request it opened as `owner_wait`, without a judge or verdict, even if `always_ask` names it. It records a final `hold` for an exact `always_ask` key without a judge. Leave other judgments to the item judge. On resuming, reread this skill, the config, principles and open records before your next act.
 

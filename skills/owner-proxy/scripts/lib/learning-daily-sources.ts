@@ -1,67 +1,33 @@
-import { askItem } from "../kinds/dispatch/shape.ts";
 import { PROJECT_KEY, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject, isStrings } from "./json.ts";
+import { isStrings } from "./json.ts";
 import { getLearning, learningEvents } from "./learning-daily-events.ts";
 import {
-  admitsDispatchRepairCorrection,
-  dispatchAnswerText,
-  dispatchLesson,
-  learningAnswer,
-} from "./learning-records.ts";
+  assertDailySourceCoverage,
+  dailySourceThrough,
+  readDailySourceStore,
+} from "./learning-daily-store.ts";
+import { answerEventId, proxyAnswerEvents } from "./learning-daily-store-identity.ts";
+import {
+  nativeAskRef,
+  nativeDailyWords,
+  type OwnerWords,
+  sourceTime,
+} from "./learning-daily-store-native.ts";
+import { admitsDispatchRepairCorrection, learningAnswer } from "./learning-records.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import {
   admitsLearningSample,
   isGeneratedSampleAsk,
-  isSelectedSample,
   readLearningSamples,
+  sampleLearningFields,
 } from "./learning-samples.ts";
 
+export { uuid } from "./learning-daily-store-identity.ts";
+export type { OwnerWords } from "./learning-daily-store-native.ts";
 export { getLearning };
 
-export const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const sourceLink = /^(?:dispatch:\/\/[\w@./#-]+|https:\/\/github\.com\/[\w@./#?=&%-]+)$/;
-
-export interface OwnerWords {
-  link: string;
-  project: string;
-  text: string;
-  context?: string;
-  selected?: string[];
-}
-
-async function ownerPostText(
-  kind: "comment" | "message",
-  path: string,
-  post: Record<string, unknown>,
-  owner: string
-) {
-  const { body, created_at } = post;
-  if (typeof body !== "string") throw new Error("Dispatch did not return the owner's post text");
-  if (post.body_truncated !== true) return body;
-  if (typeof created_at !== "string" || !Number.isFinite(Date.parse(created_at)))
-    throw new Error("Dispatch did not date the owner's post");
-  const historical = asObject(await getLearning(`${path}?as_of=${encodeURIComponent(created_at)}`));
-  const held = asObject(historical?.[kind]);
-  const author = asObject(held?.author);
-  if (
-    !held ||
-    held.id !== post.id ||
-    held.created_at !== created_at ||
-    held.issue_key !== post.issue_key ||
-    held.artifact_id !== post.artifact_id ||
-    author?.kind !== "user" ||
-    typeof author.id !== "string" ||
-    author.id.toLowerCase() !== owner ||
-    author.act != null ||
-    typeof held.body !== "string" ||
-    held.body.length <= body.length ||
-    !held.body.startsWith(body)
-  ) {
-    throw new Error("Dispatch did not prove the full text at the owner's post");
-  }
-  return held.body;
-}
 
 export async function ownerWords(
   config: ProxyConfig,
@@ -71,11 +37,28 @@ export async function ownerWords(
   head: number,
   seen: ReadonlySet<string>,
   unavailable: (project: string, ref: string, error: unknown) => void,
-  pending: { ids: ReadonlySet<string>; unreadableRoots: readonly string[] }
+  pending: { ids: ReadonlySet<string>; unreadableRoots: readonly string[] },
+  window: { storeFrom?: Date; storeTo?: Date } = {}
 ) {
   const owner = config.owner.email.toLowerCase();
   const words = new Map<string, OwnerWords>();
   const consumed = new Map<string, string>();
+  const after = cursor ?? 0;
+  const storeFrom = window.storeFrom ?? new Date(`${from.toISOString().slice(0, 10)}T00:00:00Z`);
+  const storeTo = window.storeTo ?? new Date(+storeFrom + 24 * 60 * 60_000);
+  const lower = new Date(Math.min(+from, +storeFrom));
+  const events = [];
+  for await (const event of learningEvents(head, cursor, lower)) events.push(event);
+  const through = dailySourceThrough(events, storeTo, head, cursor);
+  const byId = new Map(events.map((event) => [event.id, event]));
+  const bounds = { from: storeFrom, to: storeTo, owner, after, head };
+  try {
+    assertDailySourceCoverage(await readDailySourceStore(bounds), events, bounds);
+  } catch (error) {
+    unavailable("", "dispatch://owner-proxy/daily-learning", error);
+  }
+  const proxyAnswers = proxyAnswerEvents(records);
+  const recorded = new Map<number, OwnerWords>();
   const known = new Set(records.map(learningReviewAskId));
   const samples = await readLearningSamples(config, records);
   function ownAsk(value: unknown) {
@@ -88,6 +71,11 @@ export async function ownerWords(
         pending.unreadableRoots.some((root) => ref.startsWith(`${root}/ask/`)))
     );
   }
+  const excluded = {
+    ask: (ref: string) => ownAsk(ref) || isGeneratedSampleAsk(samples, ref),
+    seen,
+    answers: proxyAnswers,
+  };
   for (const row of records) {
     if (
       !learningAnswer(row, owner) ||
@@ -102,113 +90,94 @@ export async function ownerWords(
       typeof row.answer !== "string"
     )
       continue;
-    const event = Number(row.answer_event_id ?? row.event_id);
-    const native = row.source === "dispatch" && Number.isSafeInteger(event) && event > 0;
-    if (native && event > head) continue;
-    const key = native ? `event:${event}` : row.link;
+    const at = sourceTime(row.answered_at ?? row.observed_at);
+    if (!at || Date.parse(at) >= +storeTo) continue;
+    const eventId =
+      row.source === "dispatch" ? answerEventId(row.answer_event_id ?? row.event_id) : undefined;
+    if (row.source === "dispatch" && eventId === undefined) continue;
+    if (eventId !== undefined && (eventId > head || proxyAnswers.has(eventId))) continue;
+    const key = eventId === undefined ? row.link : `event:${eventId}`;
     if (seen.has(key)) continue;
-    consumed.set(key, row.project);
-    if (cursor === undefined && Date.parse(String(row.answered_at ?? row.observed_at)) < +from)
+    if (cursor === undefined && Date.parse(at) < +lower) {
+      consumed.set(key, row.project);
       continue;
+    }
     const decision = {
       link: row.link,
       project: row.project,
       text: row.answer,
+      at,
+      eventId,
       context: row.item,
       selected: isStrings(row.selected) ? row.selected : undefined,
     };
+    const native = eventId === undefined ? undefined : byId.get(eventId);
+    if (native && eventId !== undefined) {
+      const ref = nativeAskRef(native, owner);
+      if (native.project === row.project && ref === row.item && row.link.split("#", 1)[0] === ref)
+        recorded.set(eventId, decision);
+      continue;
+    }
+    consumed.set(key, row.project);
     words.set(key, decision);
   }
-  for await (const event of learningEvents(head, cursor, from)) {
-    const { id, type, actor, project, issue_key, artifact_id, payload, created_at } = event;
-    const key = `event:${id}`;
-    const writer = asObject(actor);
+  for (const lesson of samples.lessons.values()) {
+    const sample = sampleLearningFields(lesson);
     if (
-      seen.has(key) ||
-      typeof project !== "string" ||
-      !PROJECT_KEY.test(project) ||
-      writer?.kind !== "user" ||
-      writer.proven !== true ||
-      writer.act != null ||
-      typeof writer.id !== "string" ||
-      writer.id.toLowerCase() !== owner
+      !sample.project ||
+      !PROJECT_KEY.test(sample.project) ||
+      seen.has(sample.link) ||
+      consumed.has(sample.link) ||
+      Date.parse(sample.answered_at) < +lower ||
+      Date.parse(sample.answered_at) >= +storeTo
     )
       continue;
-    const body = asObject(payload);
-    const issue =
-      typeof issue_key === "string" && /^[A-Z][A-Z0-9]*-\d+$/.test(issue_key)
-        ? issue_key
-        : undefined;
-    const root = issue
-      ? `dispatch://${issue}`
-      : typeof artifact_id === "string" && uuid.test(artifact_id)
-        ? `dispatch://${project}/artifact/${artifact_id}`
-        : undefined;
-    if (!root || typeof body?.id !== "string" || !uuid.test(body.id)) continue;
-    const message = type === "message.answered" && issue !== undefined && body.issue_key === issue;
-    if (message || type === "comment.created" || type === "comment.answered") {
-      const ref =
-        typeof body.ask_id === "string" && uuid.test(body.ask_id)
-          ? `${root}/ask/${body.ask_id}`
-          : root;
-      if (ownAsk(ref) || isGeneratedSampleAsk(samples, ref)) continue;
-      const kind = message ? "message" : "comment";
-      const link = `${root}/${kind}/${body.id}`;
-      if (seen.has(link) || words.has(link)) continue;
-      try {
-        const path = message
-          ? `/api/v1/issues/${issue}/messages/${body.id}`
-          : `/api/v1/comments/${body.id}`;
-        const text = await ownerPostText(kind, path, body, owner);
-        if (text.trim()) {
-          words.set(link, { project, link, text, context: ref });
-          consumed.set(link, project);
-        }
-      } catch (error) {
-        unavailable(project, link, error);
-      }
-      continue;
-    }
-    if (type !== "ask.answered" || (body.kind !== "question" && body.kind !== "approval")) continue;
-    const ref = `${root}/ask/${body.id}`;
-    if (ownAsk(ref) || isGeneratedSampleAsk(samples, ref)) continue;
-    const recorded = words.get(key);
-    if (recorded) {
-      if (typeof body.question === "string" && recorded.project === project)
-        recorded.context = body.question;
-      continue;
-    }
+    words.set(sample.link, {
+      project: sample.project,
+      link: sample.link,
+      text: sample.answer,
+      at: sample.answered_at,
+      context: sample.item,
+      selected: sample.selected,
+    });
+    consumed.set(sample.link, sample.project);
+  }
+  for (const event of events) {
+    const { id, project, issue_key } = event;
+    if (Date.parse(event.created_at) >= +storeTo) continue;
+    const key = `event:${id}`;
+    if (seen.has(key) || typeof project !== "string" || !PROJECT_KEY.test(project)) continue;
     try {
-      const item = askItem({ ...body, project, issue_key, artifact_id }, body.kind);
-      const kind = body.kind === "question" ? "questions" : "approvals";
-      if (item.item !== ref || isSelectedSample(samples, kind, item.item, item.revision)) continue;
-      const answer = dispatchLesson(
-        {
-          id,
-          at: created_at,
-          state: "closed",
-          item,
-          ownerAnswer: body.answer,
-          previousAnswer: body.previous_answer,
-        },
-        kind,
+      const word = await nativeDailyWords(
+        event,
         owner,
-        records
+        records,
+        samples,
+        excluded,
+        recorded.get(id)
       );
-      if (answer) {
-        const fullText = dispatchAnswerText(asObject(body.answer)?.text);
-        words.set(key, {
-          link: answer.link,
-          project,
-          text: fullText ?? answer.answer,
-          selected: answer.selected,
-          context: typeof body.question === "string" ? body.question : ref,
-        });
-        consumed.set(key, project);
-      }
+      if (!word) continue;
+      const receipt =
+        event.type === "ask.answered" || event.type === "artifact.changes_requested"
+          ? key
+          : word.link;
+      if (seen.has(receipt) || words.has(receipt)) continue;
+      words.set(receipt, word);
+      consumed.set(receipt, project);
     } catch (error) {
-      unavailable(project, ref, error);
+      const scope = typeof issue_key === "string" ? issue_key : project;
+      unavailable(project, `dispatch://${scope}`, error);
     }
   }
-  return { words: [...words.values()], consumed };
+  return {
+    words: [...words.values()].sort(
+      (a, b) =>
+        Date.parse(a.at ?? "") - Date.parse(b.at ?? "") ||
+        (a.eventId ?? 0) - (b.eventId ?? 0) ||
+        a.link.localeCompare(b.link)
+    ),
+    consumed,
+    through,
+    events,
+  };
 }

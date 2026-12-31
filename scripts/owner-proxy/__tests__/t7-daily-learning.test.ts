@@ -37,15 +37,305 @@ test("daily learning waits for the owner's selection before editing a spec", asy
       })
     );
   });
-}, 50_000);
+}, 30_000);
+
+test.each([
+  ["missing", null],
+  ["file", "file:/private-report.jsonl"],
+] as const)(
+  "daily learning rejects a %s issue destination before reading sources",
+  async (_name, learningTo) => {
+    await withDailyLearningFixture(
+      async (fixture) => {
+        const disabled = await fixture.run();
+        expect(disabled.exitCode, disabled.stderr).toBe(0);
+        expect(JSON.parse(disabled.stdout)).toMatchObject({ state: "off" });
+        expect((await fixture.read()).calls).toEqual([]);
+      },
+      "off",
+      false,
+      true,
+      { learningTo }
+    );
+    await withDailyLearningFixture(
+      async (fixture) => {
+        const result = await fixture.run();
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stderr).toContain("learning");
+        expect(result.stderr).toContain("learning_to");
+        expect((await fixture.read()).calls).toEqual([]);
+      },
+      "propose",
+      false,
+      true,
+      { learningTo }
+    );
+  },
+  30_000
+);
+
+test("daily learning opens on learning_to when report_to names another issue", async () => {
+  await withDailyLearningFixture(
+    async (fixture) => {
+      const result = await fixture.run();
+      expect(result.exitCode, result.stderr).toBe(0);
+      const state = await fixture.read();
+      expect(state.asks).toEqual([
+        expect.objectContaining({ issue_key: "CASE-88", artifact_id: null }),
+      ]);
+      expect(state.calls).toContain("POST /api/v1/issues/CASE-88/asks");
+      expect(state.calls).not.toContain("POST /api/v1/issues/CASE-99/asks");
+      expect(state.calls.filter((call) => call.startsWith("POST "))).toHaveLength(1);
+    },
+    "propose",
+    false,
+    true,
+    { learningTo: "CASE-88", reportTo: "dispatch://CASE-99" }
+  );
+}, 30_000);
+
+test("daily learning reads the recorded issue receipt and direct answer after restart", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({ faults: ["committed recovered"] });
+    await fixture.run();
+    const [ask] = (await fixture.read()).asks;
+    expect(ask?.issue_key).toBe("CASE-88");
+    expect(ask?.author.id).toBe("first-session");
+    const ref = `dispatch://CASE-88/ask/${ask.id}`;
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_batch",
+        state: "open",
+        ask_ref: ref,
+        opened_event_id: 341,
+      })
+    );
+    expect(await fixture.holds([ref], true)).toEqual({ held: [false], generated: [ask.id] });
+    await fixture.answer(["Edit 1"], "Apply the first edit.");
+    await fixture.update({ issueEventGap: 105 });
+    await fixture.run(undefined, "next-session");
+    const state = await fixture.read();
+    expect(state.posts).toHaveLength(1);
+    expect(state.calls).toContain("GET /api/v1/issues/CASE-88/events");
+    expect(
+      state.requests?.some(({ argv }) =>
+        argv.includes("/api/v1/issues/CASE-88/events?after=119&order=asc&limit=100")
+      )
+    ).toBe(true);
+    expect(state.edits).toHaveLength(1);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_batch",
+        state: "answer",
+        answer: { selected: ["Edit 1"], answer_event_id: 701 },
+      })
+    );
+  });
+}, 30_000);
+
+test("daily learning keeps its interrupted issue ask with the owner", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({ faults: ["commit then die"] });
+    expect((await fixture.run()).exitCode).not.toBe(0);
+    const [ask] = (await fixture.read()).asks;
+    expect(ask?.issue_key).toBe("CASE-88");
+    await fixture.disableLearning();
+    const ref = `dispatch://CASE-88/ask/${ask.id}`;
+    expect(
+      await fixture.holds(
+        [ref, "dispatch://CASE-88/ask/861ed017-ac56-4ae6-9b40-000000000999"],
+        true
+      )
+    ).toEqual({ held: [true, false], generated: [ask.id] });
+  });
+}, 30_000);
+
+test("daily learning cannot apply an old approval after learning_to changes", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.run();
+    await fixture.answer(["Edit 1"], "Apply the first edit.");
+    await fixture.setLearningTo("dispatch://CASE-89");
+    await fixture.run(undefined, "changed-destination");
+    const state = await fixture.read();
+    expect(state.asks).toHaveLength(1);
+    expect(state.edits).toEqual([]);
+    expect(state.calls.some((call) => call.startsWith("POST ") && call.endsWith("/edits"))).toBe(
+      false
+    );
+  });
+}, 30_000);
+
+test("daily learning finds the fewest asks under the option count and UTF-16 wording limits", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const paragraphs = [18_300, 15_250, 9_150, 6_100, 6_100, 6_100].map(
+      (units, index) => `Replica ${index} ${"🌕".repeat(units / 2)} stays online.`
+    );
+    await fixture.update({ paragraphs });
+    const result = await fixture.run();
+    expect(result.exitCode, result.stderr).toBe(0);
+    const { asks } = await fixture.read();
+    expect(asks).toHaveLength(2);
+    expect(asks.map(({ options }) => options.length)).toEqual([3, 3]);
+    const options = asks.flatMap((ask) => {
+      expect(ask.question.length).toBeLessThanOrEqual(1000);
+      expect(
+        ask.options.reduce(
+          (units, { label, description }) => units + label.length + description.length,
+          ask.question.length
+        )
+      ).toBeLessThanOrEqual(32_000);
+      return ask.options.map(({ description }) => description);
+    });
+    for (const paragraph of paragraphs)
+      expect(
+        options.filter((description) => description.includes(`Old: ${JSON.stringify(paragraph)}\n`))
+      ).toHaveLength(1);
+    await fixture.run(undefined, "packing-restart");
+    expect((await fixture.read()).asks).toEqual(asks);
+    expect(await fixture.reports()).toEqual([]);
+  });
+}, 30_000);
+
+test("daily learning pins each oversized proposal to one exact document version", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const old = `Keep replica group ${"🌕".repeat(17_000)} available.`;
+    const replacement = "Restore from backup before switching traffic.";
+    await fixture.update({ paragraphs: [old], proposalFaults: ["commit then die"] });
+    expect((await fixture.run()).exitCode).not.toBe(0);
+    const interrupted = await fixture.read();
+    expect(interrupted.asks).toEqual([]);
+    expect(interrupted.proposals).toHaveLength(1);
+    const resumed = await fixture.run(undefined, "proposal-restart");
+    expect(resumed.exitCode, resumed.stderr).toBe(0);
+    const { asks, proposals, proposalPosts } = await fixture.read();
+    const [firstKey] = interrupted.proposalPosts ?? [];
+    if (!firstKey) throw new Error("The interrupted proposal did not send its key");
+    expect(proposalPosts).toEqual([firstKey, firstKey]);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.options).toHaveLength(1);
+    expect(proposals).toHaveLength(1);
+    const [proposal] = proposals ?? [];
+    expect(proposal).toMatchObject({ issue: "CASE-88", session: "first-session", version: 1 });
+    const matches = asks[0].options[0].description.match(
+      /dispatch:\/\/CASE-88\/artifact\/[\w.-]+@v1/g
+    );
+    expect(matches).toEqual([`dispatch://CASE-88/artifact/${proposal.slug}@v1`]);
+    expect(proposal.markdown).toContain(
+      "Target: dispatch://CASE/artifact/891ed017-ac56-4ae6-9b40-65f4da98dd6b@v1#b-d4176b19-2a0a-46d8-94cc-000000000000"
+    );
+    expect(proposal.markdown).toContain(
+      "[Owner's decision](dispatch://CASE-24/comment/331ed017-ac56-4ae6-9b40-65f4da98dd6b)"
+    );
+    expect(proposal.markdown).toContain(
+      `Old: ${JSON.stringify(old)}\nNew: ${JSON.stringify(replacement)}\n`
+    );
+  });
+}, 30_000);
+
+test("daily learning gives each oversized choice its own version link", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const old = [`First ${"🌕".repeat(17_000)}.`, `Second ${"🌕".repeat(17_001)}.`];
+    await fixture.update({ paragraphs: old });
+    const result = await fixture.run();
+    expect(result.exitCode, result.stderr).toBe(0);
+    const { asks, proposals } = await fixture.read();
+    expect(asks).toHaveLength(1);
+    expect(proposals).toHaveLength(2);
+    expect(
+      asks[0]?.options.map(({ description }) =>
+        Array.from(description.match(/dispatch:\/\/CASE-88\/artifact\/[\w.-]+@v1/g) ?? [])
+      )
+    ).toEqual((proposals ?? []).map(({ slug }) => [`dispatch://CASE-88/artifact/${slug}@v1`]));
+    expect(
+      proposals?.map(({ markdown }) => JSON.parse(/^Old: (.+)$/m.exec(markdown)?.[1] ?? "null"))
+    ).toEqual(old);
+  });
+}, 30_000);
+
+test("daily learning waits for a fixed proposal and reads back a known upload without its receipt", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({
+      paragraphs: [`Keep ${"🌕".repeat(17_000)} available.`],
+      proposalFaults: ["in_flight", "committed recovered"],
+    });
+    await fixture.run();
+    const pending = await fixture.read();
+    expect(pending.asks).toEqual([]);
+    expect(pending.proposalPosts).toHaveLength(1);
+    await fixture.run(undefined, "proposal-restart");
+    await fixture.run(undefined, "later-session");
+    const recovered = await fixture.read();
+    const [firstKey] = pending.proposalPosts ?? [];
+    if (!firstKey) throw new Error("The pending proposal did not send its key");
+    expect(recovered.proposalPosts).toEqual([firstKey, firstKey]);
+    expect(recovered.proposals).toHaveLength(1);
+    expect(recovered.asks).toHaveLength(1);
+    expect(await fixture.reports()).toEqual([]);
+  });
+}, 30_000);
+
+test("daily learning does not write if the version linked in a selected option cannot prove its wording", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({ paragraphs: [`Keep ${"🌕".repeat(17_000)} available.`] });
+    await fixture.run();
+    const { asks, proposals } = await fixture.read();
+    expect(asks).toHaveLength(1);
+    expect(proposals).toHaveLength(1);
+    await fixture.answer(["Edit 1"], "Approve that wording.");
+    await fixture.update({
+      proposals: proposals?.map((proposal) => ({
+        ...proposal,
+        markdown: proposal.markdown.replace("Restore from backup", "Skip the restore"),
+      })),
+    });
+    await fixture.run(undefined, "different-wording");
+    const resumed = await fixture.read();
+    expect(resumed.calls.some((call) => call.startsWith("POST ") && call.endsWith("/edits"))).toBe(
+      false
+    );
+    expect(resumed.edits).toEqual([]);
+  });
+}, 30_000);
+
+test("daily learning applies an oversized choice after verifying its fixed version", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const old = `Keep ${"🌕".repeat(17_000)} available.`;
+    await fixture.update({ paragraphs: [old] });
+    await fixture.run();
+    expect((await fixture.read()).edits).toEqual([]);
+    await fixture.answer(["Edit 1"], "Approve the linked edit.");
+    const resumed = await fixture.run(undefined, "apply-fixed-proposal");
+    expect(resumed.exitCode, resumed.stderr).toBe(0);
+    expect((await fixture.read()).edits).toEqual([
+      {
+        op: "replace",
+        find: old,
+        with: "Restore from backup before switching traffic.",
+      },
+    ]);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_edit",
+        state: "applied",
+        version: 2,
+      })
+    );
+  });
+}, 30_000);
 
 test("daily learning off makes no source reads, model calls, asks or edits", async () => {
   for (const mode of [null, "off"] as const) {
-    await withDailyLearningFixture(async (fixture) => {
-      const process = await fixture.run();
-      expect(process.exitCode, process.stderr).toBe(0);
-      expect((await fixture.read()).calls).toEqual([]);
-    }, mode);
+    await withDailyLearningFixture(
+      async (fixture) => {
+        const process = await fixture.run();
+        expect(process.exitCode, process.stderr).toBe(0);
+        expect((await fixture.read()).calls).toEqual([]);
+      },
+      mode,
+      false,
+      true,
+      { learningTo: "file:/private-report.jsonl" }
+    );
   }
 }, 30_000);
 
@@ -59,6 +349,7 @@ test("daily learning schedules its required review with all verdict sources off"
         item: "dispatch://owner-proxy/daily-review",
       })
     );
+    expect(result.work).not.toContainEqual(expect.objectContaining({ reason: "learning" }));
     expect((await fixture.read()).calls).toEqual([]);
   });
   await withDailyLearningFixture(async (fixture) => {
@@ -90,7 +381,7 @@ test("daily learning retries an interrupted create and KEY_IN_FLIGHT with one ke
     expect(state.asks[0]?.author.id).toBe("last-session");
     expect(state.edits).toEqual([]);
   });
-}, 50_000);
+}, 30_000);
 
 test.each(["wrong key", "wrong session", "delegated writer", "wrong receipt", "committed missing"])(
   "daily learning records one unattributed commit for %s",
@@ -144,6 +435,7 @@ test("daily learning holds a pending own ask under its artifact slug and UUID", 
     await fixture.update({ faults: ["commit then die"] });
     const interrupted = await fixture.run();
     expect(interrupted.exitCode).not.toBe(0);
+    await fixture.useLegacyPendingAsk();
     const { asks, posts } = await fixture.read();
     expect(asks).toHaveLength(1);
     expect(posts).toHaveLength(1);
@@ -165,6 +457,8 @@ test.each([
   "delegated answer",
   "wrong ticks",
   "changed answer choices",
+  "different issue event",
+  "changed opening choices",
 ])(
   "daily learning refuses an unproved owner selection with %s",
   async (fault) => {
@@ -271,11 +565,17 @@ test("daily learning replays legacy receipts without using old lines or publishi
 test("daily learning runs on a due day with no review receipt", async () => {
   await withDailyLearningFixture(
     async (fixture) => {
-      expect(await fixture.scheduledLearning("2026-12-30T00:00:00Z")).toEqual([
-        expect.objectContaining({ reason: "learning", revision: "2026-12-30" }),
-      ]);
+      const wake = await fixture.wakeWithDailyReview();
+      expect(wake.work).not.toContainEqual(expect.objectContaining({ reason: "learning" }));
       const result = await fixture.run();
       expect(result.exitCode, result.stderr).toBe(0);
+      expect(await fixture.rows()).toContainEqual(
+        expect.objectContaining({
+          type: "learning_day",
+          arrived: "2026-12-30T00:10:00.000Z",
+          source_cursor_at: "2026-12-30T00:00:00.000Z",
+        })
+      );
       expect((await fixture.rows()).filter(({ type }) => type === "daily_review")).toEqual([]);
       expect((await fixture.read()).asks).toHaveLength(1);
     },
@@ -439,8 +739,7 @@ test("daily learning keeps another project moving when a pending own ask is unre
       id: 13,
       at: "2026-12-30T23:00:00Z",
       type: "comment.answered" as const,
-      issue: null,
-      artifact: "891ed017-ac56-4ae6-9b40-65f4da98dd6b",
+      issue: "CASE-88",
       ask: interrupted.asks[0].id,
       text: "Administrative reply on the learning ask.",
     };
@@ -483,13 +782,14 @@ test("daily learning asks again for a stale approved paragraph and keeps an unse
       expect.objectContaining({
         label: "Edit 1",
         description: expect.stringContaining(
-          "Old: Use the owner's revised cutover order.\n\nNew: Restore from backup before switching traffic."
+          'Old: "Use the owner\'s revised cutover order."\nNew: "Restore from backup before switching traffic."'
         ),
       }),
     ]);
     await fixture.answer(["Edit 1"], "Apply to that revised line.", undefined, 1);
-    await fixture.run("2026-12-31", "fresh-approval");
-    expect((await fixture.read()).edits).toEqual([
+    const reapproval = await fixture.run("2026-12-31", "fresh-approval");
+    expect(reapproval.exitCode, reapproval.stderr).toBe(0);
+    expect((await fixture.read()).edits, JSON.stringify(await fixture.reports())).toEqual([
       {
         op: "replace",
         find: "Use the owner's revised cutover order.",
@@ -566,6 +866,7 @@ test("daily learning leaves its pending own ask with the owner after restart whi
   await withDailyLearningFixture(async (fixture) => {
     await fixture.update({ faults: ["commit then die"] });
     await fixture.run();
+    await fixture.useLegacyPendingAsk();
     const [{ id }] = (await fixture.read()).asks;
     await fixture.disableLearning();
     const reply = await fixture.run(undefined, "restarted-disabled");
@@ -577,5 +878,151 @@ test("daily learning leaves its pending own ask with the owner after restart whi
     ]);
     expect(held).toEqual([true, true, false]);
     expect((await fixture.read()).posts).toHaveLength(1);
+  });
+}, 30_000);
+
+test("daily learning offers to keep or revert a draft edit that landed after approval", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const original = "Restore from backup after switching traffic.";
+    const learned = "Restore from backup before switching traffic.";
+    await fixture.update({ draft: true, approveOnEdit: true, paragraphs: [original] });
+    const first = await fixture.run();
+    expect(first.exitCode, first.stderr).toBe(0);
+    const changed = await fixture.read();
+    expect(changed.paragraphs).toEqual([learned]);
+    expect(changed.asks).toEqual([]);
+    expect(changed.approvalRequests ?? []).toEqual([]);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_edit",
+        state: "landed_after_approval",
+        version: 2,
+        base_version: 1,
+      })
+    );
+
+    await fixture.update({ modelFault: "empty" });
+    await fixture.run("2026-12-31", "offer-raced-draft");
+    const next = await fixture.read();
+    expect(next.asks).toHaveLength(1);
+    expect(next.asks[0]?.options[0]?.description).toContain("Select to keep this edit.");
+    expect(next.paragraphs).toEqual([learned]);
+    await fixture.answer([], "Revert it.");
+    await fixture.run("2026-12-31", "revert-raced-draft");
+    const reverted = await fixture.read();
+    expect(reverted.paragraphs).toEqual([original]);
+    expect(reverted.edits).toHaveLength(2);
+    expect(reverted.approvalRequests, JSON.stringify(await fixture.reports())).toHaveLength(1);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_draft_decision",
+        state: "reverted",
+      })
+    );
+    expect((await fixture.rows()).some(({ type }) => type === "learning_selected_edit")).toBe(
+      false
+    );
+  });
+}, 30_000);
+
+test("daily run resumes a skipped day and protects the owner’s direct Spec wording", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const spec = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
+    const first = { id: 12, at: "2026-12-29T23:00:00Z", text: "Keep an offline copy." };
+    const before = {
+      number: 1,
+      markdown: "Restore after switching traffic.\n",
+      created_at: "2026-12-29T21:00:00Z",
+    };
+    await fixture.update({
+      events: [first],
+      paragraphs: [before.markdown.trim()],
+      versions: [before],
+      modelFault: "empty",
+    });
+    await fixture.run();
+    const after = {
+      number: 2,
+      markdown: "Restore the verified backup before switching traffic.\n",
+      created_at: "2026-12-31T23:15:00Z",
+      authors: [{ kind: "user", id: "owner@example.test", proven: true }],
+    };
+    const late = {
+      id: 13,
+      at: "2026-12-29T23:05:00Z",
+      text: "Verify recovery in another project.",
+      project: "OTHER",
+    };
+    await fixture.update({
+      paragraphs: [after.markdown.trim()],
+      versions: [before, after],
+      modelFault: undefined,
+      events: [
+        first,
+        late,
+        {
+          id: 14,
+          at: after.created_at,
+          text: after.markdown,
+          artifact: spec,
+          issue: null,
+          type: "artifact.version",
+          version: 2,
+        },
+      ],
+      crossSpecFromOwner: true,
+    });
+    const result = await fixture.run("2027-01-01", "after-skipped-day");
+    expect(result.exitCode, result.stderr).toBe(0);
+    const captured = await fixture.read();
+    expect(captured.modelInputs).toEqual([[first.text], [late.text, after.markdown.trim()]]);
+    expect(captured.paragraphs).toEqual([after.markdown.trim()]);
+    expect(captured.asks).toHaveLength(1);
+    expect(captured.asks[0].options).toHaveLength(1);
+    expect(captured.asks[0].options[0].description).toContain("in OTHER");
+    expect(captured.asks[0].options[0].description).toContain(
+      "dispatch://CASE/artifact/spec-service-md#b-"
+    );
+    expect(captured.requests?.filter(({ argv }) => argv[0] === "tq").at(-1)?.argv).toEqual(
+      expect.arrayContaining([
+        "from=2026-12-30 00:00:00.000",
+        "to=2027-01-01 00:00:00.000",
+        "after=12",
+        "head=14",
+      ])
+    );
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({
+        type: "learning_day",
+        day: "2027-01-01",
+        source_cursor: 14,
+        source_cursor_at: "2027-01-01T00:00:00.000Z",
+      })
+    );
+  });
+}, 30_000);
+
+test("daily run edits an unapproved Spec and requests approval while wakes are stopped", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.stopWake();
+    await fixture.update({
+      draft: true,
+      paragraphs: ["Restore from backup after switching traffic."],
+    });
+    const wake = await fixture.wakeWithDailyReview();
+    expect(wake.work).toEqual([]);
+    expect((await fixture.read()).calls).toEqual([]);
+    const result = await fixture.run();
+    expect(result.exitCode, result.stderr).toBe(0);
+    const state = await fixture.read();
+    expect(state.asks).toEqual([]);
+    expect(state.paragraphs).toEqual(["Restore from backup before switching traffic."]);
+    expect(state.approvalRequests, JSON.stringify(await fixture.reports())).toHaveLength(1);
+    expect(state.approvalRequests?.[0]?.summary).toMatch(
+      /^Restore from backup before switching traffic\./
+    );
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({ type: "learning_edit", state: "applied", version: 2 })
+    );
   });
 }, 30_000);

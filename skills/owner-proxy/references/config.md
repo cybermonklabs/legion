@@ -33,10 +33,13 @@ kinds:
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |
 | `shadow_minimum_answers` | Minimum answers by the owner for each kind's measurement. Defaults to 20 for `approvals` and `questions`, and 10 for `code_owner_reviews` and `deployments`. |
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
-| `learning` | `off` by default. Set `propose` to read new owner decisions each day and offer edits to the Dispatch project's `spec-<SYSTEM>.md` documents. The proxy applies selections from the owner's direct answer. |
+| `learning` | `off` by default. Set `propose` to run `owner-proxy daily-run` with a separate daily schedule. It edits never-approved Specs, asks before changing approved Specs, and requests approval after verified changes. |
+| `learning_to` | Dispatch issue for learning asks, as `dispatch://KEY-N` or `KEY-N`. It is required when `learning` is `propose` and ignored when `learning` is `off`. The proxy opens these asks in its own session's name. |
 | `report_to` | Optional Dispatch issue for an isolated sink test. The launcher records the exact bound `http://127.0.0.1:<port>` origin in a private `0600` file and sets `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION` to its absolute path. The subprocess uses that same origin for `DISPATCH_URL`. Leave this setting unset on deployed runs. |
 | `report_project` | Legacy Dispatch project for report asks. Leave this unset on deployed runs. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
+
+Schedule `owner-proxy daily-run --config <path>` in a Dispatch-authenticated session with access to the event store, model, and shared ledger. Use the same state directory for manual runs and the scheduled run so the lock covers both. The run uses the last saved source cursor and a ten-minute settle margin. Enable the schedule after the daily-run change merges and Check 12 passes.
 
 Run failures are recorded in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`. The isolated sink test records each failure there before attempting its optional comment.
 
