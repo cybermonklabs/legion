@@ -212,6 +212,10 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
           response.request().method() === "GET" && new URL(response.url()).pathname === textPath,
         { timeout: expectTimeout }
       )
+      .then(async (response) => ({
+        response,
+        body: await response.body().catch(() => undefined),
+      }))
       .catch(() => undefined);
     const returnPrediction = restored
       ? await predictDocumentScope("b", "a", document, ["a"])
@@ -222,15 +226,15 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await focusReturnedPage(older);
 
     const checkTextOnReturn = async () => {
-      const textAnswer = await readOnReturn;
-      if (textAnswer === undefined) {
+      const reading = await readOnReturn;
+      if (reading === undefined) {
         return "build B's open editor did not read the text from build A after coming online";
       }
+      const { response: textAnswer, body } = reading;
       const message = restored
         ? "its open editor reads the restored text"
         : "its open editor's text read gets 410 ARTIFACT_DELETED";
       expect(textAnswer.status(), message).toBe(restored ? 200 : 410);
-      const body = await textAnswer.body().catch(() => undefined);
       if (body === undefined) return "could not read the body of build B's returning text response";
       expect(JSON.parse(body.toString("utf8")), message).toMatchObject(
         restored
