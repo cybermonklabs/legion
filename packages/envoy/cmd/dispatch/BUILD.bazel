@@ -1693,6 +1693,35 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "dispatch_twobuild_rank_load_test",
+    size = "large",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_rank_load_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 780,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_RANK_LOAD = "1",
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:8",
+        "manual",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestCreatesGoOnBesideTheBoardMovesOfTheirProject",
+    tools = [
+        "bun",
+        "postgresql",
+    ],
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
