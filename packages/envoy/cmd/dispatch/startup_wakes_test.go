@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +26,7 @@ func startLogWaker(t *testing.T, database *store.Store) map[string]<-chan struct
 	ctx, cancel := context.WithCancel(context.Background())
 	state := &startupState{
 		ctx: ctx, cancel: cancel, database: database, met: metrics.New(),
-		listenerHub: &pglisten.Hub{}, natsClient: &bus.Client{}, appCtx: &routes.AppContext{},
+		listenerHub: &pglisten.Hub{}, natsClient: &envoybustest.Client{}, appCtx: &routes.AppContext{},
 		mergeWindow: []string{"acme/widgets"}, runner: jobRunner{roles: roles.All},
 		boot: bootConfig{
 			ClickHouse: telemetry.Config{URL: "http://clickhouse.invalid"},
