@@ -241,6 +241,7 @@ go_library(
         "httpanswer_streams.go",
         "iap_socket.go",
         "id_prefix.go",
+        "idle_transaction.go",
         "inbox_approval_gate.go",
         "inbox_dismiss.go",
         "inbox_dismiss_race.go",
