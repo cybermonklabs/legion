@@ -682,7 +682,7 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		snapshot.Tasks = append(snapshot.Tasks, held)
 		for _, earlier := range task.earlier {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: earlier, Task: task.key,
-				TaskKey: task.key, Definition: task.definition, TeamRun: w.teams[key+"/"+earlier], TeamProject: w.project,
+				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
 				PlanID: plan.ID, Launches: slices.Clone(w.launches[key+"/"+earlier])})
 		}
 		folded = append(folded, task.earlier...)
