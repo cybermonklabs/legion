@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/question"
 )
 
 func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
@@ -19,6 +20,7 @@ func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
 		{"close DEMO-4", map[string]bool{"op:status": true}, Wants{Change: true}},
 		{"a new bug for the csv cut", map[string]bool{"op:create": true}, Wants{Create: true}},
 		{"post a comment on DEMO-4 that it is fixed", map[string]bool{"beyond": true}, Wants{Change: true}},
+		{"draft a release note for DEMO-4", map[string]bool{"beyond": true, question.Drafts: true}, Wants{}},
 		{"csv export", nil, Wants{}},
 	} {
 		var asked []string
