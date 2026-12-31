@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -216,4 +217,68 @@ func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
 	waitFor(t, time.Minute, "the room on the replaced history to close", func() bool {
 		return stored.service.srv.GetDoc(d.artifactID) != room
 	})
+}
+
+func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy lock's holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
+		t.Fatalf("take DOC's copy lock: %v", err)
+	}
+	settled := make(chan error, 1)
+	go func() {
+		settleNow(service, artifactID)
+		settled <- nil
+	}()
+	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release DOC's copy lock: %v", err)
+	}
+	testwait.Receive(t, "the settlement to end", settled)
+}
+
+func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
+	t.Parallel()
+	const asking = "\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	for _, row := range []struct {
+		name, markdown string
+		edit           onePlaceEdit
+		want           onePlaceWant
+	}{
+		{
+			"the words twice in one paragraph", "Intro.\n\nblue then , done.\n\nTail.\n", copyWords(1, "blue", 1, "then "),
+			onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."},
+		},
+		{
+			"a copy with the original's block id", onePlaceText, copyBlock(1, 0, sameBlockID),
+			onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
+			seedServiceText(t, service, d.artifactID, row.markdown+asking)
+			for _, kind := range onePlaceComments {
+				d.anchorOn(t, "blue", kind)
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			d.peerEdits(t, row.edit, func(_ *testing.T, tree *pmdoc.Node) { tree.Children = tree.Children[:len(tree.Children)-1] })
+
+			settleWhileTheCopyLockIsBusy(t, service, d.artifactID)
+
+			d.require(t, row.want)
+			for _, anchor := range d.anchors {
+				if stored := d.row(t, anchor); !stored.orphaned {
+					t.Errorf("%s is an orphan = false, want true: %s", anchor.name, stored.raw)
+				}
+			}
+		})
+	}
 }
