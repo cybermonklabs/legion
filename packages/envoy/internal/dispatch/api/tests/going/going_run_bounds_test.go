@@ -570,7 +570,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		words, yes := w.ChildrenToRaise(t, 1)
 		child := yes[len(yes)-1]
 		var made atomic.Int64
-		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Picks: map[string]string{"priority:" + child: "2"}, Seen: func([]byte) { made.Add(1) }})
+		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Picks: map[string]string{"priority:*": "2"}, Seen: func([]byte) { made.Add(1) }})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		first := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
 		setRunCalls(t, w, apitest.RunIDOf(first), fastCalls-1)
