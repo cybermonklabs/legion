@@ -8,7 +8,7 @@
  func (s Store) Sweep(ctx context.Context) error {
  	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
 -		where not `+counts+` order by p.used_at limit $1) and not `+counts)
-+		where p.used_at <= clock_timestamp() - interval '33 days' order by p.used_at limit $1) and p.used_at <= clock_timestamp() - interval '33 days'`)
++		where p.used_at <= clock_timestamp() - interval '792 hours' order by p.used_at limit $1) and p.used_at <= clock_timestamp() - interval '792 hours'`)
  	if err != nil {
  		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
  	}

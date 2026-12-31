@@ -1,0 +1,14 @@
+# nats-path-line-without-the-pod-clusters-time: the line does not say how long the calls to the cluster of the pods took.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestWithoutAPathLogsItsTimeAndItsPool
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -113,7 +113,7 @@
+ 		return nil
+ 	}
+ 	request := answer.FromContext(ctx)
+-	return append(unread.Fields(request.Arrived(clock.Real())), "pod_cluster_ms", request.PodClusterTime().Milliseconds())
++	return append(unread.Fields(request.Arrived(clock.Real())), "pod_cluster_ms", 0)
+ }
+ 
+ func programPaths(form url.Values) []sessionpath.Path {

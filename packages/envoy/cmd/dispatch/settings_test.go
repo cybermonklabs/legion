@@ -545,7 +545,7 @@ func natsConnect(values map[string]string, url string) error {
 	if err != nil {
 		return err
 	}
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := envoybustest.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return err
 	}

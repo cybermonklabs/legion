@@ -1,0 +1,14 @@
+# nats-path-line-pod-clusters-last-call-alone: only a request's last call to the cluster of the pods counts.
+# package: ./internal/cipher/podperson/
+# must fail: TestTheTimeOfEachCallCountsForItsRequest
+--- a/packages/envoy/internal/cipher/answer/answer.go
++++ b/packages/envoy/internal/cipher/answer/answer.go
+@@ -178,7 +178,7 @@
+ 		return
+ 	}
+ 	rec.mu.Lock()
+-	rec.podCluster += took
++	rec.podCluster = took
+ 	rec.mu.Unlock()
+ }
+ 
