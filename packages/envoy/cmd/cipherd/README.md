@@ -85,6 +85,12 @@ To replace a durable that was created wrong, stop the watch,
 delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
 (a hand-written user gets no protected deny), and start the watch, which creates it again.
 
+The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
+It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves and reads what a move is decided on, with replies under `_INBOX_envoy._session_move`.
+What runs under this account can write the record of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+The auth service sees only the account, so the deployment keeps that rule.
+A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.

@@ -9,6 +9,8 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WORK_LIMITS,
 } from "../src/agent-stream";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
@@ -139,6 +141,7 @@ import {
   ROLE_SEND_UNREAD_CAUSE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -153,7 +156,6 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
-import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -291,6 +293,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyDispatchEndpointsGo } from "./gen-go-envoy-dispatch-endpoints";
 import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
@@ -709,6 +712,14 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 // mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose meaning half
+// left out a slice: a document or comment slice whose graph no search may walk yet, a slice whose
+// walk outran its share of the search's time, a failed reach read or a graph a rebuild swapped in
+// (the api package's meaningQueue.degraded, whose causes the search record keeps).
+// runMeaningSearch marks the answer, and SearchDegradedIndexesBuilding does not replace the mark.
+// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
+const SearchDegradedMeaningPartial = ${JSON.stringify(SEARCH_DEGRADED_MEANING_PARTIAL)}
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from
@@ -918,17 +929,6 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
-}
-
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
-  .map((type) => `\t${JSON.stringify(type)},`)
-  .join("\n")}
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -1709,6 +1709,25 @@ const (
 	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
 )
 
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars = ${AGENT_STREAM_LIMITS.partChars}
+	AgentStreamToolChars = ${AGENT_STREAM_LIMITS.toolChars}
+	AgentStreamToolTitleChars = ${AGENT_STREAM_LIMITS.toolTitleChars}
+	AgentStreamModelChars = ${AGENT_STREAM_LIMITS.modelChars}
+	AgentStreamCommands = ${AGENT_STREAM_LIMITS.commands}
+	AgentStreamCommandNameChars = ${AGENT_STREAM_LIMITS.commandNameChars}
+	AgentStreamCommandDescriptionChars = ${AGENT_STREAM_LIMITS.commandDescriptionChars}
+	AgentStreamImages = ${AGENT_STREAM_LIMITS.images}
+	AgentStreamImageTypeChars = ${AGENT_STREAM_LIMITS.imageTypeChars}
+	AgentStreamSnapshotIntervalMS = ${AGENT_STREAM_LIMITS.snapshotIntervalMs}
+	AgentStreamPlanEntries = ${AGENT_STREAM_WORK_LIMITS.planEntries}
+	AgentStreamSubagents = ${AGENT_STREAM_WORK_LIMITS.subagents}
+	AgentStreamWorkTextChars = ${AGENT_STREAM_WORK_LIMITS.textChars}
+	AgentStreamTruncationSuffix = ${JSON.stringify(AGENT_STREAM_TRUNCATION_SUFFIX)}
+)
+
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
 // at all, without reading turns.
 const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
@@ -1998,12 +2017,6 @@ const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 
-// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a Dispatch release whose
-// test handoff waits for its issue's check states, when the check states its issue's results
-// changed are not all published within its wait: nothing is recorded. The keyed layer stores it
-// under the request's key, so it is Dispatch's verdict on the request and no answer to retry
-// under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
-const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 // StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
 // fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
 // write had marked the key, the same key runs it again. Generated from STALE_EPOCH_CODE in
@@ -2478,6 +2491,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
     rendered: renderLegionWakeReportGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/dispatch_endpoints_generated.go"),
+    rendered: renderEnvoyDispatchEndpointsGo(),
     language: "go",
   },
   {
