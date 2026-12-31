@@ -21,6 +21,10 @@ const (
 	holdBarrierBytes          = 81
 )
 
+func storedRecordBytes(subject, header, data int) int {
+	return 22 + subject + 4 + header + data + 8
+}
+
 func TestFanoutRows(t *testing.T) {
 	t.Parallel()
 	state := rowNamed(t, "KV_"+native.FanoutBucket)
