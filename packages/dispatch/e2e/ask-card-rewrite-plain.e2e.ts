@@ -512,7 +512,7 @@ test("the per-frame rule passes a smooth draft and fails a shrink or a jump", ()
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_292.3] as const;
+  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_291.3] as const;
   const boundary = drawnSamples(0)
     .slice(9, 9 + boundaryTimes.length)
     .map((sample, index) => ({
