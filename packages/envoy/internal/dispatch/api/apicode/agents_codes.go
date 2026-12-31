@@ -19,7 +19,7 @@ var (
 )
 
 var (
-	NotRemovable = both("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
+	NotRemovable = v2Only("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
 )
 
 var (
@@ -28,7 +28,7 @@ var (
 
 var (
 	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment has no agent stream relay, or the relay could not carry the request to the agent's session.")
-	SubscriberNotFound = both("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
+	SubscriberNotFound = v2Only("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
 )
 
 var (
