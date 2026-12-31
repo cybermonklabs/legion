@@ -825,6 +825,7 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 		board.shown[row.key] = dispatch.Issue{Key: row.key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, row.key, claim.RoleArchitect), row.key, row.key
+		owner.Session, owner.SessionFile = "ses-architect-"+row.key, "/tmp/architect-"+row.key+".jsonl"
 		if row.earlierTree != "" {
 			openTree(t, rig.pool, root.Project, row.earlierTree)
 			owner.Tree = row.earlierTree
