@@ -2,11 +2,9 @@ package api
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -23,24 +21,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listDocumentAsksV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       documentAsksV2Query{},
-		List:        core.V2AskList,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
-		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
-		IDs:         core.V2DocumentIDs(),
-		AbsentFields: slices.Concat(asof.StillRequiring(core.SharedWithInboxRow, asof.AskFields("/items/*"),
-			"/items/*/approval/documents", "/items/*/anchor/block_id", "/items/*/question",
-			"/items/*/options", "/items/*/multiple", "/items/*/urgency",
-		), asof.StillRequiring(core.SharedWithInboxRow, asof.RouteReachFields("/items/*/thread"),
-			"/items/*/thread/route_status", "/items/*/thread/route_holder", "/items/*/thread/route_status_reason",
-		), asof.StillRequiring(core.SharedWithInboxRow, asof.CommentFields("/items/*/thread/replies/*"),
-			"/items/*/thread/replies/*/body", "/items/*/thread/replies/*/reply_block/text",
-			"/items/*/thread/replies/*/reply_block/removed", "/items/*/thread/replies/*/anchor/orphaned",
-			"/items/*/thread/replies/*/anchor/block_id", "/items/*/thread/replies/*/deliveries/*/state",
-			"/items/*/thread/replies/*/deliveries/*/reply_id", "/items/*/thread/replies/*/deliveries/*/envelope_id",
-			"/items/*/thread/replies/*/deliveries/*/resolve_error", "/items/*/thread/replies/*/deliveries/*/created_at",
-			"/items/*/thread/replies/*/deliveries/*/delivery", "/items/*/thread/replies/*/deliveries/*/session_id",
-		)),
-		Refusals: core.ListRefusals(core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal, core.FormNotServedAtACutRefusal)...),
+		Query:        documentAsksV2Query{},
+		List:         core.V2AskList,
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
+		Authorities:  []core.AuthorityRuleForAPI{core.AskMarkAuthority},
+		IDs:          core.V2DocumentIDs(),
+		AbsentFields: core.InboxAskFields(core.SharedWithInboxRow, "/items/*"),
+		Refusals:     core.ListRefusals(core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal, core.FormNotServedAtACutRefusal)...),
 	}
 })

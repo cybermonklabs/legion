@@ -213,7 +213,7 @@ func (run *defectsRun) editSpec(what, find, with string) int {
 		"ops":     []map[string]any{{"op": "replace", "find": find, "with": with}},
 		"summary": what,
 	})
-	return run.writtenVersion(what, run.seed(what, http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts/spec/edits", body, asUser(dispatchTestLogin), http.StatusOK))
+	return run.writtenVersion(what, run.seed(what, http.MethodPost, "/api/v2/artifacts/"+run.specID+"/edits", body, asUser(dispatchTestLogin), http.StatusOK))
 }
 
 func requireDefectsServerBinary(t *testing.T, binary string) {

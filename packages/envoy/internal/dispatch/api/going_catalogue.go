@@ -162,16 +162,6 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	}},
 	"dispatch_doc_edit": {
 		{
-			Route:     documents.RoutePostV1IssuesKeyArtifactsSlugEdits,
-			Path:      map[string]string{"key": "issue", "slug": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
-		},
-		{
-			Route:     documents.RoutePostV1ProjectsKeyArtifactsSlugEdits,
-			Path:      map[string]string{"key": "project", "slug": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
-		},
-		{
 			Route:     documents.RoutePostV1ArtifactsIdEdits,
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},

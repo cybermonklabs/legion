@@ -86,11 +86,7 @@ func citedFrom(t *testing.T, handler http.Handler, documentRef, kind, id string)
 
 func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id string) bool {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+documentID+"/references", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("get artifact %s references: status=%d body=%s", documentID, response.Code, response.Body.String())
-	}
-	for _, row := range apitest.DecodeBody[model.ArtifactReferences](t, response).ReferencedBy {
+	for _, row := range apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+documentID+"/references", "alice") {
 		if row.Kind == kind && row.ID == id {
 			return true
 		}

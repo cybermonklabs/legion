@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -21,16 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query: artifactCommentsV2Query{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		IDs:   core.V2DocumentIDs(),
-		AbsentFields: asof.StillRequiring(core.SharedWithInboxRow, asof.CommentFields("/items/*"),
-			"/items/*/body", "/items/*/reply_block/text", "/items/*/reply_block/removed",
-			"/items/*/anchor/orphaned", "/items/*/anchor/block_id", "/items/*/deliveries/*/state",
-			"/items/*/deliveries/*/reply_id", "/items/*/deliveries/*/envelope_id", "/items/*/deliveries/*/resolve_error",
-			"/items/*/deliveries/*/created_at", "/items/*/deliveries/*/delivery", "/items/*/deliveries/*/session_id",
-		),
-		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals()...),
-		RefusalForm: core.RefusalProblem,
+		Query:        artifactCommentsV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		IDs:          core.V2DocumentIDs(),
+		AbsentFields: core.InboxCommentFields(core.SharedWithInboxRow, "/items/*"),
+		Refusals:     core.ListRefusals(core.ProjectDocumentRefusals()...),
+		RefusalForm:  core.RefusalProblem,
 	}
 })
