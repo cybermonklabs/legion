@@ -111,6 +111,8 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			if tc.unlabeled {
 				labels = []string{}
 			}
+			// The cursors of the history a never-admitted root's todo reads, which holds no stop.
+			var freshReads []string
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				w.Header().Set("Content-Type", "application/json")
 				if cutoverSnapshot(req, key) {
@@ -126,9 +128,8 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				}
 				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
 					if tc.fresh {
-						t.Errorf("fresh queued todo made an unnecessary history request: %s", req.URL)
-						_ = json.NewEncoder(w).Encode([]json.RawMessage{})
-						return true
+						freshReads = append(freshReads, after)
+						return serveQuietHistory(w, req, key, history[len(history)-1].Seq)
 					}
 					revision, err := strconv.ParseInt(after, 10, 64)
 					if err != nil {
@@ -152,7 +153,7 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			admission := admit.New(r.records, engine, 1, r.cfg.Project, quietLogger())
 			work := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, records: r.records,
 				engine: engine, log: quietLogger(), now: time.Now}
-			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,6 +169,11 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			// The issue worker reads what it has not applied for a stop it missed, before and at the
+			// snapshot's revision, and nothing to recover an admission the root never had.
+			if tc.fresh && !slices.Equal(freshReads, []string{"14", "16"}) {
+				t.Errorf("the fresh queued todo read the history after %q, want only the missed-stop reads after 14 and 16", freshReads)
 			}
 			local := r.recorded(key)
 			if tc.ordinaryEdit != "" {

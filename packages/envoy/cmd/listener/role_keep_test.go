@@ -471,7 +471,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
@@ -526,7 +526,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
 			done <- err
 		}()
 		for {
@@ -575,7 +575,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleMsgID(ownRole, item), publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -818,14 +818,11 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("subscribe to the exception lanes: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			delivered := make(chan contracts.Envelope, 8)
+			handled := make(chan string, 8)
 			consumer := "listener-kept-" + id.New()
 			durable, err := startListenerSubscription(t.Context(), harness.client, consumer, func(message *natsgo.Msg) {
-				var item contracts.Envelope
-				if err := json.Unmarshal(message.Data, &item); err == nil {
-					delivered <- item
-				}
-				_ = message.Ack()
+				handled <- message.Subject
+				harness.handler(message)
 			}, nil)
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
@@ -853,14 +850,29 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			testnats.AwaitConsumed(t, harness.client.JS(), bus.Stream, consumer, "the durable to acknowledge every message on its subjects once the copy is kept")
-			info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+			ctx := natsgo.Context(testwait.Context(t))
+			stored, err := harness.client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(tc.role), ctx)
 			if err != nil {
-				t.Fatalf("read the durable: %v", err)
+				t.Fatalf("read the kept copy: %v", err)
+			}
+			info := testwait.Until(t, "the durable to acknowledge the kept copy and hold nothing unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
+				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, ctx)
+				if err != nil {
+					t.Fatalf("read the durable: %v", err)
+				}
+				return info, info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
+			})
+			select {
+			case subject := <-handled:
+				if subject != bus.KeptRoleSubject(tc.role) {
+					t.Fatalf("the durable delivered %s, want the kept copy's own subject %s alone", subject, bus.KeptRoleSubject(tc.role))
+				}
+			default:
+				t.Fatalf("the durable delivered nothing, so this test no longer reaches the moment it is about (the durable's state: %+v)", info)
 			}
 			select {
-			case back := <-delivered:
-				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
+			case subject := <-handled:
+				t.Fatalf("the durable delivered %s as well: the kept copy is the one message this lane stored (the durable's state: %+v)", subject, info)
 			default:
 			}
 			scrape := httptest.NewRecorder()
@@ -1090,6 +1102,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
+	d.privateProjects = listedCopy()
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-sender-stamp"

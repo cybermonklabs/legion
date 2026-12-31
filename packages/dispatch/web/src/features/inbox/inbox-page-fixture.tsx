@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
@@ -7,6 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
+import { inboxKey, inboxQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -18,10 +20,19 @@ import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
   INBOX_TIGHT_HEAD_QUERY,
+  PHONE_VIEWPORT_QUERY,
 } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "./one-read";
+
+export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
+  client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
+  for (const waitingOn of [INBOX_WAITING_ON_ME, INBOX_WAITING_ON_ANYONE]) {
+    client.setQueryData(inboxQuery(waitingOn).queryKey, [...asks]);
+  }
+}
 
 export async function openSelectionActions(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "More selection actions" }));
@@ -126,6 +137,7 @@ function DrawerHostedInbox(): ReactNode {
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    asksReadBefore,
     beside,
     client,
     commits,
@@ -135,6 +147,7 @@ export function renderInbox(
     routed = false,
     runtime,
   }: {
+    asksReadBefore?: readonly InboxRow[];
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;
@@ -148,9 +161,10 @@ export function renderInbox(
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient =
     client ??
-    new QueryClient({
+    new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
+  if (asksReadBefore !== undefined) seedAsksReadBefore(queryClient, asksReadBefore);
   const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
   const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
   const list = main ? (
@@ -262,6 +276,7 @@ export function movableReadingPaneWidth(width: number): {
       dispatchEvent: () => true,
       get matches() {
         return (
+          (query === PHONE_VIEWPORT_QUERY && now < 768) ||
           (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
           (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
         );
@@ -314,7 +329,10 @@ export function onChangeAnswer(): boolean {
 }
 
 export function mockIssueReads() {
-  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+  return spyOn(api, "getIssue").mockResolvedValue({
+    assignee: null,
+    closed_at: null,
+  } as unknown as IssueDetails);
 }
 
 function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
@@ -377,10 +395,11 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
 }
 
 export function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(
-    `[data-inbox-row="${id}"] input[type="checkbox"]`
+  const marks = document.querySelectorAll<HTMLElement>(
+    `[data-inbox-row="${id}"] [role="checkbox"]`
   );
-  if (mark === null) throw new Error(`${id} mark missing`);
+  const [mark] = marks;
+  if (mark === undefined || marks.length > 1) throw new Error(`${id} has ${marks.length} marks`);
   return mark;
 }
 
@@ -396,5 +415,5 @@ export async function handOnFromMenu(
   await user.click(await within(scope).findByRole("button", { name: "More actions" }));
   await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
   const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-  await user.click(await within(picker).findByRole("button", { name: new RegExp(`^${login}`) }));
+  await user.click(await within(picker).findByRole("option", { name: new RegExp(`^${login}`) }));
 }

@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -198,7 +198,8 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	}
 	h.reconciler.passClock = paced
 	h.reconciler.VerifyPace = VerifyRequestPace
-	h.reconciler.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+	setBeforeAnswerWait(t, h.reconciler, paced.answersWait)
+	setAfterTakenUp(t, h.reconciler, paced.takenUp)
 	open := h.reconciler.Open
 	answered := make(map[contracts.CIHead]time.Time, len(pulls))
 	var writtenAt time.Time
@@ -403,7 +404,7 @@ func (w *gatedVerifyPreparation) ReadRequests(ctx context.Context) ([]contracts.
 	return w.Writer.ReadRequests(ctx)
 }
 
-func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error) {
 	call := w.gate(ctx, "places")
 	defer close(call.returned)
 	if err := ctx.Err(); err != nil {

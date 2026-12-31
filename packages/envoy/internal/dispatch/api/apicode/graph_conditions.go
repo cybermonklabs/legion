@@ -46,3 +46,27 @@ var (
 	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
 	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
 )
+
+// Conditions specific to the write of an issue's requirement and check nodes (POST
+// /api/v2/issues/{key}/node-operations).
+var (
+	NodeOperationInvalid      = Condition{"node operation input invalid"}
+	NodeSourceIneligible      = Condition{"node source ineligible"}
+	NodeRevisionMoved         = Condition{"node revision moved"}
+	NodeMissing               = Condition{"requirement or check missing"}
+	NodeHeldGone              = Condition{"requirement or check gone"}
+	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}
+	NodeHeldNotSettled        = Condition{"requirement or check not settled"}
+	NodeHeldNotGone           = Condition{"requirement or check not gone"}
+	NodeSettleWithoutApprove  = Condition{"settle, unsettle or settled restore without approve"}
+	NodeDeleteNotOwn          = Condition{"delete or restore of another's node without approve"}
+	NodeCheckFieldInvalid     = Condition{"check field value outside its choices"}
+	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
+	RequirementChecksStranded = Condition{"checks left serving no requirement"}
+	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
+	NodePostMissing           = Condition{"ask or comment missing"}
+	NodePostDeleted           = Condition{"comment deleted"}
+	NodePostNotMovable        = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
+	NodeCommentUnderMessage   = Condition{"comment moved under a message"}
+	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
+)

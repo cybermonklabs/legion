@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { readFile, rm, stat } from "node:fs/promises"
+import { uptime } from "node:os"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
@@ -37,6 +38,8 @@ export function sessionHandoffDirectory(stateDirectory: string, claudePid: numbe
 export function sessionHandoffFile(stateDirectory: string, claudePid: number): string {
   return join(sessionHandoffDirectory(stateDirectory, claudePid), "session-id")
 }
+
+const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile), "forked-from")
 
 const ROLES_DIRECTORY = "roles"
 
@@ -76,8 +79,30 @@ export async function writePersistedRole(
   await writeAtomicStateFile(roleFile, `${JSON.stringify(state)}\n`)
 }
 
-export async function writeSessionHandoff(file: string, sessionId: string): Promise<void> {
-  await writeAtomicStateFile(file, `${sessionId.trim()}\n`)
+export async function writeSessionHandoff(
+  file: string,
+  sessionId: string,
+  isFork = false,
+): Promise<void> {
+  const next = sessionId.trim()
+  const source = await readSessionHandoff(file)
+  if (source !== next) {
+    if (isFork && source !== undefined) {
+      const lines = [next, source, ...(await readForkedFrom(file, source))]
+      await writeAtomicStateFile(forkedFromFile(file), `${lines.join("\n")}\n`)
+    } else await rm(forkedFromFile(file), { force: true })
+  }
+  await writeAtomicStateFile(file, `${next}\n`)
+}
+
+export async function readForkedFrom(file: string, sessionId: string): Promise<readonly string[]> {
+  try {
+    const [fork, ...sources] = (await readFile(forkedFromFile(file), "utf8")).trim().split("\n")
+    return fork === sessionId ? sources : []
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  }
 }
 
 export async function readSessionHandoff(file: string): Promise<string | undefined> {
@@ -88,6 +113,45 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
     if (hasErrnoCode(error, "ENOENT")) return undefined
     throw error
   }
+}
+
+const TICKS_PER_SECOND = 100
+const CLOCK_SLACK_MS = 2_000
+
+export type ServedBefore =
+  | { readonly kind: "nothing" }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "session"; readonly id: string }
+
+async function servedBefore(file: string, claudePid: number): Promise<ServedBefore> {
+  let written: number
+  let id: string | undefined
+  try {
+    written = (await stat(file)).mtimeMs
+    id = await readSessionHandoff(file)
+  } catch (error) {
+    return { kind: hasErrnoCode(error, "ENOENT") ? "nothing" : "unknown" }
+  }
+  const ticks = procStarted(claudePid)
+  if (ticks === undefined || id === undefined) return { kind: "unknown" }
+  const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
+  return written + CLOCK_SLACK_MS < started ? { kind: "nothing" } : { id, kind: "session" }
+}
+
+export async function takeSessionHandoff(
+  file: string,
+  claudePid: number,
+  sessionId: string,
+  isFork = false,
+): Promise<ServedBefore> {
+  const before = await servedBefore(file, claudePid)
+  try {
+    await writeSessionHandoff(file, sessionId, isFork)
+  } catch (error) {
+    await rm(file, { force: true })
+    throw error
+  }
+  return before
 }
 
 export function processExists(pid: number): boolean {
@@ -104,13 +168,17 @@ export const processReads = {
   proc: "/proc",
 }
 
-export function procStarted(pid: number): string | undefined {
+export function procStat(pid: number): readonly string[] | undefined {
   try {
     const stat = readFileSync(`${processReads.proc}/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")
   } catch {
     return undefined
   }
+}
+
+export function procStarted(pid: number): string | undefined {
+  return procStat(pid)?.[19]
 }
 
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {

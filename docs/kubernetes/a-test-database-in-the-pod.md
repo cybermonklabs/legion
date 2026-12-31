@@ -78,7 +78,7 @@ Then:
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
-  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end.
+  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/tests/search/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end.
   They lock each catalog that the login may read in the same way, and `pg_statistic` and `pg_authid` through their views.
   For a superuser's login, as in CI, neither a detoast nor a catalog read in a counted run then takes a fresh lock, which would let a reset of the backend's catalog caches land in that run.
   `legion_test` may not read `pg_statistic`'s TOAST table, so in the pod a reset can still reach a counted run.
@@ -87,10 +87,10 @@ Then:
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
 - The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
-  Four tests prepare transactions.
+  Five tests prepare transactions.
   `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` skips on a server that allows none, which is Postgres's default, and `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` in the same package fails there.
-  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there.
-  The setting lets all four run in the pod as they do in CI.
+  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there, as do the two cases of `TestAKeyFillWaitsForNoTransactionOfAnotherDatabase` that prepare one.
+  The setting lets all five run in the pod as they do in CI.
   Each test prepares one transaction at a time, so 10 is room enough.
   A test binary that stops between its `prepare transaction` and its cleanup (a `go test -timeout` panic, a tool timeout, the memory guard) leaves its prepared transaction in the pod's cluster for the pod's life, where CI's server ends with the job.
   That transaction holds one of the ten slots, keeps its database from being dropped (`database "…" is being used by prepared transactions`) and holds back vacuum.
@@ -109,6 +109,14 @@ Then:
   — in the run that found this, a role created just before the kill was gone after recovery, and a later run of the same kill kept it.
   The DSN's own role is among what can be lost, and `start()` creates it again, so the server heals itself; a test's rows do not.
   Nothing here is a database to keep anything in.
+
+- A kill of the whole container can leave **a cluster that never starts again**:
+  the cluster also runs `full_page_writes=off`, so pages that were not on disk yet can be lost, and its crash recovery then stops at each start (`FATAL: invalid page in block …`, then `startup process failure`).
+  A start that finds this in the server's own output moves the cluster to `data.broken` and starts a new empty one that serves the same DSN.
+  It then says so in one line of `$LEGION_TEST_PG_LOG`, deletes `data.broken`, and writes the same line to the `roles` container's log: `legion-testpg: the crash recovery of the cluster in <data directory> failed, so a new cluster replaced it and the databases it held are lost: <the server's own FATAL line>`.
+  The 60 s bound of an `ensure` does not stop that work: the start goes on without it and writes the line to `$LEGION_TEST_PG_LOG` alone.
+  A kill of the container during it leaves `data.broken`, and beside it no cluster or the new one: the next start makes or starts the new cluster, writes the line, without the server's FATAL line, and deletes `data.broken`.
+  A start that fails for any other reason keeps the cluster and its databases.
 
 - The daemon's **image probe proves it under the runtime a pod runs on**:
   for a deployment that sets the key, the probe Sandbox's `legion probe-image` carries `--test-postgres <its own
@@ -169,7 +177,7 @@ Then:
   It counts that namespace's processes alone, since every backend runs there, and a role's process in a mount namespace of its own shows the data directory's path as its working directory when it works in a directory of its own mounted over its view of that path.
   A process still there at that bound is named with the first 256 bytes of its command line, and the cluster is left where it is, so the next check under the floor tries again and a reset never moves or deletes what a process still holds.
   It then writes its line to the `roles` container's log (next bullet), so a reset whose new cluster fails to start, as its `initdb` does on a disk that went from 2 GiB free to nearly full within one check, still names what the old cluster held.
-  It deletes a `data.reset` an earlier reset left, and moves the data directory aside to `data.reset` in one rename.
+  It deletes a `data.reset` an earlier reset left and a `data.broken` an earlier start left, and moves the data directory aside to `data.reset` in one rename.
   It makes and starts a new empty cluster as a pod's first `ensure` does, with the DSN's login, `vector` in `template1` and the DSN's database.
   Like every start, it runs `initdb` in `data.init`, beside the data directory, deleting first what a cut `initdb` left there, and renames the new cluster to the data directory only once `initdb` is done.
   That rename is what makes a cluster whole or absent: `initdb` writes `PG_VERSION` early (measured on PostgreSQL 18: 145 ms into a 3.1 s run), and a data directory holding the `PG_VERSION` of a cut `initdb` is one no later start makes a cluster in again.

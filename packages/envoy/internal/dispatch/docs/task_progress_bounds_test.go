@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -227,7 +228,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		rig.requireEndedByTheServer(t, records, 0, "25P04")
+		rig.requireEndedByTheServer(t, records, 0, sqlstate.TransactionTimeout)
 	})
 }
 
@@ -269,11 +270,16 @@ func (r *lifetimeRig) requireEndedByTheServer(t *testing.T, records []*taskProgr
 	if !parked.boundsUnread && (parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle) {
 		t.Errorf("parked publish bounds = transaction %s, idle %s; want transaction %s under %s and idle %s", parked.transaction, parked.idle, taskProgressTransactionTimeout, taskTransactionBound, idle)
 	}
+	requireParkedEndedBy(t, records, *parked, want)
+}
+
+func requireParkedEndedBy(t *testing.T, records []*taskProgressTransaction, parked parkedTaskProgressPublish, want string) {
+	t.Helper()
 	if state := store.ReadSQLState(parked.ended); !state.Is(want) {
-		t.Errorf("PostgreSQL ended the parked publish with %v, want SQLSTATE %s", parked.ended, want)
+		t.Errorf("PostgreSQL ended the publish parked on backend %d with %v, want SQLSTATE %s", parked.pid, parked.ended, want)
 	}
 	if parked.index >= len(records) || records[parked.index].pid != parked.pid || records[parked.index].phase != "publish" || records[parked.index].err == nil {
-		t.Fatalf("the worker recorded no failed publish for backend %d at record %d", parked.pid, parked.index)
+		t.Errorf("the worker recorded no failed publish for backend %d at record %d", parked.pid, parked.index)
 	}
 }
 
@@ -355,17 +361,19 @@ func (f postgresFacts) record(t *testing.T, format string, args ...any) {
 }
 
 type lifetimeRig struct {
-	facts   postgresFacts
-	service *Service
-	test    *taskProgressTest
-	logs    *storetest.LockedLog
-	server  *serverLog
+	facts    postgresFacts
+	database *store.Store
+	service  *Service
+	test     *taskProgressTest
+	logs     *storetest.LockedLog
+	server   *serverLog
 
-	mu      sync.Mutex
-	records []*taskProgressTransaction
-	parked  *parkedTaskProgressPublish
-	sampled []*workerTransaction
-	stop    func() []*workerTransaction
+	mu        sync.Mutex
+	records   []*taskProgressTransaction
+	parked    *parkedTaskProgressPublish
+	idleEnded []*parkedTaskProgressPublish
+	sampled   []*workerTransaction
+	stop      func() []*workerTransaction
 }
 
 type parkedTaskProgressPublish struct {
@@ -374,7 +382,51 @@ type parkedTaskProgressPublish struct {
 	index             int
 	transaction, idle time.Duration
 	boundsUnread      bool
-	ended             error
+	setupErr, ended   error
+}
+
+func (r *lifetimeRig) parkUntilIdleEnds(t *testing.T, publish *parkOnce) func(*pgconn.PgConn) {
+	return func(conn *pgconn.PgConn) {
+		if publish.taken.Load() {
+			return
+		}
+		parked := &parkedTaskProgressPublish{pid: conn.PID()}
+		parked.started, parked.setupErr = transactionStart(t.Context(), r.database, parked.pid)
+		r.parkUntilServerEnds(t, publish, conn, parked, func(parked *parkedTaskProgressPublish) {
+			r.idleEnded = append(r.idleEnded, parked)
+		})
+	}
+}
+
+func (r *lifetimeRig) requireEndedByTheIdleBound(t *testing.T, records []*taskProgressTransaction, parks int) {
+	t.Helper()
+	r.mu.Lock()
+	parked := make([]parkedTaskProgressPublish, 0, len(r.idleEnded))
+	for _, publish := range r.idleEnded {
+		parked = append(parked, *publish)
+	}
+	r.mu.Unlock()
+	if len(parked) != parks {
+		t.Fatalf("the row parked %d publishes until the server ended them, want %d", len(parked), parks)
+	}
+	for _, publish := range parked {
+		if publish.setupErr != nil {
+			t.Errorf("read the start of the transaction parked on backend %d: %v", publish.pid, publish.setupErr)
+		}
+		requireParkedEndedBy(t, records, publish, pgerrcode.IdleInTransactionSessionTimeout)
+	}
+}
+
+func transactionStart(ctx context.Context, database *store.Store, pid uint32) (time.Time, error) {
+	var start *time.Time
+	err := database.Pool.QueryRow(ctx, `select xact_start from pg_stat_activity where pid = $1`, int64(pid)).Scan(&start)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && start == nil) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return *start, nil
 }
 
 func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
@@ -395,24 +447,32 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		}
 		parked.transaction = time.Duration(transaction) * time.Millisecond
 		parked.idle = time.Duration(idle) * time.Millisecond
-		r.mu.Lock()
-		parked.index = len(r.records)
-		r.mu.Unlock()
-		publish.park(parked.pid)
-		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
-		defer cancel()
-		for parked.ended == nil {
-			message, err := conn.ReceiveMessage(readCtx)
-			if response, ok := message.(*pgproto3.ErrorResponse); ok {
-				parked.ended = pgconn.ErrorResponseToPgError(response)
-			} else if err != nil {
-				parked.ended = err
-			}
-		}
-		r.mu.Lock()
-		r.parked = parked
-		r.mu.Unlock()
+		r.parkUntilServerEnds(t, publish, conn, parked, func(parked *parkedTaskProgressPublish) {
+			r.parked = parked
+		})
 	}
+}
+
+func (r *lifetimeRig) parkUntilServerEnds(t *testing.T, publish *parkOnce, conn *pgconn.PgConn, parked *parkedTaskProgressPublish, keep func(*parkedTaskProgressPublish)) {
+	r.mu.Lock()
+	parked.index = len(r.records)
+	keep(parked)
+	r.mu.Unlock()
+	publish.park(parked.pid)
+	readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
+	defer cancel()
+	ended := parked.ended
+	for ended == nil {
+		message, err := conn.ReceiveMessage(readCtx)
+		if response, ok := message.(*pgproto3.ErrorResponse); ok {
+			ended = pgconn.ErrorResponseToPgError(response)
+		} else if err != nil {
+			ended = err
+		}
+	}
+	r.mu.Lock()
+	parked.ended = ended
+	r.mu.Unlock()
 }
 
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
@@ -425,7 +485,7 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 
 func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
 	t.Helper()
-	rig := &lifetimeRig{facts: requirePostgres18(t, database), server: openServerLog(t)}
+	rig := &lifetimeRig{facts: requirePostgres18(t, database), database: database, server: openServerLog(t)}
 	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
 	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
@@ -446,6 +506,19 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	r.mu.Lock()
 	records := slices.Clone(r.records)
 	parked := r.parked
+	type parkedAt struct {
+		index int
+		pid   uint32
+	}
+	type startedAt struct {
+		pid    int64
+		micros int64
+	}
+	idleEnded, idleEndedStarts := map[parkedAt]bool{}, map[startedAt]bool{}
+	for _, publish := range r.idleEnded {
+		idleEnded[parkedAt{publish.index, publish.pid}] = true
+		idleEndedStarts[startedAt{int64(publish.pid), publish.started.UnixMicro()}] = true
+	}
 	r.sampled = sampled
 	r.mu.Unlock()
 	if len(records) == 0 {
@@ -455,6 +528,9 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	var ownCount, sampledCount int
 	for i, record := range records {
 		if parked != nil && i == parked.index && record.pid == parked.pid && record.phase == "publish" {
+			continue
+		}
+		if idleEnded[parkedAt{i, record.pid}] && record.phase == "publish" {
 			continue
 		}
 		ownCount++
@@ -467,6 +543,9 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	}
 	for _, transaction := range sampled {
 		if parked != nil && transaction.pid == int64(parked.pid) && transaction.xactStart.Equal(parked.started) && !transaction.ended.IsZero() {
+			continue
+		}
+		if idleEndedStarts[startedAt{transaction.pid, transaction.xactStart.UnixMicro()}] && !transaction.ended.IsZero() {
 			continue
 		}
 		sampledCount++

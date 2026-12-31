@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,8 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -57,10 +60,23 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
 	}
+	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
+		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
+		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
+			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			return runtime.Locator{}, runtime.ErrSessionFileMissing
+		}
+	}
 	return r.relaunch(ctx, prev, spec)
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+	issued := false
+	defer func() {
+		if failed != nil && !issued {
+			failed = runtime.NoProcessStarted(failed)
+		}
+	}()
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -560,18 +576,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
-	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); taskPod {
+	if state, connected := r.launchers.State(spec.Claim, string(pod.UID)); taskPod {
 		if !connected || state.Child != nil {
 			return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
 		}
 	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		if err := r.launchers.Stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
@@ -583,7 +599,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	session, err := r.launchers.serveLeakCheck(starting, spec.Claim, string(pod.UID),
-		func(_ *launcherSession, served leakguard.Served) (string, error) {
+		func(_ *launcherconn.Session, served leakguard.Served) (string, error) {
 			if l.kept == nil || l.kept.recorded {
 				return l.leakChecker(r), nil
 			}
@@ -599,7 +615,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
-		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.credentialWait, deadline)
+		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.CredentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
@@ -645,6 +661,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
+	}
+	if err := r.launchers.CheckAgentRun(spec.Claim, session, command); err != nil {
+		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
@@ -694,7 +713,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
-	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
+	issued = true
+	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
@@ -926,7 +946,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && len(l.spec.ReviewHead) == 64 {
+	if !below && commitid.FormatName(l.spec.ReviewHead) == commitid.SHA256 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {
@@ -973,13 +993,13 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 }
 
 func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
-	var refused startRefusal
+	var refused launcherconn.StartRefusal
 	if errors.As(startErr, &refused) {
 		return nil
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
+	if err := r.launchers.Stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
@@ -989,7 +1009,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 	return func(ctx context.Context) error {
 		stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 		defer cancel()
-		if _, connected := r.launchers.state(token, uid); !connected {
+		if _, connected := r.launchers.State(token, uid); !connected {
 			current, err := r.kube.CoreV1().Pods(r.namespace).Get(stopping, name, metav1.GetOptions{})
 			if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 				return nil
@@ -1003,7 +1023,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 		}
 		stop := r.stopFrame(generation)
 		stop.ID += "-" + uuid.NewString()
-		return r.launchers.stop(stopping, token, uid, stop)
+		return r.launchers.Stop(stopping, token, uid, stop)
 	}
 }
 
@@ -1103,7 +1123,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
 		}
-		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
+		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
 		}
 		now := r.clock.Now()
@@ -1450,7 +1470,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}
-	if err := r.deleteStoredSandbox(ctx, l.name); err != nil {
+	if _, err := r.deleteStoredSandbox(ctx, s, nil); err != nil {
 		return nil, err
 	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
@@ -2249,7 +2269,8 @@ func (e ownEnd) annotations() map[string]*string {
 }
 
 type daemonEnd struct {
-	storeOnly bool
+	storeOnly              bool
+	issueSuspensionReceipt string
 }
 
 func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
@@ -2260,7 +2281,12 @@ func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
 }
 
-func (daemonEnd) annotations() map[string]*string { return map[string]*string{} }
+func (e daemonEnd) annotations() map[string]*string {
+	if e.issueSuspensionReceipt != "" {
+		return map[string]*string{issueSuspensionReceiptAnnotation: &e.issueSuspensionReceipt}
+	}
+	return map[string]*string{}
+}
 
 func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	var names suspensionNames = daemonEnd{}
@@ -2308,7 +2334,11 @@ func (r *Runtime) annotate(ctx context.Context, s *sandbox, annotations map[stri
 }
 
 func (r *Runtime) mergePatch(ctx context.Context, s *sandbox, mode string, annotations map[string]*string) (*sandbox, error) {
-	patch := map[string]any{"metadata": map[string]any{"uid": string(s.UID), "annotations": annotations}}
+	metadata := map[string]any{"uid": string(s.UID), "annotations": annotations}
+	if _, recordsSuspension := annotations[issueSuspensionReceiptAnnotation]; recordsSuspension {
+		metadata["resourceVersion"] = s.ResourceVersion
+	}
+	patch := map[string]any{"metadata": metadata}
 	if mode != "" {
 		patch["spec"] = map[string]any{"operatingMode": mode}
 	}

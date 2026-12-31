@@ -96,13 +96,13 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	logger := logging.NewWithWriter("test", io.Discard)
 	converted := func(err error) { t.Errorf("the reconnect check stopped the listener: %v", err) }
 
-	if err := guardFixedNaming(ctx, config.Service{}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); !errors.Is(err, bus.ErrConvertedStore) {
+	if err := guardFixedNaming(ctx, config.Service{}, sessionGated(consumers), logger, time.Second, converted); !errors.Is(err, bus.ErrConvertedStore) {
 		t.Fatalf("control: the guard of a listener of no role over a converted bucket = %v, want bus.ErrConvertedStore", err)
 	}
-	if err := guardFixedNaming(ctx, config.Service{HostListener: true}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); err != nil {
+	if err := guardFixedNaming(ctx, config.Service{HostListener: true}, sessionGated(consumers), logger, time.Second, converted); err != nil {
 		t.Fatalf("the guard of a host listener = %v, want the start to go on with no marker read", err)
 	}
-	if err := guardFixedNaming(ctx, config.Service{NoSessionConsumerGrant: true}, []gatedConnection{sessionGated(consumers)}, logger, time.Second, converted); err != nil {
+	if err := guardFixedNaming(ctx, config.Service{NoSessionConsumerGrant: true}, sessionGated(consumers), logger, time.Second, converted); err != nil {
 		t.Fatalf("the guard of a listener whose user holds no session-consumer grant = %v, want the start to go on with no marker read", err)
 	}
 }

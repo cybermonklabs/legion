@@ -6,7 +6,7 @@ on:
     paths:
       - packages/envoy/infra/aws-provider/**
       - .github/envoy-infra-targets.json
-      - .github/workflows/aws-provider.yaml
+      - .github/workflows/**
 
 concurrency:
   group: aws-provider-release

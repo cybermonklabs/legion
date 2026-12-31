@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "settled",
+        "gone",
+        "live"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "state",
+    "revision"
+  ],
+  "type": "object"
+}

@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -389,10 +391,6 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-	}
 	starts, err := versions.TaskRunStarts(1, rendered, nil)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
@@ -412,14 +410,14 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, offsets, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
-	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	replacement, err := refs.PlanReplace(ctx, w.tx, "artifact", id, text.Refs(located), &at)
@@ -428,7 +426,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	}
 	if err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, blocks, located, text.Origins{}))
+		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, offsets, located, text.Origins{}))
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index its references: %w", err)
@@ -663,13 +661,6 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	event := func(where owner, kind, actor string, payload any, at time.Time) error {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		return w.writeEvent(ctx, where, kind, actor, string(encoded), at)
-	}
 	for _, issue := range w.seed.Issues {
 		where := owner{issue: &issue.Key}
 		status := issue.Status
@@ -677,12 +668,12 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 			status = "todo"
 		}
 		open := func(i *model.Issue) { i.Status, i.ClosedAt = status, nil }
-		created, err := api.SeedIssueCreatedPayload(ctx, w.tx, issue.Key, func(i *model.Issue) {
+		created, err := issues.SeedIssueCreatedPayload(ctx, w.tx, issue.Key, func(i *model.Issue) {
 			open(i)
 			i.Claim, i.UpdatedAt = nil, i.CreatedAt
 		})
 		if err == nil {
-			err = event(where, "issue.created", creator, created, issue.CreatedAt)
+			err = writeDeclaredEvent(ctx, w, where, model.IssueCreated, creator, created, issue.CreatedAt)
 		}
 		if err != nil {
 			return fmt.Errorf("the create event of issue %s: %w", issue.Key, err)
@@ -696,12 +687,12 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			claimed, err := api.SeedIssueClaimedPayload(ctx, w.tx, issue.Key, func(i *model.Issue) {
+			claimed, err := issues.SeedIssueClaimedPayload(ctx, w.tx, issue.Key, func(i *model.Issue) {
 				open(i)
 				i.UpdatedAt = claim.At
 			})
 			if err == nil {
-				err = event(where, "issue.claimed", holder, claimed, claim.At)
+				err = writeDeclaredEvent(ctx, w, where, model.IssueClaimed, holder, claimed, claim.At)
 			}
 			if err != nil {
 				return fmt.Errorf("the claim event of issue %s: %w", issue.Key, err)
@@ -713,9 +704,9 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			closed, err := api.SeedIssueUpdatedPayload(ctx, w.tx, issue.Key, open, func(i *model.Issue) { i.UpdatedAt = closedAt })
+			closed, err := issues.SeedIssueUpdatedPayload(ctx, w.tx, issue.Key, open, func(i *model.Issue) { i.UpdatedAt = closedAt })
 			if err == nil {
-				err = event(where, "issue.closed", closer, closed, closedAt)
+				err = writeDeclaredEvent(ctx, w, where, model.IssueClosed, closer, closed, closedAt)
 			}
 			if err != nil {
 				return fmt.Errorf("the close event of issue %s: %w", issue.Key, err)
@@ -728,15 +719,25 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 		if strings.Contains(artifact.Owner, "-") {
 			where = owner{issue: &artifact.Owner}
 		}
-		created, err := api.SeedArtifactCreatedPayload(ctx, w.tx, id, model.ReferenceChanges{})
+		created, err := apiMoveDocuments.SeedArtifactCreatedPayload(ctx, w.tx, id, model.ReferenceChanges{})
 		if err == nil {
-			err = event(where, "artifact.created", creator, created, artifact.CreatedAt)
+			err = writeDeclaredEvent(ctx, w, where, model.ArtifactCreated, creator, created, artifact.CreatedAt)
 		}
 		if err != nil {
 			return fmt.Errorf("the create event of %s/%s: %w", artifact.Owner, artifact.Slug, err)
 		}
 	}
 	return nil
+}
+
+func writeDeclaredEvent[T any](
+	ctx context.Context, w *seedWriter, where owner, kind model.EventPayload[T], actor string, payload T, at time.Time,
+) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return w.writeEvent(ctx, where, kind.Type(), actor, string(encoded), at)
 }
 
 func (w *seedWriter) orderEvents(ctx context.Context) error {

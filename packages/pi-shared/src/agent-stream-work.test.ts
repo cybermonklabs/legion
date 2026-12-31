@@ -11,11 +11,13 @@ import {
   capAgentStreamText,
   isAgentStreamPlanFrame,
   isAgentStreamSubagentsFrame,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "./agent-stream";
 
 const SUBJECT = "agentstream.s1.frames";
 const SEQ_START = 1_000 * 1_000;
+const SOURCES: TranscriptSources = { kind: "sessions", sessions: ["ses_parent"] };
 
 function harness() {
   const published: AgentStreamFrame[] = [];
@@ -25,6 +27,7 @@ function harness() {
     publish: (_subject, payload) => {
       published.push(JSON.parse(payload) as AgentStreamFrame);
     },
+    transcriptSources: () => SOURCES,
   });
   return {
     advance: (ms: number) => {
@@ -67,6 +70,7 @@ describe("the session's to-do list and subagents", () => {
         entries: [{ content: "Read the code", status: "completed" }],
         kind: "plan",
         seq: SEQ_START + 2,
+        transcriptSources: SOURCES,
         v: 1,
       },
     ]);
@@ -79,8 +83,14 @@ describe("the session's to-do list and subagents", () => {
     publisher.setSubagents(SUBJECT, []);
 
     expect(published).toEqual([
-      { entries: [], kind: "plan", seq: SEQ_START + 1, v: 1 },
-      { kind: "subagents", seq: SEQ_START + 2, subagents: [], v: 1 },
+      { entries: [], kind: "plan", seq: SEQ_START + 1, transcriptSources: SOURCES, v: 1 },
+      {
+        kind: "subagents",
+        seq: SEQ_START + 2,
+        subagents: [],
+        transcriptSources: SOURCES,
+        v: 1,
+      },
     ]);
   });
 
@@ -166,6 +176,7 @@ describe("the session's to-do list and subagents", () => {
             toolCount: 3,
           },
         ],
+        transcriptSources: SOURCES,
         v: 1,
       },
     ]);
@@ -198,6 +209,27 @@ describe("the session's to-do list and subagents", () => {
     publisher.publishWork(SUBJECT);
     expect(kinds(published)).toEqual(["plan", "subagents", "plan", "subagents"]);
     expect(published[2]).toEqual(published[0] as AgentStreamFrame);
+  });
+
+  test("a replay's counter covers the lists the session kept and no list that changes after it", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, [step("Ship it", "pending")]);
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "running")]);
+    const kept = published.splice(0);
+    const { seq } = publisher.replay("s1");
+    publisher.publishWork(SUBJECT);
+    publisher.setPlan(SUBJECT, [step("Ship it", "completed")]);
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "completed", 5)]);
+
+    expect(seq).toBe(SEQ_START + 2);
+    expect(published.slice(0, 2)).toEqual(kept);
+    expect(published.map((frame) => frame.seq > (seq ?? Infinity))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
   });
 
   test("a watch that starts again after it lapsed sends both, the empty ones too", () => {

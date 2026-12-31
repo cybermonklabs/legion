@@ -78,7 +78,7 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			if held := len(holder.Children); held != test.blocks {
 				t.Fatalf("the delete's holder reads back holding %d blocks, want %d", held, test.blocks)
 			}
-			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown); err != nil || verdict.Refusal != nil {
+			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown, nil); err != nil || verdict.Refusal != nil {
 				t.Fatalf("the stored text %q reads back otherwise than the room: %v, %v", markdown, verdict.Refusal, err)
 			}
 		})

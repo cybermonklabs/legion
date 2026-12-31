@@ -1,0 +1,16 @@
+# nats-proof-takes-no-file-from-a-failed-reading: a server that names another file is not named for it where the reading fails on another server.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/of_a_file_beside_a_server_that_is_silent
+# must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared/one_that_does_not_answer
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -167,7 +167,7 @@
+ 		}
+ 	}
+ 	if failure != nil {
+-		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
++		return reading{cause: fmt.Errorf("read the servers' accounts: %w", failure)}
+ 	}
+ 	if r.complete {
+ 		for _, name := range servers {

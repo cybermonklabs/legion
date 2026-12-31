@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
@@ -9,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -21,6 +21,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
+	queued := loadDispatchFrames(t).QueuedMessage
+	if queued.TargetSession != target {
+		t.Fatalf("%s queues a copy for %q, want %s", dispatchFramesFile, queued.TargetSession, target)
+	}
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
@@ -40,21 +44,15 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		t.Fatalf("state that the project answers: %v", err)
 	}
 
-	const messageID, mode = "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
-	frame := json.RawMessage(`{"delivery":{"message_id":"` + messageID + `","attempt":1,"mode":"` + mode + `"},"body":"Did the migration land?"}`)
-	item := contracts.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
-		TargetSession:  target,
-		Message:        "Did the migration land?",
-		Payload:        frame,
-		IdempotencyKey: messageID + ":" + mode,
-		ExpectsReply:   contracts.ExpectsReplyOptional,
-	}.EnvelopeMessage())
+	item := contracts.AgentSendEnvelope(target, queued.IdempotencyKey, contracts.Message{
+		Source: queued.Source, Text: queued.Text, Payload: queued.Payload, Urgency: queued.Urgency, ExpectsReply: queued.ExpectsReply,
+	})
 	if err := item.Validate(); err != nil {
 		t.Fatalf("Dispatch's queued copy does not validate: %v", err)
 	}
 	if item.Topic != contracts.LegacyAgentSubject(target) || item.Source != "dispatch" ||
-		item.DedupeKey != contracts.AgentSendDedupeKey(target, messageID+":"+mode) {
-		t.Fatalf("the queued copy = %#v, want Dispatch's send on %s's own subject under its send's key", item, target)
+		item.DedupeKey != contracts.AgentSendDedupeKey(target, queued.IdempotencyKey) || item.ExpectsReply != contracts.ExpectsReplyOptional {
+		t.Fatalf("the queued copy = %#v, want Dispatch's send on %s's own subject under its send's key, inviting a reply", item, target)
 	}
 
 	cfg := harness.config
@@ -69,10 +67,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	acks := watchHarnessAcks(t)
 	var inFlight atomic.Int64
 	handler := jetStreamDeliveryHandler(cfg)
-	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+	run := startEnvelopeDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
-		handler(msg)
+		handler(ctx, msg)
 	}, target, item)
 
 	testwait.Until(t, "the queued copy to be handed to "+target+"'s daemon", func() (uint64, bool) {
@@ -112,5 +110,5 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	}
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 	requireNoException(t, run)
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 }

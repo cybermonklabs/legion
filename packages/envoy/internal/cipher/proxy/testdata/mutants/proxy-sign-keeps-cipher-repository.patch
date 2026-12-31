@@ -6,12 +6,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -566,7 +566,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+@@ -680,7 +680,7 @@
  		if refused() || operationRefused() {
  			return
  		}
 -		r.Header.Del(proxyrules.CipherRepositoryHeader)
 +		// MUTANT: the sign path keeps Cipher-Repository, which the swap's Rewrite would have removed.
- 		signed, signedQuery, release, why := s.signAWS(r.Context(), r, hostHeaderOf(info.target), info.grant.Names[chosen.name].Slots, secret.Slots)
+ 		signing, release, why := s.prepareAWSSigning(r.Context(), r, info.grant.Names[chosen.name].Slots, secret.Slots)
  		if why != "" {
  			// A refusal gave back whatever of the hashing budget it took, so there is no

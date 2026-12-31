@@ -1,0 +1,14 @@
+# nats-accounts-a-later-answer-unread: what a server says of itself is looked at in its answer about the first account alone.
+# package: ./natscensus/
+# must fail: TestLiveAccountsThatOneAnswerGivesFromAnotherStart
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -116,7 +116,7 @@
+ func (r reader) details(ctx context.Context, read ServerAccounts, accounts []string) (ServerAccounts, error) {
+ 	read.Accounts = map[string]json.RawMessage{}
+ 	err := r.eachAccount(ctx, read.Name, accounts, func(account string, a answer) error {
+-		if identity := a.identity(); !identity.Equal(read.Before) {
++		if identity := a.identity(); len(read.Accounts) == 0 && !identity.Equal(read.Before) {
+ 			read.After = identity
+ 			return nil
+ 		}

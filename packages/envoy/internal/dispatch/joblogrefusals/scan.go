@@ -1,7 +1,5 @@
-// Package joblogrefusals reads, once, the log of each workflow job the CI lane owes a read
-// (cievents.JobLogOwedHandler), and writes one github_job_log_refusal line for each GitHub rate
-// refusal the log holds. A refusal of an Actions job's token, or of an App token a job mints,
-// reaches no Dispatch reading of GitHub's headers: the job's log is the one place it is written.
+// Package joblogrefusals classifies GitHub rate refusals printed in an Actions workflow job log.
+// Refusals of credentials used inside a job may appear only in that job's output.
 //
 // Scan reads a log in three steps.
 //
@@ -903,7 +901,7 @@ func (s *scanner) groupHasCopy(find func(int) int, i int) bool {
 func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	var e, quoted evidence
 	var markClass string
-	hasMark, identified, raw := false, false, false
+	hasMark, identified := false, false
 	record := Record{Credential: UnknownCredential, Line: s.prints[group[0]].line}
 	markCredential := ""
 	for _, i := range group {
@@ -915,7 +913,6 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 			record.Request = p.request
 		}
 		if p.mark == nil {
-			raw = true
 			e |= p.atoms
 			if specificity(p.credential) > specificity(record.Credential) {
 				record.Credential = p.credential
@@ -962,7 +959,6 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	default:
 		record.Identity = IdentityLine
 	}
-	_ = raw
 	return record, true
 }
 

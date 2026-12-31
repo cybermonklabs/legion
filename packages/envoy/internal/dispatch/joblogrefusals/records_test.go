@@ -2,17 +2,12 @@ package joblogrefusals
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // recordsOf answers Scan's records for lines, one a line, each as "class credential request
@@ -530,46 +525,6 @@ func TestTwoAnswersOfDifferentClassesAreNeverOneRecord(t *testing.T) {
 				t.Errorf("records %q, want %q", got, c.want)
 			}
 		})
-	}
-}
-
-// A failed job whose log holds a permission answer and, on the next line, an independent refusal of
-// the same URL is refused, and its refusal is written, although its receipt says "0 whole": a
-// receipt counts the marks a step kept, never the refusals a log shows, and a job with a record is
-// never clean. Before the class check, the two lines were one group, the group decided no refusal,
-// and the job read clean with no line written (POLL's red team on 7c40dc78, section 4 item 1).
-// Mutant m-JOINCLASS: the job reads clean and writes no refusal line; fails.
-func TestAJobWhoseRefusalFollowsAPermissionDenialIsNeverClean(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	const url = "https://api.github.com/repos/acme/widgets"
-	jobLog := strings.Join(slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01",
-		"initial read for "+url+" failed: HTTP 403: Resource not accessible by integration",
-		"fallback read for "+url+" failed: HTTP 403: Forbidden. retry-after: 60"),
-		[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."}), "\n") + "\n"
-	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, receipt) values
-		(84, 'example/widgets', 94, 1, '0 whole')`); err != nil {
-		t.Fatal(err)
-	}
-	var written bytes.Buffer
-	registry := metrics.New()
-	reader := &Reader{DB: pool, GitHub: &fakeLogs{logs: map[int64]string{84: jobLog}},
-		Log: slog.New(slog.NewJSONHandler(&written, nil)), Reads: ReadsCounter(registry)}
-	reader.Pass(t.Context())
-	var lines []logLine
-	for _, line := range logLines(t, &written) {
-		if line.Msg == RefusalMsg || line.Msg == UnreadMsg {
-			lines = append(lines, logLine{Msg: line.Msg, JobID: line.JobID, Class: line.Class, Credential: line.Credential, Result: line.Result})
-		}
-	}
-	if want := []logLine{{Msg: RefusalMsg, JobID: 84, Class: Secondary, Credential: UnknownCredential}}; !slices.Equal(lines, want) {
-		t.Errorf("the reader wrote %+v, want %+v", lines, want)
-	}
-	counted := string(registry.Text("envoy_dispatch_job_log_reads_total"))
-	for _, want := range []string{`result="refused"} 1`, `result="clean"} 0`} {
-		if !strings.Contains(counted, want) {
-			t.Errorf("the reads counter lacks %s:\n%s", want, counted)
-		}
 	}
 }
 

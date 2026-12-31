@@ -253,3 +253,57 @@ export function claudeMidTurnMessage(text: string): string | undefined {
   if (note < MID_TURN_ANNOUNCEMENT.length) return undefined
   return inner.slice(MID_TURN_ANNOUNCEMENT.length, note).trim()
 }
+
+export interface WrittenRow {
+  readonly text: string
+  readonly plugin: string | undefined
+  readonly isNote: boolean
+  readonly isHeld: boolean
+  readonly isCommandOutput?: true
+}
+
+const record = (value: unknown): Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+
+const lines = (value: unknown): string | undefined =>
+  Array.isArray(value) && value.length > 0 && value.every((text) => typeof text === "string")
+    ? value.join("\n")
+    : undefined
+
+export function writtenRow(row: Readonly<Record<string, unknown>>): WrittenRow | undefined {
+  const { type } = row
+  const attachment = record(row["attachment"])
+  const origin = record(attachment["origin"] ?? row["origin"])
+  const named = origin["kind"] === "plugin" ? origin["name"] : attachment["plugin"]
+  const plugin = typeof named === "string" ? named : undefined
+  if (type === "user") {
+    const { role, content } = record(row["message"])
+    if (role !== "user") return undefined
+    if (
+      Array.isArray(content) &&
+      content.some((block) => record(block)["type"] === "tool_result")
+    ) {
+      return undefined
+    }
+    const text = claudeRowText(content)
+    const isCommandOutput =
+      plugin === undefined && /^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())
+    return {
+      text: claudeMidTurnMessage(text) ?? text,
+      plugin,
+      isNote: row["isMeta"] === true,
+      isHeld: false,
+      ...(isCommandOutput ? { isCommandOutput } : {}),
+    }
+  }
+  if (type !== "attachment") return undefined
+  if (attachment["type"] === "queued_command") {
+    const [first] = Array.isArray(row["rendered"]) ? row["rendered"] : []
+    const text = claudeMidTurnMessage(claudeRowText(record(first)["content"]))
+    return text === undefined ? undefined : { text, plugin, isNote: false, isHeld: false }
+  }
+  if (plugin === undefined) return undefined
+  const sent = lines(attachment["content"])
+  const text = sent ?? lines(attachment["heldContent"])
+  return text === undefined ? undefined : { text, plugin, isNote: true, isHeld: sent === undefined }
+}

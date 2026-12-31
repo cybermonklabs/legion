@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -138,7 +140,15 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
+	if format := commitid.FormatName(branches["refs/heads/"+fetch.defaultBranch]); format != "" && format != commitid.SHA1 {
+		return "virtual workspaces do not support the origin's object format " + format, nil
+	}
+	refs, err := repositoryRefs(ctx, run, filepath.Join(dir, ".git"))
+	if err != nil {
+		return "", err
+	}
+	fetch.refspecs = issuePodRefspecsFor(refs, fetch.defaults, workspace.Bookmark)
+	if err := configureIssueOrigin(ctx, run, dir, fetch.url, fetch.refspecs); err != nil {
 		return "", err
 	}
 	if err := replaceCloneConfig(ctx, run, dir, [][2]string{{"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}}); err != nil {
@@ -198,9 +208,10 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	}
 
 	steps.Begin("vws-mount")
+	sha1Hex, ok := commitid.HexLength(commitid.SHA1)
 	commit, err := hex.DecodeString(fork)
-	if err != nil || len(commit) != 20 {
-		return "", fmt.Errorf("the fork point %q is no 40-hex commit id", fork)
+	if err != nil || !ok || len(fork) != sha1Hex || len(commit) != sha1Hex/2 {
+		return "", fmt.Errorf("the fork point %q is no whole %s commit id", fork, commitid.SHA1)
 	}
 	_, err = vws.Mount(ctx, &vwsv1.MountRequest{
 		WorkspacePath: workspace.Dir, Repo: request.Repo.String(), CommitId: commit, Listing: cmp.Or(request.Listing, vwsv1.Listing_WHOLE),
@@ -214,7 +225,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", statusErr
 			}
 			for _, mounted := range status.GetMounts() {
-				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == 20 {
+				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == sha1Hex/2 {
 					fork = hex.EncodeToString(mounted.GetCommitId())
 					err = nil
 					break
@@ -261,7 +272,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", fmt.Errorf("remove the interrupted workspace registration in %s: %w", workspace.Dir, err)
 			}
 		}
-		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), held: fetch.held}); err != nil {
 			return "", err
 		}
 	}

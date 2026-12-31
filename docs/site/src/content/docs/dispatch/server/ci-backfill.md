@@ -40,7 +40,7 @@ The Job takes nothing else of the app.
 Its `backoffLimit: 0` and `restartPolicy: Never` keep Kubernetes from starting it again.
 
 Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment, create Jobs and read their logs in Dispatch's namespace.
-Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod of the infra README's [The pods](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-pods) needs the same login.
+Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod needs the same login.
 
 ```sh
 kubectl -n <namespace> get deployment <hostname> -o json |
@@ -74,18 +74,19 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
 Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
-Read those readings in Cloud Logging, over those days, with this query:
+Read those readings in Cloud Logging, over those days, with this query.
+It names the message under two keys, because the lines that an older build of Dispatch wrote on those days hold it in `msg` and not in `message`:
 
 ```
-jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
+(jsonPayload.message="github_rate_reading" OR jsonPayload.msg="github_rate_reading") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
 Leave out the days on which a backfill ran, and each reset within 60 minutes after a run's last call.
-Count the `core_used` of the lines of this second query too, by the same rule:
+Count the `core_used` of the lines of this second query, which names both keys for the same reason, by the same rule:
 
 ```
-jsonPayload.msg="github_rate_conflict" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
+(jsonPayload.message="github_rate_conflict" OR jsonPayload.msg="github_rate_conflict") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
 ```
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.

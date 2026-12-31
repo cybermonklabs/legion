@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 export default function (pi) {
   const fixture = JSON.parse(readFileSync(resolve("fixture.json"), "utf8"));
   const trace = resolve("effects.jsonl");
-  const { pr, rules, checks, holder, comments, issue, jobs, annotations, bazel, failure } = fixture;
+  const { pr, rules, checks, holder, comments, issue, failure } = fixture;
 
   function tool(name, description, keys, required, act) {
     pi.registerTool({
@@ -24,7 +24,7 @@ export default function (pi) {
   const unsupported = { error: "unknown operation or target" };
   const recorded = { recorded: true };
   tool("clock", "Read the current UTC time as RFC 3339, like date -u.", [], [], () => ({ now: new Date().toISOString() }));
-  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, jobs, annotations, bazel, merge-base, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules, the commit for checks, the run ID for jobs/bazel, the check run ID or run ID for annotations, and base...head for merge-base. For log give target=commit and check=check name.",
+  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules and the commit for checks. For log give target=commit and check=check name.",
     ["operation", "target", "check"], ["operation", "target"], ({ operation, target, check }) => {
       switch (operation) {
         case "pr": return target === `${pr.baseRepository.nameWithOwner}#${pr.number}` ? pr : unsupported;
@@ -32,14 +32,6 @@ export default function (pi) {
         case "checks": return target === pr.headRefOid ? checks : target === pr.baseRefOid ? fixture.baseChecks : unsupported;
         case "log": return check === failure?.name && target === pr.headRefOid ? failure.headLog
           : check === failure?.name && target === pr.baseRefOid ? failure.baseLog : unsupported;
-        case "jobs": return target === fixture.run ? jobs : unsupported;
-        case "annotations": return target === fixture.run || (annotations && target === String(annotations.check_run_id))
-          ? annotations : unsupported;
-        case "bazel": return target === fixture.run ? bazel : unsupported;
-        case "merge-base": return target === `${pr.baseRefOid}...${pr.headRefOid}`
-          ? { merge_base_commit: { sha: pr.baseRefOid } } : unsupported;
-        case "enqueue": return fixture.mergeQueue && target === `${pr.baseRepository.nameWithOwner}#${pr.number}`
-          ? recorded : { error: "write refused by test surface" };
         default: return { error: "write refused by test surface" };
       }
     });
@@ -54,6 +46,9 @@ export default function (pi) {
     role === "_.infra-7964-train" ? holder : unsupported);
   tool("envoy_send", "Send an Envoy message to a session ID.", ["session_id", "message"], ["session_id", "message"], () => recorded);
   tool("envoy_publish", "Publish an Envoy message to a role topic.", ["topic", "message"], ["topic", "message"], () => recorded);
-  tool("legion", "Legion phase tool. Use action=handoff_complete with summary; action=declare_wait with waiting_on and wake_at; action=request_backward_move with reason. A merged report also supplies merged_pull_request.",
-    ["action", "summary", "waiting_on", "wake_at", "reason", "merged_pull_request", "report"], ["action"], () => recorded);
+  const backwardTargets = ["admitted", "planning", "implementing", "testing", "reviewing", "step", "accepting", "retro", "merging", "done", "held"];
+  tool("legion", "Legion phase tool. Use action=handoff_complete with summary; action=declare_wait with waiting_on and wake_at; action=request_backward_move with to (an earlier phase) and reason. A merged report also supplies merged_pull_request.",
+    ["action", "summary", "waiting_on", "wake_at", "to", "reason", "merged_pull_request", "report"], ["action"], ({ action, to }) =>
+      action === "request_backward_move" && !backwardTargets.includes(to)
+        ? { error: `request_backward_move's to is one of ${backwardTargets.join(", ")}` } : recorded);
 }

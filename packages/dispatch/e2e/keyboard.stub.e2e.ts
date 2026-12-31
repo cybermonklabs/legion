@@ -24,7 +24,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/d62e19a3-d1d2-4ef5-a18d-f04224563edc",
+    request: "GET //stub/api/v1/asks/{uuid}",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   },
   {
@@ -303,8 +303,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave the text to the next control", ["Control+M", "Tab"]],
+      ["Leave the text to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);

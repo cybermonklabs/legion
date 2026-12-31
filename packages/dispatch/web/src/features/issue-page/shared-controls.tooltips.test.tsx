@@ -268,6 +268,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -632,7 +633,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {

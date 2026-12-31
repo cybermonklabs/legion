@@ -92,7 +92,7 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+      .filter((node) => node.querySelector('[role="checkbox"][aria-checked="true"]') !== null)
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -150,7 +150,7 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+      const box = node.querySelector('[role="checkbox"]')?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -252,7 +252,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
+    if (inRow !== null && active.matches('[role="checkbox"]')) {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };
@@ -280,6 +280,24 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
   return words;
 }
 
+async function expectThreadShown(
+  scope: Locator,
+  id: string,
+  words: string,
+  message: string
+): Promise<void> {
+  const root = id.startsWith("reply:") ? id.slice("reply:".length) : "";
+  expect(root, `${message}: the row ${id} is a Reply thread's row`).not.toBe("");
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"]`),
+    `${message}: the open card is the row's thread`
+  ).toBeVisible();
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`),
+    `${message}: its root turn reads the thread's root`
+  ).toContainText(words);
+}
+
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -288,10 +306,7 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
     id,
   ]);
   const words = await rootWords(page, id, what);
-  await expect(
-    inboxPane(page).locator("[data-inbox-thread-subject]"),
-    `the reading pane shows ${what}'s thread`
-  ).toHaveText(words);
+  await expectThreadShown(inboxPane(page), id, words, `the reading pane shows ${what}'s thread`);
 }
 
 function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
@@ -1520,10 +1535,12 @@ test("at 390 px a range action that takes the row the reading view shows hands t
       await holdsFocus(paneScroller(page)),
       `the focus is on the reading view's scroll area; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
-    await expect(
-      readingView(page).locator("[data-inbox-thread-subject]"),
+    await expectThreadShown(
+      readingView(page),
+      third,
+      thirdWords,
       "the reading view shows row 3's thread"
-    ).toHaveText(thirdWords);
+    );
   } finally {
     await alice.close();
   }

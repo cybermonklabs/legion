@@ -1,5 +1,19 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useMemo, useState } from "react";
+import {
+  partialMatchKey,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   askSnoozeRequest,
@@ -7,7 +21,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -18,7 +32,93 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
 
+export type AskSnoozeState =
+  | { readonly state: "loading" }
+  | { readonly state: "unlisted" }
+  | { readonly state: "ready"; readonly until: string | null };
+
+const UNLISTED = { state: "unlisted" } as const;
+
+function listStands(query: Query): boolean {
+  return (
+    query.state.data !== undefined && (query.getObserversCount() > 0 || !query.state.isInvalidated)
+  );
+}
+
+function filteredListStands(client: QueryClient): boolean {
+  return client
+    .getQueryCache()
+    .findAll({ queryKey: inboxKey })
+    .some((query) => query.queryKey.length > inboxKey.length && listStands(query));
+}
+
+function trustedSnooze(
+  client: QueryClient,
+  askId: string
+): string | null | typeof UNLISTED | undefined {
+  let read = false;
+  let trusted: { readonly at: number; readonly row: InboxRow | undefined } | undefined;
+  const ownRead = !filteredListStands(client);
+  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+    const own = query.queryKey.length === inboxKey.length;
+    if (!listStands(query) && !(own && ownRead && query.state.data !== undefined)) {
+      read ||= own && query.state.status === "error";
+      continue;
+    }
+    read = true;
+    const row = (query.state.data as InboxRow[]).find(({ id }) => id === askId);
+    if (
+      (own || row !== undefined) &&
+      (trusted === undefined || query.state.dataUpdatedAt > trusted.at)
+    ) {
+      trusted = { at: query.state.dataUpdatedAt, row };
+    }
+  }
+  if (trusted?.row !== undefined) return trusted.row.snoozed_until ?? null;
+  return read ? UNLISTED : undefined;
+}
+
+export function useAskSnoozeState(
+  askId: string,
+  enabled: boolean,
+  inboxUntil: string | null | undefined
+): AskSnoozeState {
+  const client = useQueryClient();
+  const readsCache = enabled && inboxUntil === undefined;
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!readsCache) return () => {};
+      return client.getQueryCache().subscribe(({ query }) => {
+        if (partialMatchKey(query.queryKey, inboxKey)) changed();
+      });
+    },
+    [client, readsCache]
+  );
+  const carried = useSyncExternalStore(subscribe, () =>
+    readsCache ? trustedSnooze(client, askId) : undefined
+  );
+  const readsOwnList = useSyncExternalStore(
+    subscribe,
+    () => readsCache && !filteredListStands(client)
+  );
+  useQueries({
+    queries: [
+      {
+        ...inboxQuery(),
+        refetchOnMount: (query: { state: { isInvalidated: boolean } }) => query.state.isInvalidated,
+        retryOnMount: false,
+      },
+    ].filter(() => readsOwnList),
+  });
+  if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
+  if (carried === undefined) return { state: "loading" };
+  return typeof carried === "object" && carried !== null
+    ? UNLISTED
+    : { state: "ready", until: carried };
+}
+
 export interface AskSnoozeWrite {
+  discard: () => void;
   error: string | undefined;
   failed: boolean;
   kept: KeptNote | undefined;
@@ -126,9 +226,8 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
-  const inboxKey = inboxQuery().queryKey;
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
+    holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
     made: SNOOZE_STOPPED_WORDS.made,
@@ -148,6 +247,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
     request: (press): WriteRequest =>
       press.until === null
@@ -162,6 +262,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       of: (askId: string): AskSnoozeShown => {
         const entry = writes.newest.get(askId);
         return {
+          discard: () => writes.forget(askId),
           error:
             entry?.state !== "failed"
               ? undefined
@@ -206,7 +307,6 @@ export interface AskSnoozeManyWrite {
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,
@@ -216,7 +316,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
         events: ids.length,
-        keys: [inboxKey],
+        keys: inboxAsksKeys(queryClient),
       });
       let failed: AskSnoozeFailure[];
       let refusals = 0;
@@ -266,6 +366,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       setPending((count) => count - 1);
       return { failed };
     },

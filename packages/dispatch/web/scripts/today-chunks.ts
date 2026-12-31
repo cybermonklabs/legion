@@ -15,6 +15,10 @@ import {
 
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
+const TREE_SRCS: readonly string[] = [
+  "src/features/conversation-tree/ConversationTreeTab.tsx",
+  "src/features/conversation-tree/TreeViewTab.tsx",
+];
 
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
 
@@ -35,6 +39,8 @@ const ON_DASHBOARD: readonly string[] = ["page-words.ts", "RowText.tsx"];
 const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts", "tree-drafts.ts"];
 
 const THREADS_DIR = "threads/";
+
+const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
 
 const MODULES_OPTION = "--modules";
 
@@ -158,8 +164,14 @@ function main(outDir: string): number {
   if (newPage === null) breaks.push(`no dynamic entry chunk has the src ${NEW_PAGE_SRC}`);
   const dashboard = dynamicEntryKey(manifest, DASHBOARD_SRC);
   if (dashboard === null) breaks.push(`no dynamic entry chunk has the src ${DASHBOARD_SRC}`);
+  const trees: string[] = [];
+  for (const src of TREE_SRCS) {
+    const key = dynamicEntryKey(manifest, src);
+    if (key === null) breaks.push(`no dynamic entry chunk has the src ${src}`);
+    else trees.push(key);
+  }
 
-  const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
+  const lazyPages = new Set([newPage, dashboard, ...trees].filter((key) => key !== null));
   const read = new Map<string, Chunk>();
   const chunkOf = (key: string): Chunk => {
     const known = read.get(key);
@@ -172,9 +184,19 @@ function main(outDir: string): number {
   const dashboardSet = (
     dashboard === null ? [] : closure(manifest, [dashboard], (entry) => entry.imports, new Set())
   ).map(chunkOf);
+  const treeSet = closure(manifest, trees, (entry) => entry.imports, new Set()).map(chunkOf);
 
   printSet("(1) Today's pages", today);
   printSet("(2) The Dashboard chunk", dashboardSet);
+  printSet("(3) The conversation tree's chunks", treeSet);
+
+  const atEntry = closure(manifest, htmlEntryKeys(manifest), (entry) => entry.imports, new Set());
+  if (atEntry.length === 0) breaks.push("the manifest names no HTML entry chunk to read");
+  for (const chunk of atEntry.map(chunkOf)) {
+    for (const module of chunk.modules.filter((source) => NOT_AT_ENTRY.includes(source))) {
+      breaks.push(`${module} is in ${chunkName(chunk)}, which the first load downloads`);
+    }
+  }
 
   for (const chunk of today) {
     for (const module of chunk.issuePageModules) {
@@ -209,6 +231,7 @@ function main(outDir: string): number {
   for (const [set, chunks] of [
     ["a chunk of today's pages (1)", today],
     ["a chunk of the Dashboard chunk's set (2)", dashboardSet],
+    ["a chunk of the conversation tree's set (3)", treeSet],
   ] as const) {
     for (const chunk of chunks) {
       for (const module of chunk.issuePageModules) {

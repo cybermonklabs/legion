@@ -40,6 +40,7 @@ type awaitRig struct {
 	h        *harness
 	facts    *factRecorder
 	statuses *statusRecorder
+	drains   func(context.Context, claim.Token)
 	mu       sync.Mutex
 	waits    []streamWait
 }
@@ -55,7 +56,10 @@ func newAwaitRig(t *testing.T) *awaitRig {
 		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		AwaitStream: func(_ context.Context, token claim.Token) {
+		AwaitStream: func(ctx context.Context, token claim.Token) {
+			if r.drains != nil {
+				r.drains(ctx, token)
+			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.waits = append(r.waits, streamWait{claim: token, applied: len(r.facts.recorded())})
@@ -146,6 +150,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
 		"POST /legion/v1/claims/compact":               {none: controller},
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
+		"POST " + cancelTurnPath:                       {none: controller},
 		"POST /legion/v1/agents/stop":                  {none: controller},
 		"POST /legion/v1/agents/suspend":               {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/agents/resume":                {none: "a removed route's refusal; " + noFact},
@@ -165,12 +170,14 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.report("test", 1)
+			const issue = "LEGION-208"
+			seedIssueAt(t, r.h, issue, phase.Testing)
+			tester := newLiveClaim(t, r.h, issue, claim.RoleTester)
+			r.runs(t, issue, testingPlace, tester.token)
+			seedCheck(t, r.h, issue, claim.RoleTester, false, false)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
+				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production check passed",
+					Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID})
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {

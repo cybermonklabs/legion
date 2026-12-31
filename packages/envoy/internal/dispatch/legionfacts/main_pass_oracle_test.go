@@ -28,9 +28,10 @@ package legionfacts
 // legionProjectsQuery), the server registry's read (processes.Live) and ReadRepos' read (facts.go's
 // reposStatement) as this head sends them, each in the place of 6fe28d84's text, which a recording
 // writes and which is replaced again after it. The registry reads keyword registration from
-// server_process_keyword_spec_vectors (missing reads as 0) and whether it registered a row in
-// server_process_excerpts_owed_by_document. These registrations have their own tables so their
-// migrations take no lock on server_processes.
+// server_process_keyword_spec_vectors (missing reads as 0), whether it registered a row in
+// server_process_excerpts_owed_by_document, and the version form it reads from
+// server_process_version_forms (missing reads as 0). These registrations have their own tables so
+// their migrations take no lock on server_processes.
 // None of the three is one of the eight rewritten reads, so the comparison counts each among the
 // rest.
 
@@ -519,7 +520,8 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
 // (addedReads), each as often as its row says, plus SaveStatementTimeout,
 // LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
-// around the cursor lock in one batch, and no other. Each statement is normalized
+// around the cursor lock in two round trips: [save, lift], then [lock, restore], and no other.
+// Each statement is normalized
 // (normalizedSQL). Each rewritten read must be sent in this head's text as many times as
 // mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
 // that holds no statement of one of them is no recording of every statement main's pass sent, and
@@ -752,8 +754,11 @@ func passesDifference(got, want []passTables) string {
 	return strings.Join(lines, "\n")
 }
 
+var ownerColumns = []string{"copied_owner_required", "copied_parties", "copied_project_keys", "target_owner_required", "target_parties", "target_project_keys"}
+
 // rowsDifference is how the rows got and want differ, each row known by its project and issue: a
-// row one holds and the other does not, and each column of a row both hold where the two differ.
+// row one holds and the other does not, and each column of a row both hold where the two differ. A
+// column that main's row lacks may stand in got where it says whose row it is.
 func rowsDifference(what string, got, want []json.RawMessage) []string {
 	byKey := func(rows []json.RawMessage) (map[string]map[string]json.RawMessage, []string, error) {
 		keyed := map[string]map[string]json.RawMessage{}
@@ -798,7 +803,7 @@ func rowsDifference(what string, got, want []json.RawMessage) []string {
 			}
 		}
 		for column, value := range gotRows[key] {
-			if _, held := columns[column]; !held {
+			if _, held := columns[column]; !held && !slices.Contains(ownerColumns, column) {
 				lines = append(lines, fmt.Sprintf("%s: %s has the column %s (%s), which main's row lacks", what, key, column, value))
 			}
 		}

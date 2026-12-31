@@ -1,0 +1,3 @@
+v1 v2 FENCE_BUSY 503, v1 FENCE_BUSY 503	503	application/json	{}	{"code":"FENCE_BUSY","error":"m"}
+v2 problem v2 FENCE_BUSY 503, v1 FENCE_BUSY 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#fence_busy","title":"Service Unavailable","status":503,"detail":"m","code":"FENCE_BUSY","error":"m"}
+v2 v2 FENCE_BUSY 503, v1 FENCE_BUSY 503	503	application/json	{}	{"code":"FENCE_BUSY","error":"m"}

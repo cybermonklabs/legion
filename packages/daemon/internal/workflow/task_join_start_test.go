@@ -428,7 +428,7 @@ func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 	if len(starts) != 1 || !strings.Contains(starts[0].Task, "Input revisions: a at `head-a`. b at `head-b`.") {
 		t.Fatalf("tester starts = %+v, want one start naming both input revisions", starts)
 	}
-	lacks(t, "tester", starts[0].Task, "legion working-copy", "workspace add", "joined work", "git push", "git/refs")
+	lacks(t, "tester", starts[0].Task, "working-copy --branch", "workspace add", "joined work", "git push", "git/refs")
 }
 
 func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
@@ -546,6 +546,16 @@ func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	f, attempt := legacyImplementerStart(t)
+	readmitLegacyStart(t, f)
+
+	settleOnce(t, f.pool, f.engine, f.issue.Key)
+	assertRecoveredImplementationStart(t, f, attempt)
+	settleOnce(t, f.pool, f.engine, f.issue.Key)
+	assertRecoveredImplementationStart(t, f, attempt)
+}
+
+func readmitLegacyStart(t *testing.T, f *attestationFixture) {
+	t.Helper()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		next := f.issue
 		next.Generation++
@@ -557,11 +567,6 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 		}
 		return f.engine.store.MarkRunStarted(t.Context(), tx, next.Key, next.Generation, next.Key, stepClock, true)
 	})
-
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
 }
 
 func TestALegacyImplementationJoinWaitsAgainForRegressedInputs(t *testing.T) {
@@ -667,7 +672,7 @@ func TestACarriedImplementerGetsTheCommandToPrepareItsBranch(t *testing.T) {
 	if len(starts) != 1 {
 		t.Fatalf("expected one carried implementation start, got %d", len(starts))
 	}
-	want := "legion working-copy --branch " + branch + " --from head-a"
+	want := "\"$(which legion)\" working-copy --branch " + branch + " --from head-a"
 	if text := starts[0].Task; !strings.Contains(text, want) || !strings.Contains(text, "a at `head-a`") || strings.Contains(text, oldOffer) {
 		t.Fatalf("carried start did not replace its old preparation command with %q: %q", want, text)
 	}

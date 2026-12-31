@@ -325,6 +325,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
     ]);
     let hand = await openSurface(page, "reading pane", first.seeded);
     await badgeOf(hand.frame).click();
+    await page.locator("[data-ask-rewrite-act]").click();
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     expect(
       ((await askNow(first.seeded.askId)).options ?? []).map((option) => option.id ?? "")
@@ -600,7 +601,11 @@ const PIECE_MS = 400;
 function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
-function questionText(hand: Hand): Promise<string> {
+async function questionText(hand: Hand): Promise<string> {
+  await expect(hand.question).toContainText(QUESTION);
+  await expect(hand.question, "the question's link shows its label").not.toContainText(
+    "dispatch://"
+  );
   return settledValue("the card's question", () => hand.question.innerText());
 }
 

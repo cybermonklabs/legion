@@ -40,14 +40,8 @@ func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
 					t.Errorf("pass %d is an error line: %v", i+1, line["error"])
 				}
 			}
-			conflicts := 0
-			for _, line := range logtest.JSONLines(t, written.String()) {
-				if line["msg"] == githubrate.ConflictMsg {
-					conflicts++
-				}
-			}
-			if conflicts != 0 {
-				t.Errorf("got %d conflict records, want 0: %s", conflicts, written.String())
+			if conflicts := messageLines(t, &written, githubrate.ConflictMsg); len(conflicts) != 0 {
+				t.Errorf("got %d conflict records, want 0: %s", len(conflicts), written.String())
 			}
 		})
 	}

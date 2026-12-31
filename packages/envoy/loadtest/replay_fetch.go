@@ -32,14 +32,14 @@ const (
 )
 
 func runReplayFetch(args []string) error {
-	fl := flag.NewFlagSet("replay-fetch", flag.ContinueOnError)
-	project := fl.String("project", "", "project key, e.g. LINUX")
-	atFlag := fl.String("at", "", "the state instant (RFC 3339)")
-	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339)")
-	out := fl.String("out", "", "bundle directory; its raw/ is the response cache")
+	fl := newCommandFlagSet("replay-fetch", flag.ContinueOnError)
+	project := fl.String("project", "", "project key, e.g. LINUX (required)")
+	atFlag := fl.String("at", "", "the state instant (RFC 3339; required)")
+	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339; required)")
+	out := fl.String("out", "", "bundle directory; its raw/ is the response cache (required)")
 	conc := fl.Int("concurrency", replayMaxConc, "requests in flight, 1 to 4")
 	keys := fl.String("keys", "", "comma-separated issue keys: a debug subset, with no placeholders")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *project == "" || *atFlag == "" || *untilFlag == "" || *out == "" {

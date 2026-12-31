@@ -5,6 +5,7 @@ import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { readKeptFile } from "./kept-file"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -13,7 +14,6 @@ import {
   writeAtomicStateFile,
   writtenLongAgo,
 } from "./session-state"
-import { readStateFile } from "./state-file"
 import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
@@ -35,10 +35,16 @@ const WaitingPostSchema = z.object({
   mode: z.enum(["aside", "steer"]),
 })
 
+export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
+export type WaitingPost = z.infer<typeof WaitingPostSchema>
+
+const AttemptKeySchema = z.string().regex(/^.+#[1-9][0-9]{0,14}$/)
+
 export const UserTurnStateSchema = z.object({
-  handled: z.array(z.string()).default([]),
-  commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  handled: z.array(AttemptKeySchema).default([]),
+  commands: z.array(z.tuple([AttemptKeySchema, CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  host_records: z.array(z.string()).optional(),
   waiting: z.array(WaitingPostSchema).optional(),
 })
 
@@ -52,13 +58,47 @@ export function userTurnStateFile(stateDirectory: string, sessionId: string): st
   )
 }
 
+export function firstAttempts(
+  handled: readonly string[],
+  others: Iterable<string> = [],
+): ReadonlyMap<string, number> {
+  const first = new Map<string, number>()
+  for (const key of [...handled, ...others]) {
+    const end = key.lastIndexOf("#")
+    const id = key.slice(0, end)
+    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+  }
+  if (handled.length < HANDLED_ATTEMPTS_MAX) return first
+  return new Map([...first].filter(([, attempt]) => attempt === 1))
+}
+
+const readKeptTurns = (file: string): Promise<UserTurnStateFile | undefined> =>
+  readKeptFile(file, (state) => UserTurnStateSchema.parse(state))
+
 export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
-  return await readStateFile(
-    file,
-    UserTurnStateSchema,
-    { handled: [], commands: [], rows: [] },
-    "holds no record of this session's turns",
-  )
+  return (await readKeptTurns(file)) ?? { handled: [], commands: [], rows: [] }
+}
+
+export async function markCommandStarted(file: string, key: string): Promise<void> {
+  const { host_records: own = [], ...state } = await readUserTurnState(file)
+  const commands = new Map(state.commands)
+  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+  const marked: UserTurnStateFile = {
+    ...state,
+    commands: [...commands],
+    host_records: [...own, key].filter((mark) => commands.has(mark)),
+  }
+  await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
+}
+
+export async function readOlderUserTurnState(file: string): Promise<UserTurnStateFile | undefined> {
+  const kept = await readKeptTurns(file)
+  if (kept === undefined) return undefined
+  const { host_records: own, ...state } = kept
+  if (own === undefined) return state
+  const commands = state.commands.filter(([key]) => !own.includes(key))
+  const isEmpty = state.handled.length + commands.length + state.rows.length === 0
+  return isEmpty ? undefined : { ...state, commands }
 }
 
 export interface UserTurnState {
