@@ -50,6 +50,7 @@ export interface AgentStreamToolOutcome {
 export interface AgentStreamToolDescriber {
   readonly call: (call: AgentStreamToolCall) => AgentStreamToolCallDescription;
   readonly started?: (toolCallId: string) => number | undefined;
+  readonly liveStarted?: (toolCallId: string) => number | undefined;
   readonly result: (result: AgentStreamToolOutcome) => AgentStreamToolResultFields;
 }
 

@@ -1010,6 +1010,7 @@ export class AgentStreamPublisher {
   >();
   readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
+  readonly #liveTools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
 
   constructor(deps: AgentStreamPublisherDeps) {
@@ -1023,6 +1024,11 @@ export class AgentStreamPublisher {
       results: new WeakMap(),
       started: this.#toolStarts,
     };
+    const describeTools = deps.describeTools;
+    this.#liveTools =
+      describeTools?.liveStarted === undefined
+        ? this.#tools
+        : { ...this.#tools, describer: { ...describeTools, started: describeTools.liveStarted } };
   }
 
   noteViewer(): void {
@@ -1510,10 +1516,10 @@ export class AgentStreamPublisher {
       undefined,
       written
     );
-    for (const draft of moved) this.#show(subject, draft);
+    for (const draft of moved) this.#show(subject, draft, false, this.#liveTools);
     if (entry === undefined) return false;
     this.#noteEnd(entry.message);
-    this.#show(subject, entry, entry.streaming);
+    this.#show(subject, entry, entry.streaming, this.#liveTools);
     return true;
   }
 
@@ -1557,7 +1563,7 @@ export class AgentStreamPublisher {
       if (previous === undefined || previous.streaming) continue;
       const entry = { ...previous, seq: ++this.#seq };
       this.#history.set(key, entry);
-      this.#show(subject, entry);
+      this.#show(subject, entry, false, this.#liveTools);
     }
   }
 
@@ -1593,7 +1599,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.delete(key);
   }
 
-  #show(subject: string, entry: RingEntry, snapshot = false): void {
+  #show(subject: string, entry: RingEntry, snapshot = false, tools = this.#tools): void {
     if (!this.watched) {
       const history = this.#attachedHistory(subject);
       if (history !== undefined) history.unwatchedThrough = entry.seq;
@@ -1619,7 +1625,7 @@ export class AgentStreamPublisher {
       describeFailure: this.#deps.describeFailure,
       hasHistory: history !== undefined,
       images: this.#images(history),
-      tools: this.#tools,
+      tools,
       publishedAt,
     });
     if (shown === undefined || shown === null) return;
@@ -1823,7 +1829,7 @@ export class AgentStreamPublisher {
       this.#historyEvicted = true;
     }
     this.#order = order;
-    for (const draft of moved) this.#show(history.framesSubject, draft);
+    for (const draft of moved) this.#show(history.framesSubject, draft, false, this.#liveTools);
     return true;
   }
 
