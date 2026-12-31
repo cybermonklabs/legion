@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
@@ -891,7 +892,7 @@ func TestALateRefusalNamesStepsOnlyWhileItsCredentialLives(t *testing.T) {
 				if named != nil {
 					t.Errorf("the refusal of a credential that ended: %s, want no steps", late.Body)
 				}
-				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(mux, step(issue, "second")), row.status, row.code)
+				resttest.RequireAnsweredAsANewRequest(t, late, apitest.ServedBy(mux, step(issue, "second")), row.status, row.code)
 				if held := apitest.CountRows(t, rig.database, `select count(*) from request_invocation_steps where step_key = 'second'`); held != 0 {
 					t.Errorf("the refused step holds %d rows of its invocation, want none", held)
 				}

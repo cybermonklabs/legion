@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -67,7 +68,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	})
 
 	t.Run("both", func(t *testing.T) {
-		row := cliInputRow()
+		row := resttest.CliInputRow()
 		row.NoCommand = "program-only:test"
 		assertCLIFault(t, api.MountRowForTest(row), "CLI and NoCommand")
 	})
@@ -131,7 +132,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}, "empty code"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				row := cliInputRow()
+				row := resttest.CliInputRow()
 				test.change(&row)
 				assertCLIFault(t, api.MountRowForTest(row), test.fault)
 			})
@@ -140,7 +141,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("long-path", func(t *testing.T) {
 		for _, path := range []string{"a b c d", "", "issue  view", "issue\tview"} {
-			row := cliInputRow()
+			row := resttest.CliInputRow()
 			row.CLI[0].Path = path
 			assertCLIFault(t, api.MountRowForTest(row), "command path")
 		}
@@ -158,7 +159,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			{"empty-flag", false, &core.CLIVariant{TargetFlag: "--issue"}, &core.CLIVariant{}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				left, right := cliInputRow(), cliInputRow()
+				left, right := resttest.CliInputRow(), resttest.CliInputRow()
 				left.CLI[0].Path, right.CLI[0].Path = "issue view", "issue view"
 				left.CLI[0].Variant, right.CLI[0].Variant = test.left, test.right
 				if test.sameRow {
@@ -174,7 +175,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("examples", func(t *testing.T) {
 		for _, examples := range [][]string{nil, {"comment update first"}, {"comment update first", ""}} {
-			row := cliInputRow()
+			row := resttest.CliInputRow()
 			row.CLI[0].Examples = examples
 			assertCLIFault(t, api.MountRowForTest(row), "examples")
 		}
@@ -185,24 +186,11 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true, Flag: "--body"},
 			{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}},
 		} {
-			row := cliInputRow()
+			row := resttest.CliInputRow()
 			row.CLI[0].Bind = []core.CLIBind{bind}
 			assertCLIFault(t, api.MountRowForTest(row), "item or flag")
 		}
 	})
-}
-
-func cliInputRow() core.RouteRowForTest {
-	return core.RouteRowForTest{
-		Method: http.MethodPatch, Pattern: "/comments/{id}", Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
-		Query: struct {
-			Limit int `query:"limit"`
-		}{},
-		Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
-			Body string `json:"body"`
-		}{}},
-		CLI: []core.CliBindingForTest{{Path: "comment update", Examples: []string{"comment update first", "comment update second"}}},
-	}
 }
 
 func selectCLIArm(row *core.RouteRowForTest, in api.RequestPartForTest, name, value, member string) {
@@ -226,7 +214,7 @@ func selectCLIArm(row *core.RouteRowForTest, in api.RequestPartForTest, name, va
 func mountedCLIFixtureRows() []core.ApiRouteForTest {
 	shape := core.RouteShapeForTest{Status: http.StatusNoContent}
 	check := []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: api.PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
-	update := cliInputRow()
+	update := resttest.CliInputRow()
 	update.CLI[0].Fixed = []core.CLIFixed{{CLIInput: core.CLIInput{In: core.PartQuery, Name: "limit"}, Value: 3}}
 	update.CLI[0].Bind = []core.CLIBind{
 		{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--comment"},

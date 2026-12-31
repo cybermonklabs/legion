@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -70,29 +71,6 @@ func endLate(t *testing.T, request *http.Request, tail int, meanwhile func()) *h
 	at := len(sent) - tail
 	request.Body = &lateBody{head: bytes.NewReader(sent[:at]), tail: bytes.NewReader(sent[at:]), meanwhile: meanwhile}
 	return request
-}
-
-func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if late.Code != status || apitest.ResponseCode(t, late) != code {
-		t.Errorf("the write whose body ended late was answered %d %s, want %d %s", late.Code, late.Body, status, code)
-	}
-	oneVary := func(header http.Header) http.Header {
-		header = header.Clone()
-		if status >= http.StatusInternalServerError {
-			for _, named := range []string{"Dispatch-Caller", core.TokenExpiresHeaderForTest, "Cache-Control"} {
-				header.Del(named)
-			}
-		}
-		if vary := header.Values("Vary"); len(vary) > 1 {
-			header.Set("Vary", strings.Join(vary, ", "))
-		}
-		return header
-	}
-	if next.Code != late.Code || next.Body.String() != late.Body.String() || !maps.EqualFunc(oneVary(next.Result().Header), oneVary(late.Result().Header), slices.Equal) {
-		t.Errorf("the write whose body ended late was answered\n%d %v %s\nwant what the credential's next request is\n%d %v %s",
-			late.Code, late.Result().Header, late.Body, next.Code, next.Result().Header, next.Body)
-	}
 }
 
 // A write whose body ends after its credential did is refused as that credential's next request is,
@@ -235,7 +213,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				if rows := apitest.CountRows(t, pair.Database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
 				}
-				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
+				resttest.RequireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
 			})
 		}
 	}
@@ -416,7 +394,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 				if rows != 0 {
 					t.Errorf("the refused write wrote %d rows, want none", rows)
 				}
-				requireAnsweredAsANewRequest(t, late, rig.Serve(write()), row.status, row.code)
+				resttest.RequireAnsweredAsANewRequest(t, late, rig.Serve(write()), row.status, row.code)
 			})
 		}
 	}
@@ -636,7 +614,7 @@ func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) 
 	if apitest.CountRows(t, rig.Database, assigned, second) != 0 {
 		t.Error("the assignment whose token expired before its body ended was written")
 	}
-	requireAnsweredAsANewRequest(t, late, rig.Serve(assign(second, "2026-12-21T14:26:00Z")), http.StatusUnauthorized, "OIDC_TOKEN_INVALID")
+	resttest.RequireAnsweredAsANewRequest(t, late, rig.Serve(assign(second, "2026-12-21T14:26:00Z")), http.StatusUnauthorized, "OIDC_TOKEN_INVALID")
 }
 
 type lateBroker struct {
@@ -810,7 +788,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 				}
 				return
 			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, code)
+			resttest.RequireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, code)
 			if after := apitest.CountRows(t, rig.Database, written); after != before {
 				t.Errorf("the ended credential's request stored %d rows, want none", after-before)
 			}
@@ -890,7 +868,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 				}
 				return
 			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
+			resttest.RequireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
 			if stored != 0 {
 				t.Errorf("the signed-out request stored %d results, want none", stored)
 			}
@@ -954,7 +932,7 @@ func TestTheLaterOfTwoImportsWhoseSignInEndsWhileGitHubIsAskedAgainStoresNothing
 				}
 				return
 			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
+			resttest.RequireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
 			if stored != 0 {
 				t.Errorf("the signed-out import stored the pull request's ids %d times, want none", stored)
 			}
@@ -1034,7 +1012,7 @@ func TestACloseWhoseSignInEndsWhileItsChecksAreReadClosesNothing(t *testing.T) {
 				}
 				return
 			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
+			resttest.RequireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
 			if status == "done" || closed != 0 {
 				t.Errorf("the signed-out close left status %s and %d issue.closed events, want the issue open and none", status, closed)
 			}
@@ -1297,7 +1275,7 @@ func TestAStoringTransactionWhoseBrokerIsUnavailableIsAnOutage(t *testing.T) {
 	if after := apitest.CountRows(t, rig.Database, `select count(*) from comments`); after != before {
 		t.Errorf("the unavailable broker's request stored %d comments, want none", after-before)
 	}
-	requireAnsweredAsANewRequest(t, response, rig.Serve(write()), http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
+	resttest.RequireAnsweredAsANewRequest(t, response, rig.Serve(write()), http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
 	if response.Header().Get("Dispatch-Caller") == "" {
 		t.Error("the outage's refusal names no caller, want the caller whose credential still lives")
 	}

@@ -698,11 +698,11 @@
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_23
-//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/asks:no_database_test
-//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/delivery:no_database_test
-//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_posts_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/inbox:no_database_test
+//packages/envoy/internal/dispatch/api/tests/records:capability_checks_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
+//packages/envoy/internal/dispatch/api/tests/records:capability_matrix_issues_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
+//packages/envoy/internal/dispatch/api/tests/records:capability_matrix_posts_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_posts_test
+//packages/envoy/internal/dispatch/api/tests/records:records_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_24
-//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_25
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_46
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_45

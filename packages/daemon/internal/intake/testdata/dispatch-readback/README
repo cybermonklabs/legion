@@ -282,7 +282,7 @@ string's content.
      own database only, the retraction that a settlement before Dispatch's current rule wrote, since
      settlement now leaves an answered ask as it is when its block leaves (docs/ask_blocks.go) and
      so writes no state a restored ask.answered can come from; the statement of
-     TestListMyAnswersCollapsesRestoredAnswerEvents (api/tests/rest/answers_test.go):
+     TestListMyAnswersCollapsesRestoredAnswerEvents (api/tests/records/answers_test.go):
        psql -h 127.0.0.1 -p 5433 -U legion_test -d w1capture_head_<epoch> -v ON_ERROR_STOP=1 -v ask=<ACME-13 ask> -f historical-retraction.sql
        -- historical-retraction.sql:
        update asks
