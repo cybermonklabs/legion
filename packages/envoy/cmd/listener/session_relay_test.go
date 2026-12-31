@@ -2264,8 +2264,10 @@ func requireRelayStillPaused(t *testing.T, fake *clocktest.Fake, deadline time.T
 
 func requireOnePause(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
+	pauses := func(logs string) int { return len(edgeSessionLogLines(logs, "INFO", relayPausedPrefix, sessionID)) }
+	testwait.Eventually(t, "the pause line of "+sessionID, func() bool { return pauses(rig.harness.logs.String()) > 0 })
 	logs := rig.harness.logs.String()
-	if lines := len(edgeSessionLogLines(logs, "INFO", relayPausedPrefix, sessionID)); lines != 1 {
+	if lines := pauses(logs); lines != 1 {
 		t.Fatalf("the pause for %s was logged %d times, want once for the episode:\n%s", sessionID, lines, logs)
 	}
 }
