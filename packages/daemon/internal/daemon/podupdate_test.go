@@ -117,7 +117,6 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
-	podRoundWanted bool
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -215,12 +214,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		PodRoundWanted:     sup.wantPodRound,
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
-	}
-	if opts.podRoundWanted {
-		sup.deps.PodRoundWanted = sup.wantPodRound
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
