@@ -65,6 +65,8 @@ type Settings struct {
 	// Seen gives what the service's own record and the presence say of a session, and when it was last heard. That is
 	// zero where the store has forgotten the session.
 	Seen func(ctx context.Context, session string) (facts mailrules.PresenceFacts, last time.Time)
+	// Heard gives the programs of a session too, for a report. An error says that the presence was not read.
+	Heard func(ctx context.Context, session string) (Heard, error)
 }
 
 // Fate is what became of a copy.

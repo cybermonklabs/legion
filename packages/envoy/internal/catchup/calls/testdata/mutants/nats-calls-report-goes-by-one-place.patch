@@ -1,0 +1,13 @@
+# nats-calls-report-goes-by-one-place: what rights hold back in a replaced session's mailbox is measured by that session's own place alone.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatRightsHoldBackGoesByTheReadersPlace
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -520,7 +520,6 @@
+ func heldBack(numbers mailrules.MailboxNumbers, own bool) (withheldNewest, passedUnseen *uint64) {
+ 	place, unseen := numbers.Place.Seq, numbers.PassedUnseen
+ 	if !own {
+-		place = max(place, numbers.OthersPlace.Seq)
+ 		if unseen == nil || unseen.Seq <= numbers.OthersPlace.Seq {
+ 			unseen = numbers.OthersPassedUnseen
+ 		}

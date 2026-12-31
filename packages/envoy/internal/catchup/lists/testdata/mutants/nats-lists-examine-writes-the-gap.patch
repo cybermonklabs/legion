@@ -1,0 +1,13 @@
+# nats-lists-examine-writes-the-gap: a report writes the gap that it has worked out.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -143,6 +143,7 @@
+ 		}
+ 		next, _, err := k.withGap(r, next, *gap)
+ 		out.takesGap(next, err)
++		_ = k.record(ctx, c, r, out.Next, false)
+ 	}
+ }
+ 

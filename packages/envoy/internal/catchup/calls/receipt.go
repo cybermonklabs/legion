@@ -140,15 +140,7 @@ func (c *receiptCall) checkPlaces(ctx context.Context, own lists.State, behind [
 	page := c.store.OpenMailboxPage(own.Mailboxes)
 	var wrong []string
 	for i, each := range at {
-		numbers, err := forms.Numbers(each.Session, each.Record)
-		place := numbers.Place.Seq
-		if i != 0 {
-			place = max(place, numbers.OthersPlace.Seq)
-		}
-		if err != nil || numbers.MailboxID != own.Mailboxes.Name || place <= newestIn(each) || place < own.Mailboxes.Info.State.FirstSeq {
-			continue
-		}
-		if _, found := c.settings.Walker.One(ctx, page, each.Session, place); found == chains.Foreign || found == chains.Absent {
+		if found, err := c.placeIsWrong(ctx, page, each, i != 0); err == nil && found {
 			wrong = append(wrong, each.Session)
 		}
 	}

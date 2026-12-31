@@ -1,0 +1,14 @@
+# nats-lists-examine-keeps-the-old-cut: the numbers of a record from before a recovery are shown as they stand, and not as the next question cuts them.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -121,7 +121,7 @@
+ 		out.ListUnread = err
+ 		return
+ 	}
+-	if stands(r.RecordAt) && !r.stated() {
++	if false {
+ 		next, _, err := k.present(c, r, r.begun())
+ 		if out.takesGap(next, err); err != nil {
+ 			k.foreseesByTheCopy(ctx, c, r, out)

@@ -1,0 +1,16 @@
+# nats-lists-examine-goes-by-the-copy: the list of the copy is shown although the log has a newer one that fan-out goes by.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -185,10 +185,6 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	r.Newest, r.NewestList, r.Mark = d.Entry, listentry.List{}, d.WholeWanted
+-	if d.Entry != nil {
+-		r.NewestList = r.bodies[d.Entry.WriteID]
+-	}
+ 	var gap *mailrules.Gap
+ 	if d.Gap {
+ 		gap = r.lost(d.GapSince, d.OpenStart)

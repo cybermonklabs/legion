@@ -1,0 +1,14 @@
+# nats-calls-report-denies-what-it-could-not-read: a session counts as unknown although a store gave no answer.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnknownSessionIsNotKnownHere
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -145,7 +145,7 @@
+ 		mail: &mailCall{Calls: c, store: store, conn: conn, caller: Caller{Session: session}, noted: map[string]string{}},
+ 	}
+ 	r.readParts(ctx)
+-	if r.readsCopies() && len(r.unread) == 0 && r.nobodyKnowsIt() {
++	if r.readsCopies() && r.nobodyKnowsIt() {
+ 		return Report{Status: StatusNotKnownHere}, nil
+ 	}
+ 	r.readMailboxes(ctx)

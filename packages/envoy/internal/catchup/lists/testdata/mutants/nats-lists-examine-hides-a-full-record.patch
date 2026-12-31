@@ -1,0 +1,14 @@
+# nats-lists-examine-hides-a-full-record: a gap that has no room in the record is not told.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -218,7 +218,7 @@
+ 	case err == nil:
+ 		e.Next = next
+ 	case errors.As(err, &again) && again.GapsFull:
+-		e.GapsFull = true
++		e.GapsFull = false
+ 	default:
+ 		e.RecordUnread, e.Next = err, stores.Session{}
+ 	}

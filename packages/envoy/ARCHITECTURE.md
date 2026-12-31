@@ -53,7 +53,8 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
-  `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
+  `internal/catchup/calls` answers what a session or an operator asks, and knows no subject, login or metric.
+  An operator's report goes through the page that the session would get now, so whatever ends that page is a reason in the report. It writes nothing, and a fact that could not be read is absent and named in `unread`, never 0.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.

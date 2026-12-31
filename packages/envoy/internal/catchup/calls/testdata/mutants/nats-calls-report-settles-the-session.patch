@@ -1,0 +1,13 @@
+# nats-calls-report-settles-the-session: a report settles the session first, as each other call does, and so writes its gap.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportWritesNothing
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -144,6 +144,7 @@
+ 		Calls: c, store: store, session: session, stopped: stopped, unread: map[string]bool{}, examined: map[string]lists.Examined{},
+ 		mail: &mailCall{Calls: c, store: store, conn: conn, caller: Caller{Session: session}, noted: map[string]string{}},
+ 	}
++	_, _ = c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
+ 	r.readParts(ctx)
+ 	if r.readsCopies() && len(r.unread) == 0 && r.nobodyKnowsIt() {
+ 		return Report{Status: StatusNotKnownHere}, nil

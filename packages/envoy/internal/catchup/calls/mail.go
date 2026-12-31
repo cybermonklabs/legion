@@ -234,6 +234,7 @@ type reading struct {
 	more       uint64
 	now        int64
 	first      uint64
+	viewer     copies.Viewer
 }
 
 func (r *reading) all() []*mailbox { return append(slices.Clone(r.boxes), r.own) }
@@ -276,6 +277,7 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	if err != nil {
 		return nil, err
 	}
+	r.viewer = viewer
 	for _, box := range boxes {
 		box.judge(viewer, r.now, closed.Info)
 	}

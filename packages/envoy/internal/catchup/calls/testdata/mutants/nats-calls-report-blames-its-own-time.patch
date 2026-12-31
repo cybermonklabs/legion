@@ -1,0 +1,14 @@
+# nats-calls-report-blames-its-own-time: a copy that no server gives counts as one that the report had no time for, so no reason names it.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadFactIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -320,7 +320,7 @@
+ 		out.on = onOld
+ 	case got.run.Why == chains.ForNewest:
+ 		out.on = onNewest
+-	case r.paged && r.settings.Clock.Now().Sub(r.mail.began) >= pagesFor:
++	case r.settings.Clock.Now().Sub(r.mail.began) >= pagesFor:
+ 		out.on = onTime
+ 	}
+ 	return out

@@ -17,12 +17,16 @@ go_library(
         "mail.go",
         "move.go",
         "notice.go",
+        "operator_answers.go",
         "owed.go",
         "page.go",
+        "place_check.go",
         "planted_testhooks.go",
         "receipt.go",
         "refuse.go",
         "replaced.go",
+        "report.go",
+        "report_mail.go",
         "request.go",
         "stands.go",
         "takeover.go",
@@ -47,6 +51,7 @@ go_library(
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_x_sync//errgroup",
     ],
@@ -87,6 +92,17 @@ HANDOVER_TESTS = [
     "TestTheAgentHearsHowManyWereLeftOut",
 ]
 
+# keep
+OPERATOR_TESTS = [
+    "TestAReportNamesWhatWaitsAndWhatAHostHas",
+    "TestAReportWritesNothing",
+    "TestAWorkingSessionNeverLooksWrong",
+    "TestAnUnknownSessionIsNotKnownHere",
+    "TestAnUnreadFactIsAbsent",
+    "TestEachReasonHasItsSession",
+    "TestWhateverHoldsMailBackHasAReason",
+]
+
 go_test(
     name = "calls_test",
     size = "small",
@@ -111,6 +127,8 @@ go_test(
         "receipt_test.go",
         "refuse_live_test.go",
         "replaced_live_test.go",
+        "report_live_test.go",
+        "report_test.go",
         "rig_test.go",
         "stands_live_test.go",
         "takeover_live_test.go",
@@ -155,7 +173,7 @@ go_tagged_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(HANDOVER_TESTS),
+        anchored(HANDOVER_TESTS + OPERATOR_TESTS),
     ],
     deadline = 60,
     shards = 2,
@@ -172,6 +190,20 @@ go_test_part(
         "-test.parallel=4",
         "-test.run",
         anchored(HANDOVER_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "operator_natslive_test",
+    size = "small",
+    of = "calls_natslive_test",
+    args = [
+        "-test.parallel=4",
+        "-test.run",
+        anchored(OPERATOR_TESTS),
     ],
     deadline = 60,
     shared = True,

@@ -302,17 +302,10 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 
 func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision, answer mailrules.ListBaseDecision) (bool, error) {
 	finished := *r.finished
-	above := func(entry *mailrules.ListEntry) bool {
-		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	stood, foreign, err := k.stood(ctx, c, r, *d.Entry)
+	if err != nil {
+		return false, err
 	}
-	foreign := d.Entry.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
-	if finished.LogID == r.Log.Name && r.atFinished == nil {
-		var err error
-		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
-			return false, err
-		}
-	}
-	stood := finished.LogID == r.Log.Name && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
 	switch {
 	case d.Alarm && foreign:
 		k.settings.Found(ListForeign, r.Session)
@@ -339,6 +332,23 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 		return false, err
 	}
 	return false, k.finish(ctx, c, r, false)
+}
+
+func (k *Keeper) stood(ctx context.Context, c *call, r *reading, selected mailrules.ListEntry) (stood, foreign bool, err error) {
+	finished := *r.finished
+	above := func(entry *mailrules.ListEntry) bool {
+		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	}
+	foreign = selected.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
+	if finished.LogID != r.Log.Name {
+		return false, foreign, nil
+	}
+	if r.atFinished == nil {
+		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
+			return false, foreign, err
+		}
+	}
+	return r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID, foreign, nil
 }
 
 func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {

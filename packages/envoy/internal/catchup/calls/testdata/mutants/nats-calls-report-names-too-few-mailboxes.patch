@@ -1,0 +1,16 @@
+# nats-calls-report-names-too-few-mailboxes: the session's own mailbox takes one of the 64 places of the replaced ones.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -249,8 +249,8 @@
+ 		names = own.Record.Unfinished
+ 	}
+ 	readable := own.counts && r.at.ListUnread == nil
+-	for len(names) != 0 && len(r.boxes) <= replacedMax {
+-		next := make([]*reportBox, min(len(names), replacedMax+1-len(r.boxes)))
++	for len(names) != 0 && len(r.boxes) < replacedMax {
++		next := make([]*reportBox, min(len(names), replacedMax-len(r.boxes)))
+ 		for i := range next {
+ 			next[i] = new(reportBox)
+ 			next[i].Session = names[i]

@@ -1,0 +1,14 @@
+# nats-lists-examine-trusts-a-backup: a list whose store is new counts as unread alone, and nobody hears that it waits for the comparison.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -133,7 +133,7 @@
+ 	gap, err := k.foreseesList(ctx, c, r, out)
+ 	r.Record = record
+ 	if err != nil {
+-		out.ListUnread, out.Unchecked = err, !r.counts && Unchecked(err)
++		out.ListUnread = err
+ 		return
+ 	}
+ 	if gap != nil {

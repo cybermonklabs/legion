@@ -185,10 +185,7 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	if Why(r.Copy.Writing.Why) != Lost || r.Copy.Writing.Noted {
 		return nil
 	}
-	gap := r.owes
-	if gap == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
-		gap = r.lost(mailrules.LostGapStart(c.now, nil))
-	}
+	gap := r.lossOwed(r.owes, c.now)
 	back := r.handoverBack()
 	var names []string
 	if back == nil {
@@ -215,7 +212,14 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	return k.copy(ctx, c, r, next)
 }
 
-func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
+func (r *reading) lossOwed(owes *mailrules.Gap, now int64) *mailrules.Gap {
+	if owes == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
+		return r.lost(mailrules.LostGapStart(now, nil))
+	}
+	return owes
+}
+
+func (k *Keeper) maySend(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
 	w := r.Copy.Writing
 	attempt, err := forms.Unfinished(w)
 	if err != nil {
@@ -225,12 +229,18 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	send := mailrules.BeforeListSend(mailrules.ListSendFacts{
+	return mailrules.BeforeListSend(mailrules.ListSendFacts{
 		Write: *attempt, LogID: r.Log.Name, LogLast: r.Log.Info.State.LastSeq, Finished: r.inLog(), Before: r.before,
 		Fanout: r.fanout, Row: r.row, Base: r.Base, Above: r.markAbove(),
 		Now: c.now, Since: since, Takeover: takeover, Lost: Why(w.Why) == Lost, GapNoted: w.Noted,
-	})
+	}), nil
+}
+
+func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
+	send, err := k.maySend(c, r, takeover)
 	switch {
+	case err != nil:
+		return send, err
 	case send.Recover:
 		return send, ErrChanged
 	case send.LogBehind != 0:

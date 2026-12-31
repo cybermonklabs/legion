@@ -1,0 +1,14 @@
+# nats-lists-examine-owes-for-a-passed-over-list: a list that fan-out passed over a moment ago is shown with a gap that no question will note.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -200,7 +200,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if stood && !(d.Alarm && foreign) && time.UnixMilli(c.now).Sub(r.atFinished.storedAt) < passedOverFor {
++	if stood && foreign && time.UnixMilli(c.now).Sub(r.atFinished.storedAt) < passedOverFor {
+ 		if answer := mailrules.ClassifyListBase(baseFacts(facts)); answer.Gap {
+ 			return r.lost(answer.GapSince, answer.OpenStart), nil
+ 		}

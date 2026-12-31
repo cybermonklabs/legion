@@ -1,0 +1,14 @@
+# nats-calls-report-says-zero-for-unread: the newest number of a mailbox is 0 where nobody could read it.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadFactIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -497,7 +497,7 @@
+ 
+ func (b *reportBox) answer() ReportMailbox {
+ 	out := ReportMailbox{Session: b.Session}
+-	if b.counts {
++	if true {
+ 		out.Newest = new(newestIn(b.State))
+ 	}
+ 	if b.view == nil {

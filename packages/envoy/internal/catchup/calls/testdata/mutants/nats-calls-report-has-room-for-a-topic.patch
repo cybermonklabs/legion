@@ -1,0 +1,13 @@
+# nats-calls-report-has-room-for-a-topic: a copy in the operator's answer has a field for its topic, so private topics can reach whoever reads a report.
+# package: ./internal/catchup/calls/
+# must fail: TestAnAnswerHasNoFieldForTextTopicOrSender
+--- a/packages/envoy/internal/catchup/calls/operator_answers.go
++++ b/packages/envoy/internal/catchup/calls/operator_answers.go
+@@ -79,6 +79,7 @@
+ 
+ // ReportCopy is one copy. Where it could not be read it has its number alone.
+ type ReportCopy struct {
++	Topic     string `json:"topic,omitzero"`
+ 	Session   string `json:"session,omitzero"`
+ 	Seq       uint64 `json:"seq"`
+ 	LogSeq    uint64 `json:"log_seq,omitzero"`

@@ -1,0 +1,14 @@
+# nats-lists-examine-forgets-the-log-behind: a lost list waits for the log to grow, and nobody hears by how much.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -207,7 +207,7 @@
+ 		return nil, nil
+ 	}
+ 	if last := r.Log.Info.State.LastSeq; d.Above.LogID == r.Log.Name && d.Above.LogSeq > last {
+-		out.LogBehind = d.Above.LogSeq - last
++		out.LogBehind = 0
+ 	}
+ 	return r.lossOwed(gap, c.now), nil
+ }

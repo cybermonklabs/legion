@@ -1,0 +1,14 @@
+# nats-calls-report-hides-whose-mailbox-it-is: a reason of a replaced session's mailbox comes without that session.
+# package: ./internal/catchup/calls/
+# must fail: TestEachReasonHasItsSession
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -409,7 +409,7 @@
+ 		ruled := mailrules.ReportReasons(r.factsOf(box))
+ 		reasons := answered(ruled)
+ 		if i != 0 {
+-			reasons = ofSession(box.Session, reasons)
++			reasons = ofSession("", reasons)
+ 		}
+ 		out.Reasons = append(out.Reasons, reasons...)
+ 		mailbox := box.answer()

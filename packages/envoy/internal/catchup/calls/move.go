@@ -25,6 +25,7 @@ type moveRecord struct {
 	err        error
 	onNewPath  bool
 	change     uint64
+	since      int64
 	start      mailrules.LogPosition
 	startKnown bool
 	topics     []string
@@ -51,10 +52,7 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	if request.Start {
 		named = request.PathChange
 	}
-	access := mailrules.MoveAccess(mailrules.MoveAccessFacts{
-		State: record.state, PathChange: named, LastCameBy: cameBy, LastLeftBy: valueOf(last.LeftBy),
-		RecordChange: record.change, OnNewPath: record.onNewPath,
-	})
+	access := moveAccess(record, named, last)
 	if access.Alarm {
 		c.settings.Found(MoveUnknown, session)
 	}
@@ -62,6 +60,13 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 		return nil
 	}
 	return &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+}
+
+func moveAccess(record moveRecord, named *uint64, last listentry.List) mailrules.MoveAccessDecision {
+	return mailrules.MoveAccess(mailrules.MoveAccessFacts{
+		State: record.state, PathChange: named, LastCameBy: valueOf(last.CameBy), LastLeftBy: valueOf(last.LeftBy),
+		RecordChange: record.change, OnNewPath: record.onNewPath,
+	})
 }
 
 type stay struct {

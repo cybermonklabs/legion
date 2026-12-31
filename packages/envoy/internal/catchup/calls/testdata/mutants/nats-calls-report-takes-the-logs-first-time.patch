@@ -1,0 +1,14 @@
+# nats-calls-report-takes-the-logs-first-time: where the message above fan-out's place is gone, the age is that of the oldest message of the log.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -393,7 +393,7 @@
+ 		case !stores.MissingNumber(err):
+ 			return nil, err
+ 		default:
+-			since = time.Unix(0, atHole)
++			_ = atHole
+ 		}
+ 	}
+ 	return new(max(0, r.now-since.UnixMilli())), nil

@@ -1,0 +1,14 @@
+# nats-calls-report-counts-a-host-of-old-mailboxes: the numbers of a program count although it has them from the mailboxes before a recovery.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -139,7 +139,7 @@
+ }
+ 
+ func (r *reporting) has(program Program) map[string]uint64 {
+-	if program.MailboxID != r.at.Mailboxes.Name {
++	if program.MailboxID == "" {
+ 		return nil
+ 	}
+ 	return program.AtHost

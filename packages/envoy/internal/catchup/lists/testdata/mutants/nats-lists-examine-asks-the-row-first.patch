@@ -1,0 +1,15 @@
+# nats-lists-examine-asks-the-row-first: fan-out's values are read before the record, so a receipt between the two makes a right place look wrong.
+# package: ./internal/catchup/lists/
+# must fail: TestEachPartOfASessionIsReadForItself
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -66,8 +66,8 @@
+ 		defer cancel()
+ 		read(ctx)
+ 	}
++	within(func(ctx context.Context) { out.Reading, out.FanoutUnread = k.readFanout(ctx, store, r) })
+ 	within(func(ctx context.Context) { k.examineRecords(ctx, c, r, &out) })
+-	within(func(ctx context.Context) { out.Reading, out.FanoutUnread = k.readFanout(ctx, store, r) })
+ 	var err error
+ 	var both sync.WaitGroup
+ 	both.Go(func() { within(func(ctx context.Context) { r.Log, err = store.ReadLogIdentity(ctx) }) })
