@@ -972,13 +972,6 @@ const busUnansweredRemoval = (what: string): string =>
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
 
-const controllerSlackMention = (topic: string): boolean => {
-  const segments = topic.split(".");
-  return (
-    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
-  );
-};
-
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
     () => undefined,
@@ -8420,7 +8413,8 @@ function installReconcile(
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(vars.sessionID);
-    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
+    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
+    const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -8440,8 +8434,8 @@ function installReconcile(
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : controllerRetires &&
-                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
+            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
+                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
               ? "retired"
               : "follow";
     const fates = new Map(

@@ -31,6 +31,7 @@ export type LegionRoleClaimBridge = {
   readonly instances: LegionRoleClaimInstance[];
   readonly managedSessions: Set<string>;
   regained: LegionRoleRegained | undefined;
+  slackRoleOwned: boolean;
   controllerProcess: boolean;
 };
 
