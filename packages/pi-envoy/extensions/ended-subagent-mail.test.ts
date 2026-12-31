@@ -158,7 +158,13 @@ function mailListener(window: number) {
     events,
     stored,
     registered: () => topics.has(TOPIC),
-    send: (sender: string, text: string, delivered = 0, eventId?: string): number => {
+    send: (
+      sender: string,
+      text: string,
+      delivered = 0,
+      eventId?: string,
+      changed: object = {}
+    ): number => {
       const seq = stored.length + 1;
       const line = text.split("\n")[0] ?? "";
       stored.push({
@@ -174,6 +180,7 @@ function mailListener(window: number) {
           payload_summary: line.length > 160 ? `${line.slice(0, 159)}…` : line,
           payload: text === line && line.length <= 160 ? "" : text,
           trace_id: `trace-${seq}`,
+          ...changed,
         }),
         storedAt: new Date().toISOString(),
         delivered,
@@ -893,6 +900,28 @@ describe("mail for a task subagent that has ended", () => {
       await clock.steps(120_000, 1_000);
       expect(parent.cards).toEqual([]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message with no source that names a publisher as its session does not reach the subagent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken ??= await parent.startChild();
+      };
+      listener.send("slack", "no source says who sent this", 0, undefined, {
+        source: undefined,
+      });
+      listener.send("ses_peer", "are you there?");
+
+      await clock.steps(8_000, 500);
+      await clock.wait("both messages' answers", () => settledSeqs(listener).length === 2);
+      expect(woken?.got).toHaveLength(1);
+      expect(woken?.got[0]).toContain("are you there?");
+      expect(parent.cards).toEqual([]);
     })
   );
 
