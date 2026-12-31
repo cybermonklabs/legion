@@ -78,7 +78,17 @@ export function register(on) {
       for (const line of passed.slice(-8)) {
         try {
           const below = await $.session.messages({ after: line.stored ?? line.uuid });
-          rows.push({ ...line, isList: Array.isArray(below), below: Array.isArray(below) ? below.length : String(below) });
+          const isList = Array.isArray(below);
+          const answer = passed.findLast(({ door }) => door === "response");
+          rows.push({
+            ...line,
+            askedAt: Date.now(),
+            isList,
+            below: isList ? below.length : null,
+            entries: isList ? below.slice(0, 6).map((each) => JSON.stringify(each).slice(0, 220)) : null,
+            namesTheAnswer: isList && answer !== undefined && JSON.stringify(below).includes(answer.uuid),
+            raw: isList ? null : JSON.stringify(below).slice(0, 300),
+          });
         } catch (error) {
           rows.push({ ...line, error: String(error) });
         }

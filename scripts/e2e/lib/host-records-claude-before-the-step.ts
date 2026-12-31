@@ -21,7 +21,7 @@ const STEP_WAITS_MS = 500;
 const REACHED_MS = 30_000;
 const PLACES = ["its-start", "its-first-step", "no-answer-yet", "its-answer"] as const;
 const STARTERS = ["a-wake", "another-message", "a-typed-prompt"] as const;
-const SENDERS = ["agent", "person"] as const;
+const SENDERS = ["agent", "person", "two-agents"] as const;
 
 type Loads = "first" | "last";
 
@@ -65,6 +65,7 @@ async function broughtAt(
 ): Promise<Outcome> {
   const name = `${place}-of-${startedBy}-from-${from}`;
   const [words, ahead, busy] = [tag(name), tag(`${name}-ahead`), tag(`${name}-busy`)];
+  const all = from === "two-agents" ? [words, tag(`${name}-second`)] : [words];
   const since = model.toldByThePlugin.length;
   const told = (kind: string, holds: (row: Json) => boolean = () => true): boolean =>
     model.toldByThePlugin.slice(since).some((row) => row.kind === kind && holds(row));
@@ -106,11 +107,14 @@ async function broughtAt(
     }
     await Bun.sleep(STEP_WAITS_MS);
     const asked = model.requests.length;
-    if (from === "agent") await relay.publish(host.id, words);
-    else await relay.person(host.id, words, "steer");
-    await relay.delivery(host.id, words);
-    const isCard = (row: Json): boolean => row.door === "note" && String(row.text).includes(words);
-    const wasCardInTime = await soon(() => told("line", isCard), LINE_MS);
+    for (const each of all) {
+      if (from === "person") await relay.person(host.id, each, "steer");
+      else await relay.publish(host.id, each);
+      await relay.delivery(host.id, each);
+    }
+    const areCards = (): boolean =>
+      all.every((each) => told("line", ({ door, text }) => door === "note" && String(text).includes(each)));
+    const wasCardInTime = await soon(areCards, LINE_MS);
     seen.wasCardInTime = wasCardInTime;
     await Bun.sleep(TAKEN_MS);
     if (ofTheAgent(asked).length > 0) throw new Refusal(`The hold ended by itself: ${name}`);
@@ -118,24 +122,28 @@ async function broughtAt(
     letGo();
     if (!isAnswer)
       await orRefuse(`The second plugin did not let the turn go: ${name}`, () => told("let-turn-go"));
-    const isCarried = await soon(() => isRead(words), COMES_MS);
+    const isCarried = await soon(() => all.every(isRead), COMES_MS);
     const later = ofTheAgent(asked);
     if (!isAnswer && later[0] !== undefined && !reads(later[0], ahead))
       throw new Refusal(`Another turn was kept than the one that the row started: ${name}`);
-    const carrying = later.findIndex((each) => reads(each, words));
+    const carriers = all.map((what) => later.findIndex((each) => reads(each, what)));
+    const carrying = Math.max(...carriers);
     Object.assign(seen, {
       isCarried,
       cameAfterMs: isCarried ? later[carrying]!.at - letGoAt : null,
       inRequest: isCarried ? carrying + 1 : null,
       requests: later.length,
+      carriers,
       held: heldNotes(await host.stored("transcript")).filter((each) => each.includes(words)).length,
     });
+    if (isCarried && wasCardInTime && new Set(carriers).size > 1)
+      return { stuck: `${name}: the two cards did not come together`, wasCardInTime };
     if (isCarried) return { wasCardInTime };
     const prompt = tag(`${name}-prompt`);
     await host.prompt(prompt);
     await until("the turn of the next prompt", () => (isRead(prompt) ? true : undefined));
     await Bun.sleep(TAKEN_MS);
-    seen.cameWithTheNextPrompt = isRead(words);
+    seen.cameWithTheNextPrompt = all.map(isRead);
     return { stuck: name, wasCardInTime };
   } finally {
     letGo();

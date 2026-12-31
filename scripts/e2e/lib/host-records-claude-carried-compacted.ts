@@ -69,7 +69,7 @@ async function carried(
       atTheEnds: told("turn-end-rows").map(({ reason, rows }) => ({
         reason,
         card: rows.filter((row: Json) => String(row.text).includes(words)),
-        others: rows.filter((row: Json) => !String(row.text).includes(words)).map(({ door, isList, below, error }: Json) => ({ door, isList, below, error })),
+        others: rows.filter((row: Json) => !String(row.text).includes(words)).map(({ door, isList, below, raw, error }: Json) => ({ door, isList, below, raw, error })),
       })),
     };
   } finally {
