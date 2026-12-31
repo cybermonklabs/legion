@@ -181,12 +181,12 @@ const maxPluginReceiptToAcceptMS = 60_000
 
 var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
-func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
-	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+func acceptTimingOf(envoyStoredAt, pluginReceiptToAcceptMS json.RawMessage) (time.Time, float64) {
+	if len(envoyStoredAt) == 0 || len(pluginReceiptToAcceptMS) == 0 {
 		return time.Time{}, 0
 	}
 	var stamp string
-	if json.Unmarshal(input.EnvoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+	if json.Unmarshal(envoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
 		return time.Time{}, 0
 	}
 	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
@@ -197,7 +197,7 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 	if year := storedAt.Year(); year < 0 || year > 9999 {
 		return time.Time{}, 0
 	}
-	elapsedMs, err := strconv.ParseFloat(string(input.PluginReceiptToAcceptMS), 64)
+	elapsedMs, err := strconv.ParseFloat(string(pluginReceiptToAcceptMS), 64)
 	if err != nil || !(elapsedMs >= 0 && elapsedMs <= maxPluginReceiptToAcceptMS) {
 		return time.Time{}, 0
 	}
@@ -214,7 +214,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	storedAt, elapsedMs := input.logTiming()
+	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
 	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
 }
 
