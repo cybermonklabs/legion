@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -427,4 +428,48 @@ func TestAFilteredSearchFindsAWindowThatRepeatsNothingAnyMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	finds("once the first window has another text")
+}
+
+// TestAMoveBeforeThePageCountsNoItemTwice detaches the partition of the searched project once the
+// search's reader has let go of its lock and before the statement of its page. That statement reads
+// meaning_vectors once more (meaningVectorArmFinds) and then finds no vector of the project. The
+// search's own session read none, so nothing holds the move off. The comment and the notes, each
+// found by a word and by meaning, keep the score that they had: the leg of their own windows adds
+// nothing to the leg of their arm.
+func TestAMoveBeforeThePageCountsNoItemTwice(t *testing.T) {
+	t.Parallel()
+	const query = "varnish or almanac"
+	pages := &ownWindowPages{}
+	w := newVectorArmWorldWith(t, "VOMP", testserver.TestServerOptions{Tracer: pages})
+	w.embedder.Vectors[query] = apitest.QueryVector()
+	graphs(t, w.database)
+	w.served.MeaningQueueHelpers, w.served.MeaningArmsAcquire, w.served.MeaningConn0OffShared = 1, time.Minute, true
+	read := func() map[string]float64 {
+		t.Helper()
+		response := apitest.WantStatus(t, "the search", apitest.DispatchRequest(t, w.handler, http.MethodGet,
+			"/api/v1/search/results?project=VOMP&q="+url.QueryEscape(query), nil, "alice"), http.StatusOK)
+		ranks := map[string]float64{}
+		for _, result := range apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results {
+			ranks[result.Kind+" "+result.ID] = result.Rank
+		}
+		return ranks
+	}
+	before := read()
+	comment, notes := "comment "+w.comment, "document "+w.document
+	if before[comment] == 0 || before[notes] == 0 {
+		t.Fatalf("control: before the move the search finds %v, want the comment %s and the notes %s", before, w.comment, w.document)
+	}
+	moves := 0
+	pages.before = func() {
+		moves++
+		apitest.SeedExec(t, w.database, "detach the partition before the page", `set local lock_timeout = '20s';
+			alter table public.meaning_vectors detach partition public.meaning_vectors_p_vomp`)
+	}
+	after := read()
+	if moves != 1 {
+		t.Fatalf("control: %d moves ran before the page, want one", moves)
+	}
+	if !maps.Equal(after, before) {
+		t.Errorf("the search whose page follows the move ranks %v, want what it ranked before the move, %v", after, before)
+	}
 }

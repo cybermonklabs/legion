@@ -55,14 +55,14 @@ type RelatedCheck struct {
 	CrossProject *CrossProject
 }
 
-// CrossProject is how a check's look at the answered questions of other projects went.
+// CrossProject is how a check's look at the answered questions of other projects went. LeftOut is
+// how many of those projects it did not read, because their vectors were on their way into or out
+// of their partitions of meaning_vectors.
 type CrossProject struct {
 	MS *int
 	// DropReason is why the check left out what it found there, or "".
 	DropReason string
-	// LeftOut is how many of those projects the check did not read, because their vectors were on
-	// their way into or out of their partitions.
-	LeftOut int
+	LeftOut    int
 }
 
 func (c *CrossProject) columns() (took *int, dropped, reason, leftOut any) {

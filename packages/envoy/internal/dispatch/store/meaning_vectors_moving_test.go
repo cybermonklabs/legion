@@ -149,7 +149,8 @@ func TestTheRepeatPassEmptiesTheQueueOfAPrivateProject(t *testing.T) {
 
 // Between a project's return to public and the first build of its graphs, the repeat pass takes each
 // queued owner that holds a mark: a stale one keeps a window that repeats nothing any more out of
-// every filtered read. An owner without a mark stays queued for the build, which marks it.
+// the filtered reads of a large slice. An owner without a mark stays queued for the build, which
+// marks it.
 func TestTheRepeatPassClearsAStaleMarkBeforeTheFirstGraphBuild(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

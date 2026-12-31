@@ -54,14 +54,14 @@ const (
 
 // MeaningReach is one slice's state and its copies: the partition's statistics' estimate, uncapped,
 // or, for a partition never analyzed and for copies in the default partition, a count of them
-// capped at the kind's bound and one more.
+// capped at the kind's bound and one more. A slice is Moving while its project's copies are on their
+// way into or out of its partition (EnsureMeaningVectorPartitions), and where the partition was
+// attached, detached or dropped after q's snapshot. No read of meaning_vectors on q then finds all
+// of the copies and no walk of the graph finds any, so the State of such a slice is Exact or
+// Missing.
 type MeaningReach struct {
 	State  MeaningReachState
 	Copies int64
-	// Moving is a slice of a project whose copies are on their way into or out of its partition
-	// (EnsureMeaningVectorPartitions), or whose partition was attached, detached or dropped after q's
-	// snapshot: no read of meaning_vectors on q finds all of them, and no graph is walked, so its
-	// State is Exact or Missing.
 	Moving bool
 }
 

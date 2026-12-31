@@ -53,8 +53,8 @@ type queuedRepeatOwner struct {
 // partition that has had its first graph build, of a hidden project (HiddenProjectSQL), which has no
 // graph, and each that the queue names with no project. Of a project before its first build it takes
 // only the owners that hold a mark, which a project brings along when it turns public again: a stale
-// one keeps its window out of filtered reads. BuildMeaningVectorIndexes sets the marks of the others
-// and leaves queued only the owners a writer holds. An owner a writer holds, one whose marking
+// one keeps its window out of the filtered reads of a large slice. BuildMeaningVectorIndexes sets the
+// marks of the others and leaves queued only the owners a writer holds. An owner a writer holds, one whose marking
 // fails, and one whose project's partition stands detached, so that its windows are not all in
 // meaning_vectors, stays queued for a later pass while this one goes on. The caller holds the
 // maintenance sweep's lease.

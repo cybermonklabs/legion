@@ -1413,7 +1413,7 @@ The marking takes the key of each owner whose marks it changes, because without 
 It only tries the key, also before the first graph build, and leaves an owner that a writer holds in `meaning_vectors_repeat_queue` for the repeat pass.
 The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` has no sample in a process that has run no repeat pass.
 It counts the rows of a public project whose first graph is not built yet too: the repeat pass takes only the rows of an owner that holds a mark, and the others stand until that graph's build has marked the project.
-Such a mark comes with a project that turns public again, and a stale one keeps its window out of every read with a filter.
+Such a mark comes with a project that turns public again, and a stale one keeps its window out of the filtered reads of a slice too large to read exactly.
 A private project has no graph, so the repeat pass takes its rows.
 While a project's partition stands detached, `meaning_vectors` holds only a part of its vectors, so neither the repeat pass nor the marking before the first graph takes its rows.
 Both ask whether it is detached once they have marked, because their locks then hold off a detach and an attach until they commit.
