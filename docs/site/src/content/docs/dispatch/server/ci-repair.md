@@ -7,14 +7,57 @@ It uses a retained receipt to name each missed GitHub object, and publishes GitH
 
 ## What proves a loss
 
-Before advancing its committed checkpoint, the intake compares the next sequence with the first retained sequence of `ENVOY_CI_COPIES`.
-A lower checkpoint proves a lost prefix only in the same stream incarnation.
+On `ENVOY_CI_COPIES`, a jump between consecutive consumer deliveries identifies copies that might be lost.
+Each delivery carries a stream sequence and a consumer sequence, and the consumer sequence counts every message the consumer has delivered.
+The intake checks a jump when both deliveries come from the same consumer incarnation, the consumer's filters cover the stream, and both deliveries are first deliveries.
+The intake uses exact sequence reads and a detailed observation of the same stream epoch to confirm absence, since a filter can narrow and return to its original setting between two consumer reads.
+The intake records each confirmed run with reason `retention_prefix` and `durable_proved`, bounded by the publish times of the deliveries before and after the jump.
+It records retained and unresolved parts of the jump as `delivery_gap_absence_unconfirmed`.
 A lost sequence does not on its own name a CI object.
 
-For a lost prefix, the intake stores a durable cursor before it advances its checkpoint.
-Each observation of the copy lane that names copies the repair can work, a lost prefix or the guarded span of a replaced `dispatch-ci`, gets a loss range of exactly its extent (`ci_loss_recovery`), in the same transaction as its gap row.
-The intake only inserts loss ranges: an observation of an extent that already has a range writes no second one and changes nothing of it, and two observations of different extents keep two ranges.
-An operator purge's gap row of the copy position's stream epoch gets a range at the repair's next pass, one for each extent, from the newest lower bound the purges of that extent recorded.
+The copy position keeps the last delivery that a holder of the lane judged in an unbroken chain, with the stream and consumer incarnation it came from (`delivered_seq`, `delivered_consumer_seq`, `delivered_at`, `delivered_epoch`, `delivered_consumer_created`), so the next holder judges its first delivery against it.
+A holder whose chain broke saves nothing, and leaves the saved delivery for the next holder.
+A replacement keeps the durable's name, so the intake judges a fetched batch only where the read before the fetch named the consumer the watch reads, and hands any other batch back unapplied.
+Where only the consumer's filters changed between that read and the watch, the batch is that consumer's and is applied, and the intake judges it as a narrowed one, so its jumps prove nothing and are held and recorded (`consumer_filter_not_the_whole_stream`).
+A watch that fails after it judged keeps the losses it proved for the next watch of the stream epoch, since the deliveries that proved them are gone.
+It also keeps the deliveries it could not judge for the next watch of the same consumer, since the broker delivers them again under new consumer sequences, which prove nothing.
+A writer that takes the lane after a writer of an earlier generation puts a fence start in place of the saved delivery: the fetched copy at consumer sequence -1, with no publish time ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
+No delivery follows a fence start, so the first delivery after it proves nothing.
+Where no saved delivery of the delivering consumer exists, after a bind, a stream re-creation, or a replacement that does not deliver from the stream's first copy, the intake judges the first delivery against the copy it last fetched or applied, as a fence start.
+A first delivery past the copy after it is then an unattributable jump, so a copy lost before that delivery is recorded, and a first delivery of that copy itself starts the chain.
+
+A replaced `dispatch-ci` that starts at the stream's first copy can supply a candidate from the fetched copy at consumer sequence 0 to its first delivery.
+The intake checks those copies for exact absence in the same way.
+That start takes the replacement's lower publish bound, and where that bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)), the start's bound stays unknown until a real delivery of the same stream and consumer replaces it.
+
+A jump that this process cannot attribute proves nothing: one after deliveries this process did not see in an unbroken chain, as the first delivery after a fence start (`unattributed_delivery_jump`), and one of a durable whose filters or delivery policy pass over copies the stream holds (`consumer_filter_not_the_whole_stream`).
+The intake counts each such jump and logs it ([CI intake](/legion/dispatch/server/ci-intake/)), and holds the span it passed over on the copy position (`held_jumps`) with the copies of it seen delivered so far, so a holder that stops leaves the span and those copies to the next.
+Another reader may still be handed copies of the span, so the lane holds it until the durable holds no unacknowledged delivery but this lane's own, or until the copies' age limit has passed since the delivery that jumped, after which no reader can be handed one of them.
+A span whose every copy a holder of the lane has seen delivered by then is dropped.
+Any other is recorded as a gap row and a loss range that the durable did not prove, under the jump's reason, from the publish time of the delivery before the span to that of the delivery that jumped.
+Where the delivery before the span has no publish time, as a fence start, the row's `gap_from` is the stream epoch's creation time and its loss range starts unknown (`publish_bound_unknown`).
+
+When the durable has nothing left to deliver and the stream's first sequence has passed copies after the last one the lane holds, no later delivery proves those copies lost.
+The intake records them once, as a gap row and a loss range that the durable did not prove (`retention_tail_unproved`), ending at the stream read that found the stream's first sequence, and judges the next tail from its end.
+A copy this lane handed back for a retry does not keep the durable from being quiet once the broker holds nothing for any reader: the tail then starts at the first such copy.
+That copy may precede the last applied one, so the tail's lower publish bound is then the earlier of the position's bound and the earliest publish time of the copies handed back, that time alone where the position's bound is unknown, and the stream's creation time where one of those copies has no known time.
+The lane forgets a copy it handed back only once a recorded row of the epoch names that copy, so a row of another span leaves the next tail starting at it.
+
+On this stream the first retained sequence proves nothing by itself, since a replica reports its own retention, and neither does elapsed time, since a lane that was behind longer than the copies' age limit lost nothing while its durable delivered every copy.
+So the copy lane records no lost prefix from the stream's first sequence and no age finding: the rows of those reasons (`metadata_prefix`, `oldest_uncommitted`) come from an earlier release.
+
+Each delivery proof, quiet tail, jump or guarded replacement with a known extent gets a loss range for receipt coverage (`ci_loss_recovery`), in the same transaction as its gap row.
+A loss the copy durable's deliveries proved is retained through its own last copy (`retained_through`), since the stream no longer holds its copies and none of them can still be applied.
+A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
+Repeat observations reuse the loss range of the same extent.
+The intake records permission to read GitHub for copies between the persisted applied position and the first retained sequence.
+The repair also records that permission for an operator purge once the copy stream's first sequence has passed the entire purge.
+It records the request watermark from the stream's last sequence at that check.
+Receipt coverage and exact proof can narrow a warning before either observation permits a request.
+The first request also needs a retained receipt window that reaches the request's own lower bound.
+After the copy stream passes the authorized range and reaches its request watermark, the repair records that receipt cutoff separately.
+Later requests continue from that cutoff in the same receipt epoch as long as the retained receipts still reach it.
+An incomplete request window leaves the range's delivery proof and earlier receipt coverage available for warnings.
 Recovery waits for the receipt intake to catch up to the retained boundary.
 A range starts `unknown` with reason `publish_bound_unknown` when its copies' lower publish bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)): it stores the stream's creation time as its earliest copy, which no receipt coverage proves.
 Each pass first moves back to `waiting` every range that a gap row of the same extent bounds with a later sound `gap_from` than the range was judged under, from that bound, with its receipt coverage cleared and its cursor kept; a range that was covered marks every open head owed.
@@ -80,19 +123,23 @@ Roll Dispatch before the listener: a Dispatch of an earlier release decodes `rec
 The gate compares the activation's database time with the copy stream's time of the range's earliest copy, so activate after the roll has finished, not while it runs.
 While the roll runs, a Dispatch process of an earlier release reads a status's freshness from its last message, so it could project a merge-window pass on a status GitHub created before a lane gap, at the same gap end this release reads; this release marks its own views (`lane_gap_rule`) and refuses an unmarked view while the head holds a status known before the live gap end, so no such pass is served and this release's views are never refused for it, at the cost of one re-read of a head for each earlier-release view of it that an earlier process wrote.
 Suspend the lane and drain copy writers before replacing either stream so operators can account for the data the replacement removes.
-A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
-a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
+A receipt stored before replacement names the former stream, and Dispatch may lose its receipt evidence when the receipt stream is replaced.
+Activate the lane again afterwards ([CI lane](/legion/dispatch/server/ci-lane/), "The evidence record").
+When the lane releases a gap, a context with no receipt in it stops reading `status_before_lane_gap`.
+A context with an unanswered receipt reads `ci_copy_not_applied` until the repair answers it.
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
 A measured legacy gap with no recorded reason keeps its own `gap_to` until one covered range of its epoch contains the whole gap.
 For measured gaps with a recorded reason, covered ranges of the same stream epoch can jointly release their copies.
+A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch.
+Receipt coverage alone leaves its warning open.
 The per-copy cutoff rule below applies only to those rows.
-Each held copy holds the lane until the earliest `gap_to` among the rows that name it, so a later observation of a copy with a later end does not move the lane gap later.
-The intake records a gap's extent when it measures a lost prefix, and the purge command records the extent of what it removes.
+Each held copy uses the earliest `gap_to` of the rows that still hold it.
+The intake records a gap's extent for each loss its copy durable's deliveries prove, each quiet tail and each jump's span, and the purge command records the extent of what it removes.
 A gap recorded for a stream re-created under the intake, for a replaced `dispatch-ci` that does not deliver from the stream's first copy, for a message left unworked past the stream's age limit that names no first unacknowledged copy, and every unmeasured gap row a build before this one wrote with none, has an unknown extent and holds the lane until a full backfill of each head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 A replaced `dispatch-ci` that delivers from the stream's first copy guards the copies after the fetched position: its gap clears once the covered ranges of its epoch hold that span, and at once when the span is empty.
-A gap recorded for a copy left unworked past the age limit names the first copy the copy durable had not acknowledged (`unapplied_from`).
-It clears only when a covered range of its epoch holds that copy and a durable proof of the same epoch names that copy lost (`durable_proved`): a measured prefix, an operator purge's row, and a row of another epoch never clear it.
-This release writes no durable proof, so such a gap holds until a later release proves its copy lost or a full backfill covers the head.
+A gap an earlier release recorded for a copy left unworked past the age limit names the first copy the copy durable had not acknowledged (`unapplied_from`); this release records no such gap.
+It clears only when a covered range of its epoch holds that copy and a durable proof of the same epoch names that copy lost (`durable_proved`), as a loss the copy durable's deliveries proved does: a measured prefix, a quiet tail, a jump's span, an operator purge's row and a row of another epoch never clear it.
+Until then, or until a full backfill covers the head, such a gap holds.
 A gap row that a build before this one promoted to the copy at its anchor keeps that extent.
 The merge window's view of a head stops being current when a covered range moves the gap end back, as when a new gap moves it forward.
 
@@ -103,9 +150,18 @@ It sends object requests one at a time under the existing reconcile lease.
 Before it reads or writes the copy lane, the pass takes the lane as its writer ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane"), and while a writer of a later release holds the lane the pass ends with an error and writes nothing.
 A pass takes at most 8 loss ranges, the least recently checked first, and moves each range it visits to the back of that order, also one it passes by because the stream still holds its copies or its receipts are not ready, so such ranges keep no later range out of a pass.
 The durable cursor of each range resumes unfinished work; it stays open for late receipts during the coverage window.
+Before sending a GitHub request, the pass requires a range with recorded permission, the copy stream's first sequence past the range, and its last sequence at or beyond both the range's watermark and the request watermark.
+The pass can record receipt coverage for a proved range while a request is ineligible.
+The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
+While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
+Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
+Only the ordinary scan can finish the range.
+It resumes at `after_raw`, `after_receipt`, and `after_guid`.
 A pass that paged a range before a later pass moved it back to `waiting` changes nothing of it, even where another pass made it ready again at the same cursor.
-A claim of a receipt holds only while the range the pass paged it for is still ready under the bound the pass paged with: the claim takes that range's row for share, so a range moved back meanwhile makes the claim wait, and then claim nothing.
-On the dedicated copy stream, a range can claim a receipt that names a sequence below its first copy, since a receipt names only a lower bound of its copy's sequence.
+Stage one saves its cursor under the copy-lane lock while its writer generation still matches.
+A claim holds only for a receipt inside the range that authorized it and while that range is ready under the bound the pass read.
+The claim takes the range's row for share.
+If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
 
 The repository's App authorizes the read.
 The repair reads check runs, suites and workflow jobs by object ID and workflow runs by ID and attempt.
@@ -142,12 +198,14 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
 
-- A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
+- A loss range with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
   The durable cursor records that outcome before Dispatch emits the alarm, once for each incomplete window: a later range of the same first copy and reason logs no second line.
   This line is its own alarm, apart from the count of copies of possible loss ([CI intake](/legion/dispatch/server/ci-intake/)).
 
 - `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass.
   An empty scan is not proof that every sequence held a recoverable receipt.
+
+- `dispatch ci loss recovery: proved range scan`: a stage-1 read of a proved range, with the range (`first_seq`, `last_seq`) and the receipt rows scanned and processed in the pass.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
   After a request for a lost object may have reached GitHub, the repair does not ask again for that loss, whatever GitHub answered.

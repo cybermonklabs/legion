@@ -913,11 +913,12 @@ func purgeLaneWriter(t *testing.T, pool *store.Pool) (string, time.Time) {
 }
 
 // TestCIPurgeRefusesTheLaneWhileANewerWritersHoldIsLive pins ci-purge's writer fence (POLL ruling
-// F, cievents.TakeCILane). While a generation-2 intake holds the copy lane on a live duty hold,
-// ci-purge exits 1 with stderr naming the refusal, before it inspects anything: it writes no row,
-// marks no head owed, purges nothing, and leaves the record as it was. Once that hold lapses it
-// proceeds and records the lane as purge, generation 1, with no hold. A live generation-1 intake
-// record is kept as it is (a lock-only writer does not overwrite it), and the purge still runs.
+// F, cievents.TakeCILane). While an intake of a newer generation holds the copy lane on a live duty
+// hold, ci-purge exits 1 with stderr naming the refusal, before it inspects anything: it writes no
+// row, marks no head owed, purges nothing, and leaves the record as it was. Once that hold lapses it
+// proceeds and records the lane as purge, at this release's generation, with no hold. A live intake
+// record of that generation is kept as it is (a lock-only writer does not overwrite it), and the
+// purge still runs.
 // Mutants: TakeCILane ignoring a newer generation (the first run purges; fails); takeCIPurgeLane
 // ignoring the refusal, so the fence comes only after the inspection (the broker is inspected;
 // fails); a lock-only writer overwriting a live record of its generation (the intake record is
@@ -936,10 +937,10 @@ func TestCIPurgeRefusesTheLaneWhileANewerWritersHoldIsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into ci_lane_writers (lane, generation, writer, holder, hold_name, taken_at)
-		values ($1, 2, 'intake', $2, $3, $4)`, bus.DispatchCICopiesPosition, holder, holdName, taken); err != nil {
+		values ($1, $5, 'intake', $2, $3, $4)`, bus.DispatchCICopiesPosition, holder, holdName, taken, cievents.CILaneGeneration+1); err != nil {
 		t.Fatal(err)
 	}
-	newer := fmt.Sprintf("generation 2, writer intake, holder %s, hold %s", holder, holdName)
+	newer := fmt.Sprintf("generation %d, writer intake, holder %s, hold %s", cievents.CILaneGeneration+1, holder, holdName)
 
 	fenced := &purgeLaneBroker{plan: purgeLanePlan(1, 11, 14, f, a, taken)}
 	run := purgeLaneRunCIPurge(t, db.Pool, fenced)
@@ -973,18 +974,18 @@ func TestCIPurgeRefusesTheLaneWhileANewerWritersHoldIsLive(t *testing.T) {
 	if rows, want := purgeLaneRows(t, db.Pool, 1, names...), "11..14o(F..A)"; rows != want {
 		t.Errorf("after the hold lapsed: gap rows %q, want %q", rows, want)
 	}
-	if record, _ := purgeLaneWriter(t, db.Pool); record != "generation 1, writer purge, holder none, hold none" {
-		t.Errorf("after the hold lapsed the lane's record reads %q, want ci-purge's, generation 1 with no hold", record)
+	if record, _ := purgeLaneWriter(t, db.Pool); record != fmt.Sprintf("generation %d, writer purge, holder none, hold none", cievents.CILaneGeneration) {
+		t.Errorf("after the hold lapsed the lane's record reads %q, want ci-purge's, generation %d with no hold", record, cievents.CILaneGeneration)
 	}
 
 	if _, err := db.Pool.Exec(ctx, `update duty_holds set expires_at = now() + interval '1 hour' where name = $1`, holdName); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update ci_lane_writers set generation = 1, writer = 'intake', holder = $2, hold_name = $3, taken_at = $4
-		where lane = $1`, bus.DispatchCICopiesPosition, holder, holdName, taken); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update ci_lane_writers set generation = $5, writer = 'intake', holder = $2, hold_name = $3, taken_at = $4
+		where lane = $1`, bus.DispatchCICopiesPosition, holder, holdName, taken, cievents.CILaneGeneration); err != nil {
 		t.Fatal(err)
 	}
-	live := fmt.Sprintf("generation 1, writer intake, holder %s, hold %s", holder, holdName)
+	live := fmt.Sprintf("generation %d, writer intake, holder %s, hold %s", cievents.CILaneGeneration, holder, holdName)
 	f2, a2 := a.Add(time.Minute), a.Add(2*time.Minute)
 	kept := &purgeLaneBroker{plan: purgeLanePlan(1, 15, 16, f2, a2, taken)}
 	if run := purgeLaneRunCIPurge(t, db.Pool, kept); run.code != 0 {

@@ -791,8 +791,19 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 				refused := errors.New("the test refuses the create: the server answered 503")
 				refuse := func() error { return refused }
 				r.tuning.beforeCreate.Store(&refuse)
-				if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, refused) {
-					t.Fatalf("control: the take-over whose create is refused = %v, want %v", err, refused)
+				ctx := t.Context()
+				hold, err := duty.TryHold(ctx, lane.leases, intakeHoldName(lane.positionKey), lane.holder, duty.HoldOptions{
+					TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin,
+				})
+				if err != nil || hold == nil {
+					t.Fatalf("take the intake's hold before the refused create: hold %v, error %v", hold, err)
+				}
+				takeoverErr := lane.ensureCIDurable(ctx)
+				if err := hold.Release(ctx); err != nil {
+					t.Fatalf("release the intake's hold after the refused create: %v", err)
+				}
+				if !errors.Is(takeoverErr, refused) {
+					t.Fatalf("control: the take-over whose create is refused = %v, want %v", takeoverErr, refused)
 				}
 			}
 			said := func() int {
@@ -905,7 +916,14 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	copies := r.throughThreeCopies()
 	copies.nameTrueEnd()
 	intake, _ := r.newLane(ciRigDurable)
-	if err := intake.watch(ctx); err != nil {
+	hold, err := duty.TryHold(ctx, intake.leases, intakeHoldName(intake.positionKey), intake.holder, duty.HoldOptions{
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin,
+	})
+	if err != nil || hold == nil {
+		t.Fatalf("take the intake's hold on the true end: hold %v, error %v", hold, err)
+	}
+	defer intake.releaseNow(hold)
+	if err := intake.watch(ctx, intake.seen); err != nil {
 		t.Fatalf("control: the watch on the true end: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
@@ -919,7 +937,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 		return n
 	}
 	copies.nameEnd(1, 0)
-	if err := intake.watch(ctx); err != nil {
+	if err := intake.watch(ctx, intake.seen); err != nil {
 		t.Fatalf("the watch on the old end 1: %v", err)
 	}
 	if got, gaps := r.lanePosition(ciRigDurable), r.gapRows(); got != before || len(gaps) != 0 || owed() != 0 {
@@ -929,7 +947,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 		t.Errorf("the watch wrote %d ERROR lines that name the position %d and the end 1, want 1: %s", got, last, r.logs.String())
 	}
 	copies.nameTrueEnd()
-	if err := intake.watch(ctx); err != nil {
+	if err := intake.watch(ctx, intake.seen); err != nil {
 		t.Fatalf("the watch once the true end is named: %v", err)
 	}
 	if got, gaps := r.lanePosition(ciRigDurable), r.gapRows(); got.fetchedSeq != last || got.lastAppliedSeq != last || len(gaps) != 0 || owed() != 0 {

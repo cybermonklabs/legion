@@ -443,9 +443,10 @@ func (s *bootReadsServer) gapRows() []bootReadsGapRow {
 
 // purgeRows reads ci_event_gaps and says what in it breaks the shape design 14165 r8 4.13 gives it
 // after ci-purge, or "" when nothing does: exactly one row of epoch with operator_purge, reason
-// operator_purge, measured, holding first to raw and closed; every other row a measured
-// metadata_prefix row of epoch inside lastApplied+1 to cutoff-1; and each row counted as counted
-// says.
+// operator_purge, measured, holding first to raw and closed; every other row a measured row of epoch
+// inside lastApplied+1 to cutoff-1, which the copy lane writes from what its durable delivers (a
+// quiet tail or an unattributed jump) or an earlier release wrote (metadata_prefix); and each row
+// counted as counted says.
 func (s *bootReadsServer) purgeRows(epoch int64, first, raw, lastApplied, cutoff uint64, counted bool) ([]bootReadsGapRow, string) {
 	s.t.Helper()
 	rows := s.gapRows()
@@ -460,12 +461,14 @@ func (s *bootReadsServer) purgeRows(epoch int64, first, raw, lastApplied, cutoff
 			if row.reason != cievents.CIGapOperatorPurge || row.first != first || row.last != raw || !row.closed {
 				return rows, fmt.Sprintf("operator row %+v: want reason %s, sequences %d to %d, closed", row, cievents.CIGapOperatorPurge, first, raw)
 			}
-		case row.reason == cievents.CIGapMetadataPrefix:
+		case row.reason == cievents.CIGapMetadataPrefix || row.reason == cievents.CIGapRetentionTail ||
+			row.reason == cievents.CIGapUnattributedJump:
 			if row.first <= lastApplied || row.last >= cutoff || row.first > row.last {
-				return rows, fmt.Sprintf("%s row %+v: want it inside %d to %d", cievents.CIGapMetadataPrefix, row, lastApplied+1, cutoff-1)
+				return rows, fmt.Sprintf("%s row %+v: want it inside %d to %d", row.reason, row, lastApplied+1, cutoff-1)
 			}
 		default:
-			return rows, fmt.Sprintf("row %+v: want the operator row or a %s row", row, cievents.CIGapMetadataPrefix)
+			return rows, fmt.Sprintf("row %+v: want the operator row, or a %s, %s or %s row", row,
+				cievents.CIGapRetentionTail, cievents.CIGapUnattributedJump, cievents.CIGapMetadataPrefix)
 		}
 	}
 	if operators != 1 {

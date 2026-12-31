@@ -37,6 +37,7 @@ type versionRig struct {
 	receiptSeq          uint64
 	published           uint64
 	step                *RepairStep
+	app                 *readerRig
 	auth                lossAuthority
 	relays              map[string]*testnats.UnansweredRelay
 	graphQL, rest       atomic.Int32
@@ -122,11 +123,11 @@ func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) 
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
 		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
 		values ($1,1,6,6,now(),now(),'ready',6,now(),now(),$2,'ready')
-		returning id, earliest_at, request_earliest_at`, rig.copyEpoch, receipts.Epoch).
+		returning id, earliest_at, request_earliest_at`, rig.copyEpoch, rig.receiptEpoch).
 		Scan(&rig.auth.id, &rig.auth.earliest, &rig.auth.requestEarliest); err != nil {
 		t.Fatal(err)
 	}
-	app := newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
+	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
 		rig.githubRequests.Add(1)
 		switch {
 		case r.Method+" "+r.URL.Path == "GET /repos/octo-org/octo-repo/installation":
@@ -157,7 +158,7 @@ func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) 
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(),
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: client, GitHub: rig.app.client, Readers: Readers(),
 		RawStream: cievidence.CopiesStream}, nil)
 	return rig
 }
@@ -532,6 +533,41 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 	if len(page) != 2 || page[0].delivery != "newer" || !page[0].skippable ||
 		page[1].delivery != "after-boundary" || page[1].skippable {
 		t.Fatalf("scope through copy 7 returned %+v, want the blocked version at copy 6 and eligible debt at copy 7", page)
+	}
+}
+
+func TestAStatusReceiptPastAPriorClaimIsTheOnlyReadInThePage(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	ctx := t.Context()
+	rig.receipt("claimed-4", "ci/z", 4, stamp(10), 401, true)
+	rig.receipt("inside-5", "ci/z", 5, stamp(20), 402, true)
+	rig.receipt("outside-6", "ci/z", 6, stamp(30), 403, true)
+	prior := laneRepairInsert(t, rig.pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values ($1,4,5,5,$2,$2,'ready',5,$2,$2,$3,'ready') returning id`, rig.copyEpoch, rig.auth.earliest, rig.receiptEpoch)
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("claimed-4").receiptDebt, 5, false,
+		lossAuthority{id: prior, earliest: rig.auth.earliest, requestEarliest: rig.auth.requestEarliest}); err != nil || !claimed {
+		t.Fatalf("record the first sent claim through copy 5: %t, %v", claimed, err)
+	}
+	if err := rig.js.PurgeStream(cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(40)) }
+	page, err := rig.step.receiptPage(ctx, rig.copyEpoch, 4, 6, lossPosition{}, 2)
+	if err != nil || len(page) != 2 || page[0].delivery != "inside-5" || page[1].delivery != "outside-6" {
+		t.Fatalf("the page is %+v (%v); want the blocked and eligible receipts in order", page, err)
+	}
+	if _, err := rig.step.processLossReceipts(githubreads.WithBudget(ctx, CIRepairReadsPerPass), page, 1,
+		make(map[lanerepair.Object]bool), 0, rig.auth, rig.copies()); err != nil {
+		t.Fatal(err)
+	}
+	if graphQL, total := rig.graphQL.Load(), len(rig.app.requests()); graphQL != 1 || total != 3 {
+		t.Errorf("one eligible status receipt sent %d GraphQL and %d total HTTP requests; want 1 GraphQL and 3 total", graphQL, total)
+	}
+	if inside, outside := rig.row("inside-5"), rig.row("outside-6"); inside.claimed != 0 || outside.claimed != 6 {
+		t.Errorf("receipts after the scan: inside %+v, outside %+v; want only the later receipt claimed", inside, outside)
 	}
 }
 

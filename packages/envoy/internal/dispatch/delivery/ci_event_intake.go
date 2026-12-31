@@ -126,6 +126,12 @@ type CIIntake struct {
 	working     sync.WaitGroup
 	open        ciOpenMessages
 	openHeads   openHeadMarks
+	frontier    ciDeliveryFrontier
+	unsaved     []ciGap
+	jumps       []ciJump
+	unjudged    []ciDelivery
+	seen        ciConsumerRead
+	unjudgedOf  ciDeliveryFrontier
 	oldEnd      oldEnd
 
 	heldMu  sync.Mutex
@@ -240,7 +246,8 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	c.gone.Store(false)
-	if err := c.watch(ctx); err != nil {
+	c.frontier = ciDeliveryFrontier{}
+	if err := c.watch(ctx, c.seen); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
 		c.releaseNow(hold)
 		return nil
@@ -415,6 +422,7 @@ func (c *CIIntake) clearHolderGauges() {
 	c.metrics.lag.Set(0)
 	c.metrics.oldestPending.Set(0)
 	c.metrics.bound.Set(0)
+	c.metrics.unprovedOpen.clear(c.durable)
 }
 
 func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
@@ -431,11 +439,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	var lastConsumerSeq uint64
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
+		from := c.seen
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if hook := c.tuning.afterFetch.Load(); hook != nil {
 			(*hook)(delivering, len(messages), err)
 		}
 		if delivering.Err() != nil {
+			c.keepUnjudged(from, messages)
 			c.handBack(messages)
 			return
 		}
@@ -450,7 +460,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		checked := stale || len(messages) > 0
 		if checked {
 			epoch := c.epoch.Load()
-			if err := c.watch(delivering, messages...); err != nil {
+			if err := c.watch(delivering, from, messages...); err != nil {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
@@ -459,7 +469,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				return
 			}
 			stale = false
-			if c.epoch.Load() != epoch {
+			if c.epoch.Load() != epoch || !c.attributed(from) {
 				c.handBack(messages)
 				messages = nil
 				lastConsumerSeq = 0
@@ -474,7 +484,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		}
 		if delivering.Err() == nil {
 			if !checked {
-				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
+				if err := c.watch(delivering, from); err != nil && delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
 				}
 			}

@@ -33,6 +33,9 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Replicas            int
+	// Subjects are the stream's declared subjects. A consumer whose filters are not all of them
+	// passes over stored messages, so a jump in its stream sequences proves nothing.
+	Subjects []string
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -335,6 +338,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		Now     time.Time `json:"ts"`
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
+			Subjects []string      `json:"subjects"`
 			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
@@ -365,6 +369,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Subjects: response.Config.Subjects,
 		Replicas: response.Config.Replicas,
 	}, nil
 }
@@ -437,4 +442,60 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
+}
+
+// CICopyDeliveryRetained reads at most limit copies under filter in (after, through].
+// An incomplete scan cannot rule out another retained copy of the delivery.
+// An empty interval still checks that the caller's scoped copy read works.
+func (c *Client) CICopyDeliveryRetained(ctx context.Context, filter string, after, through uint64, delivery string, limit int) (found, complete bool, err error) {
+	const stream = cievidence.CopiesStream
+	if after >= through {
+		answer, err := c.readExactSequence(ctx, stream, through)
+		err = errors.Join(err, answer.err)
+		return false, err == nil, err
+	}
+	for seq, read := after, 0; seq < through; read++ {
+		if read == limit {
+			return false, false, nil
+		}
+		request, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: seq + 1, NextFor: filter})
+		if err != nil {
+			return false, false, err
+		}
+		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
+		if err != nil {
+			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		var response struct {
+			Message *struct {
+				Sequence uint64 `json:"seq"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return false, false, fmt.Errorf("bus: decode %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		switch {
+		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+			return false, true, nil
+		case response.Error != nil:
+			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, response.Error)
+		case response.Message == nil || response.Message.Sequence <= seq:
+			return false, false, fmt.Errorf("bus: %s under %s above %d answered no later message", stream, filter, seq)
+		case response.Message.Sequence > through:
+			return false, true, nil
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if json.Unmarshal(response.Message.Data, &envelope) == nil && envelope.SourceEventID == delivery {
+			return true, true, nil
+		}
+		seq = response.Message.Sequence
+	}
+	return false, true, nil
 }

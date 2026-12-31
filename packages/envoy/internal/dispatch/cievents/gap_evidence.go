@@ -17,7 +17,8 @@ import (
 // CILaneGeneration is the writer generation of this code for the copy lane: an ordered number each
 // release that changes what a writer of ci_event_gaps, ci_loss_recovery or the copy position means
 // raises by one. A writer records it in ci_lane_writers when it takes the lane (TakeCILane).
-const CILaneGeneration int64 = 1
+// Generation 1 wrote no durable proof; generation 2 writes the copy durable's delivery proofs.
+const CILaneGeneration int64 = 2
 
 // The writers of the copy lane, as ci_lane_writers.writer names them.
 const (
@@ -57,7 +58,11 @@ func LockCILane(ctx context.Context, tx pgx.Tx) error {
 // recorded before this take, 0 when there was none. When that is older than w's generation, an
 // older release held the lane since w's generation last wrote, and it clears the copy position's
 // publish provenance (2.8 of the design), so the next watch treats the stored publish time as
-// unknown until an apply.
+// unknown until an apply. It also replaces the saved delivery pair (delivered_*) with a fence
+// start: the position's fetched copy, consumer sequence -1 and no publish time. No delivery
+// follows a fence start, so the first delivery after it proves nothing, and a jump from the fetched
+// copy to it is held as an unattributable jump and then recorded unproved, so a copy an older
+// release may have lost inside it is still recorded.
 func TakeCILane(ctx context.Context, tx pgx.Tx, w CILaneWriter) (int64, error) {
 	if err := LockCILane(ctx, tx); err != nil {
 		return 0, err
@@ -95,9 +100,12 @@ func TakeCILane(ctx context.Context, tx pgx.Tx, w CILaneWriter) (int64, error) {
 	}
 	if prior < w.Generation {
 		if _, err := tx.Exec(ctx, `update ci_event_positions set last_applied_published_epoch = null,
-				last_applied_published_bound = null
-			where durable = $1 and worker = 0 and last_applied_published_epoch is not null`, bus.DispatchCICopiesPosition); err != nil {
-			return 0, fmt.Errorf("clear the copy position's publish provenance: %w", err)
+				last_applied_published_bound = null,
+				delivered_seq = greatest(coalesce(fetched_seq, last_applied_seq), last_applied_seq), delivered_consumer_seq = -1,
+				delivered_at = null, delivered_epoch = stream_epoch, delivered_consumer_created = consumer_created
+			where durable = $1 and worker = 0`,
+			bus.DispatchCICopiesPosition); err != nil {
+			return 0, fmt.Errorf("clear the copy position's publish provenance and fence its saved delivery: %w", err)
 		}
 	}
 	return prior, nil
@@ -112,6 +120,20 @@ const (
 	CIGapStreamRecreated            = "stream_recreated"
 	CIGapOldestUncommitted          = "oldest_uncommitted"
 	CIGapOperatorPurge              = "operator_purge"
+)
+
+// The stored reasons of the rows the copy durable's own deliveries produce, from generation 2. A
+// delivery proof (CIGapRetentionPrefix) names the copies the durable passed between two deliveries
+// whose consumer sequences follow each other, and is the only one of them with durable_proved. The
+// other three name their copies exactly and prove nothing: a quiet tail the stream's first sequence
+// passed (CIGapRetentionTail), a jump this process cannot attribute to deliveries it saw
+// (CIGapUnattributedJump), and a jump of a durable whose filter is narrower than the stream
+// (CIGapFilterNarrowed).
+const (
+	CIGapRetentionPrefix  = "retention_prefix"
+	CIGapRetentionTail    = "retention_tail_unproved"
+	CIGapUnattributedJump = "unattributed_delivery_jump"
+	CIGapFilterNarrowed   = "consumer_filter_not_the_whole_stream"
 )
 
 // CIGapFetchLedgerUnverified is the reason of the row a later release writes, once, for each

@@ -72,20 +72,20 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	if stream == "" {
 		stream = bus.Stream
 	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil, nil)
 	return r, err
 }
 
-// ReadInEpoch snapshots the copy stream and lets the caller claim a recovery after credentials
-// are ready and before its object request. It reports whether that request may have reached GitHub,
-// independent of token requests.
+// ReadInEpoch snapshots the copy stream. If mayRead is set, it checks the snapshot before any
+// GitHub request. The caller claims the repair after credentials are ready and before its object
+// request. The result reports whether that request may have reached GitHub, independent of tokens.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
+	mayRead func(bus.NotificationStreamState) (bool, error), claim func(uint64) (bool, error)) (Read, bool, error) {
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, mayRead, claim)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
+	mayRead func(bus.NotificationStreamState) (bool, error), claim func(uint64) (bool, error)) (Read, bool, error) {
 	reader := p.Readers[o.Kind]
 	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
@@ -95,13 +95,24 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 		return Read{}, false, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
-	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
+	var token string
+	var mintErr error
+	if mayRead == nil {
+		token, mintErr = p.GitHub.RepositoryToken(ctx, owner, repo)
+	}
 	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
 	if err != nil {
 		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
 	if epoch != 0 && stream.Epoch != epoch {
 		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", streamName)
+	}
+	if mayRead != nil {
+		allowed, err := mayRead(stream)
+		if err != nil || !allowed {
+			return Read{}, false, err
+		}
+		token, mintErr = p.GitHub.RepositoryToken(ctx, owner, repo)
 	}
 	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
 	if mintErr != nil {
