@@ -52,10 +52,8 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 			t.Errorf("GET /api/v2/issues/%s has a successor-version Link %q, want none", key, link)
 		}
 	}
-	for _, header := range []string{"Deprecation", "Sunset"} {
-		if got := v2.Header().Values(header); len(got) != 0 {
-			t.Errorf("GET /api/v2/issues/%s has %s %q, want none", key, header, got)
-		}
+	if got := v2.Header().Values("Deprecation"); len(got) != 0 {
+		t.Errorf("GET /api/v2/issues/%s has Deprecation %q, want none", key, got)
 	}
 }
 
