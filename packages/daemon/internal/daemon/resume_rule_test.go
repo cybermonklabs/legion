@@ -299,6 +299,9 @@ type readmitTreeDispatch struct {
 	grants     []string
 	released   []string
 	closed     map[string]dispatch.TaskRelease
+	confirmed  []dispatch.TaskLaunchEnd
+	releases   int
+	opened     []string
 }
 
 func (d *readmitTreeDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -356,7 +359,10 @@ func (d *readmitTreeDispatch) TakeTask(_ context.Context, issue, task string, ta
 	d.readiness++
 	d.slot = dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: string(claim.RoleImplementer), TeamRun: take.TeamRun, Attempt: attempt,
 		LaunchReady: true, ReadinessRevision: d.readiness}
-	d.attempts = []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, TeamRun: take.TeamRun, Current: true, Definition: d.definition}}
+	for i := range d.attempts {
+		d.attempts[i].Current = false
+	}
+	d.attempts = append(d.attempts, dispatch.WorkflowAttempt{ID: attempt, TaskKey: task, TeamRun: take.TeamRun, Current: true, Definition: d.definition})
 	return dispatch.TaskGrant{Task: task, Attempt: attempt, TeamRun: take.TeamRun}, nil
 }
 
@@ -364,6 +370,11 @@ func (d *readmitTreeDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 	if binding.BindingID == "" || binding.TeamRun == "" {
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of %s attempt %s launch %d: %+v", issue, attempt, number, binding)
 	}
+	d.mu.Lock()
+	if launch := (dispatch.TaskLaunchEnd{Attempt: attempt, Number: number, BindingID: binding.BindingID}); !slices.Contains(d.confirmed, launch) {
+		d.confirmed = append(d.confirmed, launch)
+	}
+	d.mu.Unlock()
 	placement := d.placement
 	return report.Confirmation{Placement: &placement}, nil
 }
@@ -374,16 +385,55 @@ func (d *readmitTreeDispatch) CloseTaskRelease(_ context.Context, _, task string
 	if release, done := d.closed[closed.Attempt]; done {
 		return release, nil
 	}
+	if d.slot.Attempt != closed.Attempt || d.slot.TeamRun != closed.TeamRun {
+		return dispatch.TaskRelease{}, fmt.Errorf("stale close of attempt %s for team %s over the slot %+v", closed.Attempt, closed.TeamRun, d.slot)
+	}
 	at := time.Now()
-	release := dispatch.TaskRelease{Task: task, ReleaseID: closed.ReleaseID, ClosedAt: &at}
+	d.releases++
+	release := dispatch.TaskRelease{Task: task, ReleaseID: cmp.Or(closed.ReleaseID, fmt.Sprintf("5e1ea5e0-0000-4000-8000-%012d", d.releases)), ClosedAt: &at,
+		Launches: d.confirmedOf(closed.Attempt), ScopeEndCensus: true}
 	d.closed[closed.Attempt] = release
 	d.released = append(d.released, closed.Attempt)
-	if d.slot.Attempt == closed.Attempt {
-		d.readiness++
-		d.slot = dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: string(claim.RoleImplementer), ReadinessRevision: d.readiness}
-		d.attempts = nil
+	d.readiness++
+	d.slot.ClosedAt, d.slot.ReleaseID, d.slot.Ready, d.slot.LaunchReady, d.slot.ReadinessRevision = &at, release.ReleaseID, false, false, d.readiness
+	for i := range d.attempts {
+		d.attempts[i].Current = false
 	}
 	return release, nil
+}
+
+func (d *readmitTreeDispatch) confirmedOf(attempt string) []dispatch.TaskLaunchEnd {
+	ended := []dispatch.TaskLaunchEnd{}
+	for _, launch := range d.confirmed {
+		if launch.Attempt == attempt {
+			ended = append(ended, launch)
+		}
+	}
+	return ended
+}
+
+func (d *readmitTreeDispatch) OpenTaskRelease(_ context.Context, issue, task string, open dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if issue != readmitTreeChild || task != d.slot.Key || d.slot.ClosedAt == nil || open.ReleaseID != d.slot.ReleaseID || open.TeamRun != d.slot.TeamRun {
+		return dispatch.TaskRelease{}, fmt.Errorf("stale Open of %s task %s over the slot %+v: %+v", issue, task, d.slot, open)
+	}
+	required := d.confirmedOf(d.slot.Attempt)
+	if open.Ended == nil || len(open.Ended) != len(required) || slices.ContainsFunc(required, func(end dispatch.TaskLaunchEnd) bool {
+		return end.BindingID == "" || !slices.Contains(open.Ended, end)
+	}) {
+		return dispatch.TaskRelease{}, fmt.Errorf("the end proof %+v of release %s does not name each confirmed launch %+v", open.Ended, open.ReleaseID, required)
+	}
+	d.opened = append(d.opened, d.slot.Attempt)
+	d.readiness++
+	d.slot = dispatch.WorkflowTaskSlot{ID: d.slot.ID, Key: d.slot.Key, Role: d.slot.Role, Ready: true, ReadinessRevision: d.readiness}
+	return dispatch.TaskRelease{Task: task, ReleaseID: open.ReleaseID, Launches: required}, nil
+}
+
+func (d *readmitTreeDispatch) currentSlot() dispatch.WorkflowTaskSlot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.slot
 }
 
 func (d *readmitTreeDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
@@ -675,6 +725,26 @@ func (r *readmitTreeRig) personApprovesTheRootsSpec() {
 	}
 }
 
+func (r *readmitTreeRig) wantClosedGrant(when, attempt string) {
+	r.t.Helper()
+	if slot := r.tasks.currentSlot(); slot.ClosedAt == nil || slot.Attempt != attempt || slot.ReleaseID == "" || slot.Ready || slot.LaunchReady {
+		r.t.Fatalf("%s, Dispatch shows the child's task slot as %+v, want it closed on attempt %s until its release opens", when, slot, attempt)
+	}
+}
+
+func (r *readmitTreeRig) openClosedGrant() {
+	r.t.Helper()
+	slot := r.tasks.currentSlot()
+	receipt, err := r.tasks.CloseTaskRelease(r.ctx, readmitTreeChild, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt, ReleaseID: slot.ReleaseID})
+	if err != nil {
+		r.t.Fatalf("read the standing release of %s's closed attempt %s: %v", readmitTreeChild, slot.Attempt, err)
+	}
+	if err := r.work.openEndedTaskGrant(r.ctx, r.tasks, readmitTreeChild, slot.TeamRun, receipt); err != nil {
+		r.t.Fatalf("the executing daemon's Open of %s's closed attempt %s, with the proof that its launches ended: %v", readmitTreeChild, slot.Attempt, err)
+	}
+	r.read(readmitTreeChild)
+}
+
 func (r *readmitTreeRig) claimOf(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	machine, unpin, found, err := r.sup.MachineOf(r.ctx, token)
@@ -709,14 +779,16 @@ func (r *readmitTreeRig) childStoppedBy() string {
 // LEGION-208 has its architect working in its own session. Its open child LEGION-209 has its own
 // architect and, on the task attempt Dispatch granted for the child's task, its implementer, each
 // working in its own session. A person's Backlog of the root stops the local teams of the root and
-// the child, and Dispatch's stop notice marks the child as stopped by the root. The person's todo
-// of the root re-admits it and relaunches its architect once, in the architect's session. The child
-// keeps its stop and gets no process start, even after a person approves the re-admitted root's
-// spec and Dispatch shows the child's task as ready. The person's todo of the child clears its
-// stop. Admission then gives the child a slot and relaunches the child's architect once, in its
-// session. Task reconciliation takes the child's ready task and launches the attempt Dispatch
-// grants. That launch relaunches the child's implementer once, in the implementer's session, and
-// the stored launch of the granted attempt belongs to that claim.
+// the child, and Dispatch's stop notice marks the child as stopped by the root. The daemon closes
+// the release of the child's attempt, and Dispatch keeps that closed attempt on the task until the
+// release opens. The person's todo of the root re-admits it and relaunches its architect once, in
+// the architect's session. After a person approves the re-admitted root's spec, the executing
+// daemon opens the child's release with the proof that the attempt's launch ended, and Dispatch
+// shows the child's task as ready. The child keeps its stop and gets no process start. The person's
+// todo of the child clears its stop. Admission then gives the child a slot and relaunches the
+// child's architect once, in its session. Task reconciliation takes the child's ready task and
+// launches the attempt Dispatch grants. That launch relaunches the child's implementer once, in the
+// implementer's session, and the stored launch of the granted attempt belongs to that claim.
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
 	r := newReadmitTreeRig(t)
@@ -744,11 +816,16 @@ func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	if released := r.tasks.releasedAttempts(); !slices.Equal(released, first) {
 		t.Fatalf("after a person's backlog of %s, Dispatch closed the releases of attempts %v, want %v", readmitTreeRoot, released, first)
 	}
+	r.wantClosedGrant("after a person's backlog of "+readmitTreeRoot, first[0])
 
-	r.tasks.ready()
 	mark := len(r.rt.Calls())
 	r.personMovesTo(readmitTreeRoot, "todo")
 	r.personApprovesTheRootsSpec()
+	r.wantClosedGrant("after a person's todo of "+readmitTreeRoot, first[0])
+	r.openClosedGrant()
+	if slot := r.tasks.currentSlot(); !slot.Ready || slot.Attempt != "" || slot.ClosedAt != nil {
+		t.Fatalf("after the Open of attempt %s, Dispatch shows the child's task slot as %+v, want it ready with no attempt", first[0], slot)
+	}
 	resumes := resumesOf(r.rt, r.architect)
 	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != "ses-architect" {
 		t.Fatalf("after a person's todo of %s, its architect has resumes %+v, want its session ses-architect relaunched once", readmitTreeRoot, resumes)
