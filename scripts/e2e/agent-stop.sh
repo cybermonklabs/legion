@@ -75,25 +75,28 @@ pod_is_gone() {
 
 # An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
 # no role there. Each listing first finds a process of its own, so that "none" never means "saw nothing".
-# Every user can read the state of a process, so one that was listed before the stop counts until it has
-# ended, also when its environment can no longer be read.
+# Every user can read the state of a process, so one that was listed once counts until it has ended, also
+# when its environment can no longer be read. Its number with its start time names it, because the
+# number alone can go to another process.
 # shellcheck disable=SC2016
 list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-9]*/environ" || exit 3
   issue=$1
   shift
   {
+    for each; do echo "/proc/${each%:*}/environ $each"; done
     grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE="
-    for pid; do
-      ! read -r state 2>/dev/null <"/proc/$pid/stat" || case ${state##*) } in [XZ]*) ;; *) echo "/proc/$pid/environ" ;; esac
-    done
-  } | sort -u |
-  while read -r file; do
+  } | sort -u -k 1,1 |
+  while read -r file known; do
     each=${file%/environ}
-    echo "${each#/proc/} $(tr "\0" " " <"$each/cmdline")"
+    read -r state 2>/dev/null <"$each/stat" || continue
+    set -- ${state##*) }
+    case $1 in [XZ]) continue ;; esac
+    id=${each#/proc/}:${20}
+    [ "${known:-$id}" != "$id" ] || echo "$id $(tr "\0" " " <"$each/cmdline")"
   done'
 
-# processes prints the processes of the issue, and which of the given ones still run. A pod that is gone
-# has none.
+# processes prints the processes of the issue, and which of the given ones still run, each with its
+# number and start time first. A pod that is gone has none.
 processes() {
   local listed
   if listed=$(there "$list_processes" "$issue" "$@" 2>>"$evidence/errors"); then
@@ -139,6 +142,7 @@ while [ -z "$ended" ]; do
     printf '%s\n' "$left" >"$evidence/processes-left"
     break
   fi
+  mapfile -t seen < <(cut -d ' ' -f 1 <<<"$left")
   sleep 0.5
 done
 sleep 2
