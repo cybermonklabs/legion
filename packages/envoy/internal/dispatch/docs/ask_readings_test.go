@@ -405,6 +405,9 @@ func (f *placementAdviceFixture) open(t *testing.T) *Service {
 			}
 			f.token = liveDocumentToken(t, service, document).Document
 			f.history = placementAdviceHistory(t, database, document)
+			if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = false where id = $1`, document); err != nil {
+				return err
+			}
 			return nil
 		},
 	})
