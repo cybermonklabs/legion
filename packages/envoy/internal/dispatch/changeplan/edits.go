@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,6 +25,8 @@ const (
 	editBlockOf  = "block:"
 	editHow      = "edit:how"
 	editSeveral  = "edit:several"
+	editTo       = "edit:to"
+	moveSure     = 0.1
 	doChange     = "change"
 	doRemove     = "remove"
 	doMove       = "move"
@@ -184,16 +187,28 @@ func (f *filler) edit() (bool, error) {
 	}
 	summary := strings.TrimSpace(words.Summary)
 	if change.direct {
-		return true, f.directEdit(doc, blocks, change.gap, places, inserted, summary)
+		return true, f.directEdit(doc, blocks, change, places, inserted, summary)
 	}
-	return true, f.suggest(doc, suggestedPlaces(blocks, change.gap, places, inserted), summary, called)
+	suggested := suggestedPlaces(blocks, change.gap, places, inserted)
+	if change.moved {
+		suggested = takenFirst(suggested)
+	}
+	return true, f.suggest(doc, suggested, summary, called)
+}
+
+func takenFirst(places []place) []place {
+	taken := slices.DeleteFunc(slices.Clone(places), func(p place) bool { return p.with != "" })
+	return append(taken, slices.DeleteFunc(slices.Clone(places), func(p place) bool { return p.with == "" })...)
 }
 
 func (f *filler) placeChange(called string, blocks []block) (documentChange, error) {
 	where := whereOptions(blocks)
+	to := maps.Clone(where)
+	delete(to, none)
+	delete(to, whereMissing)
 	named := map[string]string{none: "None: `request` names no words of the document to change, remove or move; it only adds new words."}
 	for n, b := range blocks {
-		named[editBlockOf+strconv.Itoa(n)] = "Block " + strconv.Itoa(n+1) + ": " + shownBlock(b) + "."
+		named[editBlockOf+strconv.Itoa(n)] = "Block " + strconv.Itoa(n+1) + ": " + shownBlock(b) + sectionWords(blocks, n) + "."
 	}
 	hows := map[string]string{
 		doChange: "Change them in place: correct, replace, reword or extend what they say.",
@@ -206,8 +221,11 @@ func (f *filler) placeChange(called string, blocks []block) (documentChange, err
 			"step, list item, row or section, or the words that it moves? Words under or after a heading go right after that heading, and "+
 			"words before a step go right before it.", askedOn, called),
 		editBlock: choice(named, "%sThe person changes the text of %s. Which block of it holds the words that `request` asks to change, "+
-			"remove or move? A block is a heading, a paragraph, a list item or a piece of code. When it names several, the first of them "+
-			"in the document.", askedOn, called),
+			"remove or move? A block is a heading, a paragraph, a list item or a piece of code. A section that `request` names is the "+
+			"block of its heading; a block that only mentions the same words is not it. When it names several, the first of them in "+
+			"the document.", askedOn, called),
+		editTo: choice(to, "%sThe person changes the text of %s. If `request` moves words of it, where should they go: right before "+
+			"which block, or at its end?", askedOn, called),
 		editHow: choice(hows, "%sThe person changes the text of %s. What does `request` ask to do with the words of it that it names?",
 			askedOn, called),
 		editSeveral: noul("%sThe person changes the text of %s. Does `request` ask to change or remove words in two or more separate "+
@@ -223,13 +241,16 @@ func (f *filler) placeChange(called string, blocks []block) (documentChange, err
 		if change.changed, change.removed, err = f.blocksChanged(called, blocks); err != nil {
 			return documentChange{}, err
 		}
+	} else if from, gap, moving := moveOf(found, named, hows, to, blocks); moving {
+		change.removed, change.moved, change.gap = sectionOf(blocks, from), true, gap
+		return change, nil
 	} else if chosen := settledChoice(found, editBlock, named); chosen != "" {
 		n, _ := strconv.Atoi(strings.TrimPrefix(chosen, editBlockOf))
 		switch found[editHow].Choice {
 		case doRemove:
 			change.removed = []int{n}
 		case doMove:
-			change.removed, change.moved = sectionOf(blocks, n), true
+			return documentChange{}, askError{question: f.whereAsk(lastPlaceholder(documentPattern(f.operation.Pattern)), headingsOf(blocks))}
 		default:
 			change.changed = []int{n}
 		}
@@ -243,10 +264,51 @@ func (f *filler) placeChange(called string, blocks []block) (documentChange, err
 	case strings.HasPrefix(chosen, whereBefore):
 		change.gap, _ = strconv.Atoi(strings.TrimPrefix(chosen, whereBefore))
 	}
-	if change.moved && change.gap < 0 {
-		return documentChange{}, askError{question: f.whereAsk(lastPlaceholder(documentPattern(f.operation.Pattern)), headingsOf(blocks))}
-	}
 	return change, nil
+}
+
+func moveOf(found answers, named, hows, to map[string]string, blocks []block) (from, gap int, moving bool) {
+	if settledChoice(found, editHow, hows) != doMove || found[editBlock].Choice == none {
+		return 0, 0, false
+	}
+	best := moveSure
+	for option := range named {
+		n, err := strconv.Atoi(strings.TrimPrefix(option, editBlockOf))
+		if option == none || err != nil || n >= len(blocks) {
+			continue
+		}
+		moved := sectionOf(blocks, n)
+		for place := range to {
+			at := len(blocks)
+			if place != whereEnd {
+				at, _ = strconv.Atoi(strings.TrimPrefix(place, whereBefore))
+			}
+			if at >= moved[0] && at <= moved[len(moved)-1]+1 {
+				continue
+			}
+			if odds := likelihoodOf(found[editBlock], option) * likelihoodOf(found[editTo], place); odds > best {
+				best, from, gap, moving = odds, n, at, true
+			}
+		}
+	}
+	return from, gap, moving
+}
+
+func likelihoodOf(answer agentloop.Decision, option string) float64 {
+	if len(answer.Probabilities) != 0 {
+		return answer.Probabilities[option]
+	}
+	if answer.Choice == option {
+		return answer.Confidence
+	}
+	return 0
+}
+
+func sectionWords(blocks []block, n int) string {
+	if headingLevel(blocks[n]) == 0 || n+1 >= len(blocks) || headingLevel(blocks[n+1]) != 0 {
+		return ""
+	}
+	return ", the heading of its section, which begins " + shownBlock(blocks[n+1])
 }
 
 func (f *filler) blocksChanged(called string, blocks []block) (changed, removed []int, err error) {
@@ -417,21 +479,8 @@ func joinBlocks(near block, first, second string) string {
 	return first + "\n\n" + second
 }
 
-func (f *filler) directEdit(doc document, blocks []block, gap int, places []place, inserted, summary string) error {
+func (f *filler) directEdit(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
 	var ops []any
-	if inserted != "" {
-		op := map[string]any{"op": "insert", "after": "end", "markdown": inserted}
-		switch {
-		case gap == 0:
-			op = map[string]any{"op": "insert", "before": "start", "markdown": inserted}
-		case gap < len(blocks):
-			op["after"] = blocks[gap-1].words
-			if n, twice := occurrence(doc.Markdown, blocks[gap-1]); twice {
-				op["occurrence"] = float64(n)
-			}
-		}
-		ops = append(ops, op)
-	}
 	for _, p := range places {
 		op := map[string]any{"op": "replace", "find": p.from.words, "with": p.with}
 		if p.with == "" {
@@ -441,6 +490,23 @@ func (f *filler) directEdit(doc document, blocks []block, gap int, places []plac
 			op["occurrence"] = float64(n)
 		}
 		ops = append(ops, op)
+	}
+	if inserted != "" {
+		op := map[string]any{"op": "insert", "after": "end", "markdown": inserted}
+		switch gap := change.gap; {
+		case gap == 0:
+			op = map[string]any{"op": "insert", "before": "start", "markdown": inserted}
+		case gap < len(blocks):
+			op["after"] = blocks[gap-1].words
+			if n, twice := occurrence(doc.Markdown, blocks[gap-1]); twice {
+				op["occurrence"] = float64(n)
+			}
+		}
+		if change.moved {
+			ops = append(ops, op)
+		} else {
+			ops = append([]any{op}, ops...)
+		}
 	}
 	f.body["ops"] = ops
 	if doc.DeleteCount != 0 {
