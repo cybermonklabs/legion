@@ -1838,7 +1838,7 @@ func (d *destinations) keepsForMention(mentions mentionOutcomes, sessionID strin
 		return true
 	}
 	first, missed := mentions.missed[sessionID]
-	if !missed || first > d.eventID {
+	if !missed || first > 0 {
 		return false
 	}
 	if d.undecided == nil {
