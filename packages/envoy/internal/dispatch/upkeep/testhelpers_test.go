@@ -314,7 +314,7 @@ func requireAudits(t *testing.T, f *fixture, want ...audit) {
 
 func treatAsAutovacuum(t *testing.T, w *upkeep.TestWorker, tx pgx.Tx) {
 	t.Helper()
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
 			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
 		from pg_catalog.pg_stat_activity)`, txPID(t, tx)))
 }

@@ -1486,6 +1486,18 @@ type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
+func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
+	t.Helper()
+	began := time.Now()
+	testwait.UntilPolling(t, poll, what, func() (T, bool) {
+		value, reached := read()
+		if took := time.Since(began); took > within {
+			t.Fatalf("waited %v for %s, want at most %v; the last read, which reached it %t: %v", took, what, within, reached, value)
+		}
+		return value, reached
+	})
+}
+
 type answerError struct{ error }
 
 func (e answerError) Unwrap() error { return e.error }
@@ -1646,7 +1658,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process != nil && !process.earlierBuild {
+		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})
@@ -2072,16 +2084,7 @@ type streamEnd struct {
 
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "events", "view": map[string]string{"kind": "events"}}); err != nil {
 		t.Fatalf("subscribe the live socket to the event feed: %v", err)

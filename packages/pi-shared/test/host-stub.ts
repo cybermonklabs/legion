@@ -2,7 +2,7 @@
 /**
  * host-stub.ts — the Oh My Pi host package, for each process outside `bun test` that loads a
  * plugin entry: the scripts `runReportingProcess` (`test/report-process.ts`) starts, among them
- * the import probe both plugins' lazy-schema checks run (`test/lazy-schemas-at-import.ts`), and
+ * the import probe both plugins' lazy-schema checks run (`test/schemas-at-import.ts`), and
  * pi-envoy's other extension processes (its `scripts/role-takeover/omp-client.ts`,
  * `test/stopping-session.ts` and the PTY row of `extensions/envoy.test.ts`).
  *

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -330,14 +331,23 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 	}
 	deadline := loseHold(t, holdClock, intake)
 	waited := deadline.Add(intakeFlushWait)
+	moved := false
 	testwait.Until(t, what, func() (string, bool) {
 		reading, done := severed()
-		if !done {
-			holdClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				return waited, now.Before(waited) && slices.ContainsFunc(armed, waited.Equal)
-			})
+		if !done && !moved && severWaits(&intake.heldDurable) {
+			holdClock.Set(waited)
+			moved = true
 		}
 		return fmt.Sprintf("%s; the hold's clock %s past its loss deadline", reading, holdClock.Now().Sub(deadline)), done
+	})
+}
+
+func severWaits(d *heldDurable) bool {
+	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		header, stack, _ := strings.Cut(trace, "\n")
+		top, _, _ := strings.Cut(stack, "\n")
+		return strings.Contains(header, "[select") && strings.Contains(top, inLostWith)
 	})
 }
 

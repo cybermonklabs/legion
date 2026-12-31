@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -228,7 +229,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
-			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(api.SearchRecordsWindowMaxForTest + time.Second).Format(time.RFC3339Nano)}}.Encode(),
+			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(apiMoveSearch.SearchRecordsWindowMaxForTest + time.Second).Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
 		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
@@ -336,12 +337,13 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // address, owner and title, in the results and as opened hits, and each of the two comments by its
 // rank alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private
 // comment, reads those three with all four, and the deleted comment by its rank alone, as everyone
-// does: it is gone. Bob, a full member who does not see HIDDEN, carol, a restricted member whom
-// SEEN's access list names, and alice's agent token that lists SEEN, which made none of her
-// searches, do not read the record at all, since it names no project, and the page's total does not
-// count it. Once HIDDEN is dan's, alice no longer sees every project and still reads the record,
-// since she made it: the issue of SEEN and her comment in full, and the issue of HIDDEN by its rank
-// alone.
+// does: it is gone. The record's step that counts the graphs the search left out names, in its
+// sample, only the projects its reader sees, and its count stays whole. Bob, a full member who does
+// not see HIDDEN, carol, a restricted member whom SEEN's access list names, and alice's agent token
+// that lists SEEN, which made none of her searches, do not read the record at all, since it names no
+// project, and the page's total does not count it. Once HIDDEN is dan's, alice no longer sees every
+// project and still reads the record, since she made it: the issue of SEEN and her comment in full,
+// the issue of HIDDEN by its rank alone, and SEEN alone in the sample.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -428,6 +430,10 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		return apitest.DecodeBody[searchRecordsAnswer](t, response)
 	}
 
+	apitest.SeedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
+		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
+		where id = $1::uuid`, search)
+
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
@@ -435,6 +441,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		name    string
 		request func(string) *http.Request
 		sees    []string
+		leftOut [][2]string
 	}
 	requireRecord := func(reader recordReader) {
 		t.Run(reader.name, func(t *testing.T) {
@@ -451,6 +458,9 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != "alice" || record.Client != client {
 				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
 					reader.name, record.Words, record.CallerKind, record.CallerID, record.Client, client)
+			}
+			if step := record.Steps[len(record.Steps)-1]; step.Dropped == nil || step.Dropped.Count != 2 || !slices.Equal(step.Dropped.Sample, reader.leftOut) {
+				t.Errorf("%s reads the graphs left out as %+v, want a count of 2 and the sample %v", reader.name, step.Dropped, reader.leftOut)
 			}
 			byRank := map[int]string{}
 			for hit, at := range rank {
@@ -478,8 +488,8 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			}
 		})
 	}
-	requireRecord(recordReader{dan, as(dan), []string{seenHit, hiddenHit}})
-	requireRecord(recordReader{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}})
+	requireRecord(recordReader{dan, as(dan), []string{seenHit, hiddenHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}})
+	requireRecord(recordReader{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}})
 
 	for name, request := range map[string]func(string) *http.Request{
 		"bob": as("bob"), carol: as(carol), "alice's token that lists SEEN": asToken,
@@ -496,7 +506,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		_, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", dan, by)
 		return err
 	})
-	requireRecord(recordReader{"alice, once HIDDEN is dan's", as("alice"), []string{seenHit, privateHit}})
+	requireRecord(recordReader{"alice, once HIDDEN is dan's", as("alice"), []string{seenHit, privateHit}, [][2]string{{"issue", "SEEN"}}})
 }
 
 // A record is listed, and counted, only to a reader who may see it as it may see every other
