@@ -470,6 +470,11 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if err != nil {
 		return err
 	}
+	if task {
+		// CONTROL (not for merge): the task path neither ends nor queues the task process, so nothing retires it.
+		m.claim.Budgets.PromptFailures = 0
+		return m.persist(ctx)
+	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if task {
