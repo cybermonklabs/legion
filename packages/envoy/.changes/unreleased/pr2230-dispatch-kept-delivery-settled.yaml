@@ -55,10 +55,16 @@ body: |-
   read takes, or a cause Dispatch does not know, as `unknown`; a mode PostgreSQL does not store
   (such as one that holds a NUL) as none, so the error names the attempt's own mode. A notice
   whose envelope id or dedupe key, or a forward notice whose session or envelope id, holds text
-  PostgreSQL does not store, or is longer than 512 bytes, as is a role that long, names no copy or
-  session Dispatch recorded, and is passed over with one Error line: PostgreSQL holds no index
-  entry above 2704 bytes. So no notice stops the outbox's cursor. A row of that table is kept for 73 hours
-  after the outbox recorded it.
+  PostgreSQL does not store names no copy or session Dispatch recorded, and is passed over with
+  one Error line. So is a notice that names an identity longer than any Dispatch answers for: a
+  role longer than a role holds (3,997 bytes), a session id longer than a session id holds (1,905
+  bytes), an envelope id longer than the 32 bytes Envoy mints, or a dedupe key longer than the
+  longest Envoy mints, that of a comment's mention of a role (4,073 bytes). PostgreSQL holds no
+  index entry above 2704 bytes, and refuses the record of a notice whose role is random text of
+  more than about 2,630 bytes, beside the copy's envelope id: the outbox writes each record in a
+  savepoint, rolls such a record back, and passes its notice over with one Error line. So no
+  notice stops the outbox's cursor. A row of that table is kept for 73 hours after the outbox
+  recorded it.
   The 73 hours are the listener's default keep window of one hour (`roleholder.KeptRoleWindow`)
   plus a margin of 72 hours for a Dispatch outage, and they are the same for a copy of every keep
   time: they count from the record, which the outbox writes after the copy ended. The margin is

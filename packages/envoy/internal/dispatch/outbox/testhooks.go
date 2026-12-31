@@ -107,15 +107,17 @@ func (h laneHooks) tookGateBeforeWait(gate *sync.Mutex) bool {
 
 // ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
 // notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
-// decode and its kind, the length of its role, its envelope id and its dedupe key
-// (maxKeptNoticeIdentity), its role and the subject it was stored on, the text of its envelope id
-// and its dedupe key, and the kept-lane copy it names, which it reads through reader, in that
-// order. It answers the reason the outbox passes the notice over at one of those checks, or "" for
-// a notice that passes them all. The transaction can still pass over a notice this answers "" for:
-// a delivery's notice when the store holds no delivery of its post to the notice's role
-// (settleKeptDelivery), and an outbox copy's notice when its event was never routed to that role
-// (routedEventToRole). An error is a failed read of the kept lane, on which the outbox records
-// nothing and reads the notice again on its next pass.
+// decode and its kind, the length of its role, its envelope id and its dedupe key, each against its
+// own bound (native.RoleMaxBytes, keptEnvelopeIDMaxBytes and keptDedupeKeyMaxBytes), its role and
+// the subject it was stored on, the text of its envelope id and its dedupe key, and the kept-lane
+// copy it names, which it reads through reader, in that order. It answers the reason the outbox
+// passes the notice over at one of those checks, or "" for a notice that passes them all. The
+// transaction can still pass over a notice this answers "" for: a delivery's notice when the store
+// holds no delivery of its post to the notice's role (settleKeptDelivery), an outbox copy's notice
+// when its event was never routed to that role (routedEventToRole), and a notice whose record
+// PostgreSQL refuses for an index entry longer than a btree entry holds (inKeptNoticeSavepoint).
+// An error is a failed read of the kept lane, on which the outbox records nothing and reads the
+// notice again on its next pass.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)
 	if err != nil || read.refusal == nil {

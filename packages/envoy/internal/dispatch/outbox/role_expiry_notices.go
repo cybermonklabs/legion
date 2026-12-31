@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -169,25 +172,86 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// maxKeptNoticeIdentity bounds, in bytes, each identity that a notice of a kept copy names and the
-// outbox writes: an expiry notice's role, envelope id and dedupe key, and a forward notice's role,
-// session and envelope id. PostgreSQL refuses a btree index entry larger than 2704 bytes (SQLSTATE
-// 54000), also after it compresses a long entry. The keys of kept_delivery_expiries and
-// kept_delivery_forwards each hold a role and an envelope id, the key of outbox_role_copy_expiries
-// holds a role, and comment_deliveries and message_deliveries index the session that a forward
-// writes to the attempts it delivers, so the write of a notice past the bound can fail and stop its
-// cursor at the notice. The listener mints each identity far below
-// the bound, so a notice past it names no copy or session that Dispatch answers for.
-const maxKeptNoticeIdentity = 512
+// The bounds on the identities that a notice of a kept copy names. A notice that names a longer
+// one names no copy, role or session that Dispatch answers for, so the outbox passes it over before
+// its transaction (keptIdentityPastItsBound):
+//
+//   - A role holds at most native.RoleMaxBytes, and a session id at most
+//     native.NativeSessionIDMaxBytes, the longer of the two paths' (native.LegacySessionIDMaxBytes).
+//   - keptEnvelopeIDMaxBytes is the longest envelope id of a copy that such a notice names: the 32
+//     hexadecimal digits of id.New, which contracts.MessageEnvelope gives the envelope of each
+//     delivery for a role (roleSendEnvelope in internal/dispatch/api/conversations, and the
+//     listener's publish route, publishMessage in cmd/listener), which is more than the 29 bytes at
+//     most of events.EnvelopeEventID, the envelope id of an outbox event's copy.
+//   - keptDedupeKeyMaxBytes is the longest dedupe key of such a copy: bus.PublishDedupePrefix and
+//     the idempotency key of a comment's mention of a role (model.CommentMentionIdempotencyKey),
+//     <comment id>:role:<role>:<mode>:<attempt>, for a role of native.RoleMaxBytes, a mode of the
+//     longest (steer and aside, 5 bytes) and an attempt of the most digits an int holds (19). The
+//     key of a message's delivery, <message id>:<mode> (model.MessageIdempotencyKey), and that of
+//     an outbox event's copy, its envelope id, are shorter.
+//
+// TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints. A
+// notice within the bounds can still name a role whose index entry is longer than PostgreSQL
+// stores, 2704 bytes (SQLSTATE 54000), as the key of kept_delivery_expiries and of
+// kept_delivery_forwards is for a role of random text of more than about 2,630 bytes beside a
+// copy's envelope id. The outbox writes the record of each notice in a savepoint
+// (inKeptNoticeSavepoint), and passes over a notice whose record PostgreSQL refuses so.
+const (
+	keptEnvelopeIDMaxBytes = 32
+	keptDedupeKeyMaxBytes  = len(bus.PublishDedupePrefix) + len("00000000-0000-0000-0000-000000000000") +
+		len(":role:") + native.RoleMaxBytes + len(":steer") + len(":") + len("9223372036854775807")
+)
 
-// keptIdentityTooLong answers whether one of identities is longer than maxKeptNoticeIdentity bytes.
-func keptIdentityTooLong(identities ...string) bool {
+// keptIdentity is one identity that a notice of a kept copy names, and the most bytes that any of
+// its kind that Dispatch answers for holds.
+type keptIdentity struct {
+	name  string
+	text  string
+	bound int
+}
+
+// keptIdentityPastItsBound is the refusal of a notice that names an identity longer than its
+// bound, or nil.
+func keptIdentityPastItsBound(identities ...keptIdentity) error {
 	for _, identity := range identities {
-		if len(identity) > maxKeptNoticeIdentity {
-			return true
+		if len(identity.text) > identity.bound {
+			return fmt.Errorf("its %s is %d bytes, longer than any %s that Dispatch answers for (%d bytes)",
+				identity.name, len(identity.text), identity.name, identity.bound)
 		}
 	}
-	return false
+	return nil
+}
+
+// keptNoticeSavepoint names the savepoint that the record of a kept-lane notice is written in
+// (inKeptNoticeSavepoint).
+const keptNoticeSavepoint = "kept_notice_record"
+
+// inKeptNoticeSavepoint runs record, the writes of the record of a kept-lane notice on tx, in a
+// savepoint. Where PostgreSQL refuses one of them for an index entry longer than a btree entry
+// holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of a role of random text
+// near native.RoleMaxBytes beside a copy's envelope id, the savepoint is rolled back, which leaves
+// tx open and as it was before record, and the refusal is answered: the caller passes the notice
+// over and moves its cursor past it, so no notice stops the cursor at its record. record writes on
+// tx itself, not on a pgx.Tx nested in it, since a write that it queues to the commit (a
+// model.CommitComment) holds tx until then. Any other error of record is answered as err, on which
+// the transaction is rolled back and the notice is read again on the next pass.
+func inKeptNoticeSavepoint(ctx context.Context, tx pgx.Tx, record func() error) (refused, err error) {
+	if _, err = tx.Exec(ctx, "savepoint "+keptNoticeSavepoint); err != nil {
+		return nil, err
+	}
+	recordErr := record()
+	var pgErr *pgconn.PgError
+	switch {
+	case recordErr == nil:
+		_, err = tx.Exec(ctx, "release savepoint "+keptNoticeSavepoint)
+		return nil, err
+	case !errors.As(recordErr, &pgErr) || pgErr.Code != pgerrcode.ProgramLimitExceeded:
+		return nil, recordErr
+	}
+	if _, err = tx.Exec(ctx, "rollback to savepoint "+keptNoticeSavepoint); err != nil {
+		return nil, err
+	}
+	return fmt.Errorf("PostgreSQL refused its record for an index entry longer than a btree entry holds: %w", recordErr), nil
 }
 
 type expiryNotice struct {
@@ -211,11 +275,15 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
 	}
 	read.refusal = errors.Join(decodeErr, kindErr)
+	pastBound := keptIdentityPastItsBound(
+		keptIdentity{"role", notice.Role, native.RoleMaxBytes},
+		keptIdentity{"envelope id", notice.EventID, keptEnvelopeIDMaxBytes},
+		keptIdentity{"dedupe key", notice.DedupeKey, keptDedupeKeyMaxBytes},
+	)
 	switch {
 	case read.refusal != nil:
-	case keptIdentityTooLong(notice.Role, notice.EventID, notice.DedupeKey):
-		read.refusal = fmt.Errorf("its role, its envelope id or its dedupe key is longer than %d bytes (%d, %d and %d bytes), which no copy Dispatch answers for has",
-			maxKeptNoticeIdentity, len(notice.Role), len(notice.EventID), len(notice.DedupeKey))
+	case pastBound != nil:
+		read.refusal = pastBound
 	case !roles.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
@@ -248,26 +316,35 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
 		var written holderWrite
 		if refusal == nil {
-			switch kind {
-			case bus.KeptCopyDispatchDelivery:
-				var held bool
-				var err error
-				if written, held, err = settleKeptDelivery(ctx, deps, tx, post, notice); err != nil {
-					return holderWrite{}, err
+			refused, err := inKeptNoticeSavepoint(ctx, tx, func() error {
+				switch kind {
+				case bus.KeptCopyDispatchDelivery:
+					var held bool
+					var err error
+					if written, held, err = settleKeptDelivery(ctx, deps, tx, post, notice); err != nil {
+						return err
+					}
+					if !held {
+						refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
+					}
+				case bus.KeptCopyOutbox:
+					eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
+					if err != nil {
+						return err
+					}
+					if !routed {
+						refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
+					} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
+						return err
+					}
 				}
-				if !held {
-					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
-				}
-			case bus.KeptCopyOutbox:
-				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
-				if err != nil {
-					return holderWrite{}, err
-				}
-				if !routed {
-					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
-					return holderWrite{}, err
-				}
+				return nil
+			})
+			if err != nil {
+				return holderWrite{}, err
+			}
+			if refused != nil {
+				written, refusal = holderWrite{}, refused
 			}
 		}
 		if refusal != nil {

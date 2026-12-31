@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const keptForwardNotices = bus.KeptForwardedSubjectPrefix + ">"
@@ -41,13 +42,18 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	var notice bus.KeptCopyForwarded
 	refusal := json.Unmarshal(stored.Data, &notice)
 	post, delivers := bus.ParseDispatchPostEventID(notice.SourceEventID)
+	pastBound := keptIdentityPastItsBound(
+		keptIdentity{"role", notice.Role, native.RoleMaxBytes},
+		keptIdentity{"session", notice.Session, native.NativeSessionIDMaxBytes},
+		keptIdentity{"envelope id", notice.EventID, keptEnvelopeIDMaxBytes},
+		keptIdentity{"dedupe key", notice.DedupeKey, keptDedupeKeyMaxBytes},
+	)
 	switch {
 	case refusal != nil:
 	case notice.CopyKind() != bus.KeptCopyDispatchDelivery || !delivers:
 		refusal = fmt.Errorf("its dedupe key %q and its source event id %q name no delivery's copy", notice.DedupeKey, notice.SourceEventID)
-	case keptIdentityTooLong(notice.Role, notice.Session, notice.EventID):
-		refusal = fmt.Errorf("its role, its session or its envelope id is longer than %d bytes (%d, %d and %d bytes), which no copy or session Dispatch recorded has",
-			maxKeptNoticeIdentity, len(notice.Role), len(notice.Session), len(notice.EventID))
+	case pastBound != nil:
+		refusal = pastBound
 	case !roles.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case strings.TrimSpace(notice.Session) == "":
@@ -70,14 +76,23 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
 		var written holderWrite
 		if refusal == nil {
-			receipts, held, err := settleKeptForward(ctx, deps, tx, post, notice)
+			refused, err := inKeptNoticeSavepoint(ctx, tx, func() error {
+				receipts, held, err := settleKeptForward(ctx, deps, tx, post, notice)
+				if err != nil {
+					return err
+				}
+				if !held {
+					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
+				}
+				written.appended = receipts
+				return nil
+			})
 			if err != nil {
 				return holderWrite{}, err
 			}
-			if !held {
-				refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
+			if refused != nil {
+				written, refusal = holderWrite{}, refused
 			}
-			written.appended = receipts
 		}
 		if refusal != nil {
 			slog.Error("dispatch outbox: a forward notice names no copy of Dispatch's delivery for a role; it is passed over",

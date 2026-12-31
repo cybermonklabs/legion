@@ -5,21 +5,28 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -748,29 +755,52 @@ func TestAKeptDeliverysForwardNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNo
 }
 
 // An expiry notice whose envelope id or dedupe key holds a NUL, or whose role, envelope id or
-// dedupe key is longer than maxKeptNoticeIdentity bytes, is refused before the outbox's
-// transaction, as PostgreSQL stores no such text, or no index entry that long, so no copy Dispatch
-// answers for has it. The check of the lane's copy passes a notice whose copy has left the stream,
-// and the outbox's write of such a notice would stop the cursor. With the check taken away, the
-// refusal is another, or none.
+// dedupe key is longer than any that Dispatch answers for (native.RoleMaxBytes,
+// keptEnvelopeIDMaxBytes and keptDedupeKeyMaxBytes), is refused before the outbox's transaction:
+// PostgreSQL stores no NUL, and no copy that Dispatch answers for names such an identity. The check
+// of the lane's copy passes a notice whose copy has left the stream, and the outbox's write of such
+// a notice would stop the cursor or settle attempts. An identity of each bound's length passes
+// those checks, and its notice is refused at the check of the lane's copy, which holds another
+// copy. With a check taken away, the refusal is another, or none, and with one bound for every
+// identity, a role of native.RoleMaxBytes is refused for its length.
 func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefused(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "kept-delivery-unstorable-identity"
 	seedIssue(t, rig.database, "T-1", nil)
 	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	kept := keepDelivery(t, rig, role, post)
-	const unstorable, tooLong = "holds text PostgreSQL does not store", "is longer than 512 bytes"
+	keptKey := envelopeOf(t, kept).DedupeKey
+	const unstorable = "holds text PostgreSQL does not store"
+	pastBound := func(name string, length, bound int) string {
+		return fmt.Sprintf("its %s is %d bytes, longer than any %s that Dispatch answers for (%d bytes)", name, length, name, bound)
+	}
 	oversized := incompressible(t, 6000)
+	boundRole, otherEnvelope := strings.Repeat("r", native.RoleMaxBytes), strings.Repeat("e", keptEnvelopeIDMaxBytes)
 	for _, tc := range []struct {
 		name   string
 		forge  func(notice *envoybustest.KeptCopyExpiry)
 		reason string
 	}{
-		{"its envelope id", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID += "\x00" }, unstorable},
+		{"its envelope id", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = nulAtEnd(notice.EventID) }, unstorable},
 		{"its dedupe key", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += "\x00" }, unstorable},
-		{"its envelope id of 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = oversized }, tooLong},
-		{"its dedupe key of more than 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += oversized }, tooLong},
-		{"its role of 513 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.Role = strings.Repeat("r", 513) }, tooLong},
+		{"its envelope id of 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = oversized },
+			pastBound("envelope id", 6000, keptEnvelopeIDMaxBytes)},
+		{"its envelope id one byte past the bound", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID += "0" },
+			pastBound("envelope id", keptEnvelopeIDMaxBytes+1, keptEnvelopeIDMaxBytes)},
+		{"its dedupe key of more than 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += oversized },
+			pastBound("dedupe key", len(keptKey)+6000, keptDedupeKeyMaxBytes)},
+		{"its dedupe key one byte past the bound", func(notice *envoybustest.KeptCopyExpiry) {
+			notice.DedupeKey = keptKey + strings.Repeat("k", keptDedupeKeyMaxBytes+1-len(keptKey))
+		}, pastBound("dedupe key", keptDedupeKeyMaxBytes+1, keptDedupeKeyMaxBytes)},
+		{"its role one byte past the bound", func(notice *envoybustest.KeptCopyExpiry) { notice.Role = boundRole + "r" },
+			pastBound("role", native.RoleMaxBytes+1, native.RoleMaxBytes)},
+		{"another envelope id of the bound's length", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = otherEnvelope },
+			"not the notice's envelope"},
+		{"another dedupe key of the bound's length", func(notice *envoybustest.KeptCopyExpiry) {
+			notice.DedupeKey = keptKey + strings.Repeat("k", keptDedupeKeyMaxBytes-len(keptKey))
+		}, "another copy than event"},
+		{"another role of the bound's length", func(notice *envoybustest.KeptCopyExpiry) { notice.Role = boundRole },
+			"which is no kept lane of role"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notice := expiryNoticeOf(t, role, kept)
@@ -782,7 +812,7 @@ func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefu
 			stored := bus.StoredMessage{Sequence: kept.Sequence + 1, Subject: bus.KeptExpiredSubject(notice.Role), Data: data}
 			reason, err := ExpiryNoticeRefusal(context.Background(), rig.client, stored)
 			if err != nil || !strings.Contains(reason, tc.reason) {
-				t.Fatalf("the notice is refused with %q (%v), want a refusal that says it %s", reason, err, tc.reason)
+				t.Fatalf("the notice is refused with %q (%v), want a refusal that says %s", reason, err, tc.reason)
 			}
 		})
 	}
@@ -800,6 +830,12 @@ func incompressible(t *testing.T, n int) string {
 	return base64.RawURLEncoding.EncodeToString(random)[:n]
 }
 
+// nulAtEnd is text with its last byte made a NUL, so that an identity that holds a NUL keeps the
+// length of the one it forges and stays within its bound (keptEnvelopeIDMaxBytes).
+func nulAtEnd(text string) string {
+	return text[:len(text)-1] + "\x00"
+}
+
 // ageOutCopies purges the stream through the message at through, as the stream's limits remove a
 // copy that has aged out, so the check of a notice's copy (noticedCopy) passes a notice that names
 // one of the copies it removed.
@@ -812,13 +848,15 @@ func ageOutCopies(t *testing.T, rig *roleRig, through uint64) {
 
 // A notice whose copy has left the stream passes the check of the lane's copy (noticedCopy), so
 // only the checks of its identity stand between an expiry notice whose envelope id or dedupe key
-// PostgreSQL cannot store and a write that fails: one that holds a NUL (SQLSTATE 22021), or one
-// longer than an index entry holds (SQLSTATE 54000, "index row size exceeds btree version 4
-// maximum 2704"), here random text that PostgreSQL's compression does not shrink. The outbox
-// passes such a notice over and settles nothing from it, the next notice's attempts are settled,
-// and the cursor moves past both. With the checks taken away, the write of the envelope id fails,
-// the pass reports a failure, and the cursor stays below the notice; a notice whose dedupe key,
-// which the settle of a delivery does not write, is past them settles its copy's attempts.
+// names no copy that Dispatch answers for and a write: one that holds a NUL, which PostgreSQL does
+// not store (SQLSTATE 22021), or one longer than its bound (keptEnvelopeIDMaxBytes and
+// keptDedupeKeyMaxBytes). An envelope id of 6000 bytes of random text, which PostgreSQL's
+// compression does not shrink, is also longer than an index entry holds (SQLSTATE 54000, "index
+// row size exceeds btree version 4 maximum 2704"). The outbox passes such a notice over and
+// settles nothing from it, the next notice's attempts are settled, and the cursor moves past both.
+// With the checks taken away, the write of the envelope id fails, the pass reports a failure, and
+// the cursor stays below the notice; a notice whose dedupe key, which the settle of a delivery
+// does not write, is past them settles its copy's attempts.
 func TestAnExpiryNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCannotStoreHoldsNoLaterNoticeBack(t *testing.T) {
 	oversized := incompressible(t, 6000)
 	for _, kind := range keptDeliveryKinds {
@@ -826,7 +864,7 @@ func TestAnExpiryNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 			name  string
 			forge func(notice *envoybustest.KeptCopyExpiry)
 		}{
-			{"its envelope id holds a NUL", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID += "\x00" }},
+			{"its envelope id holds a NUL", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = nulAtEnd(notice.EventID) }},
 			{"its dedupe key holds a NUL", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += "\x00" }},
 			{"its envelope id is 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID = oversized }},
 			{"its dedupe key is longer than 6000 bytes", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += oversized }},
@@ -879,13 +917,16 @@ func TestAnExpiryNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 }
 
 // A forward notice whose copy has left the stream passes the check of the lane's copy
-// (noticedCopy), so only the checks of its identity stand between a forward notice whose session
-// or envelope id PostgreSQL cannot store and a write that fails: one that holds a NUL (SQLSTATE
-// 22021), or random text longer than an index entry holds (SQLSTATE 54000): the forward's record
-// keys its envelope id, and the attempts it delivers index their session. The outbox passes such a
-// notice over and settles nothing from it, the next forward notice is read, and the cursor moves
-// past both. With the checks taken away, the write fails, the pass reports a failure, and the
-// cursor stays below the notice.
+// (noticedCopy), so only the checks of its identity stand between a forward notice whose session,
+// envelope id or dedupe key names no session or copy that Dispatch recorded and a write: one that
+// holds a NUL (SQLSTATE 22021), or one longer than its bound (native.NativeSessionIDMaxBytes,
+// keptEnvelopeIDMaxBytes and keptDedupeKeyMaxBytes). Random text of 6000 bytes is also longer
+// than an index entry holds (SQLSTATE 54000): the forward's record keys its envelope id, and the
+// attempts it delivers index their session. The outbox passes such a notice over and settles
+// nothing from it, the next forward notice is read, and the cursor moves past both. With the
+// checks taken away, the write of a session or an envelope id fails, the pass reports a failure,
+// and the cursor stays below the notice; a notice whose dedupe key, which the settle does not
+// write, is past them settles its copy's attempts.
 func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCannotStoreHoldsNoLaterNoticeBack(t *testing.T) {
 	oversized := incompressible(t, 6000)
 	for _, kind := range keptDeliveryKinds {
@@ -894,9 +935,10 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 			forge func(notice *bus.KeptCopyForwarded)
 		}{
 			{"its session holds a NUL", func(notice *bus.KeptCopyForwarded) { notice.Session = "ses_\x00" + notice.Session }},
-			{"its envelope id holds a NUL", func(notice *bus.KeptCopyForwarded) { notice.EventID += "\x00" }},
+			{"its envelope id holds a NUL", func(notice *bus.KeptCopyForwarded) { notice.EventID = nulAtEnd(notice.EventID) }},
 			{"its session is longer than 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.Session += oversized }},
 			{"its envelope id is 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.EventID = oversized }},
+			{"its dedupe key is longer than 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.DedupeKey += oversized }},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				role := "kept-delivery-forward-aged-identity-" + kind.post
@@ -949,6 +991,215 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 					t.Fatalf("the forward notices' cursor is %d, want it at the next notice's sequence %d", cursor, last)
 				}
 			})
+		}
+	}
+}
+
+// randomRole is a role of n bytes of random text, which PostgreSQL's compression of a long index
+// entry does not shrink: a letter, then letters, digits, underscores and hyphens.
+func randomRole(t *testing.T, n int) string {
+	t.Helper()
+	const letters, others = "abcdefghijklmnopqrstuvwxyz", "0123456789_-"
+	random := make([]byte, n)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatalf("read random bytes: %v", err)
+	}
+	for i, b := range random {
+		if i == 0 {
+			random[i] = letters[int(b)%len(letters)]
+		} else {
+			random[i] = (letters + others)[int(b)%len(letters+others)]
+		}
+	}
+	return string(random)
+}
+
+// A role or a session id as long as the wire allows names a copy or a session that Dispatch
+// answers for: a role of up to native.RoleMaxBytes, and a session id of up to
+// native.NativeSessionIDMaxBytes. An expiry notice of a copy kept for such a role settles the
+// copy's attempts failed, and a forward notice of such a copy, or of a copy forwarded to such a
+// session, settles them sent, for a comment and for a message. Each case's last notice, of a copy
+// kept for a short role, settles too, and the cursor moves past both. A role of 513 bytes is random
+// text. One of native.RoleMaxBytes is text that PostgreSQL's compression shrinks: the attempts of
+// a role are stored under "role:"+role, which an index entry holds for a role that long only so
+// (2704 bytes, SQLSTATE 54000), so no role of random text that long has attempts to settle. With
+// one bound of 512 bytes on every identity, each long row's notice is passed over and its attempts
+// stay queued.
+func TestAKeptDeliverysNoticeOfARoleOrSessionAsLongAsTheWireAllowsSettlesItsAttempts(t *testing.T) {
+	const holder, nextRole = "ses_kept_delivery_long_identity_holder", "kept-delivery-after-a-long-identity"
+	for _, kind := range keptDeliveryKinds {
+		longestRole := strings.Repeat(kind.post+"-", native.RoleMaxBytes)[:native.RoleMaxBytes]
+		for _, tc := range []struct {
+			name, role string
+			// session is the session a forward notice names, or "" for an expiry notice.
+			session string
+		}{
+			{"an expiry of a role of 513 bytes", randomRole(t, 513), ""},
+			{"an expiry of a role of the longest a role holds", longestRole, ""},
+			{"a forward of a role of 513 bytes", randomRole(t, 513), holder},
+			{"a forward of a role of the longest a role holds", longestRole, holder},
+			{"a forward to a session of 513 bytes", "kept-delivery-long-session-" + kind.post, "ses_" + incompressible(t, 509)},
+			{"a forward to a session of the longest a session id holds", "kept-delivery-long-session-" + kind.post,
+				"ses_" + incompressible(t, native.NativeSessionIDMaxBytes-len("ses_"))},
+		} {
+			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, tc.role)
+				kept := keepDelivery(t, rig, tc.role, post)
+				queued := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, tc.role, queued)
+				next := seedRolePost(t, rig.database, kind.post, nextRole)
+				nextCopy := keepDelivery(t, rig, nextRole, next)
+				nextQueued := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, next, nextRole, nextQueued)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				want, wantNext := expiredAttempt(queued, tc.role), expiredAttempt(nextQueued, nextRole)
+				cursor, lastSubject := expiryCursor, envoybustest.KeptExpiredSubject(nextRole)
+				if tc.session == "" {
+					expire(t, rig.client, tc.role, kept)
+					expire(t, rig.client, nextRole, nextCopy)
+				} else {
+					forward(t, rig.client, tc.role, tc.session, kept)
+					forward(t, rig.client, nextRole, holder, nextCopy)
+					want, wantNext = deliveredAttempt(queued, tc.session), deliveredAttempt(nextQueued, holder)
+					cursor, lastSubject = forwardCursor, bus.KeptForwardedSubject(nextRole)
+				}
+				last := lastNotice(t, rig, lastSubject)
+
+				passExpiries(t, outbox)
+
+				if got := roleAttempts(t, rig.database, post); !slices.Equal(got, []roleAttempt{want}) {
+					t.Fatalf("the attempts of the copy whose notice names the identity are %+v, want %+v", got, want)
+				}
+				if got := roleAttempts(t, rig.database, next); !slices.Equal(got, []roleAttempt{wantNext}) {
+					t.Fatalf("the attempts of the next copy are %+v, want %+v", got, wantNext)
+				}
+				if at := cursor(t, rig.database); at != int64(last) {
+					t.Fatalf("the notices' cursor is %d, want it at the next notice's sequence %d", at, last)
+				}
+			})
+		}
+	}
+}
+
+// refusesKeptDeliveryKey checks that PostgreSQL refuses the key of a kept_delivery_expiries row
+// of the copy envelope of post kept for role for an index entry longer than a btree entry holds
+// (SQLSTATE 54000). kept_delivery_forwards has the same key.
+func refusesKeptDeliveryKey(t *testing.T, database *store.Store, envelope, role string, post listenerwire.DispatchPost) {
+	t.Helper()
+	_, err := database.Pool.Exec(context.Background(), `
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ($1, $2, $3, $4)
+	`, envelope, role, post.Kind, post.ID)
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.ProgramLimitExceeded {
+		t.Fatalf("control: the key of a kept delivery's record for a role of %d bytes of random text is written with %v, want SQLSTATE %s",
+			len(role), err, pgerrcode.ProgramLimitExceeded)
+	}
+}
+
+// A role of 2,645 bytes of random text is within native.RoleMaxBytes, and the attempts of a
+// comment's mention of it, keyed by "role:"+role, and of a message to it, whose target an index
+// holds, are each within an index entry, but the key of kept_delivery_expiries and of
+// kept_delivery_forwards, which holds the copy's envelope id beside the role, is not (more than
+// 2704 bytes, SQLSTATE 54000): PostgreSQL's compression does not shrink random text. So PostgreSQL
+// refuses the outbox's record of an expiry or a forward notice of a copy kept for that role. The
+// outbox rolls the record back to its savepoint, passes the notice over, leaves the copy's
+// attempts queued and moves its cursor past the notice, and the next notice, of a copy kept for
+// another role, settles. With the savepoint taken away, the refused record fails the pass, and the
+// cursor stays below the notice.
+func TestAKeptDeliverysNoticeWhoseRecordPostgreSQLRefusesForItsIndexEntryHoldsNoLaterNoticeBack(t *testing.T) {
+	const refusedRoleBytes = 2645
+	const holder, nextRole = "ses_kept_delivery_refused_record_holder", "kept-delivery-after-a-refused-record"
+	for _, kind := range keptDeliveryKinds {
+		for _, notice := range []string{"an expiry notice", "a forward notice"} {
+			t.Run(kind.post+", "+notice, func(t *testing.T) {
+				forwarded := notice == "a forward notice"
+				role := randomRole(t, refusedRoleBytes)
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, role)
+				kept := keepDelivery(t, rig, role, post)
+				carried := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, role, carried)
+				refusesKeptDeliveryKey(t, rig.database, carried.envelope, role, post)
+				next := seedRolePost(t, rig.database, kind.post, nextRole)
+				nextCopy := keepDelivery(t, rig, nextRole, next)
+				queued := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, next, nextRole, queued)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				wantNext := expiredAttempt(queued, nextRole)
+				cursor, lastSubject := expiryCursor, envoybustest.KeptExpiredSubject(nextRole)
+				if forwarded {
+					forward(t, rig.client, role, holder, kept)
+					forward(t, rig.client, nextRole, holder, nextCopy)
+					wantNext = deliveredAttempt(queued, holder)
+					cursor, lastSubject = forwardCursor, bus.KeptForwardedSubject(nextRole)
+				} else {
+					expire(t, rig.client, role, kept)
+					expire(t, rig.client, nextRole, nextCopy)
+				}
+				last := lastNotice(t, rig, lastSubject)
+
+				passExpiries(t, outbox)
+
+				if got := roleAttempts(t, rig.database, post); !slices.Equal(got, []roleAttempt{carried}) {
+					t.Fatalf("the attempts of the copy whose record PostgreSQL refuses are %+v, want them as they were, %+v", got, carried)
+				}
+				if got := roleAttempts(t, rig.database, next); !slices.Equal(got, []roleAttempt{wantNext}) {
+					t.Fatalf("the attempts of the next copy are %+v, want %+v: the notice before it held it back", got, wantNext)
+				}
+				if at := cursor(t, rig.database); at != int64(last) {
+					t.Fatalf("the notices' cursor is %d, want it at the next notice's sequence %d", at, last)
+				}
+				if forwarded {
+					if records := forwardRecords(t, rig.database); !maps.Equal(records, map[string]string{queued.envelope: holder}) {
+						t.Fatalf("the forward records are %v, want only the next copy %s reaching %s", records, queued.envelope, holder)
+					}
+				} else if ends := keptDeliveryEnds(t, rig.database); len(ends) != 1 || ends[queued.envelope].post != next.ID {
+					t.Fatalf("the recorded ends of kept deliveries are %+v, want only the next copy's", ends)
+				}
+			})
+		}
+	}
+}
+
+// The bounds that the outbox holds the identities of a kept copy's notice to are the longest that
+// Envoy mints for such a copy. An envelope id of contracts.MessageEnvelope, which gives each
+// delivery for a role its envelope, is id.New's 32 hexadecimal digits, and events.EnvelopeEventID,
+// an outbox event's envelope id and dedupe key, is no longer. The dedupe key of the last attempt
+// of a comment's mention of a role of native.RoleMaxBytes in its longest mode is
+// keptDedupeKeyMaxBytes, and a message's key is shorter. A mint that grew past a bound would have
+// its notices passed over.
+func TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints(t *testing.T) {
+	minted := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role."},
+		contracts.RoleTopicPrefix+"reviewer", envoybustest.PublishDedupePrefix+uuid.NewString())
+	if len(minted.EventID) != keptEnvelopeIDMaxBytes {
+		t.Errorf("a delivery's envelope id %q is %d bytes, want the bound, %d", minted.EventID, len(minted.EventID), keptEnvelopeIDMaxBytes)
+	}
+	for _, id := range []int64{math.MinInt64, math.MaxInt64} {
+		if outboxID := events.EnvelopeEventID(id); len(outboxID) > keptEnvelopeIDMaxBytes {
+			t.Errorf("an outbox event's envelope id and dedupe key %q is %d bytes, past the bound, %d", outboxID, len(outboxID), keptEnvelopeIDMaxBytes)
+		}
+	}
+	longest := bus.PublishDedupePrefix + model.CommentMentionIdempotencyKey(uuid.NewString(), "role:"+strings.Repeat("r", native.RoleMaxBytes), "steer", math.MaxInt)
+	if len(longest) != keptDedupeKeyMaxBytes {
+		t.Errorf("the dedupe key of a comment's mention of the longest role is %d bytes, want the bound, %d", len(longest), keptDedupeKeyMaxBytes)
+	}
+	for _, mode := range []string{"btw", "aside", "steer"} {
+		if key := bus.PublishDedupePrefix + model.MessageIdempotencyKey(uuid.NewString(), mode); len(key) > keptDedupeKeyMaxBytes {
+			t.Errorf("a message's dedupe key %q is %d bytes, past the bound, %d", key, len(key), keptDedupeKeyMaxBytes)
 		}
 	}
 }
