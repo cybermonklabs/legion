@@ -11,53 +11,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Snooze puts an ask off for a person until a time, or no longer where until is nil. It returns the
-// time as stored, with the event to publish, or none where nothing changed.
-func (a *Asks) Snooze(ctx context.Context, askID string, until *time.Time, who model.Actor) (stored time.Time, events []model.Event, committed time.Time, err error) {
-	tx, err := a.Server.Begin(ctx)
-	if err != nil {
-		return time.Time{}, nil, time.Time{}, err
-	}
-	defer tx.Rollback(ctx)
-	stored, change, err := a.SnoozeIn(ctx, tx, askID, until, who)
-	if err != nil {
-		return time.Time{}, nil, time.Time{}, err
-	}
-	if change != nil {
-		event, err := a.Events.Append(ctx, tx, *change)
-		if err != nil {
-			return time.Time{}, nil, time.Time{}, err
-		}
-		events = append(events, event)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return time.Time{}, nil, time.Time{}, err
-	}
-	return stored, events, a.Events.CommitReturned(), nil
-}
-
-// SnoozeIn is Snooze in the transaction of a larger change, which appends the event that it returns.
-func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *time.Time, who model.Actor) (stored time.Time, change *model.Event, err error) {
+// SnoozeIn puts an ask off for a person until a time, or no longer where until is nil, in the
+// transaction of a larger change. It returns the event for that change to append, or nil where
+// nothing changed.
+func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *time.Time, who model.Actor) (*model.Event, error) {
 	target, err := asks.SnoozeTargetUnchecked(ctx, tx, askID, until)
 	switch {
 	case err != nil:
-		return time.Time{}, nil, err
+		return nil, err
 	case until != nil && !target.Future:
-		return time.Time{}, nil, apicode.Refuse(apicode.SnoozeInput, "snoozed_until must be in the future")
+		return nil, apicode.Refuse(apicode.SnoozeInput, "snoozed_until must be in the future")
 	case until != nil && target.Project == nil:
-		return time.Time{}, nil, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
+		return nil, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
 	case target.Project == nil:
-		return time.Time{}, nil, nil
+		return nil, nil
 	}
 	project, login := *target.Project, model.CanonicalLogin(who.ID)
 	lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner(project))
 	if err != nil {
-		return time.Time{}, nil, err
+		return nil, err
 	}
 	var changed bool
 	if until == nil {
 		changed, err = asks.Unsnooze(ctx, tx, lock, project, login, askID)
 	} else {
+		var stored time.Time
 		var previous *time.Time
 		stored, previous, err = asks.Snooze(ctx, tx, lock, project, login, askID, *until)
 		changed = previous == nil || !previous.Equal(stored)
@@ -66,11 +44,11 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 		err = apicode.Refuse(apicode.NotFound, "no ask %s", askID)
 	}
 	if err != nil || !changed {
-		return stored, nil, err
+		return nil, err
 	}
 	event := model.UserStateUpdated.New(model.Event{ProjectKey: &project}, who,
 		model.UserStateEventPayload{Login: login, Changed: []string{"snoozed"}})
-	return stored, &event, nil
+	return &event, nil
 }
 
 // Agreement is what a person's mark on an answer came to.
