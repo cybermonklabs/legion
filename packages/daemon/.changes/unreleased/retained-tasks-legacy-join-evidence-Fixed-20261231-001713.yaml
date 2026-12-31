@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The view `retained_tasks` again has every column of `plan_tasks`, including
+  `legacy_join_evidence`. The view was made before that column was added, so it did not have it.
+  Migration `20261231160308` makes the view again.
+time: 2026-12-31T00:17:13Z
+custom:
+    Issue: INFRA-9179
