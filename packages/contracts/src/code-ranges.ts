@@ -404,8 +404,12 @@ function hold(reader: Reader, depth: number, child: Child): void {
     reader.last = child;
     return;
   }
-  reader.stack[depth - 1].last = child;
-  reader.stack[depth - 1].empty = false;
+  const parent = reader.stack[depth - 1];
+  if (parent === undefined) {
+    return;
+  }
+  parent.last = child;
+  parent.empty = false;
 }
 
 function openContainer(
@@ -423,7 +427,7 @@ function openContainer(
 }
 
 function quotesWithin(reader: Reader, depth: number): number {
-  return depth === 0 ? 0 : reader.stack[depth - 1].quotes;
+  return reader.stack[depth - 1]?.quotes ?? 0;
 }
 
 function refusesList(reader: Reader, matched: number, depth: number, open: boolean): boolean {
@@ -694,7 +698,7 @@ function codeBlocks(text: string): Blocks {
       ) {
         break;
       }
-      const nest = sibling ? reader.stack[depth].nest : around + 2;
+      const nest = sibling ? (reader.stack[depth]?.nest ?? 0) : around + 2;
       if (!sibling && nest > MAX_BLOCK_NESTING) {
         break;
       }
@@ -764,7 +768,7 @@ function codeBlocks(text: string): Blocks {
       reader.code.live &&= depth === matched && depth >= reader.code.depth;
       reader.code.since = Math.max(reader.code.since, reader.row);
     } else if (indentedOpen) {
-      const before = depth === 0 ? reader.last : reader.stack[depth - 1].last;
+      const before = depth === 0 ? reader.last : (reader.stack[depth - 1]?.last ?? "none");
       reader.code.live = true;
       reader.code.depth = depth;
       reader.code.since = BLANK_ROW;
