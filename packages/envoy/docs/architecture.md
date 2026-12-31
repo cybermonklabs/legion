@@ -4385,6 +4385,7 @@ A call that records nothing names nobody, since a session that an attempt names 
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
 The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
 The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
+A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 A tried row without a cause means that a send began and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).

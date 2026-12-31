@@ -500,6 +500,20 @@ func TestTheIntentOfARolesPostRemembersALostAnswerHoweverItEnds(t *testing.T) {
 		}
 	}
 	for _, kind := range both {
+		t.Run("the listener lost it, before the setting turned, "+kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleSendRig(t)
+			post := rig.seed(t, kind)
+			rig.reads.set(holds(first, "steer"))
+			rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = $2 where post_id = $1`, post.ID, contracts.StoreUnconfirmedCause)
+			answered(rolesend.Answer{Outcome: rolesend.Unavailable})(t, rig, post)
+			if sends := len(rig.sender.requests()); sends != 1 {
+				t.Errorf("the relay made %d sends, want 1", sends)
+			}
+			if intent := testserver.IntentOfPost(t, rig.database, post.ID); core.DerefForTest(intent.LastError) != contracts.StoreUnconfirmedCause {
+				t.Errorf("after the try, which sent nothing, the intent says %q, want the listener's %q", core.DerefForTest(intent.LastError), contracts.StoreUnconfirmedCause)
+			}
+		})
 		t.Run("its time runs out after a stop, "+kind, func(t *testing.T) {
 			t.Parallel()
 			rig := newRoleSendRig(t)

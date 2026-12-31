@@ -279,7 +279,7 @@ var orderLimits = []struct {
 		unknown := o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry && o.reader == aHoldsRoute)
 		return unknown && wrong == "a has the text of the post alone, by a copy"
 	}},
-	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 72, beforeRouteLost: 73, endedFollowerLost: 52, endedRouteLost: 52}, func(o order, wrong string) bool {
+	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 74, beforeRouteLost: 74, endedFollowerLost: 52, endedRouteLost: 52}, func(o order, wrong string) bool {
 		return o.answerLost() && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
 	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{ofMessages: 3, besideFollower: 3, besideRoute: 3, beforeFollower: 3, beforeRoute: 3, endedFollower: 3, endedRoute: 3}, func(o order, wrong string) bool {

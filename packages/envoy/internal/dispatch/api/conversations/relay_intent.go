@@ -618,10 +618,10 @@ var stampTrySQL = `
 // record of the try would write it.
 //
 // Where the try sends, it takes away the cause of an earlier try that did not arrive: if Dispatch stops before
-// it records this try, that cause would speak for a message that the role's holder may have. A try of the role
-// service also takes a cause of the listener away that says so, since a stop then leaves the role service's
-// own (rolesend.UnconfirmedCause). That one stays while the try is on its way: another copy of the comment can
-// read it meanwhile.
+// it records this try, that cause would speak for a message that the role's holder may have. A cause that says
+// that an earlier try may have arrived stays, since another copy of the comment can read it meanwhile. A try of
+// the role service puts its own in the place of one of the listener, which a stop then leaves
+// (rolesend.UnconfirmedCause).
 func (s *Server) stampTry(
 	ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, outcome SendOutcome, throughRoleService bool,
 ) (*stampedTry, error) {
@@ -633,10 +633,10 @@ func (s *Server) stampTry(
 		tried := intent
 		tried.FirstTriedAt = firstTried
 		try.newCause, cause = true, new(intentFailure(tried, outcome))
+	case rolesend.LastingCause(earlier) == "":
+		try.newCause = earlier != ""
 	case throughRoleService:
-		try.newCause = earlier != "" && earlier != rolesend.UnconfirmedCause
-	default:
-		try.newCause = earlier != "" && rolesend.LastingCause(earlier) == ""
+		try.newCause, cause = true, new(rolesend.UnconfirmedCause)
 	}
 	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.newCause, cause).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
