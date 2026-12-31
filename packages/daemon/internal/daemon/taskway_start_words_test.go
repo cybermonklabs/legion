@@ -63,9 +63,11 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
 			return supervise.TaskByCommand(c, p.agentProgramRole(c.Role), p.agentRuns.ordered(c.Token, c.Generation))
 		}
-		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject}
+		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject,
+			gatedSteps: rig.engine.GatedSteps()}
 		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
 		rig.sup.deps.RetroWakeHolds, rig.sup.deps.RetroAfterCloseHolds = checks.retroWakeHolds, checks.retroAfterCloseHolds
+		rig.sup.deps.DesignNews = checks.designNews
 		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
 		}
@@ -458,16 +460,21 @@ func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
 		return owed
 	}
 	moves(true)
+	first := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(first)
 	r.runner.failFinish = func(record.OutboxRow) error {
 		r.runner.failFinish = nil
 		moves(false, true)
 		return nil
 	}
-	r.run(r.architectStart(record.SuperviseRequest{News: true}))
-	if !owed() {
-		t.Fatal("the gate opened again after the start read its news, and nothing owes the architect that opening")
+	r.run(first)
+	if len(r.sent) != 1 || !owed() {
+		t.Fatalf("the gate opened again after the words of the start read its news, and %d messages leave the architect owed that opening=%t, want one and owed",
+			len(r.sent), owed())
 	}
-	r.run(r.architectStart(record.SuperviseRequest{News: true}))
+	second := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(second)
+	r.run(second)
 	if owed() {
 		t.Fatal("the next start said the opening, and it is still owed")
 	}
@@ -475,11 +482,15 @@ func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
 
 func TestAStartEndsOnlyWhenItsWordsAreStored(t *testing.T) {
 	t.Parallel()
-	for name, refused := range map[string]string{
-		"the message":                       "before insert on outbox for each row when (new.kind = 'agent_message')",
-		"that the design change is told of": "before insert or update on design_news_told for each row",
+	for _, tc := range []struct {
+		name, refused string
+		runs          int
+		kind          record.OutboxKind
+	}{
+		{"the message", "before insert on outbox for each row when (new.kind = 'agent_message')", 1, record.OutboxKindSupervise},
+		{"that the design change is told of", "before insert or update on design_news_told for each row", 2, record.OutboxKindAgentMessage},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newCommandArchitect(t)
 			r.takeTheImplementersTask()
@@ -493,20 +504,30 @@ func TestAStartEndsOnlyWhenItsWordsAreStored(t *testing.T) {
 				}
 			}
 			exec("create function refuse_words() returns trigger language plpgsql as $$ begin raise exception 'the disk is full'; end $$")
-			exec("create trigger refuse_words " + refused + " execute function refuse_words()")
-			r.run(id)
+			exec("create trigger refuse_words " + tc.refused + " execute function refuse_words()")
+			for range tc.runs {
+				r.run(id)
+			}
 			row, _, held := rowUnder(t, r.pool, id)
-			if !held || row.Kind != record.OutboxKindSupervise {
-				t.Fatalf("the store refused %s, and the start is held=%t as %s, want it kept", name, held, row.Kind)
+			if !held || row.Kind != tc.kind {
+				t.Fatalf("the store refused %s, and the row is held=%t as %s, want it kept as %s", tc.name, held, row.Kind, tc.kind)
 			}
 			if told := r.toldVersion(); told != 4 {
-				t.Fatalf("the store refused %s, and the architect counts as told of version %d, want 4", name, told)
+				t.Fatalf("the store refused %s, and the architect counts as told of version %d, want 4", tc.name, told)
 			}
 			exec("drop function refuse_words cascade")
 			r.run(id)
 			r.run(id)
 			wantRowDone(t, r.pool, id)
-			oneMessage(t, r.sent, "ses-implementer", "Retry limits")
+			if len(r.sent) == 0 {
+				t.Fatal("the agent was sent nothing, want the words of the start")
+			}
+			oneMessage(t, r.sent[:1], "ses-implementer", "Retry limits")
+			for _, again := range r.sent[1:] {
+				if again.IdempotencyKey != r.sent[0].IdempotencyKey || again.Text != r.sent[0].Text {
+					t.Fatalf("a send after a finish that failed is %+v, want the first send %+v again with its key", again, r.sent[0])
+				}
+			}
 			if told := r.toldVersion(); told != 5 {
 				t.Fatalf("the message was sent, and the architect counts as told of version %d, want 5", told)
 			}

@@ -170,13 +170,32 @@ func (w *heldWords) boot() {
 	readyUp(w.ctx, w.t, w.machine, w.token)
 }
 
+func implementingRoot() record.Issue {
+	root := checkRoot()
+	root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
+	return root
+}
+
+func (w *heldWords) waitTimeCame() record.SuperviseRequest {
+	w.t.Helper()
+	at := time.Now().UTC().Add(-time.Hour)
+	w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
+		if err != nil || !found {
+			return fmt.Errorf("the implementer's run: found=%t, %w", found, err)
+		}
+		if err := w.records.PutRunWait(ctx, tx, run.Ref, w.token, record.RunWait{ID: "wait-9", WaitingOn: "the remote check",
+			Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Minute), TakenEntry: run.Entry.Entry}); err != nil {
+			return err
+		}
+		_, err = w.records.EndRunWait(ctx, tx, run.Ref, "wait-9", record.WaitTimeCame, "wait-due:wait-9", at.Add(time.Minute))
+		return err
+	})
+	return record.SuperviseRequest{WaitID: "wait-9", Task: "The time of your wait wait-9 came.\nYou waited on this: the remote check"}
+}
+
 func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 	t.Parallel()
-	running := func() record.Issue {
-		root := checkRoot()
-		root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
-		return root
-	}
 	for _, tc := range []struct {
 		name   string
 		root   func() record.Issue
@@ -199,22 +218,7 @@ func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 			check.LookOpen = false
 			putProductionCheck(w.t, w.pool, w.records, check)
 		}},
-		{"the time of a wait that was declared again", running, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
-			at := time.Now().UTC().Add(-time.Hour)
-			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
-				run, found, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
-				if err != nil || !found {
-					return fmt.Errorf("the implementer's run: found=%t, %w", found, err)
-				}
-				if err := w.records.PutRunWait(ctx, tx, run.Ref, w.token, record.RunWait{ID: "wait-9", WaitingOn: "the remote check",
-					Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Minute), TakenEntry: run.Entry.Entry}); err != nil {
-					return err
-				}
-				_, err = w.records.EndRunWait(ctx, tx, run.Ref, "wait-9", record.WaitTimeCame, "wait-due:wait-9", at.Add(time.Minute))
-				return err
-			})
-			return record.SuperviseRequest{WaitID: "wait-9", Task: "The time of your wait wait-9 came.\nYou waited on this: the remote check"}
-		}, func(w *heldWords) {
+		{"the time of a wait that was declared again", implementingRoot, claim.RoleImplementer, (*heldWords).waitTimeCame, func(w *heldWords) {
 			at := time.Now().UTC()
 			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
 				run, _, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
@@ -225,7 +229,7 @@ func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 					Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry})
 			})
 		}},
-		{"a step whose run ended", running, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
+		{"a step whose run ended", implementingRoot, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
 			var entry int64
 			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
 				run, _, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
@@ -322,24 +326,73 @@ func TestTheWordsOfAStartReachTheRetrosAgentThatAProjectReleaseStopped(t *testin
 	}
 }
 
+func (w *heldWords) personStops() {
+	w.t.Helper()
+	if err := w.machine.Handle(w.ctx, supervise.RequestStop{Claim: w.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		w.t.Fatalf("a person's stop of the agent: %v", err)
+	}
+	w.machine.Wait()
+	over, err := w.runner.overClaimsOf(w.ctx, w.root.Key)
+	if got := w.machine.Claim(); err != nil || got.State != supervise.StateQueued || !over[w.token] {
+		w.t.Fatalf("after a person's stop the agent is %s and over=%t (%v); want it queued and over, as a claim of a closed issue is", got.State, over[w.token], err)
+	}
+}
+
+func (w *heldWords) keptUnsent(id int64, when string) {
+	w.t.Helper()
+	if _, kept, held := rowUnder(w.t, w.pool, id); !held || len(w.told.sent) != 0 {
+		w.t.Fatalf("%s the words are held=%t (%q) and sent as %+v; want them kept", when, held, kept, w.told.sent)
+	}
+}
+
+func TestAPersonsStopKeepsTheWordsOfARetroForItsNextRun(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token), Task: retroTaskLine(closed)})
+	w.refusedOnce(id)
+	w.personStops()
+	w.run(id)
+	w.keptUnsent(id, "after a person's stop of the retro's agent")
+	if err := w.machine.Handle(w.ctx, supervise.RequestAskedRetry{Claim: w.token, By: supervise.AskedByOperator}); err != nil {
+		t.Fatalf("a person's retry of the agent: %v", err)
+	}
+	readyUp(w.ctx, t, w.machine, w.token)
+	w.run(id)
+	w.said("Phase: retro.")
+	wantRowDone(t, w.pool, id)
+}
+
 func TestTheWordsOfAStartEndWhenTheirClaimIsOverForGood(t *testing.T) {
 	t.Parallel()
+	retroWords := func(w *heldWords, run uint64) int64 {
+		id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
+		w.refusedOnce(id)
+		return id
+	}
+	olderWordsAfterTheRetros := func(w *heldWords, run uint64) int64 {
+		id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
+		w.run(id)
+		w.said("Phase: retro.")
+		return enqueueID(w.t, w.pool, w.records, mustOutboxRow(w.t, w.root.Key, record.AgentMessage{Role: w.role, Start: true, Text: olderWords}, time.Now()))
+	}
+	releaseStops := func(w *heldWords) {
+		w.t.Helper()
+		if err := w.machine.Handle(w.ctx, supervise.RequestEnd{Claim: w.token, ProjectRelease: true,
+			Reason: "the project release stops it to delete its pod"}); err != nil {
+			w.t.Fatalf("the release's stop of the agent: %v", err)
+		}
+		w.machine.Wait()
+	}
 	for _, tc := range []struct {
 		name  string
 		words func(*heldWords, uint64) int64
-		end   supervise.RequestEnd
+		stop  func(*heldWords)
+		line  string
 	}{
-		{"a stop that is no release's", func(w *heldWords, run uint64) int64 {
-			id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
-			w.refusedOnce(id)
-			return id
-		}, supervise.RequestEnd{Reason: "a person stops it"}},
-		{"a release's stop after which the retro ended", func(w *heldWords, run uint64) int64 {
-			id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
-			w.run(id)
-			w.said("Phase: retro.")
-			return enqueueID(w.t, w.pool, w.records, mustOutboxRow(w.t, w.root.Key, record.AgentMessage{Role: w.role, Start: true, Text: olderWords}, time.Now()))
-		}, supervise.RequestEnd{ProjectRelease: true, Reason: "the project release stops it to delete its pod"}},
+		{"a person's stop after which the retro ended", retroWords, (*heldWords).personStops, wordsEnd},
+		{"a person's stop of words an older daemon stored, after which the retro ended", olderWordsAfterTheRetros, (*heldWords).personStops, wordsOver},
+		{"a release's stop after which the retro ended", olderWordsAfterTheRetros, releaseStops, wordsOver},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -348,19 +401,74 @@ func TestTheWordsOfAStartEndWhenTheirClaimIsOverForGood(t *testing.T) {
 			run := w.openRetroAfterClose(closed, w.token)
 			id := tc.words(w, run)
 			w.told.sent, w.told.tries = nil, nil
-			end := tc.end
-			end.Claim = w.token
-			if err := w.machine.Handle(w.ctx, end); err != nil {
-				t.Fatalf("the stop of the agent: %v", err)
-			}
-			w.machine.Wait()
-			if end.ProjectRelease {
-				w.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport)
-			}
+			tc.stop(w)
 			w.run(id)
-			w.endedUnsent(id, wordsOver)
+			w.keptUnsent(id, "while the retro of the stopped agent is open")
+			w.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport)
+			w.run(id)
+			w.endedUnsent(id, tc.line)
 		})
 	}
+}
+
+func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	logs := &syncBuffer{}
+	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	first := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(first)
+	if row, _, held := rowUnder(t, r.pool, first); !held || row.Kind != record.OutboxKindAgentMessage {
+		t.Fatalf("the first start is held=%t as %s, want its words stored", held, row.Kind)
+	}
+	r.refuse = errors.New("envoy does not answer")
+	r.run(first)
+	r.refuse = nil
+	if len(r.tries) != 1 || len(r.sent) != 0 {
+		t.Fatalf("the first words were tried %d times and sent %d times, want one refused try", len(r.tries), len(r.sent))
+	}
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
+			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
+			return err
+		}
+		return r.records.PutDesignChanges(ctx, tx, record.DesignChanges{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6},
+			State: record.DesignChangesRead, ReadAt: time.Now().UTC(), Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}})
+	})
+	second := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(second)
+	r.run(second)
+	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
+	r.run(first)
+	if len(r.sent) != 1 {
+		t.Fatalf("the older design news followed its replacement: the agent has %d messages %+v, want one", len(r.sent), r.sent)
+	}
+	wantRowDone(t, r.pool, first)
+	wantRowDone(t, r.pool, second)
+	if said := logs.String(); strings.Count(said, wordsEnd) != 1 || !strings.Contains(said, "news of the approved design") {
+		t.Fatalf("the log says %q %d times, want once with why the news no longer stands:\n%s", wordsEnd, strings.Count(said, wordsEnd), said)
+	}
+}
+
+func TestTheWordsOfAWaitHoldWhileItsAgentLaunches(t *testing.T) {
+	t.Parallel()
+	w := newHeldWords(t, []record.Issue{implementingRoot()}, claim.RoleImplementer)
+	id := w.queue(w.waitTimeCame())
+	if got := w.machine.Claim(); got.State == supervise.StateQueued || supervise.SaidReady(got.State) {
+		t.Fatalf("after its start the agent is %s, want it launching", got.State)
+	}
+	w.run(id)
+	w.keptUnsent(id, "while the agent launches")
+	if len(w.told.tries) != 0 {
+		t.Fatalf("the words were tried %d times while the agent launched, want none", len(w.told.tries))
+	}
+	readyUp(w.ctx, t, w.machine, w.token)
+	w.run(id)
+	w.said("You waited on this: the remote check")
+	wantRowDone(t, w.pool, id)
 }
 
 func TestTheWordsAnOlderDaemonStoredAreSentAsBefore(t *testing.T) {
