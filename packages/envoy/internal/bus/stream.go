@@ -405,9 +405,10 @@ func IsLegionReportSubject(topic string) bool {
 // (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
-// DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
-// run's job events (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+// DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
+// deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
+// no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
+// of Dispatch's selection store.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,

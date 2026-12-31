@@ -105,6 +105,8 @@ type ForeignEntry struct {
 
 type PrivateProjectsSync struct {
 	Compared     bool
+	Overtaken    bool
+	Marked       bool
 	Put, Deleted []string
 	Foreign      []ForeignEntry
 	Unexplained  []UnexplainedProject
@@ -188,7 +190,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, err
 		}
 		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
-			pass.Compared = true
+			pass.Compared, pass.Marked = true, true
 			return pass, nil
 		}
 	}
@@ -196,7 +198,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if err != nil {
 		return pass, err
 	}
-	pass.Compared = true
+	pass.Compared, pass.Marked = true, standing.marked
 	ctx, cancel := clock.WithShownTimeout(p.client.ownClock(), ctx, privateProjectsWriteWait)
 	defer cancel()
 	compared := standing.compared()
@@ -227,6 +229,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: project, Found: key.foreign})
 		}
 		if IsCASConflict(err) {
+			pass.Overtaken = true
 			complete = false
 			continue
 		}
@@ -247,6 +250,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
+		pass.Marked = true
 		if standing.foreignMarker != "" {
 			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: PrivateProjectsSyncedKey, Found: standing.foreignMarker})
 		}
