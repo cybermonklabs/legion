@@ -23,6 +23,8 @@ Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daem
 A comment, an ask or a named version that waited behind a write whose commit failed, such as a refused close, can keep the id of a block that Dispatch never stored.
 The close of an issue can store a version with text that Dispatch never saved.
 A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
+A close that the fence refuses in one of its steps can answer `409 ISSUE_CHANGED`, a `503`, or `200` for an issue that the new leader closed, in place of `409 STALE_EPOCH`.
+A Rewrite of a decision can keep words that its document lost because its save failed.
 So stop every Legion daemon that names an epoch before such a roll back.
 
 Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.
