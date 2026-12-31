@@ -730,7 +730,7 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 		name    string
 		sources []source
 	}{{"table", table}, {"repository", repository}} {
-		compared, left := 0, 0
+		compared, bare, left := 0, 0, 0
 		for _, s := range group.sources {
 			for _, r := range s.readings {
 				args := make([]string, len(r.words))
@@ -742,6 +742,9 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 					continue
 				}
 				compared++
+				if len(args) == 0 {
+					bare++
+				}
 				found := check.problem(r.words, r.place).problem
 				refused, why := programRefuses(args)
 				if (found != "") == refused {
@@ -754,10 +757,10 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, strings.Join(args, " "), found, why)
 			}
 		}
-		if compared == 0 {
-			t.Errorf("UNKNOWN: the test compared no %s text with the program and left out %d", group.name, left)
+		if compared == bare {
+			t.Errorf("UNKNOWN: the test compared no %s text that has a word after envoy (it compared %d of envoy alone and left out %d)", group.name, bare, left)
 		}
-		t.Logf("%s: compared %d texts with the program and left out %d", group.name, compared, left)
+		t.Logf("%s: compared %d texts with the program, %d of them envoy alone, and left out %d", group.name, compared, bare, left)
 	}
 	for id, why := range exceptions {
 		if !used[id] {
