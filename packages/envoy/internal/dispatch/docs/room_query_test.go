@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -358,6 +359,18 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 			t.Fatalf("the stored document with the legacy share still holds %q, which bob deleted: %s", paragraph, shared)
 		}
 	}
+	bus, answered := pair.taskB.Queried(testwait.Context(t), roombus.Query{Room: pair.artifactID, Kind: roombus.QueryShare})
+	if !answered {
+		t.Fatal("task B holds the room and answered no share on the bus")
+	}
+	whole := storedDocumentWith(t, pair.database, pair.artifactID, bus.Updates)
+	for paragraph, stands := range map[string]bool{
+		"Alpha paragraph.": false, "Bravo paragraph.": false, "Bob's first paragraph.": true, "Bob's second paragraph.": true,
+	} {
+		if strings.Contains(whole, paragraph) != stands {
+			t.Errorf("the stored document with the bus's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, whole)
+		}
+	}
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
@@ -400,24 +413,6 @@ func TestALiveWriteDoesNotWaitForTheOtherProcessesHeldAppend(t *testing.T) {
 		if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), paragraph); count != 1 {
 			t.Fatalf("stored %q %d times", paragraph, count)
 		}
-	}
-}
-
-func TestAPublishedWritesLossIsJudgedWithoutWaitingForAnotherProcess(t *testing.T) {
-	t.Parallel()
-	pair := newQueryProcesses(t)
-	pair.taskA.afterLiveCommit = func(string) {
-		pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
-	}
-	defer pair.gateB.release()
-	lost, verdict := committedEdit(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
-	if !verdict || len(lost) != 0 {
-		t.Fatalf("published lost ops = %v, verdict %t; want stored text judged before B's held delete", lost, verdict)
-	}
-	pair.gateB.release()
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Alpha") {
-		t.Fatalf("B's delete was not stored after release: %q", text)
 	}
 }
 

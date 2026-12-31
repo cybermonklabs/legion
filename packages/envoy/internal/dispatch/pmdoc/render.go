@@ -14,6 +14,7 @@ import (
 const RendererVersion = 14
 
 type renderer struct {
+	renderCounts
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -36,9 +37,11 @@ type renderer struct {
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
+	spansCutShort                      bool
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
+	rowLines                           map[*Node]string
 }
 
 type BlockOffset struct {
@@ -180,24 +183,35 @@ type footnoteLabelSet struct {
 	hasBracket       bool
 }
 
+func newFootnoteLabelSet() footnoteLabelSet {
+	return footnoteLabelSet{}
+}
+
+func (labels *footnoteLabelSet) add(label string) {
+	if labels.keys == nil {
+		labels.keys, labels.lowered = make(map[string]bool), make(map[string]bool)
+	}
+	labels.keys[FootnoteLabelKey(label)] = true
+	labels.lowered[strings.ToLower(label)] = true
+	runeCount := 0
+	for range label {
+		runeCount++
+	}
+	labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
+	labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+}
+
 func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
 func definedFootnoteLabels(doc *Node) footnoteLabelSet {
-	labels := footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.Type == "footnote_definition" {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
-				labels.keys[FootnoteLabelKey(label)] = true
-				labels.lowered[strings.ToLower(label)] = true
-				runeCount := 0
-				for range label {
-					runeCount++
-				}
-				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+				labels.add(label)
 			}
 		}
 		for _, child := range node.Children {
@@ -829,7 +843,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 }
 
 func asWritten(doc *Node) *Node {
-	return charactersWrittenTree(writtenTree(doc, true, true), true)
+	return charactersWrittenTree(writtenTree(doc, true, true))
 }
 
 func writtenTree(node *Node, lineBreaks, alike bool) *Node {
@@ -992,13 +1006,10 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
-	if !literalBlocks && exchangeBodyOf(node.Type) == exchangeTextBody {
-		return node
-	}
+func charactersWrittenTree(node *Node) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {
-		written := charactersWrittenTree(child, literalBlocks)
+		written := charactersWrittenTree(child)
 		if written == child {
 			continue
 		}

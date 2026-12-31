@@ -4,13 +4,15 @@ package apitest
 
 import (
 	"context"
-	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const CheckPerson = "a.person@d.example"
@@ -28,32 +30,21 @@ type CacheClock struct {
 
 func (c CacheClock) Now() time.Time { return c.Reads.Now() }
 
-func SocketClosesAtNext(t *testing.T, reads *VerifierClock, next time.Time, what string, open func() (bool, string)) {
+func SeedCheckCookie(t *testing.T, database *store.Store) http.Header {
 	t.Helper()
-	AwaitArmedAt(t, reads.Fake, "the check of "+what+" at its entry's end", next)
-	release := reads.Hold(t, next)
-	before := reads.Reads.Load()
-	reads.Fake.Set(next)
-	at := next.Format(time.RFC3339Nano)
-	testwait.Until(t, fmt.Sprintf("the check of %s at %s to read the held clock, or the socket's end", what, at), func() (int64, bool) {
-		read := reads.Reads.Load()
-		isOpen, _ := open()
-		return read, !isOpen || read > before
-	})
-	if isOpen, how := open(); !isOpen {
-		t.Fatalf("%s ended (%s) before its check at %s read the held clock, want it open until that check: an earlier check closed it", what, how, at)
+	ctx := context.Background()
+	if err := peoplestore.NewPgPeopleStore(database.Pool, TestSigningKey, nil).SignIn(ctx, CheckPerson, "refresh-token", ""); err != nil {
+		t.Fatalf("record the sign-in: %v", err)
 	}
-	release()
-}
-
-func DocumentSocketOpen(peer *SyncedPeer) func() (bool, string) {
-	connection := peer.Connection()
-	return func() (bool, string) {
-		if !Ended(connection.Ended) {
-			return true, ""
-		}
-		return false, fmt.Sprintf("close frame %d", connection.CloseFrame())
+	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(ctx, CheckPerson)
+	if err != nil {
+		t.Fatalf("establish the session: %v", err)
 	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(CheckPerson, generation, TestSigningKey, false))
+	if err != nil {
+		t.Fatalf("parse the session cookie: %v", err)
+	}
+	return http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
 }
 
 func BrokerAnswerHolds() time.Duration {

@@ -45,10 +45,10 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 }
 
 func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error) {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	store.QueueLockWait(batch, "lock the queue's input tables", `lock table issues, artifacts, artifact_versions in access share mode`)
 	store.QueueLockWait(batch, "lock the queue's own tables", `lock table embeddings, embedding_queue in row exclusive mode`)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return nil, err
 	}
 	kinds, ids, _ := itemKeys(rows)
@@ -110,7 +110,7 @@ func coverageKeys(ctx context.Context, tx pgx.Tx, query string, keys []string) (
 	return set, nil
 }
 
-func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
+func takeItemOwners(ctx context.Context, q store.Queryer, rows []pendingRow) ([]int, error) {
 	kinds, ids, _ := itemKeys(rows)
 	return upkeep.TakeItemOwners(ctx, q, kinds, ids)
 }
@@ -253,9 +253,21 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 			pending = append(pending, row)
 		}
 	}
-	var settled int64
-	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		kept, kinds, ids, hashes, err := lockStore(ctx, tx, stored)
+	settled := 0
+	for chunk := range slices.Chunk(stored, commitChunkRows) {
+		n, err := settleChunk(ctx, deps, chunk)
+		if err != nil {
+			return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)
+		}
+		settled += n
+	}
+	return pending, settled, nil
+}
+
+func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int, err error) {
+	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
+		settled = 0
+		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
 		if err != nil || len(kept) == 0 {
 			return err
 		}
@@ -264,13 +276,10 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 			return err
 		}
 		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, identity)
-		settled = tag.RowsAffected()
+		settled = int(tag.RowsAffected())
 		return err
 	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)
-	}
-	return pending, int(settled), nil
+	return settled, err
 }
 
 const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`

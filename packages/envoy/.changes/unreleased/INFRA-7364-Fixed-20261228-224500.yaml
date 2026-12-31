@@ -7,7 +7,7 @@ body: |-
   loaded the whole document before.
 
   The 3 connections come out of the shared pool, whose default (`DISPATCH_POOL_SIZE_SHARED`) goes
-  from 51 to 48, so a process at its default sizes still opens at most 140. A deployment that sets
+  from 51 to 48, so a process at its default sizes still opens at most 144. A deployment that sets
   `DISPATCH_POOL_SIZE_SHARED` itself opens 3 more connections in each process: lower the setting by
   3 to keep the total. The new pool has no setting, and the connection gauges at `/metrics` name it
   `document-checks`.

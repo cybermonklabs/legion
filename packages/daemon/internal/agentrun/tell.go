@@ -42,6 +42,10 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	r.telling.Lock()
 	defer r.telling.Unlock()
 	all = !r.sendSaved(ctx)
+	if err := r.failure(r.journal.Save()); err != nil {
+		r.log.Warn("the journal cannot be saved", "error", err)
+		all = false
+	}
 	for _, end := range r.journal.Unconfirmed() {
 		if i := slices.IndexFunc(end.Saved, r.holdsBack); i >= 0 {
 			r.log.Warn("the end of a turn waits for the answer to a saved request", "turn", end.Turn, "key", end.Saved[i])
@@ -60,10 +64,16 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.free() && len(r.journal.Unconfirmed()) == 0 {
+	if !r.free() || len(r.journal.Unconfirmed()) > 0 {
+		return all
+	}
+	r.mu.Unlock()
+	passed := r.passRefusalsOn(ctx)
+	r.mu.Lock()
+	if r.free() && passed {
 		r.dropSaved()
 	}
-	return all
+	return all && passed
 }
 
 func (r *runner) sendSaved(ctx context.Context) (left bool) {

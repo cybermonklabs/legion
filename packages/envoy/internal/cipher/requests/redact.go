@@ -4,15 +4,11 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/credentialform"
 )
-
-// redactedArgument is what a release records in place of each run of an argument that holds a
-// secret.
-const redactedArgument = "[redacted]"
 
 // minRedactedBytes is the shortest handed-out value, and the shortest string of a stored JSON
 // value, that a release redacts wherever it occurs. A shorter one is left as written: marking
@@ -22,47 +18,30 @@ const redactedArgument = "[redacted]"
 // that starts a value of this length or more.
 const minRedactedBytes = 8
 
-// credentialToken is one token shape a release redacts wherever it came from: the prefix that
-// names it, the characters of its body, and the fewest of them a whole token holds. Both
-// patterns are built from this one table, so a shape added here is matched whole and at the cut
-// alike.
-type credentialToken struct {
-	prefix, body string
-	least        int
-}
+// signedTokenAtCut matches what a cut leaves of a whole signed JWT, which can end in any of its
+// parts: a header that ended before the cut has the least length of a whole one's
+// (credentialform), and one that the cut ran through can have any. So other base64 text that starts
+// with eyJ and ends an argument record.ReachesTheCut accepts is redacted too, also where the
+// argument was that long to begin with.
+const signedTokenAtCut = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
 
-// credentialTokens are the token shapes the common secret scanners name.
-var credentialTokens = []credentialToken{
-	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},
-	{`github_pat_`, `[A-Za-z0-9_]`, 22},
-	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},
-	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},
-	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},
-	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},
-}
+// knownCredentialAtCut matches the start of a form of credentialform running to an argument's end,
+// which is what a cut leaves of a token that crossed it: too short for the token's own length, and
+// still its first bytes. A PEM private key needs none here, since its whole form runs to the end of
+// a text that a cut ended.
+var knownCredentialAtCut = credentialAtCut()
 
-// pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the
-// argument first, to the argument's end, so it needs no form of its own at the cut.
-const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
-
-// knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
-// the start of a token shape running to an argument's end, which is what a cut leaves of a token
-// that crossed it: too short for the token's own length, and still its first bytes.
-var knownCredential, knownCredentialAtCut = credentialPatterns()
-
-func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
-	starts := make([]string, 0, len(credentialTokens))
-	for _, token := range credentialTokens {
-		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
-		starts = append(starts, token.prefix+token.body+"*")
+func credentialAtCut() *regexp.Regexp {
+	starts := []string{signedTokenAtCut}
+	for _, token := range credentialform.Tokens {
+		starts = append(starts, token.Prefix+token.Body+"*")
 	}
-	return regexp.MustCompile(strings.Join(wholes, "|")), regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
+	return regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
 }
 
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
-// replaced by redactedArgument and a NUL byte by U+FFFD, then cut again, since a marker can be
+// replaced by credentialform.Mark and a NUL byte by U+FFFD, then cut again, since a marker can be
 // longer than what it replaced. It cuts first so the redaction reads no more of a session's body
 // than a release records, however large the body; the rule at the cut catches a secret the cut
 // ran through. A NUL byte is in no argument a process runs with, and the JSON a grant.used row
@@ -85,64 +64,45 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 	return logged
 }
 
-// redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every knownCredential match; and,
-// in an argument that record.ReachesTheCut, an end that is the start of a value or of a token
-// shape, which is what a cut leaves of a secret it ran through. It marks every such byte before
-// it writes anything, so two secrets that overlap are one run with no tail of either left over,
-// and a marker the replacement writes is never matched again.
+// redactArgument is arg with each run that holds a secret replaced by one credentialform.Mark: every
+// place a value of values occurs or a credential of a known form stands (credentialform.Spans),
+// overlapping ones included; and, in an argument that record.ReachesTheCut, an end that is the start
+// of a value or of a known form, which is what a cut leaves of a secret it ran through. It finds
+// every such run before it writes anything, so two secrets that overlap are one run with no tail of
+// either left over, and a marker the replacement writes is never matched again.
 func redactArgument(arg string, values []string) string {
-	var covered []bool
-	mark := func(from, to int) {
-		if covered == nil {
-			covered = make([]bool, len(arg))
-		}
-		for i := from; i < to; i++ {
-			covered[i] = true
-		}
-	}
+	ends := make([]int, len(arg))
+	hide := func(from, to int) { ends[from] = max(ends[from], to) }
 	for _, value := range values {
 		for at := 0; at < len(arg); {
 			found := strings.Index(arg[at:], value)
 			if found < 0 {
 				break
 			}
-			mark(at+found, at+found+len(value))
+			hide(at+found, at+found+len(value))
 			at += found + 1
 		}
-	}
-	for _, match := range knownCredential.FindAllStringIndex(arg, -1) {
-		mark(match[0], match[1])
 	}
 	if record.ReachesTheCut(arg) {
 		for _, value := range values {
 			for k := min(len(value)-1, len(arg)); k > 0; k-- {
 				if strings.HasSuffix(arg, value[:k]) {
-					mark(len(arg)-k, len(arg))
+					hide(len(arg)-k, len(arg))
 					break
 				}
 			}
 		}
 		if match := knownCredentialAtCut.FindStringIndex(arg); match != nil {
-			mark(match[0], match[1])
+			hide(match[0], match[1])
 		}
 	}
-	if covered == nil {
-		return arg
-	}
-	var out strings.Builder
-	for i := 0; i < len(arg); {
-		if !covered[i] {
-			out.WriteByte(arg[i])
-			i++
-			continue
-		}
-		out.WriteString(redactedArgument)
-		for i < len(arg) && covered[i] {
-			i++
+	secrets := credentialform.Spans(arg)
+	for from, to := range ends {
+		if to > 0 {
+			secrets = append(secrets, credentialform.Span{From: from, To: to})
 		}
 	}
-	return out.String()
+	return credentialform.Replace(arg, secrets)
 }
 
 // handedOut is every value a session's release handed out or read, for loggedCommand to redact:

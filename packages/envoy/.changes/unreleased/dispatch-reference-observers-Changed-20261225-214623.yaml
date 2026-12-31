@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch shares one query observer group for mutually exclusive issue, message, project-document and agent-artifact reference targets instead of maintaining four groups.
+time: 2026-12-25T21:46:23Z
+custom:
+  Issue: INFRA-7284

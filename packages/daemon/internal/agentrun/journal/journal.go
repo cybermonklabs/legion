@@ -68,6 +68,21 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
+// forAPerson says what a person has to do when a start is refused because of what lies at a path of
+// the journal or of the saved requests.
+const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+
+// Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// content that cannot be read as what it should be. Any other error of the system, such as a full
+// disk, stays as it is, because the file at the path can be good.
+func Refusal(err error) error {
+	var system syscall.Errno
+	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, forAPerson)
+}
+
 // Conversation is the conversation of the agent, and the directory that it works in.
 type Conversation struct {
 	ID        string `json:"id"`
@@ -231,6 +246,7 @@ type Window struct {
 // changes the journal in one step.
 type Journal struct {
 	path string
+	dir  *os.File
 	now  func() time.Time
 	disk disk
 
@@ -240,6 +256,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -259,10 +276,14 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: renameIn},
 	}
 	if err := j.load(dir, flock); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		err = fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		if errors.Is(err, ErrInUse) || errors.Is(err, errOtherVersion) {
+			return nil, err
+		}
+		return nil, Refusal(err)
 	}
 	return j, nil
 }
@@ -273,12 +294,16 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	held := j.lock
-	j.lock, j.closed = nil, true
-	if held == nil {
-		return nil
+	held, dir := j.lock, j.dir
+	j.lock, j.dir, j.closed = nil, nil, true
+	var err error
+	if dir != nil {
+		err = dir.Close()
 	}
-	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+	if held == nil {
+		return err
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close(), err)
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system
@@ -313,17 +338,44 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start.
+// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = launch
+		s.Launch, s.WantsTask = launch, false
 		return nil
 	})
 }
 
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+func (j *Journal) WantsTask() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.WantsTask
+}
+
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
+func (j *Journal) SetWantsTask() error {
+	return j.change(func(s *state, _ time.Time) error {
+		j.asked, s.WantsTask = true, true
+		return nil
+	})
+}
+
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+func (j *Journal) ClearLaunch() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = Launch{}
+		return nil
+	})
+}
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
@@ -343,7 +395,7 @@ func (j *Journal) NewRun(run string) error {
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
 	})
 }
@@ -389,7 +441,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Own: m.Own, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -456,6 +508,17 @@ func (j *Journal) Busy(message string) (string, error) {
 		return "", err
 	}
 	return open, err
+}
+
+// Owe records a message of the launcher's own, which waits for a turn however long that takes. A message
+// that the journal knows stays as it is.
+func (j *Journal) Owe(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if _, known := s.Messages[message]; !known {
+			s.Messages[message] = entry{Deferred: true, Own: true, Since: now, At: now}
+		}
+		return nil
+	})
 }
 
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the

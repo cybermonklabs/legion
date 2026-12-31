@@ -117,8 +117,10 @@ function harContent(body: Buffer, mimeType: string) {
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
  * takes to a raw file before `normalise` reads it.
  */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
-  const har: Har = { log: { entries: [], version: "1.2" } };
+export async function captureReads(
+  page: Pick<Page, "route">,
+  har: Har = { log: { entries: [], version: "1.2" } }
+): Promise<Har> {
   await page.route(REPLAYED_ROUTES, async (route) => {
     const request = route.request();
     if (!capturable(request.method(), request.url())) {
@@ -265,8 +267,14 @@ function refuseACredential(har: Har): void {
   }
 }
 
-export function retargeted(text: string, origin: string): string {
-  return text.replaceAll(recordedOrigin, origin);
+export function retargeted(text: string, origin: string): Har {
+  const har = JSON.parse(text) as Har;
+  for (const { request } of har.log.entries) {
+    if (!request.url.startsWith(recordedOrigin)) continue;
+    const suffix = request.url.slice(recordedOrigin.length);
+    if (suffix === "" || /^[/?#]/.test(suffix)) request.url = `${origin}${suffix}`;
+  }
+  return har;
 }
 
 export const READS_ROUTE = "/api/v1/reference-reads";

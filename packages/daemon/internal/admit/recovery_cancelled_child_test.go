@@ -25,7 +25,7 @@ func recoverListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, liste
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if _, err := admission.Recover(ctx, tx, listed, 0, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+		if _, err := admission.Recover(ctx, tx, listed, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

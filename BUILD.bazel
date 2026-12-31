@@ -225,6 +225,7 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/ci-larger-parts.py",
+        ".github/scripts/ci-steps/select-affected-targets.sh",
         ".github/scripts/ci_larger_parts_test.py",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
@@ -289,6 +290,7 @@ tool_harness_test(
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
+            ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
@@ -301,6 +303,8 @@ tool_harness_test(
     )
     for name, case in [
         ("ci_build_and_test_test", "RecorderTest"),
+        # It runs ci.yaml's own step 17 times.
+        ("ci_build_and_test_exit_test", "ExitTest"),
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),
@@ -378,6 +382,7 @@ _CI_REQUIRED_PARTS = [
             ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
+            ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_package_parts_test.py",
             ".github/scripts/ci_required_test.py",
             ".github/scripts/full-ci-earlier-run.py",
@@ -411,7 +416,7 @@ tool_harness_test(
         ".github/workflows/ci-full.yaml",
         ".github/workflows/main-cache.yaml",
         "//bazel/sh:test-lib.sh",
-    ],
+    ] + glob([".github/scripts/ci-steps/*.sh"]),
     tags = ["block-network"],
     tools = [
         "git",
@@ -652,6 +657,7 @@ tool_harness_test(
     src = ".github/scripts/workflow-lint.sh",
     data = [".github/actionlint.yaml"] + glob([
         ".github/actions/**",
+        ".github/scripts/ci-steps/*.sh",
         ".github/workflows/*.y*ml",
     ]),
     tags = ["block-network"],
@@ -672,6 +678,7 @@ tool_harness_test(
     ],
     data = [".github/scripts/workflow_files_test.py"] + glob([
         ".github/**/action.y*ml",
+        ".github/scripts/ci-steps/*.sh",
         ".github/workflows/*.y*ml",
     ]),
     tags = ["block-network"],
@@ -821,12 +828,22 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-rollback-target.sh",
     ],
     tools = [
         "changie",
         "git",
         "jq",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_check_daemon_rollback_test",
+    size = "small",
+    src = ".github/scripts/release-check-daemon-rollback.test.sh",
+    data = [".github/scripts/release-check-daemon-rollback.sh"],
+    tools = ["git"],
 )
 
 # A program's packages are those of the go_library rules it is built from on any platform.
