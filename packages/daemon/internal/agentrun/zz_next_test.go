@@ -194,7 +194,11 @@ func TestZZAMessageBeforeATurnThatGivesNoAnswer(t *testing.T) {
 						v.prompt("m-83", "Go on.")
 					case "a person stops":
 						v.prompt("m-83", "Go on.")
-						time.AfterFunc(500*time.Millisecond, func() { v.stop(r.running()) })
+						time.AfterFunc(500*time.Millisecond, func() {
+							v.write(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{
+								"sessionId": r.opened, "_meta": map[string]any{legionacp.KeyTurn: r.running()},
+							}})
+						})
 					case "/compact":
 						v.prompt("m-83", "/compact")
 					case "daemon":
