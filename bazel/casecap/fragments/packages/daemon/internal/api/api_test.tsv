@@ -160,7 +160,7 @@
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
 ["TestAStampOfAnotherSetOfEntriesIsRefused"]	300
 ["TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters"]	300
-["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]	300
+["TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries"]	300
 ["TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError"]	300
 ["TestAStateSeqOfZeroIsServedAtItsContract"]	300
 ["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]	300
