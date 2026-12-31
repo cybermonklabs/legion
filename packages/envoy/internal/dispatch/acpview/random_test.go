@@ -156,7 +156,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		}
 		return len(f.rows) + len(f.done), size, beside
 	}
-	places := []place{{line: 0, offset: 1_000_000}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
+	places := []place{{line: 0, offset: 1}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
 	for line := 100; line < len(lines); line += 150 {
 		places = append(places, place{line: int64(line), to: c.newest()})
 		if end := slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") }); end >= 0 {
@@ -167,7 +167,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		at.log, at.picture = l.log, noPicture
 		records, size, beside := kept(at)
 		if records > 2*source.rows+50 || size > 512<<10+records*(64<<10) || beside > 512<<10 {
-			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes, %d of them of calls beside the page", at.line, at.to, at.offset, records, size, beside)
+			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d results of its last line left, keeps %d records and %d bytes, %d of them of calls beside the page", at.line, at.to, at.offset, records, size, beside)
 		}
 	}
 }

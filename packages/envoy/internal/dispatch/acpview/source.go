@@ -273,9 +273,9 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 }
 
 func (c *client) wanted(at place) span {
-	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, given: at.offset, at: at.at}
+	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, rest: at.offset, at: at.at}
 	if at.line == 0 {
-		want.to, want.given = c.newest(), 0
+		want.to, want.rest = c.newest(), 0
 	}
 	return want
 }

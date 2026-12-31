@@ -24,7 +24,7 @@ const (
 	hugeAgents = 10
 	hugeParts  = 110
 	linesAPart = 16
-	mostHeld   = 128 << 20
+	mostHeld   = 192 << 20
 	hugeStart  = 1_798_600_000_000
 )
 

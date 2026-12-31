@@ -26,7 +26,7 @@ type span struct {
 	session string
 	to      int64
 	before  int64
-	given   int
+	rest    int
 	at      int64
 	live    bool
 }
@@ -103,7 +103,7 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 			return f, read, err
 		}
 		f = newFold(c.log, want.session, r.start, r.whole)
-		f.before, f.given = want.before, want.given
+		f.before, f.rest = want.before, want.rest
 		for _, l := range c.state {
 			if l.number < r.start {
 				f.setState(l)

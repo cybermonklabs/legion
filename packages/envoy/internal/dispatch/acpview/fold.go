@@ -49,7 +49,7 @@ type fold struct {
 	turnEnds  []int64
 	before    int64
 	keptFrom  int64
-	given     int
+	rest      int
 	turnID    string
 	model     string
 
@@ -714,8 +714,11 @@ func (f *fold) subagents(number int64) {
 }
 
 func (f *fold) left(records []record) int {
+	if f.rest == 0 {
+		return len(records)
+	}
 	line, _ := slices.BinarySearchFunc(records, f.before-1, func(r record, line int64) int { return cmp.Compare(r.place, line) })
-	return max(line, len(records)-f.given)
+	return line + min(f.rest, len(records)-line)
 }
 
 func (f *fold) forget(rows int) {
