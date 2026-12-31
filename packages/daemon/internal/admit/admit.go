@@ -1526,7 +1526,7 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
 	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
-		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
+		stored.Parent == nil && claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
 }
