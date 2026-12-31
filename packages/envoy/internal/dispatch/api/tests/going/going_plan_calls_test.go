@@ -29,7 +29,7 @@ func startCommandCall(t *testing.T, words string) testserver.CommandCallRun {
 	if row := plan.Rows[0]; row.Class != "call" || !row.Undoable || strings.Join(row.Editable, ",") != "body" {
 		t.Fatalf("the call row shows class %q, undoable %t, editable %v; want its route's declaration", row.Class, row.Undoable, row.Editable)
 	}
-	if row := plan.Rows[0]; row.Says != "Comment on an issue: key "+issue+"; body "+words || len(row.Values) != 2 ||
+	if row := plan.Rows[0]; row.Says != "Comment on: issue "+issue+"; comment "+words || len(row.Values) != 2 ||
 		row.Values[0].In != "path" || row.Values[0].Editable || row.Values[1].Type != "string" || !row.Values[1].Editable {
 		t.Fatalf("the call row says %q with values %+v; want its route's words, the issue fixed and the comment editable", row.Says, row.Values)
 	}

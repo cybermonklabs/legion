@@ -141,13 +141,37 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	if operation.Since.Kept() {
 		var tag string
-		shown.Before, tag, err = sinceRead(ctx, lookups, operation, values)
+		var record json.RawMessage
+		shown.Before, tag, record, err = sinceRead(ctx, lookups, operation, values)
 		if operation.Since.Match {
 			shown.Tag = tag
 		}
+		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		nameValues(&shown, lookups, operation, pattern, record)
 		return shown, err
 	}
-	return shown, callTargetVisible(ctx, lookups, operation, values)
+	pattern, record, err := callTarget(ctx, lookups, operation, values)
+	nameValues(&shown, lookups, operation, pattern, record)
+	return shown, err
+}
+
+func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
+	var item map[string]any
+	if record == nil || !segmentPrefix(pattern, operation.Pattern) || json.Unmarshal(record, &item) != nil {
+		return
+	}
+	segment := pattern[strings.LastIndex(pattern, "/")+1:]
+	name, placeholder := strings.CutPrefix(segment, "{")
+	called := lookups.Catalogue.CalledAt(pattern, item)
+	if !placeholder || called == "" {
+		return
+	}
+	for at := range shown.Values {
+		if shown.Values[at].In == "path" && shown.Values[at].Name == strings.TrimSuffix(name, "}") {
+			shown.Values[at].Shown = called
+		}
+	}
+	shown.Says = goingapi.Said(operation, shown.Values)
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -168,19 +192,19 @@ func callFields(operation goingapi.Operation, call goingapi.Call) []string {
 	return fields
 }
 
-func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, error) {
+func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, json.RawMessage, error) {
 	_, pattern, _ := strings.Cut(operation.Since.Read, " ")
 	path, err := goingapi.Path(pattern, values)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	record, tag, err := readTarget(ctx, lookups, path)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(record, &members); err != nil {
-		return nil, "", fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
+		return nil, "", nil, fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
 	}
 	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
 	for _, member := range operation.Since.Members {
@@ -191,7 +215,7 @@ func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operatio
 		kept[member] = value
 	}
 	shown, err := json.Marshal(kept)
-	return shown, tag, err
+	return shown, tag, record, err
 }
 
 func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
@@ -208,16 +232,21 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 }
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
+	_, _, err := callTarget(ctx, lookups, operation, values)
+	return err
+}
+
+func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
 	if !found {
-		return nil
+		return "", nil, nil
 	}
 	path, err := goingapi.Path(read.Pattern, values)
 	if err != nil {
-		return nil
+		return "", nil, nil
 	}
-	_, _, err = readTarget(ctx, lookups, path)
-	return err
+	record, _, err := readTarget(ctx, lookups, path)
+	return read.Pattern, record, err
 }
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
@@ -283,7 +312,7 @@ func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		return err
 	}
 	if operation.Since.Kept() {
-		_, _, err = sinceRead(ctx, lookups, operation, values)
+		_, _, _, err = sinceRead(ctx, lookups, operation, values)
 		return err
 	}
 	return callTargetVisible(ctx, lookups, operation, values)

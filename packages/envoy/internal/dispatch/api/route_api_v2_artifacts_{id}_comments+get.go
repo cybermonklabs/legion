@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 )
 
@@ -18,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 " +
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listArtifactCommentsV2,
+		Going:    goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       artifactCommentsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
