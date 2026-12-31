@@ -668,12 +668,9 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	listed := make([]map[string]any, 0, len(b.issues))
 	query := req.URL.Query()
 	statuses := query["status"]
-	parent := strings.TrimSpace(query.Get("parent"))
+	_ = strings.TrimSpace(query.Get("parent"))
 	for _, key := range slices.Sorted(maps.Keys(b.issues)) {
 		issue := b.issues[key]
-		if parent != "" && issue.parent != parent {
-			continue
-		}
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
