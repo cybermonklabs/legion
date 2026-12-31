@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -318,9 +317,6 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	if !route.Columns {
 		return shape
-	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
-		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {

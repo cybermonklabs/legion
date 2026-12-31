@@ -20,6 +20,17 @@ export const MODE_LABELS: Record<MessageDeliveryMode, string> = {
   steer: "Send",
 };
 
+export function targetPart(
+  target: string | null,
+  storedTitles?: ReadonlyMap<string, string>
+): AgentPart {
+  if (target === null) return "agent";
+  const sessionId = sessionOfAddress(target);
+  return sessionId === undefined
+    ? target
+    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
+}
+
 export function capabilityLabel(capability: string): string {
   const mode = deliveryMode(capability);
   return mode === undefined ? capability : MODE_LABELS[mode];

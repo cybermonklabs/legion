@@ -59,6 +59,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  targetPart,
   withdrawnText,
   withGuidance,
 } from "./delivery";
@@ -68,14 +69,6 @@ import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, ResendModes, takesMode } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined
-    ? target
-    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
 
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
 

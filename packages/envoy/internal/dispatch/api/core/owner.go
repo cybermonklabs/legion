@@ -60,11 +60,8 @@ func LockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
 	return nil
 }
 
-func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
-	return model.Event{
-		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
-		Type: eventType, Actor: actor, Payload: payload,
-	}
+func (o Owner) Event(actor model.Actor) model.Event {
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {

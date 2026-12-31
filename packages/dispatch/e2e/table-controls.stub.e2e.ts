@@ -16,7 +16,7 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/ac2f898c-6ffd-47d9-8e7f-6c7f44f8246c/text",
+    request: "GET //stub/api/v1/artifacts/{uuid}/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
@@ -26,12 +26,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/23911ffe-78fc-4283-8b9e-30b5812b0ae4",
+    request: "GET //stub/api/v1/asks/{uuid}",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/9889a597-90b1-4472-8e46-eedbe1fcf8ab/text",
+    request: "GET //stub/api/v1/artifacts/{uuid}/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {

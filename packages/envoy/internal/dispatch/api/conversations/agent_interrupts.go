@@ -370,7 +370,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, comment.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, model.CommentWithdrawn.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, model.CommentWithdrawnEventPayload{
+			changes = append(changes, model.CommentWithdrawn.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, model.CommentWithdrawnEventPayload{
 				CommentID: comment.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 				DirectSessionID: core.Deref(comment.DirectSessionID),
 			}))

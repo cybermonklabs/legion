@@ -215,8 +215,8 @@ var ServerLookUpRoleHolderReplyForTest = (*server).LookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.QueuedSend, arg2 string, arg3 contracts.ExpectsReply, arg4 string) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4)
+var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.QueuedSend, arg2 string, arg3 contracts.ExpectsReply, arg4 string, arg5 apiMoveTime.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerReadIssuePartsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {

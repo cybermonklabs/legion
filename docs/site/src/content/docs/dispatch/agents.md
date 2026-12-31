@@ -692,8 +692,10 @@ shows the same three things:
   also says **Unresponsive** in words beside its name, with the heartbeat it was last seen at,
   because that is the state a reader has to decide about.
 - **A link to its live view**: choose the name. Where the name is itself a button, such as an
-  agent's row on this page or the asker on an Inbox card, which shows the session's ID and title
-  to copy, the link is the **↗** beside it.
+  agent's row on this page or the asker on a card in a document or on the issue page outside its
+  **Threads** tab, which shows the session's ID and title to copy, the link is the **↗** beside it.
+  On a card in the Inbox or the **Threads** tab the asker's name is the link itself, and **More**
+  (⋯) in the card's head copies the session's ID and title.
 
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.

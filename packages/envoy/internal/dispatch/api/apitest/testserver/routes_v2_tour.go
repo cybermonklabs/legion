@@ -217,23 +217,26 @@ type TourContract struct {
 
 func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
-	return NewDocumentContract(t, api.OpenAPIV2DocumentPath)
+	return NewTourContractOf(t, core.ApiV2ForTest)
+}
+
+func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
+	t.Helper()
+	return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
 }
 
 func NewDocumentContract(t *testing.T, path string) *TourContract {
 	t.Helper()
-	contract, err := loadDocumentContract(path)
+	contract, err := loadTourContractAt(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) {
-	return loadDocumentContract(api.OpenAPIV2DocumentPath)
-}
+func loadTourContract() (*TourContract, error) { return loadTourContractAt(api.OpenAPIV2DocumentPath) }
 
-func loadDocumentContract(path string) (*TourContract, error) {
+func loadTourContractAt(path string) (*TourContract, error) {
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		return nil, err
@@ -248,16 +251,16 @@ func loadDocumentContract(path string) (*TourContract, error) {
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("read the API document at %s: %w", location, err)
+		return nil, fmt.Errorf("read the document %s: %w", location, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		return nil, fmt.Errorf("the API document at %s is no JSON object", location)
+		return nil, fmt.Errorf("the document %s is no JSON object", location)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		return nil, fmt.Errorf("load the API document at %s: %w", location, err)
+		return nil, fmt.Errorf("load the document %s: %w", location, err)
 	}
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }

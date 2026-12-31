@@ -1,19 +1,44 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { agentRow as agentCommentRow } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
+import { agentCommentsQuery } from "../../api/queries";
+import type {
+  AgentCommentRow,
+  Artifact,
+  Ask,
+  CommentRead,
+  HandoffSummary,
+  IssueDetails,
+  IssueReferenceSummary,
+  MessageRead,
+  MyReplyAgentRow,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "../../api/types";
+import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
+import { HandoffPane } from "../issue-threads/HandoffPane";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { agentRow } from "../threads/replies-fixture";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -26,6 +51,7 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
+let getIssueSummary: Mock<typeof api.getIssueSummary>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
@@ -33,12 +59,14 @@ beforeEach(() => {
     closed_at: null,
   } as unknown as IssueDetails);
   getComment = mockCommentThreadReads([]);
+  getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getIssue.mockRestore();
   getComment.mockRestore();
+  getIssueSummary.mockRestore();
 });
 
 const CHANGED_TEXT = "Text changed. The selected range no longer exists in this document.";
@@ -89,7 +117,7 @@ function renderThread(children: ReactNode) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { fake, view };
+  return { client, fake, view };
 }
 
 async function drawFallback(
@@ -125,6 +153,42 @@ test("an anchor across top-level blocks draws the quote and no changed-text sent
     expect(body).not.toHaveTextContent(CHANGED_TEXT);
   });
 });
+
+for (const { offers, person, waits } of [
+  { offers: ["Snooze", "Assign to me"], person: "", waits: "nobody" },
+  { offers: ["Snooze"], person: "alice", waits: "the reader" },
+  { offers: ["Snooze"], person: "bob", waits: "somebody else" },
+]) {
+  test(`an open question the reader replied to, which waits on ${waits}, offers ${offers.join(" and ")}`, async () => {
+    const ask = issueAsk({ waiting_on_person: person });
+    const getAsk = mockAskReads([ask]);
+    const { view } = renderThread(
+      <SnoozeWrites>
+        <AskAssignWritesProvider>
+          <ThreadPane
+            thread={{
+              ...threadNamingNoBlock(false),
+              anchor: undefined,
+              kind: "ask",
+              ref: `/issues/CORE-1/asks/${ask.id}`,
+              thread_id: ask.id,
+            }}
+          />
+        </AskAssignWritesProvider>
+      </SnoozeWrites>
+    );
+    try {
+      const card = await screen.findByTestId(`ask-${ask.id}`);
+      expect(await within(card).findByRole("button", { name: /^Snooze CORE-1/ })).toBeVisible();
+      expect(within(card).queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
+        offers.includes("Assign to me") ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 const core1: IssueReferenceSummary = {
   documents: [],
@@ -172,15 +236,14 @@ const subjectReaders: readonly {
   },
   {
     draw: (thread) => <ThreadPane thread={thread} />,
-    line: (container) => container.querySelector<HTMLElement>("[data-inbox-thread-subject]"),
-    name: "reading pane subject",
+    line: (container) => container.querySelector('[data-inbox-thread-turn="comment-1"]'),
+    name: "reading pane, before the thread is read,",
   },
 ];
 
 for (const reader of subjectReaders) {
   for (const piece of [true, false]) {
     test(`the ${reader.name} reads a ${piece ? "piece" : "whole"} subject's references by the extent its row names`, async () => {
-      const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
       const { view } = renderThread(reader.draw(subjectThread(piece)));
       try {
         if (piece) {
@@ -201,8 +264,580 @@ for (const reader of subjectReaders) {
         }
       } finally {
         view.unmount();
-        getIssueSummary.mockRestore();
       }
     });
   }
 }
+
+for (const { closed, name, read, status } of [
+  { closed: false, name: "an open issue", read: "open", status: "in_progress" },
+  {
+    closed: true,
+    name: "an issue its row names done, before the issue reads",
+    read: "pending",
+    status: "done",
+  },
+  {
+    closed: true,
+    name: "an issue its own read holds closed",
+    read: "closed",
+    status: undefined,
+  },
+] as const) {
+  test(`the thread head's priority of ${name} ${closed ? "is a value to read" : "takes a pick"}`, async () => {
+    if (read === "pending") getIssue.mockReturnValue(new Promise<IssueDetails>(() => {}));
+    else {
+      getIssue.mockResolvedValue({
+        closed_at: read === "closed" ? "2026-10-12T02:00:00Z" : null,
+        key: "CORE-7",
+        priority: 2,
+        priority_from: null,
+        resolved_priority: null,
+        status: read === "closed" ? "done" : "in_progress",
+      } as unknown as IssueDetails);
+    }
+    const thread: MyReplyThreadRow =
+      status === undefined
+        ? subjectThread(false)
+        : { ...subjectThread(false), issue_status: status };
+    const { view } = renderThread(<ThreadPane thread={thread} />);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const priority = await within(pane).findByRole("button", { name: /^Priority of CORE-7/u });
+      if (closed) {
+        await waitFor(() => expect(priority).toHaveAttribute("aria-disabled", "true"));
+      } else {
+        expect(priority).not.toHaveAttribute("aria-disabled", "true");
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+const ROOT_WORDS = "The mirror caught up after the restart.";
+
+function rootRead(deleted: boolean): CommentRead {
+  return {
+    comment: {
+      author: { id: "bob", kind: "user" },
+      body: deleted ? "" : ROOT_WORDS,
+      created_at: "2026-10-12T00:00:00Z",
+      deleted_at: deleted ? "2026-10-12T00:10:00Z" : null,
+      deleted_by: deleted ? { id: "bob", kind: "user" } : null,
+      edited_at: null,
+      id: "comment-1",
+      issue_key: "CORE-7",
+      suggestion: null,
+    },
+    replies: [
+      {
+        author: { id: "bob", kind: "user" },
+        body: "Agreed.",
+        created_at: "2026-10-12T01:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "CORE-7",
+        suggestion: null,
+      },
+    ],
+  } as unknown as CommentRead;
+}
+
+const handoff: HandoffSummary = {
+  author: { id: "e2e-implementer", kind: "session", origin: { session_title: "Implementer" } },
+  created_at: "2026-10-12T01:00:00Z",
+  id: "handoff-1",
+  issue_key: "CORE-7",
+  phase: "implement",
+  version: 2,
+};
+
+const PAGE_PAINT = "issue-panel-content";
+
+function named(container: HTMLElement, name: string): (string | null)[] {
+  return [...container.querySelectorAll(`[elementtiming="${name}"]`)].map(
+    (element) => element.textContent
+  );
+}
+
+for (const { draw, item, words } of [
+  {
+    draw: (withinIssue) => <ThreadPane thread={subjectThread(false)} withinIssue={withinIssue} />,
+    item: "comment",
+    words: ROOT_WORDS,
+  },
+  {
+    draw: (withinIssue) => <ThreadPane thread={subjectThread(false)} withinIssue={withinIssue} />,
+    item: "deleted comment",
+    words: "Deleted by bob",
+  },
+  {
+    draw: (withinIssue) => (
+      <SnoozeWrites>
+        <AskAssignWritesProvider>
+          <ThreadPane
+            thread={{ ...subjectThread(false), kind: "ask", thread_id: "ask-a" }}
+            withinIssue={withinIssue}
+          />
+        </AskAssignWritesProvider>
+      </SnoozeWrites>
+    ),
+    item: "question",
+    words: "Which approach?",
+  },
+  {
+    draw: () => <HandoffPane handoff={handoff} />,
+    item: "handoff",
+    words: "Implement handoff, version 2",
+  },
+] satisfies readonly {
+  readonly draw: (withinIssue: string | undefined) => ReactNode;
+  readonly item: string;
+  readonly words: string;
+}[]) {
+  test(`an opened ${item}'s first words take the page's name for its first paint, and the Inbox keeps its own`, async () => {
+    getComment.mockResolvedValue(rootRead(item === "deleted comment"));
+    const getAsk = mockAskReads([issueAsk({ issue_key: "CORE-7" })]);
+    const getHandoff = spyOn(api, "getHandoff").mockRejectedValue(new Error("no handoff is read"));
+    const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+    const page = renderThread(<PaintMark value={PAGE_PAINT}>{draw("CORE-7")}</PaintMark>);
+    try {
+      await waitFor(() => expect(named(page.view.container, PAGE_PAINT).at(0)).toStartWith(words));
+      for (const text of named(page.view.container, PAGE_PAINT)) expect(text).toStartWith(words);
+      expect(named(page.view.container, "inbox-content")).toEqual([]);
+    } finally {
+      page.view.unmount();
+    }
+    const inbox = renderThread(draw(undefined));
+    try {
+      await screen.findAllByText(words, { exact: false });
+      expect(named(inbox.view.container, PAGE_PAINT)).toEqual([]);
+      expect(named(inbox.view.container, "inbox-content").length > 0).toBe(item !== "handoff");
+    } finally {
+      inbox.view.unmount();
+      getAsk.mockRestore();
+      getHandoff.mockRestore();
+      getMyState.mockRestore();
+    }
+  });
+}
+
+const SUBJECT = "Which server should be restarted?";
+const REPLY = "Restart the spare first.";
+const FAILED = {
+  agent: "Could not load this conversation.",
+  ask: "Could not load this thread.",
+  comment: "Could not load this thread.",
+} as const;
+type ThreadKind = keyof typeof FAILED;
+
+interface HeldRead {
+  readonly answer: (body: string) => Promise<void>;
+  readonly calls: () => number;
+  readonly refuse: () => Promise<void>;
+  readonly restore: () => void;
+}
+
+const posted = (id: string, body: string, at: string, by = "bob") => ({
+  author: { id: by, kind: "user" },
+  body,
+  body_tree: displayTree(body),
+  created_at: at,
+  deleted_at: null,
+  deleted_by: null,
+  edited_at: null,
+  id,
+  issue_key: "CORE-7",
+  suggestion: null,
+  target: null,
+});
+
+type Posted = ReturnType<typeof posted>;
+
+function directRow(root: Posted, replies: readonly Posted[]): AgentCommentRow {
+  const message = { ...root, issue_key: null, target: "session:s1" };
+  return agentCommentRow({ message, replies } as unknown as MessageRead);
+}
+
+function threadRead(kind: ThreadKind, body: string): unknown {
+  const root = posted("root-1", body, "2026-10-12T00:00:00Z", "alice");
+  const replies = [posted("reply-1", REPLY, "2026-10-12T01:00:00Z")];
+  if (kind === "comment") return { comment: root, replies };
+  if (kind === "agent") return [directRow(root, replies)];
+  return {
+    answers: [],
+    ask: issueAsk({
+      answer: {
+        act: undefined,
+        at: "2026-10-12T00:30:00Z",
+        selected: [],
+        text: "The spare.",
+        user: "alice",
+      } as unknown as Ask["answer"],
+      id: "root-1",
+      issue_key: "CORE-7",
+      question: body,
+      state: "answered",
+    }),
+    edits: [],
+    replies,
+  };
+}
+
+type Gate = ReturnType<typeof Promise.withResolvers<unknown>>;
+
+function holdRead(kind: ThreadKind): HeldRead {
+  const out: Gate[] = [];
+  const read = (() => {
+    const gate = Promise.withResolvers<unknown>();
+    out.push(gate);
+    return gate.promise;
+  }) as never;
+  const mock =
+    kind === "comment"
+      ? getComment.mockImplementation(read)
+      : kind === "agent"
+        ? spyOn(api, "listAgentComments").mockImplementation(read)
+        : spyOn(api, "getAsk").mockImplementation(read);
+  const newest = (): Gate => {
+    const gate = out.at(-1);
+    if (gate === undefined) throw new Error(`no ${kind} read is out`);
+    return gate;
+  };
+  return {
+    answer: (body) => act(async () => newest().resolve(threadRead(kind, body))),
+    calls: () => out.length,
+    refuse: () => act(async () => newest().reject(new Error("the read is refused"))),
+    restore: () => mock.mockRestore(),
+  };
+}
+
+function subjectRow(kind: ThreadKind, overrides: Partial<MyReplyRow> = {}): MyReplyRow {
+  if (kind === "agent") {
+    return agentRow("root-1", {
+      subject: SUBJECT,
+      subject_tree: displayTree(SUBJECT),
+      ...(overrides as Partial<MyReplyAgentRow>),
+    });
+  }
+  return {
+    ...subjectThread(false),
+    kind,
+    ref: `/issues/CORE-7/${kind}s/root-1`,
+    root_author: { id: "alice", kind: "user" },
+    subject: SUBJECT,
+    subject_tree: displayTree(SUBJECT),
+    thread_id: "root-1",
+    ...overrides,
+  };
+}
+
+function drawSubject(row: MyReplyRow) {
+  return renderThread(
+    <PaintMark value={PAGE_PAINT}>
+      <SnoozeWrites>
+        <AskAssignWritesProvider>
+          <ThreadPane thread={row} />
+        </AskAssignWritesProvider>
+      </SnoozeWrites>
+    </PaintMark>
+  );
+}
+
+function shownWords(pane: HTMLElement): string {
+  const shown = pane.cloneNode(true) as HTMLElement;
+  for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
+  return shown.textContent ?? "";
+}
+
+function markedWords(pane: HTMLElement): Element[] {
+  const marked = `[elementtiming="${PAGE_PAINT}"]`;
+  return [...pane.querySelectorAll(`[data-inbox-thread-turn] ${marked}`)].filter(
+    (element) => element.querySelector(marked) === null
+  );
+}
+
+function timesShown(pane: HTMLElement, words: string): number {
+  return shownWords(pane).split(words).length - 1;
+}
+
+function headings(pane: HTMLElement): string[] {
+  return within(pane)
+    .queryAllByRole("heading", { level: 2 })
+    .map((heading) => heading.textContent ?? "");
+}
+
+const LONGER = `${SUBJECT}\n\n1. The primary.\n2. The spare.`;
+
+for (const kind of ["comment", "agent"] as const) {
+  for (const { body, name } of [
+    { body: SUBJECT, name: "one line" },
+    { body: LONGER, name: "a line and a list" },
+  ]) {
+    test(`an opened ${kind} of ${name} shows its row's subject once, as its one level-two heading, while its read is out, over the error and Retry once it fails, and in the first turn once it lands`, async () => {
+      const read = holdRead(kind);
+      const { view } = drawSubject(subjectRow(kind));
+      try {
+        const pane = await screen.findByTestId("inbox-pane");
+        const first = await within(pane).findByText(SUBJECT);
+        const shownOnce = (state: string) =>
+          expect({
+            headings: headings(pane),
+            markedOnce: markedWords(pane).length === 1 && markedWords(pane)[0] === first,
+            shown: timesShown(pane, SUBJECT),
+            state,
+          }).toEqual({ headings: [SUBJECT], markedOnce: true, shown: 1, state });
+        shownOnce("pending");
+        expect(within(pane).getByRole("status", { name: /^Opening the/ })).toBeVisible();
+        expect(within(pane).queryByRole("alert")).toBeNull();
+
+        await read.refuse();
+        const failure = await within(pane).findByRole("alert");
+        expect(failure).toHaveTextContent(FAILED[kind]);
+        shownOnce("failed");
+        expect(
+          first.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING,
+          "the error stands under the subject"
+        ).not.toBe(0);
+
+        const retry = within(failure).getByRole("button", { name: "Retry" });
+        await userEvent.setup().click(retry);
+        expect(read.calls()).toBe(2);
+        expect(failure.isConnected, "the error stays until the second read answers").toBe(true);
+        expect(retry).toHaveAttribute("aria-disabled", "true");
+        shownOnce("read again");
+
+        await read.answer(body);
+        expect(await within(pane).findByText(REPLY)).toBeVisible();
+        expect(within(pane).queryByRole("alert")).toBeNull();
+        expect(within(pane).queryByRole("status", { name: /^Opening the/ })).toBeNull();
+        shownOnce("drawn");
+        if (body === LONGER) expect(within(pane).getByText("The spare.")).toBeVisible();
+      } finally {
+        view.unmount();
+        read.restore();
+      }
+    });
+  }
+
+  test(`an opened ${kind} on screen stays when a later read of it fails`, async () => {
+    const read = holdRead(kind);
+    const { client, view } = drawSubject(subjectRow(kind));
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await read.answer(LONGER);
+      expect(await within(pane).findByText(REPLY)).toBeVisible();
+      const before = shownWords(pane);
+      const again = act(async () => {
+        void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
+      });
+      await again;
+      await waitFor(() => expect(read.calls()).toBe(2));
+      await read.refuse();
+      expect(shownWords(pane)).toBe(before);
+      expect(within(pane).queryByRole("alert")).toBeNull();
+      expect(headings(pane)).toEqual([SUBJECT]);
+    } finally {
+      view.unmount();
+      read.restore();
+    }
+  });
+}
+
+test("an opened comment whose first post is deleted says so while its read is out and when it fails, and never shows the row's words", async () => {
+  const read = holdRead("comment");
+  const { view } = drawSubject(
+    subjectRow("comment", {
+      deleted_at: "2026-10-12T00:10:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+    })
+  );
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const says = (state: string) => {
+      expect(pane.querySelector("[data-post-deleted]"), state).toHaveTextContent(
+        /^Deleted by bob · /
+      );
+      expect(pane, state).not.toHaveTextContent(SUBJECT);
+      expect(headings(pane), state).toHaveLength(1);
+      expect(headings(pane)[0], state).toStartWith("Deleted by bob");
+      expect(markedWords(pane), state).toHaveLength(1);
+    };
+    says("pending");
+    await read.refuse();
+    await within(pane).findByRole("alert");
+    says("failed");
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
+test("before its read lands an opened comment names its writer and that it was edited, and gives no time", async () => {
+  const read = holdRead("comment");
+  const { view } = drawSubject(subjectRow("comment", { edited_at: "2026-10-12T00:05:00Z" }));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const byline = () =>
+      pane.querySelector('[data-inbox-thread-turn="root-1"] [data-reply-byline]');
+    expect(byline()?.textContent).toBe("alice on CORE-7 · edited");
+    expect(byline()?.querySelector("time")).toBeNull();
+    await read.answer(SUBJECT);
+    await waitFor(() => expect(byline()?.querySelector("time")).not.toBeNull());
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
+test("an agent conversation whose read does not hold the opened message keeps the row's subject", async () => {
+  const read = holdRead("agent");
+  const { view } = drawSubject(subjectRow("agent", { thread_id: "root-2" }));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await read.answer("Another message.");
+    await waitFor(() =>
+      expect(within(pane).queryByRole("status", { name: /^Opening the/ })).toBeNull()
+    );
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+    expect(headings(pane)).toEqual([SUBJECT]);
+    expect(within(pane).queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
+test("an agent message that the conversation already read does not hold shows that it is being read, the error and Retry once that read fails, and its turn once a read holds it", async () => {
+  const read = holdRead("agent");
+  const row = subjectRow("agent") as MyReplyAgentRow;
+  const { client, view } = drawSubject(row);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    act(() => {
+      client.setQueryData(agentCommentsQuery(row.session.id).queryKey, [
+        directRow(posted("root-0", "Another message.", "2026-10-11T00:00:00Z"), []),
+      ]);
+    });
+    const shownOnce = () =>
+      expect([headings(pane), timesShown(pane, SUBJECT)]).toEqual([[SUBJECT], 1]);
+    expect(
+      await within(pane).findByRole("status", { name: "Opening the conversation" })
+    ).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    shownOnce();
+
+    await read.refuse();
+    const failure = await within(pane).findByRole("alert");
+    expect(failure).toHaveTextContent(FAILED.agent);
+    expect(within(pane).queryByRole("status", { name: "Opening the conversation" })).toBeNull();
+    shownOnce();
+
+    const retry = within(failure).getByRole("button", { name: "Retry" });
+    await userEvent.setup().click(retry);
+    expect(read.calls()).toBe(2);
+    expect(failure.isConnected, "the error stays until the second read answers").toBe(true);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    shownOnce();
+
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    shownOnce();
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
+test("a comment on a project document shows its subject over the error when the document's own read fails, and Retry brings the conversation", async () => {
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockRejectedValue(
+    new Error("the document is not read")
+  );
+  const read = holdRead("comment");
+  const { view } = drawSubject(
+    subjectRow("comment", {
+      document: { name: "Runbook", project: "CORE", slug: "runbook" },
+      issue: undefined,
+    })
+  );
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(await within(pane).findByText(SUBJECT)).toBeVisible();
+    await read.answer(SUBJECT);
+    const failure = await within(pane).findByRole("alert");
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as Artifact);
+    await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+  } finally {
+    view.unmount();
+    read.restore();
+    getProjectArtifact.mockRestore();
+  }
+});
+
+test("an answered question's thread keeps its one level-two heading in every state, and shows the question over the error and Retry when its read fails", async () => {
+  const read = holdRead("ask");
+  const { view } = drawSubject(subjectRow("ask"));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(headings(pane)).toEqual([SUBJECT]);
+    await read.refuse();
+    const failure = await within(pane).findByRole("alert");
+    expect(failure).toHaveTextContent(FAILED.ask);
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+    expect(headings(pane)).toEqual([SUBJECT]);
+    await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+    await read.answer(LONGER);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    expect(timesShown(pane, SUBJECT)).toBe(1);
+    expect(headings(pane)).toEqual([SUBJECT]);
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
+test("a decision's thread keeps its one level-two heading while its document is read and once its card draws the question", async () => {
+  const answered = threadRead("ask", SUBJECT) as { ask: Ask };
+  const gate = Promise.withResolvers<unknown>();
+  const getAsk = spyOn(api, "getAsk").mockImplementation((() => gate.promise) as never);
+  const documentReads = [
+    spyOn(api, "getArtifactText").mockRejectedValue(new Error("no document is read")),
+    spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(new Error("no document is read")),
+  ];
+  const { view } = drawSubject(subjectRow("ask"));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(headings(pane)).toEqual([SUBJECT]);
+    await act(async () =>
+      gate.resolve({
+        ...answered,
+        ask: {
+          ...answered.ask,
+          block_artifact: { id: "artifact-1", name: "spec.md", primary: true, slug: "spec" },
+          block_id: "ship_it",
+        },
+      })
+    );
+    const card = await screen.findByTestId("inbox-pane");
+    expect(card.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+    expect(headings(card), "the decision's document is being read").toEqual([SUBJECT]);
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Could not open the document."
+    );
+    expect(headings(card), "the card draws the question").toEqual([SUBJECT]);
+    expect(timesShown(card, SUBJECT)).toBe(1);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    for (const read of documentReads) read.mockRestore();
+  }
+});

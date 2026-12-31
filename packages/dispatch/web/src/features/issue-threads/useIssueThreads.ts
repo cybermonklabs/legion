@@ -40,6 +40,7 @@ import {
   issueThreadRow,
   mergeIssueThreads,
   threadPosition,
+  withIssuePriority,
 } from "./issue-thread-rows";
 import { threadEventsQuery } from "./thread-events";
 import type { ThreadsSection } from "./threads-view";
@@ -155,7 +156,8 @@ export function waitingEntries(
     }),
     ...waitingRows(replies, issue.key)
       .filter((thread) => !askIds.has(thread.thread_id))
-      .map((thread): IssueThreadEntry => {
+      .map((reply): IssueThreadEntry => {
+        const thread = withIssuePriority(issue, reply);
         const ask = askRoots.get(thread.thread_id);
         return {
           ...(ask === undefined ? {} : { facts: { ask, kind: "ask" } }),

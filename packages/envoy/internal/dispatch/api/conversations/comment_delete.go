@@ -194,7 +194,7 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 	}
 	payload.RenamedVersion = renamedVersion
 	event, err := s.QueueLoggedEvent(ledger, model.CommentDeleted.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
 		return model.Comment{}, nil, err

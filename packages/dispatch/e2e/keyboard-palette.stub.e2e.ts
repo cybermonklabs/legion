@@ -128,7 +128,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/f946b988-3ed3-4295-8441-13d6bea52447",
+    request: "GET //stub/api/v1/asks/{uuid}",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
@@ -377,14 +377,16 @@ inboxTest(
       name: "Actions",
     });
     await expect(
-      actions.getByRole("option", { name: "Open the row's issue, document or thread" })
+      actions.getByRole("option", { name: "Open the row's ask or thread on its own page" })
     ).toHaveCount(1);
     await expect(actions.getByRole("option", { name: "Next row" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Previous row" })).toHaveCount(0);
 
     const input = page.getByRole("combobox", { name: "Search" });
     await input.fill("open the row");
-    const open = actions.getByRole("option", { name: "Open the row's issue, document or thread" });
+    const open = actions.getByRole("option", {
+      name: "Open the row's ask or thread on its own page",
+    });
     await expect(open).toHaveCount(1);
 
     await input.press("Enter");

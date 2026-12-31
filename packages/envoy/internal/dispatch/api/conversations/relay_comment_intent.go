@@ -407,7 +407,7 @@ func (c *CommentRelay) answer(ctx context.Context, outcome SendOutcome, state re
 				if now.Before(state.deadline(c.Intent, c.createdAt(), now)) {
 					outcome, answer.cutoff = (&Server{Server: c.S}).QueueForUnknownSession(ctx, QueuedSend{
 						project: c.send.project, sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
-					}, c.Intent.DedupeID, c.send.wanted, outcome.failure)
+					}, c.Intent.DedupeID, c.send.wanted, outcome.failure, state.deadline(c.Intent, c.createdAt(), now))
 					answered.sessionID, answered.resolveError = &session, nil
 					answer.secondarySend = true
 				}

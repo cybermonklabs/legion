@@ -68,7 +68,13 @@ import {
   useIssueThreads,
 } from "./useIssueThreads";
 
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 const AGENT_THREADS =
@@ -210,7 +216,12 @@ test("a first page whose threads the daemon started still offers the next page, 
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -339,7 +350,12 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting&type=reply`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -358,7 +374,12 @@ function drawWaiting(client: QueryClient, search = ""): void {
       initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
     >
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -525,7 +546,12 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -559,7 +585,12 @@ test("the tab counts a handoff as Closed: State Closed lists it and State Open l
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -706,7 +737,12 @@ test("one failed read of the list keeps the rows the other reads returned and sa
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1081,7 +1117,12 @@ test("with every page read, Show more counts the threads left to draw", () => {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1100,7 +1141,12 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1412,6 +1458,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
+  client.setQueryData(["subscribers", ISSUE.key], []);
   return client;
 }
 
@@ -1438,7 +1485,7 @@ test.each(["comment", "ask"] as const)(
       render(
         <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads/open?threads=1`]}>
           <QueryClientProvider client={client}>
-            <ThreadsTab issueKey={ISSUE.key} record="open" title={ISSUE.title} />
+            <ThreadsTab issueKey={ISSUE.key} priorities={ISSUE} record="open" title={ISSUE.title} />
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -1480,11 +1527,12 @@ test.each(["comment", "ask"] as const)(
 test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
+  let onScreen: string | undefined = "reply:far-21";
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
     const row = this.getAttribute("data-inbox-row");
     if (row === null) return measure.call(this);
-    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
   };
   try {
     const threads = Array.from({ length: 30 }, (_, index) =>
@@ -1493,7 +1541,12 @@ test("a row far from the screen is held as a line of its subject until it comes 
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1527,6 +1580,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
     const scroller = document.querySelector("[data-issue-threads-scroller]");
     if (scroller === null) throw new Error("the list has no scroller");
     const drawnRow = rowOf("far-1");
+    onScreen = undefined;
     act(() => {
       control.away(rowOf("far-0"), 5, scroller);
       control.away(rowOf("far-1"), 5, scroller);
@@ -1550,7 +1604,12 @@ function drawThreadsTab(count: number): void {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={seededClient({ comments: threads })}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1675,7 +1734,12 @@ test("a scroll draws the held rows on the screen and two screens above it before
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1711,6 +1775,22 @@ test("a scroll draws the held rows on the screen and two screens above it before
     });
     expect(held()).toEqual([]);
     expect(scroller.scrollTop, "the end stays in view").toBe(scroller.scrollHeight);
+
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      for (const id of ["far-28", "far-29"]) control.away(threadsRow(id), 5, scroller);
+      scroller.scrollTop = scroller.scrollHeight - 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const heldInView = rows().filter((row) => {
+      const box = row.getBoundingClientRect();
+      return row.hasAttribute("data-inbox-row-held") && box.bottom > 0 && box.top < 100;
+    });
+    expect(
+      heldInView,
+      "a row that went far on a jump to the top is drawn when the reader is back at the end before it is held"
+    ).toEqual([]);
 
     const row = scroller.querySelector("[data-inbox-row]");
     if (row === null) throw new Error("the list has no row");
@@ -1890,7 +1970,12 @@ function drawThreads(client: QueryClient, search = "") {
   return render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );

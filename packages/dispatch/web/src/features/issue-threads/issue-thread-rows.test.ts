@@ -1,16 +1,19 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage } from "@legion/contracts";
 
 import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import commentsInBody from "../issue-page/threads/fixtures/comments-in.json";
 import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-before.json";
 import {
   type AskSource,
   firstLine,
+  type IssueOfThreads,
   type IssueThreadSource,
   type IssueThreadStream,
+  issueAskRow,
   issueThreadRow,
   mergeIssueThreads,
 } from "./issue-thread-rows";
@@ -18,7 +21,13 @@ import {
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
 const ASKS = asksThreadBody as unknown as AskThreadPage;
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const NO_MARKS: ReadonlyMap<string, MyReplyRow> = new Map();
 
 function commentSources(page: CommentThreadPage): IssueThreadSource[] {
@@ -45,7 +54,7 @@ test("a comment thread becomes the Inbox's row of that thread on its issue", () 
   if (source === undefined) throw new Error("the recorded page holds no thread");
   const row = issueThreadRow(ISSUE, { kind: "comment", row: source });
   expect(row).toMatchObject({
-    issue: ISSUE,
+    issue: { key: ISSUE.key, title: ISSUE.title },
     kind: "comment",
     read_through: source.last_activity_at,
     ref: `/issues/CORE-1/comments/${source.comment.id}`,
@@ -56,6 +65,23 @@ test("a comment thread becomes the Inbox's row of that thread on its issue", () 
   });
   expect(row.reply.created_at).toBe(source.last_activity_at);
   expect(row.anchor).toBeUndefined();
+});
+
+test("each row of an issue carries the issue's own and inherited priority", () => {
+  const comment = COMMENTS.threads?.[0];
+  const ask = ASKS.threads?.[0] as AskThreadRow | undefined;
+  if (comment === undefined || ask === undefined) throw new Error("the recorded pages hold none");
+  const inherited = { ...ISSUE, priority_from: "CORE-9", resolved_priority: 1 };
+  const own = { ...ISSUE, priority: 0 as const };
+  const rowsOf = (issue: IssueOfThreads) => [
+    issueThreadRow(issue, { kind: "comment", row: comment }),
+    issueThreadRow(issue, { kind: "ask", row: ask as AskSource }),
+    issueAskRow(issue, ask),
+  ];
+  for (const row of rowsOf(inherited)) {
+    expect(issuePriority(row)).toEqual({ from: "CORE-9", level: 1, own: null });
+  }
+  for (const row of rowsOf(own)) expect(issuePriority(row)).toMatchObject({ level: 0, own: 0 });
 });
 
 test("a thread's row names its newest reply, and a thread with none names its root", () => {
@@ -134,8 +160,20 @@ test("the reader's own row of a thread, with its read state, stands in for the b
     streams([COMMENTS], true),
     new Map([[built.thread_id, mark]])
   );
-  expect(merged.rows[0]).toBe(mark);
+  expect(merged.rows[0]).toEqual(mark);
   expect(merged.rows.filter((row) => row.unread)).toEqual([mark]);
+});
+
+test("the reader's own row of a thread shows the issue's priority of now, not the one its read held", () => {
+  const source = COMMENTS.threads?.[0];
+  if (source === undefined) throw new Error("the recorded page holds no thread");
+  const built = issueThreadRow({ ...ISSUE, priority: 3 }, { kind: "comment", row: source });
+  const merged = mergeIssueThreads(
+    { ...ISSUE, priority: 1 },
+    streams([COMMENTS], true),
+    new Map([[built.thread_id, { ...built, unread: true }]])
+  );
+  expect(issuePriority(merged.rows[0] as MyReplyRow)).toMatchObject({ level: 1, own: 1 });
 });
 
 test("a thread read twice is drawn once", () => {

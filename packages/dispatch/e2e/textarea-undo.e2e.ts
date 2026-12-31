@@ -3,8 +3,8 @@
  *  the text and caret as they stood before it, alike in Chromium, Firefox and WebKit, whatever the
  *  page changes between two keys: a list beside the box that narrows, closes or opens again, a
  *  refusal line, a reference's answer, a status, a read mark, a turn of the session's, a read that
- *  folds, hides or moves a node. A pause longer than 500 ms, a caret key, Select All and a deletion
- *  of a selection end a run; a pick, a list key's edit, a Quote reply and an attachment's
+ *  clears a mark, hides or moves a node. A pause longer than 500 ms, a caret key, Select All and a
+ *  deletion of a selection end a run; a pick, a list key's edit, a Quote reply and an attachment's
  *  reference are steps of their own, whose undo puts back the text and, for an already drawn box,
  *  the selection it held just before them; redo gives back what undo took, with the selection the
  *  step left; two boxes of one ask's draft keep one history, a write of the whole draft leaves
@@ -67,12 +67,12 @@ import {
   selected,
 } from "./undo-reading";
 import {
+  askReadClearsRow,
   dashboardThreadRead,
   endedAgentReply,
-  foldedAskReply,
-  foldedThreadReply,
   movedOutOfNeedsYou,
   recordThreadRead,
+  threadReadClearsTurns,
   typeAcrossRead,
   wideBarRead,
 } from "./undo-reads";
@@ -1230,20 +1230,20 @@ test("decision block answer: unchecking Other after an undo emptied the answer l
 
 // SLOW(>=2s): seeds a thread of three unread replies, opens it in the Inbox's pane, types across
 // If this test fails because it is brittle, delete it.
-test("inbox thread: a typed run while its read folds an earlier reply is one undo step @webkit @firefox", async ({
+test("inbox thread: a typed run while its read clears the replies' unread marks is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  await typeAcrossRead(browser, page, foldedThreadReply);
+  await typeAcrossRead(browser, page, threadReadClearsTurns);
 });
 
 // SLOW(>=2s): seeds an answered ask with three unread replies, opens it in the Inbox's pane,
 // If this test fails because it is brittle, delete it.
-test("ask reply: a typed run while the ask's read folds an earlier reply is one undo step @webkit @firefox", async ({
+test("ask reply: a typed run while the ask's read clears its row's unread mark is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  await typeAcrossRead(browser, page, foldedAskReply);
+  await typeAcrossRead(browser, page, askReadClearsRow);
 });
 
 // SLOW(>=2s): seeds an ended session with an unread reply, opens a live session's composer on the

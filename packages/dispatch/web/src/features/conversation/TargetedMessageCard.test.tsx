@@ -16,7 +16,8 @@ import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
 import { retryGuidance } from "./delivery";
-import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
+import type { TargetedMessageAttempt } from "./delivery-headline";
+import { TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
   return {

@@ -61,7 +61,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 
 			queue := func(key string) (conversations.SendOutcomeForTest, error) {
 				return api.ServerQueueForUnknownSessionForTest(served, t.Context(), *conversations.NewQueuedSendForTest(conversations.QueuedSendFieldsForTest{SessionID: "ses_stalled", Delivery: "send", Body: "queue this"}),
-					key, contracts.ExpectsReplyOptional, "no live session ses_stalled")
+					key, contracts.ExpectsReplyOptional, "no live session ses_stalled", time.Now().Add(model.IntentSendWindow))
 			}
 			type result struct {
 				outcome conversations.SendOutcomeForTest

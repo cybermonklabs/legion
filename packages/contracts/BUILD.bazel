@@ -277,6 +277,7 @@ filegroup(
         "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/source-session.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
@@ -588,7 +589,10 @@ exports_files(
 )
 
 exports_files(
-    ["fixtures/envoy-native/delivery-mode.json"],
+    [
+        "fixtures/envoy-native/delivery-mode.json",
+        "fixtures/envoy-native/source-session.json",
+    ],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 

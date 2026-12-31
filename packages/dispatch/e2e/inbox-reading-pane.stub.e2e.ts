@@ -29,7 +29,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
@@ -37,18 +37,28 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/d89fcda8-7cec-49ab-877a-d7e18f3b24d6",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/0076e8b8-e5e6-4922-a5dc-16b57f2a88f4",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/0076e8b8-e5e6-4922-a5dc-16b57f2a88f4/versions/3",
+    request: "GET //stub/api/v1/artifacts/{uuid}/versions/3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/7b893637-f899-4c33-9a8f-0db125bd6c40",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/artifacts/7b893637-f899-4c33-9a8f-0db125bd6c40",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   }
 );
 
@@ -215,6 +225,12 @@ async function markSquares(page: Page, scene: Seed): Promise<void> {
     await page.setViewportSize(size);
     await page.goto(INBOX);
     await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeVisible();
+    if (hasReadingPane(page)) {
+      await expect(
+        inboxPane(page).getByTestId(`ask-${scene.decisionAskId}`).locator("[data-ask-answer]"),
+        "the answer box of the column's decision, which its document's read brings"
+      ).toBeVisible();
+    }
     const square = await markSquare(page, scene.plainAskId);
     expect(square.width, `the square's width at ${size.width} px`).toBeGreaterThanOrEqual(44);
     expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);

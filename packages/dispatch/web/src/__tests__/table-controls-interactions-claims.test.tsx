@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
-import { inboxIssue, setInboxViewport } from "../features/inbox/inbox-page-fixture";
+import { inboxIssue, mockIssueReads, setInboxViewport } from "../features/inbox/inbox-page-fixture";
 import { answerBoardReads } from "./board-reads";
 import { controlBar } from "./chips-line";
 import { issue } from "./issue-picks";
@@ -82,6 +82,8 @@ test("every narrowing that is no column opens from its page's one filter trigger
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentComments").mockResolvedValue([]),
       spyOn(api, "listAgentPods").mockResolvedValue([]),
+      mockIssueReads(),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     ];
     const view = render(
       <MemoryRouter initialEntries={[path]}>

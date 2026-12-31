@@ -1766,7 +1766,8 @@ function installDetailsLayout(
 
 async function drawFortyFiveIn(
   heightOf: (row: Element) => number,
-  scrollTop: number
+  scrollTop: number,
+  heldFromStart = true
 ): Promise<{ box: HTMLElement; more: HTMLElement; restore: () => void }> {
   const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 45 }, (_, index) => claimAgo(45 - index, index + 1))
@@ -1774,7 +1775,9 @@ async function drawFortyFiveIn(
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
   const restoreLayout = installDetailsLayout(box, heightOf);
-  const { unmount } = drawHistory(undefined, { container: box });
+  const stage = document.createElement("div");
+  if (heldFromStart) box.append(stage);
+  const { unmount } = drawHistory(undefined, { container: stage });
   const restore = () => {
     unmount();
     restoreLayout();
@@ -1782,7 +1785,8 @@ async function drawFortyFiveIn(
     restoreReads();
   };
   try {
-    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    const more = await within(stage).findByRole("button", { name: SHOW_MORE });
+    if (!heldFromStart) box.append(stage);
     expect(drawnEntries()).toHaveLength(PAGE_SIZE);
     box.scrollTop = scrollTop;
     return { box, more, restore };
@@ -1796,7 +1800,7 @@ const TALL_ENTRY = "event:26";
 
 const TALL_HEIGHT = 560;
 
-async function pressedToFoot(): Promise<{
+async function pressedToFoot(heldFromStart = true): Promise<{
   box: HTMLElement;
   entry: string;
   focused: HTMLElement;
@@ -1813,7 +1817,8 @@ async function pressedToFoot(): Promise<{
   try {
     const drawn = await drawFortyFiveIn(
       (row) => heights.get(row.getAttribute("data-history-entry") ?? "") ?? ROW_HEIGHT,
-      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40
+      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40,
+      heldFromStart
     );
     undraw = drawn.restore;
     const { box, more } = drawn;
@@ -1830,7 +1835,7 @@ async function pressedToFoot(): Promise<{
     }
     expect(
       focused.getBoundingClientRect().bottom,
-      "the press did not bring the focused control into Details' view by its foot, so the case proves nothing"
+      "the press did not bring the focused control into Details' view by its foot"
     ).toBe(VIEW_HEIGHT);
     return {
       box,
@@ -1847,6 +1852,16 @@ async function pressedToFoot(): Promise<{
     throw error;
   }
 }
+
+test("a keyboard press of Show more brings the entry it focuses into Details' view when the history was drawn before Details held it", async () => {
+  const { focused, restore } = await pressedToFoot(false);
+
+  try {
+    expect(focused.getBoundingClientRect().bottom).toBe(VIEW_HEIGHT);
+  } finally {
+    restore();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("after a wheel of the reader's over Details, the control a keyboard press of Show more focused grows below the view's foot and Details does not follow it", async () => {

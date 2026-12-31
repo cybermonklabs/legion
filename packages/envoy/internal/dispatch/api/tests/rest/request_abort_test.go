@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -112,6 +113,12 @@ import (
 // sends it, so no 57014 reaches its reading.
 func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
+	requireInternalError := func(t *testing.T, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+			t.Errorf("the request answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
+		}
+	}
 	t.Run("the issue list, which reads no 57014 of its own", func(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testserver.TestServerOptions{})
@@ -121,7 +128,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice").WithContext(ctx)
 		}
 		answer := rig.requireClosedByItsClient(t, "lock table issues in access exclusive mode", http.MethodGet, "/api/v1/issues", list)
-		requireAnsweredInternalError(t, answer)
+		requireInternalError(t, answer)
 	})
 
 	for _, kind := range []string{"comment", "missing comment"} {
@@ -159,7 +166,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 
 			from = rig.logged.Len()
-			requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
+			requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
 			if !strings.Contains(rig.logged.String()[from:], apitest.ClosedByClientLine) {
 				t.Errorf("the %s follower write its client closed logged no client-closed classification:\n%s", kind, rig.logged.String()[from:])
 			}
@@ -176,7 +183,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 			answer := testwait.Receive(t, "the follower write whose live owner read was cancelled to answer", answered)
 			rig.release(t, holder)
-			requireAnsweredInternalError(t, answer)
+			requireInternalError(t, answer)
 			if err := client.Err(); err != nil {
 				t.Fatalf("the database-cancelled follower write's client ended: %v", err)
 			}
@@ -203,11 +210,11 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		read := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
 		}
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, read))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, read))
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -222,11 +229,15 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 		const lock = "lock table comment_block_texts in access exclusive mode"
 		search := func(ctx context.Context) *http.Request { return apitest.AliceSearch(ctx, path, query) }
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
 
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
-		apitest.RequireSearchTimedOut(t, rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable), bound, issue.Key)
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_TIMEOUT" {
+			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
+		}
+		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
@@ -237,10 +248,10 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		coverage := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -330,11 +341,11 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 		}
 		closed := apitest.EmptyDocument(t, rig.handler, issue.Key, "Closed removal")
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodDelete, route, remove(closed)))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodDelete, route, remove(closed)))
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -357,7 +368,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
 		}
-		read := apitest.DecodeBody[map[string]model.UserIssueState](t, answer)
+		read := apitest.DecodeBody[inbox.UserStateForTest](t, answer)
 		if got := read[issue.Key]; !got.Pinned || got.LastReadSeq != 7 {
 			t.Errorf("the closed read returned %+v for %s, want pinned with last_read_seq 7", got, issue.Key)
 		}
