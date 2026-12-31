@@ -907,7 +907,7 @@ func (m ciMessage) row() string {
 var requiredAspects = []string{
 	telemetrytest.AspectTables, telemetrytest.AspectColumns, telemetrytest.AspectUsers, telemetrytest.AspectRoles,
 	telemetrytest.AspectGrants, telemetrytest.AspectProfileElements, telemetrytest.AspectDatabaseKeeper,
-	telemetrytest.AspectReplicaKeeper, telemetrytest.AspectLedger,
+	telemetrytest.AspectReplicaKeeper, telemetrytest.AspectRows, telemetrytest.AspectLedger,
 }
 
 // TestRestoredReplicasEqualLiveMigration compares the two replicas the two_replicas target's
@@ -915,9 +915,11 @@ var requiredAspects = []string{
 // replicas, migrated live in an action of their own (//bazel/clickhouse:replicas_live_digest),
 // aspect by aspect (telemetrytest.Aspects): each object of events with its whole
 // create_table_query, each column, each access entity with its settings and constraints, Keeper's
-// metadata of the events database and of each replicated table's replica, with its part set, and
-// the migration ledger. It runs first in its process: a later case starts from a store an earlier
-// one emptied.
+// metadata of the events database and of each replicated table's replica, with its part set, the
+// number of rows of each table, and the migration ledger. The part set and the rows of a table that
+// a refreshable view appends to change on the view's own clock, so their lines name the table as
+// not compared. It runs first in its process: a later case starts from a store an earlier one
+// emptied.
 func TestRestoredReplicasEqualLiveMigration(t *testing.T) {
 	store := startTwoReplicas(t, restoredMigration)
 	if !store.Restored() {
@@ -989,6 +991,9 @@ func TestRestoredReplicasEqualLiveMigration(t *testing.T) {
 			t.Errorf("%s: %s", server, diff)
 		}
 		if diff := aspectDiff(want, got, telemetrytest.AspectReplicaKeeper); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectRows); diff != "" {
 			t.Errorf("%s: %s", server, diff)
 		}
 		if diff := aspectDiff(want, got, telemetrytest.AspectLedger); diff != "" {

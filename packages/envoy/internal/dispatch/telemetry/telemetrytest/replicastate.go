@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -33,6 +34,7 @@ const (
 	AspectQuotaLimits     = "quota limits"
 	AspectDatabaseKeeper  = "keeper database"
 	AspectReplicaKeeper   = "keeper replicas"
+	AspectRows            = "rows"
 	AspectLedger          = "ledger"
 )
 
@@ -40,7 +42,7 @@ const (
 var Aspects = []string{
 	AspectTables, AspectColumns, AspectUsers, AspectRoles, AspectRoleGrants, AspectGrants,
 	AspectProfiles, AspectProfileElements, AspectRowPolicies, AspectQuotas, AspectQuotaLimits,
-	AspectDatabaseKeeper, AspectReplicaKeeper, AspectLedger,
+	AspectDatabaseKeeper, AspectReplicaKeeper, AspectRows, AspectLedger,
 }
 
 // ReplicaDigest holds one replica's aspects, each a sorted list of lines in ClickHouse's
@@ -150,8 +152,15 @@ func digestReplica(ctx context.Context, admin *telemetry.Client) (ReplicaDigest,
 			return nil, err
 		}
 	}
-	if err := digestReplicaKeeper(ctx, admin, replica); err != nil {
+	refreshed, err := refreshedTables(ctx, admin)
+	if err != nil {
+		return nil, err
+	}
+	if err := digestReplicaKeeper(ctx, admin, replica, refreshed); err != nil {
 		return nil, fmt.Errorf("%s: %w", AspectReplicaKeeper, err)
+	}
+	if err := digestReplicaRows(ctx, admin, replica, refreshed); err != nil {
+		return nil, fmt.Errorf("%s: %w", AspectRows, err)
 	}
 	for aspect, lines := range replica {
 		slices.Sort(lines)
@@ -160,25 +169,78 @@ func digestReplica(ctx context.Context, admin *telemetry.Client) (ReplicaDigest,
 	return replica, nil
 }
 
-// digestReplicaKeeper adds what Keeper holds of each replicated table of events: the table's and
-// this replica's columns and metadata, this replica's metadata version, and the parts Keeper lists
-// for this replica, as each partition's span of block numbers, which merges and mutations of the
-// same blocks keep. A table that a refreshable view appends to gets a part at each refresh, on its
-// own clock, so its parts are left out and the line says so.
-func digestReplicaKeeper(ctx context.Context, admin *telemetry.Client, replica ReplicaDigest) error {
-	answer, err := admin.Query(ctx, "SELECT table, zookeeper_path, replica_path FROM system.replicas WHERE database = 'events' ORDER BY table FORMAT TabSeparated")
-	if err != nil {
-		return fmt.Errorf("list the replicated tables of events: %w", err)
-	}
+// refreshedTables names each table of events that a refreshable view appends to, which gets parts
+// and rows at each refresh, on the view's own clock.
+func refreshedTables(ctx context.Context, admin *telemetry.Client) (map[string]bool, error) {
 	views, err := admin.Query(ctx, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' FORMAT TabSeparated")
 	if err != nil {
-		return fmt.Errorf("list the views of events: %w", err)
+		return nil, fmt.Errorf("list the views of events: %w", err)
 	}
 	refreshed := map[string]bool{}
 	for view := range strings.Lines(views) {
 		if match := refreshTarget.FindStringSubmatch(view); match != nil {
 			refreshed[match[1]] = true
 		}
+	}
+	return refreshed, nil
+}
+
+// digestReplicaRows adds the number of rows that each table of events with a MergeTree engine
+// holds, as a read with FINAL counts them for an engine that merges the rows of one key, so that
+// no merge changes the number. A table that a refreshable view appends to gets rows at each
+// refresh, on its own clock, so its rows are left out and the line says so.
+func digestReplicaRows(ctx context.Context, admin *telemetry.Client, replica ReplicaDigest, refreshed map[string]bool) error {
+	answer, err := admin.Query(ctx, "SELECT name, engine FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the tables of events that store rows: %w", err)
+	}
+	var counts []string
+	for line := range strings.Lines(answer) {
+		name, engine, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok {
+			return fmt.Errorf("system.tables answered %q, want a table and its engine", line)
+		}
+		if refreshed[name] {
+			replica[AspectRows] = append(replica[AspectRows], normalized(name)+"\trows\tnot compared: a refreshable view appends to it on its own clock")
+			continue
+		}
+		final := " FINAL"
+		if engine == "MergeTree" || engine == "ReplicatedMergeTree" {
+			final = ""
+		}
+		counts = append(counts, "SELECT "+literal(name)+", count() FROM events.`"+quoteIdentifier.Replace(name)+"`"+final)
+	}
+	if len(counts) == 0 {
+		return errors.New("events holds no table with a MergeTree engine")
+	}
+	rows, err := admin.Query(ctx, strings.Join(counts, " UNION ALL ")+" FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("count the rows of each table of events: %w", err)
+	}
+	read := 0
+	for line := range strings.Lines(rows) {
+		name, count, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok {
+			return fmt.Errorf("the count of rows answered %q, want a table and its rows", line)
+		}
+		read++
+		replica[AspectRows] = append(replica[AspectRows], normalized(name)+"\trows\t"+count)
+	}
+	if read != len(counts) {
+		return fmt.Errorf("the count of rows answered %d lines for %d tables", read, len(counts))
+	}
+	return nil
+}
+
+// digestReplicaKeeper adds what Keeper holds of each replicated table of events: the table's and
+// this replica's columns and metadata, this replica's metadata version, and the parts Keeper lists
+// for this replica, as each partition's span of block numbers, which merges and mutations of the
+// same blocks keep. A table that a refreshable view appends to gets a part at each refresh, on its
+// own clock, so its parts are left out and the line says so.
+func digestReplicaKeeper(ctx context.Context, admin *telemetry.Client, replica ReplicaDigest, refreshed map[string]bool) error {
+	answer, err := admin.Query(ctx, "SELECT table, zookeeper_path, replica_path FROM system.replicas WHERE database = 'events' ORDER BY table FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the replicated tables of events: %w", err)
 	}
 	type table struct{ name, path, replicaPath string }
 	var tables []table
@@ -279,3 +341,5 @@ func Fingerprint(lines []string) string {
 func literal(value string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
 }
+
+var quoteIdentifier = strings.NewReplacer(`\`, `\\`, "`", "\\`")

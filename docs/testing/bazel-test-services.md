@@ -149,7 +149,8 @@ A second action, `//bazel/clickhouse:replicas_live_digest`, migrates two other l
 `TestRestoredReplicasEqualLiveMigration` runs first in the target and compares the restored pair with that digest, aspect by aspect.
 The digest holds each object of `events` with its whole `create_table_query`, each column, each access entity with its settings and constraints, Keeper's metadata of the `events` database and of each replicated table's replica, and the migration ledger.
 For each replicated table, the digest also holds each partition's span of the block numbers that Keeper lists for that replica, which merges keep.
-It leaves out the parts of a table that a refreshable view appends to, because each refresh adds a part on the view's own clock.
+It also holds the number of rows of each table with a `MergeTree` engine, read with `FINAL` where the engine merges the rows of one key, so that no merge changes the number.
+It names the tables that a refreshable view appends to and compares neither their parts nor their rows, because each refresh adds a part and rows on the view's own clock.
 A migration that makes a view without its `DEFINER` clause changes both sides alike, so the case also fails unless each view of `events` is stored with `DEFINER = legion_schema SQL SECURITY DEFINER`.
 Each case of that target checks that each replica lists every replicated table of `events` as writable, with 2 active replicas of 2 and an empty queue, and that each replica's ledger holds exactly the embedded schema's migrations.
 The later cases keep the restored schema and empty every table that holds rows (`KeepSchema`).
