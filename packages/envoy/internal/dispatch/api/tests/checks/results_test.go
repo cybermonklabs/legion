@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,13 +298,157 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	}
 }
 
+func readObject(t *testing.T, handler http.Handler, target string) map[string]any {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[map[string]any](t, response)
+}
+
+func resultsByID(checks []any) map[any]any {
+	results := map[any]any{}
+	for _, check := range checks {
+		for _, result := range check.(map[string]any)["results"].([]any) {
+			results[result.(map[string]any)["id"]] = result
+		}
+	}
+	return results
+}
+
+func requireV2ReadsTheSameResults(t *testing.T, handler http.Handler, issue, check string) {
+	t.Helper()
+	v1, v2 := "/api/v1/issues/"+issue+"/results", "/api/v2/issues/"+issue+"/checks"
+	whole := resultsByID(readObject(t, handler, v1)["checks"].([]any))
+	for _, form := range []url.Values{
+		{},
+		{"results": {"standing"}},
+		{"results": {"standing"}, "comparisons": {"none"}},
+		{"results": {"standing"}, "at": {apitest.HeadCommit}},
+		{"check": {check}},
+		{"check": {check}, "at": {apitest.HeadCommit}},
+		{"check": {"no-such-block"}},
+	} {
+		query := "?" + form.Encode()
+		old := readObject(t, handler, v1+query)
+		checks := old["checks"].([]any)
+		for id, result := range resultsByID(checks) {
+			if !form.Has("at") && !reflect.DeepEqual(result, whole[id]) {
+				t.Errorf("GET %s%s answers the result %s, want it as the whole read answers it: %s", v1, query, apitest.AsJSON(t, result), apitest.AsJSON(t, whole[id]))
+			}
+			delete(result.(map[string]any), "currency")
+		}
+		for _, page := range []struct {
+			query string
+			want  []any
+		}{
+			{"", checks},
+			{"&limit=1&offset=1", checks[min(1, len(checks)):min(2, len(checks))]},
+		} {
+			answer := readObject(t, handler, v2+query+page.query)
+			items := answer["items"].([]any)
+			for _, item := range items {
+				if nothing := item.(map[string]any)["compared_nothing"]; nothing == "no_pull_request" || nothing == "no_repository" {
+					item.(map[string]any)["compared_nothing"] = "no_pull_request_or_branch"
+				}
+			}
+			if answer["total"] != float64(len(checks)) || !reflect.DeepEqual(items, page.want) {
+				t.Errorf("GET %s%s%s answers %v checks %s, want %d in all and those of GET %s%s: %s",
+					v2, query, page.query, answer["total"], apitest.AsJSON(t, items), len(checks), v1, query, apitest.AsJSON(t, page.want))
+			}
+			if answer["issue"] != old["issue"] || answer["verification_artifact_id"] != old["verification_artifact_id"] {
+				t.Errorf("GET %s%s%s names %v and %v, want %v and %v", v2, query, page.query,
+					answer["issue"], answer["verification_artifact_id"], old["issue"], old["verification_artifact_id"])
+			}
+		}
+	}
+}
+
+func TestAReadOfSomeResultsFetchesTheObservedTextOfThoseAlone(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	issue := apitest.CreateInteractionIssue(t, handler, "STANDR", "What a standing read fetches", "A spec\n")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	observed := map[string]string{}
+	for index := range 5 {
+		check, words := "k1", fmt.Sprintf("Run %d failed.", index)
+		if index == 4 {
+			check = "k2"
+		}
+		recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(check, "fail", apitest.HeadCommit, map[string]any{"failed": 1, "observed": words}))
+		observed[apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID] = words
+	}
+	for _, row := range []struct {
+		target string
+		kept   int
+	}{
+		{"/api/v1/issues/" + issue.Key + "/results?results=standing", 2},
+		{"/api/v1/issues/" + issue.Key + "/results?check=k1", 4},
+		{"/api/v2/issues/" + issue.Key + "/checks?results=standing", 2},
+		{"/api/v2/issues/" + issue.Key + "/checks?check=k2", 1},
+	} {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", row.target, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[struct {
+			Checks []displaymodel.CheckBlock `json:"checks"`
+			Items  []displaymodel.CheckBlock `json:"items"`
+		}](t, response)
+		var answered []string
+		for _, check := range slices.Concat(answer.Checks, answer.Items) {
+			for _, result := range check.Results {
+				answered = append(answered, result.ID)
+				if result.Observed != observed[result.ID] {
+					t.Errorf("GET %s answers observed %q for the result %s, want %q", row.target, result.Observed, result.ID, observed[result.ID])
+				}
+			}
+		}
+		var fetched []string
+		for _, statement := range trace.Take() {
+			if !strings.Contains(statement.Sql, "observed") || !strings.Contains(statement.Sql, "from check_results") {
+				continue
+			}
+			ids, named := statement.Args[0].([]string)
+			if !named {
+				t.Errorf("GET %s fetches the observed text of each result of the document: %s", row.target, statement.Sql)
+			}
+			fetched = append(fetched, ids...)
+		}
+		if len(answered) != row.kept || !eachHeadSame(fetched, answered) {
+			t.Errorf("GET %s answers the results %v and fetches the observed text of %v, want %d results and the text of each", row.target, answered, fetched, row.kept)
+		}
+	}
+}
+
+func TestTheV2ChecksReadRefusesTheFormsTheV1ReadRefuses(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "STANDQ", "Refused forms", "A spec\n")
+	for _, query := range []string{
+		"results=all", "results=standing&results=standing", "results=standing&check=k1", "check=", "check=k1&check=k2",
+		"comparisons=none", "comparisons=none&check=k1", "comparisons=all&results=standing", "results=standing&comparisons=none&comparisons=none",
+	} {
+		for _, path := range []string{"/api/v1/issues/" + issue.Key + "/results?", "/api/v2/issues/" + issue.Key + "/checks?"} {
+			refused := apitest.DispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+				t.Errorf("GET %s%s: status=%d body=%s, want 400 INVALID_QUERY", path, query, refused.Code, refused.Body.String())
+			}
+		}
+	}
+}
+
 func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	for range 12 {
-		testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
+		testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1, "observed": "One case failed."}))
 	}
 	testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.HeadCommit, nil))
 	path := "/api/v1/issues/" + issue.Key + "/results"
@@ -331,6 +477,7 @@ func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
 		t.Fatalf("check history must return only the requested check and all its results: %+v", history)
 	}
+	requireV2ReadsTheSameResults(t, handler, issue.Key, "k1")
 	t.Logf("result response bytes: full=%d standing=%d", full.Body.Len(), small.Body.Len())
 }
 
@@ -546,6 +693,7 @@ func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
 		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
 		t.Fatalf("summary must omit the lists and keep the same pass and evidence, got %+v", without)
 	}
+	requireV2ReadsTheSameResults(t, handler, issue.Key, "k1")
 }
 
 func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {

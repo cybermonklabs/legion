@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-var updateCodeRenderings = flag.Bool("update-code-renderings", false, "rewrite the files of testdata/code-renderings/")
+var updateCodeRenderings = flag.Bool("update-code-renderings", false, "rewrite the files of internal/dispatch/api/testdata/code-renderings/")
 
 func codeRenderingsFile(code apicode.Code) string {
 	return strings.NewReplacer(", ", ".", " ", "-", "*", "call").Replace(code.String()) + ".txt"

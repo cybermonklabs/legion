@@ -682,6 +682,9 @@ func DispatchOutboxInbox(machineID string) string {
 // project's Legion records. NATS cannot require its first project token to equal the record's own,
 // so the publisher must enforce that equality.
 //
+// On the ACP relay Dispatch may publish what a viewer says to each session's agent, and subscribe to
+// what the agent says back (acprelay.Subject).
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
