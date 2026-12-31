@@ -221,6 +221,10 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	writes := &phraseWrites{ctx: ctx, api: before, database: database, clock: clock}
 	corpus := Phrase{Needles: map[string]bool{}}
 	corpus.Issue, corpus.Spec = writes.issue("PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	racePlant := 0 // PLANT: WritePhrase and a goroutine both write racePlant.
+	go func() { racePlant++ }()
+	racePlant++
+	_ = racePlant
 	for range sizes.Filler {
 		writes.comment(corpus.Issue, PhraseText(random, PhraseFillerChars, PhraseNone))
 	}
