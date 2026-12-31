@@ -285,9 +285,8 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	started := time.Now()
 	var reads, missing int
 	var readTime time.Duration
-	// A missing record still opens a daemon snapshot. Give admission time to
-	// write it before asking again.
-	if !testwait.Holds(bound, 200*time.Millisecond, func() bool {
+	deadline := started.Add(bound)
+	readRecord := func() bool {
 		began := time.Now()
 		status, body = r.d.request(http.MethodGet, path, nil, true)
 		readTime += time.Since(began)
@@ -311,10 +310,18 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 			t.Fatalf("decode the daemon's issue record for %s: %s (error %v)", key, body, err)
 		}
 		return issue.Status != "" && issue.Status != string(api.Unrecorded)
-	}) {
-		t.Fatalf("the daemon did not commit the issue record of %s within %s; last response HTTP %d %s", key, bound, status, body)
 	}
-	t.Logf("experiment record wait %s: %d reads, %d missing, %s in reads over %s", key, reads, missing, readTime, time.Since(started))
+	recorded := readRecord()
+	for !recorded && time.Now().Before(deadline) {
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+		recorded = readRecord()
+	}
+	elapsed := time.Since(started)
+	if !recorded {
+		t.Fatalf("the daemon did not commit the issue record of %s within %s after %d reads, %d missing, %s in reads over %s; last response HTTP %d %s",
+			key, bound, reads, missing, readTime, elapsed, status, body)
+	}
+	t.Logf("experiment record wait %s: %d reads, %d missing, %s in reads over %s", key, reads, missing, readTime, elapsed)
 }
 
 func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {
@@ -421,9 +428,6 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
 			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
 				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
-		}
-		if issue.drawn && issue.plan == string(config.PlanGroupOwner) {
-			continue
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
