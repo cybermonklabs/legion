@@ -107,8 +107,10 @@ fi
 
 # The converter allows an empty report whenever -test.run or -test.skip is given, so an unsharded
 # run that names its tests with -test.run (its own args or the caller's) must record one case.
+# A shard of Bazel's shard_count (TEST_TOTAL_SHARDS of 2 or more) may hold none of the named
+# tests, so it is not checked here.
 selector=''
-if [ -z "$shards" ]; then
+if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
   find_run_filter "$@"
   selector=$run_filter
 fi

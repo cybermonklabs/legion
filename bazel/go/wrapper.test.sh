@@ -160,10 +160,12 @@ fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
 
 unsharded_wrapper() {
-  local outputs
+  local outputs bazel_shard_env=()
   outputs=$(mktemp -d "$work/unsharded.XXXXXX")
   mkdir "$outputs/casecap"
-  env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TMPDIR="$work" "$wrapper" "$work/filter-inner" "$@"
+  [[ -z ${bazel_shards:-} ]] || bazel_shard_env=(TEST_TOTAL_SHARDS="$bazel_shards" TEST_SHARD_INDEX=1)
+  env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TMPDIR="$work" \
+    "${bazel_shard_env[@]}" "$wrapper" "$work/filter-inner" "$@"
 }
 out=$(unsharded_wrapper -test.run '^TestFirst$') || { echo 'an unsharded run whose selector matched a test failed' >&2; exit 1; }
 [[ $out == shards=0 ]]
@@ -174,3 +176,5 @@ if unsharded_wrapper -test.run '^TestFirst$' '-test.run=^TestDoesNotExist$' >"$w
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/unsharded.err"
+out=$(bazel_shards=3 unsharded_wrapper '-test.run=^TestDoesNotExist$') || { echo 'a shard of shard_count that holds none of the named tests failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
