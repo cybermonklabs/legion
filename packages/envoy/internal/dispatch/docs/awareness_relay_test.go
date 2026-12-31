@@ -254,7 +254,7 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor on task A reaching bob on task B")
 
-	if err := pair.taskA.srv.CloseRoom(pair.artifactID, true); err != nil {
+	if err := pair.taskA.srv.closeRoom(context.Background(), pair.artifactID, true); err != nil {
 		t.Fatalf("close task A's room: %v", err)
 	}
 	requireEnds(t, alice, "task A closing alice's room")

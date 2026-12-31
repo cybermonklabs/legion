@@ -605,7 +605,6 @@
     "SEARCH_QUERY_MAX": "constant",
     "SEARCH_RESULT_KINDS": "constant",
     "SESSION_ANSWER_RELATIONS": "constant",
-    "SESSION_CLAIM_STALE_MS": "constant",
     "SESSION_HEARTBEAT_MS": "constant",
     "SESSION_ID_PATTERN": "constant",
     "SESSION_LIVE_WINDOW_MS": "constant",
