@@ -644,11 +644,32 @@ func TestNothingThatARunLeftOutlivesTheWordThatItEnded(t *testing.T) {
 	}
 }
 
-// TestAStopProvesNoEndWhileACommandIsStillToStart holds the start of a command of the run in the
-// kernel, as a disk does that does not give the command's file: a lease on the file, which breaks
-// after 45 seconds. The command starts after the order to stop, and leaves a writer.
 func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	t.Parallel()
+	noEndWhileACommandIsStillToStart(t,
+		func(a *strayRig) { a.orderStop(strayGeneration, time.Minute) },
+		func(a *strayRig) bool { return a.stopResult(t, strayGeneration, time.Second).ScopeEnded })
+}
+
+// The launcher tells this end by itself, and no stop looks again after it.
+func TestAProgramThatEndsProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
+	t.Parallel()
+	noEndWhileACommandIsStillToStart(t,
+		func(a *strayRig) { _ = syscall.Kill(a.conn.latest.Child.PID, syscall.SIGKILL) },
+		func(a *strayRig) bool {
+			for !a.conn.awaitExit(strayGeneration).ScopeEnded {
+				a.conn.next()
+			}
+			return true
+		})
+}
+
+// noEndWhileACommandIsStillToStart holds the start of a command of the run in the kernel, as a disk
+// does that does not give the command's file: a lease on the file, which breaks after 45 seconds. The
+// command starts after the run was ended by end, and leaves a writer. ended reports the launcher's word
+// that nothing of the run is left.
+func noEndWhileACommandIsStillToStart(t *testing.T, end func(*strayRig), ended func(*strayRig) bool) {
+	t.Helper()
 	a := newStrayRig(t, loggedIn(t, false))
 	a.conversation(t)
 	file, err := os.Open(filepath.Join(a.rig.root, "bin", agentSecretsBinary))
@@ -679,7 +700,7 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 			_ = syscall.Kill(key.pid, syscall.SIGKILL)
 		}
 	}
-	a.orderStop(strayGeneration, time.Minute)
+	end(a)
 	time.Sleep(agentEndBound + time.Second)
 	if err := syscall.Kill(a.launcher, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
@@ -694,11 +715,11 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	if err := syscall.Kill(a.launcher, syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return a.stopResult(t, strayGeneration, time.Second).ScopeEnded }) {
-		t.Fatalf("the same order, given again, never got the proof that nothing of the run is left; the launcher's log:\n%s", a.log.String())
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return ended(a) }) {
+		t.Fatalf("the launcher never told that nothing of the run is left; the launcher's log:\n%s", a.log.String())
 	}
 	if alive := stillAlive(t, a.agent); len(alive) > 0 {
-		t.Errorf("the launcher answered that the run has ended, and what its command left is alive: %v", alive)
+		t.Errorf("the launcher told that the run has ended, and what its command left is alive: %v", alive)
 	}
 }
 
