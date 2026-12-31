@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -139,6 +140,7 @@ var r3Queries = slices.Concat(r3RouteQueries, []string{
 type r3World struct {
 	searchAtCutWorld
 	deps                          core.Deps
+	stop                          func()
 	keys, specs                   []string
 	firstComments, messages, asks []string
 }
@@ -147,11 +149,42 @@ func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
 	count := len(r3Issues)
-	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps,
-		keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
+	w := &r3World{keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
+	w.serve(t, database)
+	return w
+}
+
+func (w *r3World) serve(t *testing.T, database *store.Store) {
+	t.Helper()
+	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
+	testcleanup.Add(t, stop)
+	w.searchAtCutWorld = searchAtCutWorld{handler: handler, database: database, served: served}
+	w.deps, w.stop = deps, stop
+}
+
+func (w *r3World) release(t *testing.T) string {
+	t.Helper()
+	databaseURL := w.database.Pool.Config().ConnString()
+	w.stop()
+	testwait.Returns(t, "every connection of W's pool to come back, so the pool closes", w.database.Pool.Close)
+	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
+		t.Fatalf("W holds a session after its server stopped and its pool closed, so it cannot be copied: %v", err)
+	}
+	return databaseURL
+}
+
+func r3FillFromNoRow(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	tables := make([]string, len(r3KeywordTables))
+	for index, table := range r3KeywordTables {
+		tables[index] = "public." + table
+	}
+	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
+		t.Fatalf("empty the keyword table, its cursor and its marks: %v", err)
+	}
+	apitest.FillTextVersionsPast(t, database, cut)
 }
 
 const (
@@ -287,11 +320,13 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 // versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
 // edited. W is filled and swept (textversions.SweepToEnd) after r3Half of its rounds, then filled to
 // its end and swept again, so a version the second half replaced is narrowed by the second sweep.
-// Two databases are restored from it:
+// Two databases are made from it:
 //
-//   - whole, filled with no sweep: every row whole, as the table is today. It is restored from a dump
-//     of W that holds no row of the keyword table, its cursor or its marks (r3KeywordTables), and
-//     filled from no row.
+//   - whole, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
+//     made once W's server stopped and its pool closed (r3World.release), whose keyword table,
+//     cursor and marks (r3KeywordTables) are emptied before the table is filled from no row
+//     (r3FillFromNoRow). Once W is copied, it is served again, on a new pool
+//     (storetest.SecondProcess) and a new server.
 //   - narrowed, W dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
 //     database, artifact_versions with it, since a narrowed row gives its whole vector back only
 //     from the artifact_versions.search it names, which a restore must bring with it.
@@ -351,9 +386,14 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("the first sweep did %+v and the second %+v; want rows kept whole, and none left", firstSweep, secondSweep)
 	}
 
-	whole := r3Open(t, clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...)), "whole")
-	apitest.FillTextVersionsPast(t, whole, last.cut)
 	narrowed := r3Open(t, clients.Restore(t, clients.Dump(t, w.database)), "narrowed")
+	wURL := w.release(t)
+	wholeURL := storetest.CopyOf(t, wURL)
+	again := storetest.SecondProcess(t, w.database)
+	again.TextVersionsReachMargin = apitest.AsOfReachMargin
+	w.serve(t, again)
+	whole := r3Open(t, wholeURL, "whole")
+	r3FillFromNoRow(t, whole, last.cut)
 	requireR3Specials(t, w, narrowed)
 	cuts := r3Cuts(t, whole, last)
 	if stripped {
@@ -724,7 +764,7 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL, store.WithDecorator(asof.Decorate))
 	if err != nil {
-		t.Fatalf("open the restored database %s: %v", what, err)
+		t.Fatalf("open the database %s: %v", what, err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin

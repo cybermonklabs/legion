@@ -343,8 +343,6 @@ var SearchFallbackReasonForTest = searchFallbackReason
 
 const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
 
-var SearchKeyFormsForTest = searchKeyForms
-
 var SearchKeysInForTest = searchKeysIn
 
 const SearchKeywordBudgetAtACutForTest = searchKeywordBudgetAtACut
