@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
   The `task` parameter of the `legion` tool tells `stop_task` to name a task of the issue's selected plan. It also offered `default` for the project's default steps, but the plan Legion selects from those steps names each task by its role, such as `planner` or `implementer`.
+  The `register_plan` text of the `legion` tool limits the rule that only the work task's text may change to an issue whose newest plan is one Legion selected itself for the experiment group `default` or `owner-alone`, and to a version for the same run. It tied the rule to the issue's group alone, but Dispatch checks the issue's newest plan.
+  Its `stop_task` text names `default` as the experiment group whose issues refuse a stop with `PLAN_NOT_TAKEN`. It spoke of a group that runs default steps, which an issue of `owner` with no plan also does.
 time: 2026-12-31T05:09:05Z
 custom:
   Issue: INFRA-10246

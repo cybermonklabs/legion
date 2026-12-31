@@ -829,7 +829,7 @@ export function createLegionTool(deps: {
         "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
         "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's experiment group is `default` or `owner-alone`, change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other change with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
+        "If the issue's newest plan is one Legion selected itself for experiment group `default` or `owner-alone`, register only a version for the same run that matches it in all but the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other version with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
@@ -845,7 +845,7 @@ export function createLegionTool(deps: {
         "If the task never started, it still waits for its gate and admission.\n" +
         "A task whose plan role uses a model the deployment no longer lists stays stopped.\n" +
         "  - Use a new plan version instead on a root awaiting its first human decision. You can stop the task after that answer. " +
-        "Act on the children instead for a parent in `awaiting_children`. An experiment group that runs default steps refuses stops. " +
+        "Act on the children instead for a parent in `awaiting_children`. Legion refuses a stop on an issue whose experiment group is `default`, with `PLAN_NOT_TAKEN`. " +
         "On `TASK_STALE_GENERATION`, read the issue again before deciding whether to stop a task.\n" +
         "  - Stopping a task does not free its step's admission slot. To pause work, ask the controller to move the issue to backlog under the deployment's status-write rules.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
