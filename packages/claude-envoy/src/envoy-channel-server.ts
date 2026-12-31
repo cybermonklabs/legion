@@ -2603,7 +2603,6 @@ interface ChannelSessionLaterOf<Turns> {
   registrations: RegistrationLane<SubscribeResult>
   heartbeat: (fromRetry?: boolean) => Promise<void>
   replaced: (reason: string) => void
-  followNext: (to: string) => undefined
   switchTo: (move: Move) => undefined
 }
 
@@ -2903,6 +2902,31 @@ function installChannelSetup<Host extends object, Mod>(
 
   const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
 
+  const unregister = (
+    sessionID: string,
+    input: Omit<Parameters<EnvoyClient["unregisterSession"]>[0], "sessionID" | "clientInstanceID">,
+    settleFor: number,
+  ): Promise<void> =>
+    later.registrations.deregister(
+      sessionID,
+      async () => {
+        if (vars.replaced) return
+        try {
+          await options.client.unregisterSession({
+            ...input,
+            sessionID,
+            clientInstanceID: options.clientInstanceID,
+          })
+        } catch (error) {
+          if (input.mayHaveLanded !== undefined && mayHaveReachedListener(error))
+            input.mayHaveLanded()
+          throw error
+        }
+      },
+      settleFor,
+    )
+
+  const followedTopics = createChannelTopics(() => vars.connection)
   const watchesHandoff = handoffFile !== undefined
   const phases = handoffPhases(vars, identity, watchesHandoff, {
     flush: () =>
@@ -2911,46 +2935,19 @@ function installChannelSetup<Host extends object, Mod>(
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       ),
-    followNext: (to) => later.followNext(to),
+    followNext: (to) => {
+      followedTopics.follow(legacyAgentSubject(to))
+    },
     switchTo: (move) => later.switchTo(move),
-    deleteOld: (id, fenced, mayHaveLanded) =>
-      later.registrations.deregister(
-        id,
-        async () => {
-          if (vars.replaced) return
-          try {
-            await options.client.unregisterSession({
-              sessionID: id,
-              clientInstanceID: options.clientInstanceID,
-              fenced,
-              mayHaveLanded,
-            })
-          } catch (error) {
-            if (mayHaveReachedListener(error)) mayHaveLanded()
-            throw error
-          }
-        },
-        settleMs,
-      ),
+    deleteOld: (id, fenced, mayHaveLanded) => unregister(id, { fenced, mayHaveLanded }, settleMs),
   })
 
   const deregister = async (
     sessionID: string,
-    settleFor = settleMs,
-    timeoutMs?: number,
+    settleFor: number,
+    timeoutMs: number,
   ): Promise<void> => {
-    await later.registrations.deregister(
-      sessionID,
-      async () => {
-        if (vars.replaced) return
-        await options.client.unregisterSession({
-          sessionID,
-          clientInstanceID: options.clientInstanceID,
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        })
-      },
-      settleFor,
-    )
+    await unregister(sessionID, { timeoutMs }, settleFor)
   }
 
   const dedupe = createDeliveryDedupe()
@@ -3018,6 +3015,7 @@ function installChannelSetup<Host extends object, Mod>(
     handoffFile,
     watchesHandoff,
     phases,
+    followedTopics,
     serialized,
     shutdownSettleMs,
     deregister,
@@ -3235,6 +3233,7 @@ function installRelay(
     refusalOf,
     phases,
     watchesHandoff,
+    followedTopics,
     ledger,
   } = scope
   const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
@@ -3545,10 +3544,7 @@ function installRelay(
       owner.stopped = { error }
       if (vars.shuttingDown || vars.relay !== owner) return
       phases.lost()
-      registrations.register().catch((error: unknown) => {
-        if (!vars.shuttingDown && !(error instanceof RegistrationStaleError))
-          vars.registrationFailed = true
-      })
+      void registerAndTrackFailure()
     }
   }
 
@@ -3622,8 +3618,6 @@ function installRelay(
     if (sessionID !== identity.id || vars.relay !== asked) return
     asked.delivery.answered(result.delivery)
   }
-
-  const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
 
   const setRelayFollowed = (delivery: ConsumerDelivery, topics: Iterable<string>): void => {
     const withheld = withheldRoleTopics({ vars, followedTopics })
@@ -3737,6 +3731,13 @@ function installRelay(
 
   const stampSessionTitle = sessionTitleStamp({ options, identity, sessionStderr })
 
+  const registerAndTrackFailure = (report?: (error: unknown) => void) =>
+    registrations.register().catch((error: unknown) => {
+      if (vars.shuttingDown) return
+      if (!(error instanceof RegistrationStaleError)) vars.registrationFailed = true
+      report?.(error)
+    })
+
   const reportSessionChange = (sessionID: string): void => {
     const from = vars.unreportedHandoffFrom
     vars.unreportedHandoffFrom = undefined
@@ -3817,7 +3818,7 @@ function installRelay(
       const ticket = phases.ticket()
       const recovering = vars.handoff.kind === "recovering"
       const fenced = watchesHandoff
-        ? () => sent.fenced() || !phases.counts(ticket) || (recovering && !phases.eligible(ticket))
+        ? () => sent.fenced() || !(recovering ? phases.eligible(ticket) : phases.counts(ticket))
         : sent.fenced
       const counts = (): boolean =>
         asking !== undefined && phases.counts(ticket) && sent.counts() && !sent.fenced()
@@ -3879,7 +3880,6 @@ function installRelay(
         stopping: () => stopping() || answerStale(),
       })
       if (counted) return result
-      requireRunning()
       throw new RegistrationStaleError("was answered after its connection changed")
     } catch (error) {
       requireRunning()
@@ -3897,11 +3897,11 @@ function installRelay(
     resubscribeRelay,
     closeRelay,
     renewRelayEpoch,
-    followedTopics,
     dropFromTopicsAndRegistry,
     releaseAtListener,
     inboundOutage,
     registrations,
+    registerAndTrackFailure,
   }
 }
 
@@ -4348,9 +4348,6 @@ function installSessionAdoption(
   const leaves =
     hostRecords !== undefined && "leaves" in hostRecords ? hostRecords.leaves : undefined
 
-  later.followNext = (to) => {
-    followedTopics.follow(legacyAgentSubject(to))
-  }
   later.switchTo = ({ from: previous, to: next, isFork }) => {
     const nextSubject = legacyAgentSubject(next)
     const leaving = vars.recorded
@@ -4402,7 +4399,9 @@ function installSessionAdoption(
         return leaves === undefined ? commit() : leaves(at.from, at.to, commit)
       })
     } catch (error) {
-      if (move === undefined) return { kind: "failed", error, owesRestore: false }
+      if (move === undefined) {
+        return { kind: "failed", error, owesRestore: vars.handoff.kind === "recovering" }
+      }
       if (identity.id !== move.to) {
         if (error instanceof HandoffInterrupted || phases.interrupted(move)) {
           return { kind: vars.shuttingDown ? "stopped" : "interrupted" }
@@ -4626,6 +4625,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     releaseAtListener,
     inboundOutage,
     registrations,
+    registerAndTrackFailure,
     writeRoleRecord,
     restoreRole,
     reassertRole,
@@ -4698,7 +4698,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         await resubscribeRelay()
         return result
       })
-      if (moved.kind === "stopped" || vars.shuttingDown) return
+      if (vars.shuttingDown) return
       if (moved.kind === "failed" && !moved.owesRestore) throw moved.error
       const moveError =
         moved.kind === "failed" || (moved.kind === "moved" && "error" in moved) ? moved : undefined
@@ -4782,9 +4782,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     connectionClosed(vars.connection, closeError ?? closedBeforeFlush.error)
   }
   startupReady = true
-  await registrations.register().catch((error: unknown) => {
-    if (vars.shuttingDown) return
-    if (!(error instanceof RegistrationStaleError)) vars.registrationFailed = true
+  await registerAndTrackFailure((error) => {
     sessionStderr(
       `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
     )
@@ -4823,10 +4821,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     sessionStderr(
       `envoy-channel: the NATS connection closed for good (${lostConnectionReason(vars.connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
     )
-    registrations.register().catch((error: unknown) => {
-      if (!vars.shuttingDown && !(error instanceof RegistrationStaleError))
-        vars.registrationFailed = true
-    })
+    void registerAndTrackFailure()
     reopenConnection()
   }
 
@@ -4883,9 +4878,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       return true
     })
     if (!reconnected) return
-    await registrations.register().catch((error: unknown) => {
-      if (vars.shuttingDown) return
-      if (!(error instanceof RegistrationStaleError)) vars.registrationFailed = true
+    await registerAndTrackFailure((error) => {
       sessionStderr(
         `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
@@ -4900,16 +4893,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         for await (const status of watched.status()) {
           if (vars.shuttingDown) return
           if (watched !== vars.connection) continue
-          if (status.type === "disconnect") {
-            vars.inboundEpoch += 1
-            vars.reconnecting = true
-            phases.lost()
-          } else if (status.type === "reconnect") {
-            vars.inboundEpoch += 1
-            vars.reconnecting = false
-            phases.lost()
-            if (startupReady) renewRelayEpoch()
-          }
+          if (status.type !== "disconnect" && status.type !== "reconnect") continue
+          vars.inboundEpoch += 1
+          vars.reconnecting = status.type === "disconnect"
+          phases.lost()
+          if (!vars.reconnecting && startupReady) renewRelayEpoch()
         }
       } catch (error) {
         sessionStderr(

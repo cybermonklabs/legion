@@ -3514,7 +3514,10 @@ for (const loss of registrationBoundaryLosses) {
         if (loss === "a short reconnect") {
           await settled("the reconnect registration starting", freshSeen.promise)
         } else {
-          await settled("the heartbeat whose reply went stale", beat)
+          await settled(
+            "the stale heartbeat finishing or issuing an unexpected retry",
+            Promise.race([beat, freshSeen.promise]),
+          )
           expect(requests).toHaveLength(1)
           expect(roleWork).toEqual([])
         }
