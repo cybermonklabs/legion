@@ -85,7 +85,6 @@ func newPrivacyRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *priva
 func (rig *privacyRig) hideOpenAgent(t *testing.T) {
 	t.Helper()
 	apitest.SeedSession(t, rig.Database, openAgent, "VAULT")
-	rig.passAccessRefresh(t)
 }
 
 func (rig *privacyRig) changeAccess(t *testing.T, change func(*testing.T, *privacyRig)) {
@@ -530,8 +529,13 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			rig.source.Publish(tc.agent, agentstream.Frame(first))
 			rig.source.Publish(tc.agent, agentstream.Frame(vaultFrame))
 			rig.awaitQueued(t, 1)
+			questions, limit := rig.fake.Arms(), rig.fake.Now().Add(api.AgentStreamSightTimeoutForTest)
 			rig.changeAccess(t, tc.change)
-			if !tc.keeps {
+			if tc.keeps {
+				apitest.WaitUntil(t, "the end of the view's question whether its reader still sees the agent", func() bool {
+					return rig.fake.Arms() > questions && !slices.ContainsFunc(rig.fake.Armed(), limit.Equal)
+				})
+			} else {
 				apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(tc.agent) == 0 })
 			}
 			asked, watches := rig.asked.Load(), rig.source.Watches(tc.agent)
