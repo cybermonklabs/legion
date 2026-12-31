@@ -487,6 +487,133 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	}
 }
 
+// TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision is v-merge-ordinary case
+// 5 with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on. After the planned review, test and acceptance
+// passed at H, main moves and one of four merges of main becomes the pull request's head M: a
+// clean merge, a conflict resolved with the reported behaviour intact, a conflict resolution that
+// changes behaviour and a file the manual check proof reads, and a clean merge with an extra tree
+// edit in the merge commit. In each, Dispatch classes M as a merge of main: join's receipt stays
+// pass, review, test and accept keep their one attempt and their pass, and no planned task runs
+// again. Dispatch still counts no pass of proof at M while proof's decision is withheld: the gate
+// fails proof there and the merge bot leaves the pull request out. proof names the pull request's
+// branch, so the merge bot's interim waiver of a check that names no branch and holds no result
+// does not apply. The decider then records the decision at M: a carry with its reason where the
+// earlier pass still applies, and a new run of proof with its control where the merge changed what
+// proof observes. The gate then passes at M with the planned passes it kept, and the bot readies M
+// only while the repository's own checks pass there too.
+//
+// Red controls: with the gate reading the setting as off (manualResults := false in
+// resultsOfChecks), proof's pass at H counts at M before any decision, so every row fails at the
+// withheld decision; with every moved head read as ordinary (ordinaryTaskHead answers ordinary
+// whatever the conflict worker proves), join's receipt goes stale and every row fails at the kept
+// planned passes.
+func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *testing.T) {
+	t.Parallel()
+	mainMoves := func(t *testing.T, r *approvalCommitRig, files map[string]string) {
+		t.Helper()
+		main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves before the merge", files)
+		r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+		r.base = main
+	}
+	reportedFile := func(t *testing.T, r *approvalCommitRig) string {
+		t.Helper()
+		changed := strings.Fields(r.git(t, "diff", "--name-only", r.base+"..."+r.reported))
+		if len(changed) == 0 {
+			t.Fatalf("UNKNOWN: the reported commit %s changes no file against main %s", r.reported, r.base)
+		}
+		return changed[0]
+	}
+	merge := func(t *testing.T, r *approvalCommitRig, tree, message string) string {
+		t.Helper()
+		commit := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", r.base, "-m", message)
+		r.h.Origin.Push(t, r.worktree, commit)
+		return commit
+	}
+	for _, row := range []struct {
+		name string
+		// rerun runs proof again at the merge; otherwise its decider carries the pass at H.
+		rerun bool
+		event func(t *testing.T, r *approvalCommitRig) string
+	}{
+		{name: "clean merge", event: func(t *testing.T, r *approvalCommitRig) string {
+			mainMoves(t, r, map[string]string{"main_moved.txt": "moved\n"})
+			return merge(t, r, r.git(t, "merge-tree", "--write-tree", r.base, r.reported), "Merge main")
+		}},
+		{name: "conflict resolved with the reported behaviour intact", event: func(t *testing.T, r *approvalCommitRig) string {
+			file := reportedFile(t, r)
+			mainMoves(t, r, map[string]string{file: "main's version\n"})
+			return merge(t, r, r.git(t, "rev-parse", r.reported+"^{tree}"), "Merge main, keeping the work's "+file)
+		}},
+		{name: "conflict resolution that changes behaviour and a check input", rerun: true, event: func(t *testing.T, r *approvalCommitRig) string {
+			file := reportedFile(t, r)
+			mainMoves(t, r, map[string]string{file: "main's version\n"})
+			return merge(t, r, r.tree(t, r.reported+"^{tree}", file, "both versions, combined by hand\n"), "Merge main, combining "+file)
+		}},
+		{name: "clean merge with an extra edit in the merge commit", rerun: true, event: func(t *testing.T, r *approvalCommitRig) string {
+			mainMoves(t, r, map[string]string{"main_moved.txt": "moved\n"})
+			tree := r.tree(t, r.git(t, "merge-tree", "--write-tree", r.base, r.reported), "b.go", "package b\n\nconst Changed = true\n")
+			return merge(t, r, tree, "Merge main, and change b.go")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigOf(t, true, apitest.CiCheckOrdinary+` branches="legion/work"`)
+			f := r.f
+			moved := row.event(t, r)
+			r.readHead(t, moved, "main")
+			r.Settle(t)
+			r.requireStanding(t, moved, false)
+
+			withheld, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, moved, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if err != nil || !withheld.Read || !withheld.AcceptancePassed || !slices.Equal(withheld.Failing, []string{"proof"}) ||
+				len(withheld.NoBranchNoResult) != 0 {
+				t.Fatalf("the gate at the merge of main %s while proof's decision is withheld = %+v, %v; want the planned passes kept and proof failing, not waived",
+					moved, withheld, err)
+			}
+			if readiness := r.botReadiness(moved, withheld); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+				t.Fatalf("the bot at %s while proof's decision is withheld reads %+v; want it left out as its issue's results did not pass", moved, readiness)
+			}
+			if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, moved); stored != 0 {
+				t.Fatalf("Dispatch stored %d check results at %s before proof's decider recorded one", stored, moved)
+			}
+
+			decider := f.Worker(t, "session-forward-merge-decider")
+			if row.rerun {
+				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "run proof again at "+moved, testserver.RecordResult(t, f.Handler, f.Issue.Key,
+					apitest.ResultBody("proof", "pass", moved, map[string]any{"role": "", "observed": "The merged work passed at " + moved + ".",
+						"negative_control": "Reverted the merge's change of the input proof reads, and proof failed."})), http.StatusCreated)).Result
+				if recorded.CommitSHA != moved || recorded.Verdict != "pass" {
+					t.Fatalf("proof's new run is %+v; want a pass at %s", recorded, moved)
+				}
+			} else {
+				carried := apitest.WantStatus(t, "the decider carries proof's pass", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
+					"check": "proof", "commit": moved, "carried_from": r.reported,
+					"reason": "The merge of main changed no file that proof exercises.",
+				}), http.StatusCreated)
+				if recorded := apitest.DecodeBody[apitest.RecordedResult](t, carried).Result; recorded.CommitSHA != moved || recorded.Verdict != "pass" ||
+					!strings.Contains(carried.Body.String(), `"carried_from":"`+r.reported+`"`) {
+					t.Fatalf("proof's carry is %+v (%s); want a pass at %s carried from %s", recorded, carried.Body, moved, r.reported)
+				}
+			}
+			r.Settle(t)
+			r.requireStanding(t, moved, true)
+			decided, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, moved, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			required := []string{mergebot.CIOKCheck}
+			if readiness := r.botReadinessWith(moved, decided, required, nil); !readiness.Ready {
+				t.Fatalf("the bot at %s after proof's decision, with the repository's required check passed, reads %+v; want it ready", moved, readiness)
+			}
+			if readiness := r.botReadinessWith(moved, decided, required, func(pull *mergewindow.PullRequest) {
+				pull.PassedChecks, pull.SuccessfulChecks = nil, []string{"pr-title", "private-names"}
+			}); readiness.Ready || readiness.Reason != mergebot.LeftOutCIOKNotPassed {
+				t.Fatalf("the bot at %s with the repository's required check not passed reads %+v; want it left out for that check", moved, readiness)
+			}
+		})
+	}
+}
+
 func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.TourCaller, func() bool) {
 	t.Helper()
 	f := r.f
@@ -508,6 +635,12 @@ func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.T
 }
 
 func (r *approvalCommitRig) botReadiness(head string, results mergebot.IssueResults) mergebot.Readiness {
+	return r.botReadinessWith(head, results, nil, nil)
+}
+
+// botReadinessWith is botReadiness under the repository's required checks, on a pull request that
+// change, when given, alters first.
+func (r *approvalCommitRig) botReadinessWith(head string, results mergebot.IssueResults, required []string, change func(*mergewindow.PullRequest)) mergebot.Readiness {
 	project, _, _ := strings.Cut(r.f.Issue.Key, "-")
 	own := deliveryrank.Base{Issue: r.f.Issue.Key, Project: project, Board: "a"}
 	priority := 1
@@ -516,7 +649,10 @@ func (r *approvalCommitRig) botReadiness(head string, results mergebot.IssueResu
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.f.Issue.Key, Project: project, Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pull, mergewindow.Admission{Number: apitest.SettlementPull, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+	if change != nil {
+		change(&pull)
+	}
+	return mergebot.Ready(pull, mergewindow.Admission{Number: apitest.SettlementPull, Head: head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
 }
 
 // requireDeliveryKept requires that join's delivery at head was not sent back: its receipt is
@@ -555,6 +691,12 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 }
 
 func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitRig {
+	t.Helper()
+	return newApprovalCommitRigOf(t, manualResults, apitest.CiCheckOrdinary)
+}
+
+// newApprovalCommitRigOf is newApprovalCommitRigWith whose check proof has proofAttributes.
+func newApprovalCommitRigOf(t *testing.T, manualResults bool, proofAttributes string) *approvalCommitRig {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	r := &approvalCommitRig{f: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}}
@@ -601,7 +743,7 @@ func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitR
 	// The tester's check set: one ordinary Verification check, which the settler publishes from
 	// the results recorded through the results route.
 	verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
-		apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the delivered work at the pull request head."))
+		apitest.CheckStatesBlock("proof", proofAttributes, "Exercise the delivered work at the pull request head."))
 	testserver.AwaitSettled(t, f.Database, verification.Artifact.ID)
 	r.prove(t, r.reported)
 	r.Settle(t)
