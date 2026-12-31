@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,16 +18,17 @@ import (
 
 func answered[T any](t testing.TB, handler http.Handler, method, target string, body any, login string, want int, holds func(T) bool) T {
 	t.Helper()
+	call := fmt.Sprintf("%s %s with %v as %q", method, target, body, login)
 	response := DispatchRequest(t, handler, method, target, body, login)
 	if response.Code != want {
-		t.Fatalf("%s %s with %v as %q: status=%d body=%s, want %d", method, target, body, login, response.Code, response.Body.String(), want)
+		t.Fatalf("%s: status=%d body=%s, want %d", call, response.Code, response.Body.String(), want)
 	}
 	var answer T
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("%s %s with %v as %q: decode %s: %v", method, target, body, login, response.Body.String(), err)
+		t.Fatalf("%s: decode %s: %v", call, response.Body.String(), err)
 	}
 	if !holds(answer) {
-		t.Fatalf("%s %s with %v as %q answers something other than what was asked for: %s", method, target, body, login, response.Body.String())
+		t.Fatalf("%s answers something other than what was asked for: %s", call, response.Body.String())
 	}
 	return answer
 }
@@ -74,10 +76,11 @@ func ClaimIssue(t testing.TB, handler http.Handler, key string, body any, login 
 	return answered(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK, namesClaimedIssue)
 }
 
-// ReleaseIssueClaim releases the claim on an issue, whoever of the callers it allows holds it.
-func ReleaseIssueClaim(t testing.TB, handler http.Handler, key, login string) core.ClaimAnswer {
+// ReleaseIssueClaim releases the claim on an issue, whoever of the callers it allows holds it. With
+// no login, body's actor names the session, as in ClaimIssue.
+func ReleaseIssueClaim(t testing.TB, handler http.Handler, key string, body any, login string) core.ClaimAnswer {
 	t.Helper()
-	return answered(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", nil, login, http.StatusOK, namesClaimedIssue)
+	return answered(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK, namesClaimedIssue)
 }
 
 // ListIssues reads every page of the issues that the filters in query keep, in the order it names. It

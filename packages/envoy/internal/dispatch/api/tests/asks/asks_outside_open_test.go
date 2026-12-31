@@ -220,7 +220,7 @@ func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 	for priority, key := range issues {
 		apitest.CreateTestPriority(t, rig.handler, map[string]any{"id": priority, "title": priority, "owner": "alice"}, "alice")
 		apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadTestIssue(t, rig.handler, key).AdvancesRevision}, http.StatusOK)
+			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadIssue(t, rig.handler, key, "alice").AdvancesRevision}, http.StatusOK)
 	}
 	apitest.CloseOverItsOpenAsk(t, rig.database, closing.Key)
 	want := map[string]int{

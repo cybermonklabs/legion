@@ -140,7 +140,7 @@ func CreateOutsideIssue(t *testing.T, handler http.Handler, project, title, spec
 		map[string]any{"key": project, "name": project + " project"}); project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create the project: status=%d body=%s", project.Code, project.Body.String())
 	}
-	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v1/issues",
+	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, http.StatusCreated))
 }
 

@@ -632,7 +632,7 @@ func CreateHubIssue(t *testing.T, handler http.Handler, fields map[string]any) s
 	for name, value := range fields {
 		body[name] = value
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %v: status = %d, body = %s", fields, response.Code, response.Body.String())
 	}

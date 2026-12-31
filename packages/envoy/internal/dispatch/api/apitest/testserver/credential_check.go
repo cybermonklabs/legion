@@ -175,7 +175,7 @@ func (p *CheckPair) CreateSpec(t *testing.T) string {
 	if response := p.A.Serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := p.A.Serve(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
+	created := p.A.Serve(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
 	}
