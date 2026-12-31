@@ -740,7 +740,7 @@ func TestTheKeysLeaseIsRenewedWhileAnAttemptWaits(t *testing.T) {
 
 func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v1/issues"
+	const path = "/api/v2/issues"
 	const holdCommit = `
 		create function hold_near_copy_commit() returns trigger language plpgsql as $$
 		begin perform pg_advisory_xact_lock(7304, 1); return null; end $$;

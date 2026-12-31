@@ -42,6 +42,24 @@ func memberCreateProofFixtures() []createProofFixture {
 				"by.kind": "user", "by.id": "alice",
 			}))
 		},
+	}, {
+		Route: "PUT /api/v2/comments/{id}/followers/{session_id}", Variant: "new-follower", Status: http.StatusOK,
+		Stores: map[string]int{"comment_thread_follows": 1},
+		Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+			return tour, testserver.TourRequest{As: testserver.TourPerson("alice"), Path: map[string]string{
+				"id": tour.Comment(t, tour.Issue(t)), "session_id": "session-keyed-follower-" + uuid.NewString()[:8],
+			}}
+		},
+		ExpectEvents: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
+			t.Helper()
+			var issue string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select issue_key from comments where id::text = $1`, request.Path["id"]).Scan(&issue); err != nil {
+				t.Fatal(err)
+			}
+			return createProofEventList(createProofEventFields("thread.follower_added", "issue:"+issue, map[string]any{
+				"comment_id": request.Path["id"], "session_id": request.Path["session_id"], "by.kind": "user", "by.id": "alice",
+			}))
+		},
 	}}
 	for _, listed := range []bool{false, true} {
 		fixture := createProofFixture{

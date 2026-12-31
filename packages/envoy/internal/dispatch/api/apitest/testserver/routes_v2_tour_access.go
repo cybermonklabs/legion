@@ -35,7 +35,12 @@ func accessTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK,
-			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				const owner = "owner@example.com"
+				SeedMember(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), owner, "full", "")
+				return onProject(nil, map[string]any{"visibility": model.ProjectPublic, "owner": owner})(t, tour)
+			},
+			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,
