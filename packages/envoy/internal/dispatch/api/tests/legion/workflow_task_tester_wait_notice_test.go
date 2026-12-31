@@ -245,14 +245,8 @@ func TestATesterWaitNoticeLetsTheWritesOfItsIssueGoFirst(t *testing.T) {
 	w := newTesterWait(t, true)
 	deps := w.process(t, time.Minute)
 	ctx := context.Background()
-	lockIssue := func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(w.f.Issue.Key))
-	}
-	holder, err := deps.Store.Pool.BeginInTurn(ctx, lockIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
+	issue := store.IssueOwner(w.f.Issue.Key)
+	release := storetest.HoldInTurn(t, deps.Store, issue)
 	ended := w.startPass(t, deps, time.Minute)
 	if got, early := storetest.AwaitWriterInMemory(t, deps.Store, "the notice pass", ended); early {
 		t.Fatalf("the pass ended with %+v while a write held the issue", got)
@@ -266,16 +260,16 @@ func TestATesterWaitNoticeLetsTheWritesOfItsIssueGoFirst(t *testing.T) {
 	}
 	granted := make(chan turn, 1)
 	go func() {
-		tx, err := deps.Store.Pool.BeginInTurn(store.WithTurnRequest(ctx), lockIssue)
+		tx, err := deps.Store.Pool.BeginInTurn(store.WithTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockOwner(ctx, tx, issue)
+		})
 		granted <- turn{tx, err}
 	}()
 	testwait.Until(t, "the pass and the later write to wait in memory", func() (int, bool) {
 		waiting := deps.Store.Pool.WritersInMemoryForTest()
 		return waiting, waiting == 2
 	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	later := testwait.Receive(t, "the later write to get its turn", granted)
 	if later.err != nil {
 		t.Fatal(later.err)

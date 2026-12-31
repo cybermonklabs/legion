@@ -13,8 +13,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -69,13 +67,7 @@ func TestAnEditNoticeThatFallsDueWhileItsStepWaitsIsSent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newServiceWithEditNoticeInAnHour(t)
 	ctx := context.Background()
-	holder, err := service.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner("DOC-1"))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
+	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-1"))
 	type outcome struct {
 		sent bool
 		err  error
@@ -91,9 +83,7 @@ func TestAnEditNoticeThatFallsDueWhileItsStepWaitsIsSent(t *testing.T) {
 	if tag, err := service.store.Pool.Exec(ctx, `update document_edit_notices set due_at = now() where artifact_id = $1`, artifactID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("let the notice fall due while its step waits: %v (rows %d)", err, tag.RowsAffected())
 	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if got := testwait.Receive(t, "the step to end once the issue is free", ended); got.err != nil || !got.sent {
 		t.Errorf("the step ended with %+v, want the notice sent", got)
 	}

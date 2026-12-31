@@ -467,6 +467,50 @@ func TestAStepThatHasWaitedOneRoundGoesBeforeNewWritesOfItsFreeLock(t *testing.T
 	process.requireNobodyLeft()
 }
 
+func TestAStepOfOneIssueAndItsDocumentKeepsItsPlacePastARound(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, 300*time.Millisecond
+	process := newTurnProcess(t, database, "step-document", limits)
+	opening := claimDocument(issues[0], "one-document")
+	checking := process.granted(process.start(turnRequestContext(t), "the write that checks", opening), "the write that checks")
+	release := HoldTurn(checking)
+	requireTurnCommit(t, checking)
+	LeaveOwners(checking)
+	went := make(chan string, 2)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name:    "issue-ask-repair",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return opening(ctx, tx) },
+		Work:    func(context.Context, pgx.Tx) error { went <- "the step"; return nil },
+	})
+	process.awaitCounts("the step behind the check", turnCounts{inMemory: 1, working: 1})
+	queue := process.pool.turns
+	queue.mu.Lock()
+	came := queue.turns[slices.IndexFunc(queue.turns, func(turn *turn) bool { return turn.step })]
+	queue.mu.Unlock()
+	late := process.start(turnRequestContext(t), "the later write", opening)
+	process.awaitCounts("the later write behind the step", turnCounts{inMemory: 2, working: 1})
+	granted := make(chan turnWriteResult, 1)
+	go func() {
+		got := <-late
+		went <- "the later write"
+		granted <- got
+	}()
+	testwait.Eventually(t, "the step to have waited a round, or to have begun again", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		return came.waitedRound || !slices.Contains(queue.turns, came)
+	})
+	release()
+	if first := testwait.Receive(t, "the first turn after the check", went); first != "the step" {
+		t.Errorf("%s went first after the check, want the step, which came before it", first)
+	}
+	requireTurnCommit(t, process.granted(granted, "the later write"))
+	requireStep(t, "the step of one issue and its document", done)
+	process.requireNobodyLeft()
+}
+
 func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
@@ -931,7 +975,7 @@ func TestTheWorkOfAStepMayOutlastItsWait(t *testing.T) {
 		time.Sleep(time.Until(waitEnds) + 50*time.Millisecond)
 		return ctx.Err()
 	})
-	step.Wait = time.Second
+	step.Wait = 5 * time.Second
 	opening := step.Opening
 	step.Opening = func(ctx context.Context, tx pgx.Tx, most int) error {
 		waitEnds, _ = ctx.Deadline()

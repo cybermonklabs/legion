@@ -798,13 +798,7 @@ func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
 	if tag, err := service.store.Pool.Exec(ctx, `update document_edit_notices set due_at = now() where artifact_id = $1`, artifactID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("let the notice fall due: %v (rows %d)", err, tag.RowsAffected())
 	}
-	holder, err := service.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner("DOC-1"))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
+	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-1"))
 	type sweep struct {
 		sent int
 		err  error
@@ -818,9 +812,7 @@ func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
 		t.Fatalf("the sweep ended with %+v while a write held the issue", got)
 	}
 	installRespellingSchema(t)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if got := testwait.Receive(t, "the sweep to end once the issue is free", swept); got.err != nil || got.sent != 1 {
 		t.Errorf("the sweep ended with %d sent, %v; want the notice sent", got.sent, got.err)
 	}

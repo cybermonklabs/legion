@@ -1197,23 +1197,19 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		hold func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error)
+		hold func(t *testing.T, database *store.Store, issue string) (release func())
 		wait func(t *testing.T, database *store.Store, done <-chan error) (error, bool)
 	}{
 		{"in memory, behind a write of its own process",
-			func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error) {
-				return database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) })
+			func(t *testing.T, database *store.Store, issue string) func() {
+				return storetest.HoldInTurn(t, database, store.IssueOwner(issue))
 			},
 			func(t *testing.T, database *store.Store, done <-chan error) (error, bool) {
 				return storetest.AwaitWriterInMemory(t, database, "the sweep's settlement", done)
 			}},
 		{"in Postgres, behind a write of another process",
-			func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error) {
-				tx, err := database.Pool.Begin(ctx)
-				if err == nil {
-					err = store.LockOwner(ctx, tx, owner)
-				}
-				return tx, err
+			func(t *testing.T, database *store.Store, issue string) func() {
+				return apitest.HoldIssueElsewhere(t, database, issue).Release
 			},
 			func(t *testing.T, database *store.Store, done <-chan error) (error, bool) {
 				err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settlement", done)
@@ -1229,12 +1225,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 			apitest.AwaitNoSettlementOwed(t, database)
 			id := rig.StrandMentions(issue, 1, "10 minutes", false)[0]
 			letSettlementsQueueAtOnce(database)
-			ctx := context.Background()
-			holder, err := row.hold(ctx, database, store.IssueOwner(issue))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = holder.Rollback(ctx) }()
+			release := row.hold(t, database, issue)
 			attempts := func(state string) int {
 				return rig.Count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = '`+state+`'`, id)
 			}
@@ -1258,9 +1249,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 			if pending := attempts("pending"); pending != 1 {
 				t.Fatalf("pending attempts after the cutoff: %d, want 1", pending)
 			}
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
+			release()
 			done = startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
 			if err := testwait.Receive(t, "the next pass to settle the attempt", done); err != nil {
 				t.Fatal(err)

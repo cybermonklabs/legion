@@ -1075,6 +1075,29 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 
 var errSettleOver = errors.New("the settle of an issue's check states is over")
 
+func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, opening func(context.Context, pgx.Tx, int) error) iter.Seq2[pgx.Tx, error] {
+	return func(yield func(pgx.Tx, error) bool) {
+		var giveWay time.Duration
+		for {
+			err := c.pool.InBackground(ctx, store.BackgroundStep{
+				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
+				Opening: opening,
+				Work: func(_ context.Context, tx pgx.Tx) error {
+					if !yield(docs.FenceTransactionSchema(ctx, tx), nil) {
+						return errSettleOver
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			giveWay = -1
+		}
+	}
+}
+
 type checkStatesSettled struct {
 	events, parts int
 	longest       time.Duration
@@ -1114,26 +1137,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		serial = stored
 		return nil
 	}
-	nextPart, stop := iter.Pull2(func(yield func(pgx.Tx, error) bool) {
-		var giveWay time.Duration
-		for {
-			err := c.pool.InBackground(ctx, store.BackgroundStep{
-				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
-				Opening: opening,
-				Work: func(_ context.Context, tx pgx.Tx) error {
-					if !yield(docs.FenceTransactionSchema(ctx, tx), nil) {
-						return errSettleOver
-					}
-					return nil
-				},
-			})
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			giveWay = -1
-		}
-	})
+	nextPart, stop := iter.Pull2(c.turnOfEachPart(ctx, issue, opening))
 	defer stop()
 	begin := func() (err error) {
 		if tx, err, _ = nextPart(); err != nil {

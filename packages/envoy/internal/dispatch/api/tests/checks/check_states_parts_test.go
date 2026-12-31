@@ -522,13 +522,7 @@ func TestTheRetryOfASettleThatWaitedCountsFromTheEndOfItsWait(t *testing.T) {
 	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = unreadCI{Reader: (*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler))}
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 101, partsHead(1), "open", rig.Issue)
 	ctx := context.Background()
-	holder, err := rig.Database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Issue))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
+	release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Issue))
 	settled := make(chan bool, 1)
 	go func() {
 		ran, failed, _ := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(ctx), rig.Issue)
@@ -538,9 +532,7 @@ func TestTheRetryOfASettleThatWaitedCountsFromTheEndOfItsWait(t *testing.T) {
 		t.Fatal("the settle ended while a write held the issue")
 	}
 	freed := testserver.DatabaseNow(t, rig.Database.Pool)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if !testwait.Receive(t, "the settle to end once the issue is free", settled) {
 		t.Error("the settle did not run to its end")
 	}
@@ -584,27 +576,19 @@ func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 		published, unsubscribe := rig.Served.Deps.Events.Subscribe()
 		defer unsubscribe()
 		after := apitest.LastEventID(t, rig.Database)
-		busy := make(chan pgx.Tx, 1)
+		stored, busy := make(chan struct{}), make(chan struct{})
 		parts := 0
 		(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(settler))) = func(string) {
-			if parts++; parts != 1 {
-				return
+			if parts++; parts == 1 {
+				close(stored)
+				<-busy
 			}
-			holder, err := rig.Database.Pool.BeginInTurn(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
-				return store.LockOwner(ctx, tx, store.IssueOwner(rig.Issue))
-			})
-			if err != nil {
-				t.Errorf("hold the turn of %s after the first part: %v", rig.Issue, err)
-			}
-			busy <- holder
 		}
 		settled := make(chan error, 1)
 		go func() { settled <- settle(context.Background()) }()
-		holder := testwait.Receive(t, "a write to take the issue after the first part", busy)
-		if holder == nil {
-			t.FailNow()
-		}
-		defer holder.Rollback(context.Background())
+		testwait.Receive(t, "the settle to store its first part", stored)
+		release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Issue))
+		close(busy)
 		testwait.Until(t, "the second part to wait in memory with no connection", func() (string, bool) {
 			waiting, connections := rig.Database.Pool.WritersInMemoryForTest(), rig.Database.Pool.Stat().AcquiredConns()
 			return fmt.Sprintf("%d writers wait in memory, and the holder and others use %d connections", waiting, connections),
@@ -613,9 +597,7 @@ func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 		if sent := len(published); sent != (*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) {
 			t.Errorf("the settle published %d events before its second part, want the %d of the first", sent, (*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))))
 		}
-		if err := holder.Rollback(context.Background()); err != nil {
-			t.Fatalf("end the write that holds %s: %v", rig.Issue, err)
-		}
+		release()
 		if err := testwait.Receive(t, "the settle to end once the issue is free", settled); err != nil {
 			t.Fatal(err)
 		}

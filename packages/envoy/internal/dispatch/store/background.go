@@ -262,7 +262,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		w.step.busy = busy
 	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
-		if w.step.most == 1 {
+		if w.hasOneOwner() {
 			w.queue.endRound(w.turn)
 			w.step.tries = time.Now()
 		} else {
@@ -318,6 +318,10 @@ func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left tim
 		return err
 	}
 	return nil
+}
+
+func (w *turnWriter) hasOneOwner() bool {
+	return w.step.most == 1 || w.queue.knownOwners(w.turn) <= 1
 }
 
 func (w *turnWriter) nextRound(ctx context.Context) {
@@ -378,7 +382,7 @@ func (q *turnQueue) knownOwners(t *turn) int {
 	defer q.mu.Unlock()
 	owners := 0
 	for lock := range t.known {
-		if lock.owner != (Owner{}) {
+		if lock.ofOwner() {
 			owners++
 		}
 	}
