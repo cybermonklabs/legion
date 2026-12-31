@@ -7977,7 +7977,7 @@ function installRegistration(
     const { relay } = vars;
     if (relay?.sessionID !== id || saves.isLate || !roleTopicFollows.owed()) return undefined;
     relay.delivery.adoptFollows(roleTopicFollows.subjects(), Date.now());
-    return relay.records.timesSaving();
+    return undefined;
   };
 
   const sendRegistration = (
@@ -8421,7 +8421,7 @@ function installReconcile(
     const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
     for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
       if (!roleTopics.names(topic) || followed.has(topic) || drainingFollows.has(topic)) continue;
-      vars.relay?.delivery.endFollowsAt([topic], claimedAt >= since ? claimedAt : Date.now());
+      vars.relay?.delivery.endFollowsAt([topic], Number.isNaN(claimedAt) ? Date.now() : claimedAt);
       drainingFollows.add(topic);
     }
     vars.relay?.delivery.adoptFollows(
@@ -8884,7 +8884,7 @@ function installReconcile(
     if (asked === undefined) return;
     const topics = expandSubscriptionTopics(roleTopics.topicsFor(asked.role));
     relay.delivery.resumeFollows(topics);
-    relay.delivery.adoptFollows(topics, asked.since);
+    relay.delivery.adoptFollows(topics, Date.now());
     for (const topic of topics) drainingFollows.add(topic);
   };
 
