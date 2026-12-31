@@ -27,6 +27,8 @@ _MISSING_STORE_LINE = [
 ]
 
 # keep
+_LOSS_HTTP = ["TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds"]
+
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -204,6 +206,7 @@ go_library(
         "receive_stop.go",
         "receive_term.go",
         "recipients.go",
+        "refusal_code.go",
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
@@ -849,6 +852,7 @@ go_test(
         "census_records_live_test.go",
         "census_records_test.go",
         "chunked_left_out_test.go",
+        "ci_copy_epoch_proof_test.go",
         "ci_copy_epoch_test.go",
         "ci_copy_epoch_webhook_test.go",
         "ci_copy_session_test.go",
@@ -910,6 +914,7 @@ go_test(
         "durable_backlog_cut_test.go",
         "durable_headers_test.go",
         "durable_private_row_test.go",
+        "durable_read_again_test.go",
         "durable_skip_test.go",
         "durable_unbound_test.go",
         "edge_admissions_test.go",
@@ -1079,6 +1084,7 @@ go_test(
         "legion_handoff_test.go",
         "letter_gaps_test.go",
         "letter_text_test.go",
+        "listener_client_contract_test.go",
         "listener_durable_correction_test.go",
         "listener_durable_names_test.go",
         "listener_durable_removed_test.go",
@@ -1086,6 +1092,7 @@ go_test(
         "lock_held_loss_test.go",
         "log_text_test.go",
         "lookup_refusal_fields_test.go",
+        "loss_http_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",
         "lost_reply_lists_test.go",
@@ -1225,6 +1232,7 @@ go_test(
         "reconnect_writes_test.go",
         "reference_frames_test.go",
         "refilling_test.go",
+        "refusal_code_test.go",
         "register_stores_moved_test.go",
         "registration_budget_test.go",
         "registration_causes_consumer_plants_test.go",
@@ -1531,7 +1539,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _LOSS_HTTP + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1611,6 +1619,7 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
@@ -1630,6 +1639,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -1752,6 +1762,8 @@ go_tagged_test(
 _MULTIPROCESS_ALONE = [
     "connections",
     "kill_delivery",
+    "kill_flow",
+    "kill_lost_answer",
     "roll_topic_delivery",
     "roll_topic_writes",
     "short_drop",
@@ -1852,6 +1864,14 @@ go_test_part(
                 "TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s",
                 "TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s",
             ],
+        ),
+        (
+            "kill_flow",
+            ["TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s"],
+        ),
+        (
+            "kill_lost_answer",
+            ["TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s"],
         ),
         (
             "kill_stalled_successor",
@@ -2109,6 +2129,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_HTTP),
+    ],
+    deadline = 60,
+    services = ["postgres_dispatch"],
+)
+
+# keep
+go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
@@ -2173,7 +2207,7 @@ go_test_part(
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse_migrated_in_memory",
+        "clickhouse_migrated",
         "nats_event_store",
     ],
     shared_inner = True,

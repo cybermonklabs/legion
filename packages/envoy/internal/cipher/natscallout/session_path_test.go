@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -66,8 +67,8 @@ func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal
 func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	t.Parallel()
 	today := natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
-		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
+		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.*"},
+		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}
 	for name, paths := range map[string]pathsFunc{"no stored paths": nil, "stored on legacy": onPath(sessionpath.Legacy)} {
 		t.Run(name, func(t *testing.T) {
@@ -303,6 +304,10 @@ func hangingDispatch(t *testing.T, asked chan<- struct{}) string {
 type notHeldKeeper struct {
 	projectaccess.Keeper
 	asOf time.Time
+}
+
+func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
 }
 
 func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {

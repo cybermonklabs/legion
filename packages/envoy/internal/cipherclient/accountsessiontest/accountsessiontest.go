@@ -37,6 +37,7 @@ import (
 const (
 	Audience        = "dispatch-test-exchange-audience"
 	WriterService   = "dispatch-writer"
+	WriterAccount   = "example-writer@example-project.iam.gserviceaccount.com"
 	metadataBearer  = "metadata-access-bearer"
 	metadataHostVar = "GCE_METADATA_HOST"
 )
@@ -66,7 +67,7 @@ type Read struct {
 }
 
 type Rig struct {
-	BrokerURL, ProxyURL, IAMURL, CAFile, MetadataHost string
+	Account, BrokerURL, ProxyURL, IAMURL, CAFile, MetadataHost string
 
 	t        testing.TB
 	ca       *x509.Certificate
@@ -122,6 +123,7 @@ func NewProcessRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := &Rig{
 		t:            t,
+		Account:      account,
 		upstream:     map[string]http.Handler{},
 		services:     map[string]string{account: WriterService},
 		refused:      map[string]string{},
