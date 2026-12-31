@@ -151,7 +151,7 @@ func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []s
 		return true, backgroundHold{}
 	}
 	hold := r.background(ctx, claims)
-	return hold.holds(), hold
+	return false, hold
 }
 
 func (r *projectReleaser) background(ctx context.Context, claims []supervise.ClaimView) backgroundHold {
