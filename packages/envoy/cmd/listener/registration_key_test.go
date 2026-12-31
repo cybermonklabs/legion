@@ -770,15 +770,6 @@ func editKnownRecord(t *testing.T, rig *brokerRig, edit func(record map[string]j
 	}
 }
 
-func stripKnownRecordFields(t *testing.T, rig *brokerRig, fields ...string) {
-	t.Helper()
-	editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
-		for _, field := range fields {
-			delete(record, field)
-		}
-	})
-}
-
 func TestAKeyHolderAnEarlierBuildLeftBehindNamesNoHolderOfANewKey(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	eve, adaHost := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
