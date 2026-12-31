@@ -456,6 +456,31 @@ func TestALandingThatAMemberLeftOwesItsMainBuildAtItsEnd(t *testing.T) {
 	}
 }
 
+// A last merge that names no tree has no main build to record. FinishLanding then answers false, and the
+// landing ends as failed, not with the same error at each pass.
+func TestALandingWhoseLastMergeNamesNoTreeDoesNotFinish(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	g := pushedBuildStaging(t, s, "acme/widgets", false)
+	if ok, err := s.EndStaging(ctx, g.Repo, g.ID, 2, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t, %v", ok, err)
+	}
+	id, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members[:1], g.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "landed", Parent: "original-base"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordLandingDepartures(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftNotReady}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); ok || err != nil {
+		t.Fatalf("FinishLanding = %t, %v; want false, nil", ok, err)
+	}
+}
+
 func TestMainBuildJournalRequiresLandBuildAndPush(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
