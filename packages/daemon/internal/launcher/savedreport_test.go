@@ -72,7 +72,7 @@ func TestASavedReportGetsTheDaemonsFinalAnswer(t *testing.T) {
 					t.Errorf("the launcher takes %#v for a command", answer)
 				}
 			}()
-			status, body, err := (&agentDaemon{m: m, generation: 7}).SendReport(t.Context(), json.RawMessage(file))
+			status, body, err := (&agentDaemon{m: m, generation: 7}).SendReport(t.Context(), "r1", json.RawMessage(file))
 			if tc.says != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.says) {
 					t.Fatalf("got the status %d and the error %v, want an error that says %q: the runner takes an answer without an error as final", status, err, tc.says)
@@ -96,7 +96,7 @@ func TestADaemonThatDoesNotKnowSavedReportsGetsNone(t *testing.T) {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if _, _, err := (&agentDaemon{m: m, generation: 7}).SendReport(ctx, json.RawMessage("{}")); !errors.Is(err, errNoAgentRuns) {
+	if _, _, err := (&agentDaemon{m: m, generation: 7}).SendReport(ctx, "r1", json.RawMessage("{}")); !errors.Is(err, errNoAgentRuns) {
 		t.Fatalf("got the error %v, want errNoAgentRuns", err)
 	}
 	if written.String() != "" {
