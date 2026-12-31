@@ -1127,3 +1127,27 @@ func TestUnreadMessagesGetTheirTurnsInTheirOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestEqualMessagesOfTheSameInstantAreBothSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			time.Sleep(time.Millisecond)
+			turn.ShowSteered(<-turn.Steers())
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
+		b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		a.wantStates("m-81", "saved")
+		b.wantStates("m-82", "saved")
+		wantShown(t, r, "Yes.", 2)
+		wantPrompts(t, r, "Do it.")
+	})
+}
