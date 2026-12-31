@@ -505,3 +505,15 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "proof_lazy_alone",
+    size = "small",
+    srcs = ["extensions/lazy-schemas-at-start.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
