@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -614,7 +613,7 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
 const bufferBeforeChunkingSize = 2048
@@ -877,7 +876,7 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line masks and cuts it (ClipShown). A search's record reads it, so a broker token whose proved
+// line masks and cuts it (shownID). A search's record reads it, so a broker token whose proved
 // session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
 // token whose acting session NoteActingSession noted still reports its own kind and id, until a
 // later Note replaces the caller, keeping search_records' person-visibility rule intact while the
@@ -1709,7 +1708,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		slog.String(fieldCaller, shownID(id)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, ClipShown(peerAddress(r))),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -1916,7 +1915,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.String(fieldCaller, shownID(lineID)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(address)),
-		slog.String(fieldPeer, ClipShown(peerAddress(r))),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -2110,13 +2109,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func peerAddress(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
@@ -2146,8 +2138,8 @@ func ClipShown(text string) string {
 }
 
 func shownID(id string) string {
-	if len(id) <= fieldBytes-utf8.UTFMax || len(id) > fieldBytes {
-		return ClipShown(id)
+	if len(id) == fieldBytes {
+		return credentialform.MaskCutAgain(id, fieldBytes)
 	}
-	return credentialform.MaskCutAgain(id, fieldBytes)
+	return ClipShown(id)
 }
