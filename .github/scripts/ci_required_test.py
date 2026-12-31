@@ -24,11 +24,18 @@ from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
-for package in re.findall(r'//([^\s:]*):\*', re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]):
+pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
+for package in re.findall(r'//([^\s:]*):\*', pool):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
         print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
                                                    'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
+                           ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
+                            'attr(size,')):
+    found = Path(__file__).with_name(name)
+    if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
+        print(found.read_text().strip())
 '''
 REPO = SCRIPT.parents[2]
 SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
