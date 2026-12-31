@@ -96,11 +96,8 @@ module wayA {
 
 
 
+
   pure val LEAD_LOOK = "off"
-
-
-
-  pure val LATE_COPIES_COUNT = false
   pure val KEPT_FORMS = Set("top-copy", "top-copy-once")
   pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy", "gap-copy").union(KEPT_FORMS)
 
@@ -811,8 +808,9 @@ module wayA {
         "rewrite" -> 2)
 
 
+
     else if (p == "cutTwice")
-      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1,
+      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1,
         "copyLoss" -> 2, "placeLoss" -> 1)
 
     else if (p == "oldLog")
@@ -1990,6 +1988,13 @@ module wayA {
 
 
 
+  def rsNamesOne(c: Copy): (int, int, int) =
+    if (c.reason == RSNOCOPY) (c.forLog, c.gapTo, c.forUid) else (c.logId, c.seq, c.uid)
+
+
+  def rsNamedBy(cs: Set[Copy]): Set[(int, int)] =
+    cs.filter(c => c.reason != RSNOCOPY or not(Set("gap-by-number", "gap-id-without-message").contains(FAULT)))
+      .map(c => rsNamesOne(c)).filter(x => x._3 > 0 and present(x._1)).map(x => (x._2, utime(x._3)))
 
 
 
@@ -1999,12 +2004,17 @@ module wayA {
 
 
 
+
+
+
+
+  def rsCompares(c: Copy, from: int): bool =
+    if (rsNamesOne(c)._2 <= from) FAULT != "below-place-skipped"
+    else FAULT != "gap-above-place-uncompared" or c.reason != RSNOCOPY
   def rsNamedAbove(from: int, cs: Set[Copy]): Set[(int, int)] =
     val rows = SESSIONS.map(s => bkt.keys.get(s)).filter(k => k.muid > 0 and present(k.mlog))
       .map(k => (k.mseq, utime(k.muid)))
-    val copies = cs.filter(c => c.seq > 0 and present(c.logId) and (c.seq > from or LATE_COPIES_COUNT))
-      .map(c => (c.seq, stime(c)))
-    rows.filter(x => x._1 > from).union(copies)
+    rows.filter(x => x._1 > from).union(rsNamedBy(cs.filter(c => rsCompares(c, from))))
       .union(if (present(bkt.hi.logId) and bkt.hi.seq > 0 and bkt.hi.seq >= from) Set((bkt.hi.seq, bkt.hi.t))
         else Set())
 
@@ -2047,10 +2057,11 @@ module wayA {
   def rsCompared(me: Rep): bool = me.namedLead == 0 or me.namedLead == log.lead.id
 
 
+  def rsLostToAll(x: (int, int, int)): bool = x._1 == log.id and ghost.cut.contains(x._3)
+    and (x._2 >= log.first or (timed and env.now < utime(x._3) / SUB + AGE71))
   def rsNamedTruth(from: int): bool = rsPlaceTaken or rsRowListGone(from)
-    or SESSIONS.exists(s => bkt.keys.get(s).mlog == log.id and bkt.keys.get(s).mseq > from
-      and ghost.cut.contains(bkt.keys.get(s).muid))
-    or rsTailCopies(bkt.plog == 0).exists(c => c.logId == log.id and ghost.cut.contains(c.uid))
+    or SESSIONS.map(s => bkt.keys.get(s)).exists(k => k.mseq > from and rsLostToAll((k.mlog, k.mseq, k.muid)))
+    or rsTailCopies(bkt.plog == 0).exists(c => rsLostToAll(rsNamesOne(c)))
 
 
   def rsNamedPassed(me: Rep): bool =
@@ -2119,11 +2130,23 @@ module wayA {
     }
 
 
+
+
+  def rsLateLost(cs: Set[Copy]): bool = rsLooks and LEAD_LOOK == "gap-copy" and FAULT != "late-copy-uncompared"
+    and not(bkt.sign) and bkt.plog == log.id and rsNamedBy(cs).exists(x => rsNumberLost(x, false))
+  action rsSignsLate: bool = all {
+    bkt' = { ...bkt, sign: true }, ghost' = { ...ghost, signLog: log.id, signPlace: bkt.pseq },
+    env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
+  }
+
+
   def rsLateRead(me: Rep, cs: Set[Copy]): Rep =
-    val h = maxOf(cs.filter(c => c.seq > 0 and c.logId == log.id and rsLogUid(c.seq, false) == c.uid).map(c => c.seq))
-    if (h == 0 or not(LATE_COPIES_COUNT)) me else rsNotesRead(me, h, ent(h).uid)
-
-
+    if (not(rsLooks) or LEAD_LOOK != "gap-copy"
+      or Set("late-copy-not-read", "late-copy-uncompared", "next-look-from-own-reads").contains(FAULT)) me
+    else
+      val h = maxOf(rsNamedBy(cs).filter(x => rsLogUid(x._1, false) > 0 and utime(rsLogUid(x._1, false)) == x._2)
+        .map(x => x._1))
+      if (h == 0) me else rsNotesRead(me, h, ent(h).uid)
 
 
   action followTail(r: str): bool =
@@ -2135,15 +2158,9 @@ module wayA {
       else
         val c = copyAt(maxOf(cs.map(x => x.at)))
         if (c.at <= me.key.get(s).num) me.key.get(s) else markAt(me.key.get(s), s, c.at))
-    val lost = rsLooks and LEAD_LOOK == "gap-copy" and FAULT != "late-copy-uncompared" and not(bkt.sign)
-      and bkt.plog == log.id
-      and seen.exists(c => c.seq > 0 and c.logId == log.id and rsNumberLost((c.seq, stime(c)), false))
     all {
       not(me.paused), me.role == "owner", seen != Set(),
-      if (lost) all {
-        bkt' = { ...bkt, sign: true }, ghost' = { ...ghost, signLog: log.id, signPlace: bkt.pseq },
-        env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
-      }
+      if (rsLateLost(seen)) rsSignsLate
       else setNode(r, rsLateRead(rsKeeps({
         ...me, key: ks, fpos: maxOf(seen.map(c => c.at)), mseen: max2(me.mseen, maxOf(seen.map(c => c.at))),
         dirty: me.dirty.union(SESSIONS.filter(s => ks.get(s) != me.key.get(s))),
@@ -2665,10 +2682,13 @@ module wayA {
     val lastItem = pd.items[pd.items.length() - 1]
     val done = ks.get(s).mlog == itLog(lastItem) and ks.get(s).mseq >= itSeq(lastItem)
     val follow = FAULT != "follower-stops-at-read" and pd.cend + MARGIN > me.funtil
+
+    val late = mbox.copies.filter(c => c.at > me.fpos and not(hidden(c)))
     all {
       FAULT != "resend-only", active(me), me.role == "owner",
       pd.st == "lost" or (pd.st == "out" and not(wire.exists(x => x.wid == pd.wid and x.stage == "client"))),
-      setNode(r, rsKeeps({
+      if (rsLateLost(late)) rsSignsLate
+      else setNode(r, rsLateRead(rsKeeps({
         ...me, key: ks, mseen: max2(me.mseen, mbox.last),
         dirty: me.dirty.union(SESSIONS.filter(x => ks.get(x) != me.key.get(x))),
         sc: if (LEAD_LOOK != "gap-copy" and done and itLog(lastItem) == log.id)
@@ -2680,7 +2700,7 @@ module wayA {
           else { ...pd, st: "retry", cond: ks.get(s).num, prev: ks.get(s).num }),
         fpos: if (follow) max2(me.fpos, mbox.last) else me.fpos,
         funtil: if (follow) pd.cend + MARGIN else me.funtil,
-      }, mbox.copies.filter(c => c.at > me.mseen and not(hidden(c))))),
+      }, mbox.copies.filter(c => c.at > me.mseen and not(hidden(c)))), late)),
     }
 
 
@@ -6238,14 +6258,13 @@ module wayA {
 
 
 
-
   val NamedLossSigned: bool = not(ghost.namedUnsigned)
 
 
   val wayAChecks: bool = AtLeastOnce and wayAOtherChecks
   val wayAOtherChecks: bool = Order and GapEntryCaused and NoRepeat and NumberCurrent and ChainIntact
     and MailGoesOn and WalkBackComplete and LostEndSigned and SignOnlyAfterLoss and GapEntryFirst and ServiceGapFirst
-    and RecordKeepsGap and GapOnce and GapNotForLoss and LossTold
+    and RecordKeepsGap and GapOnce and GapNotForLoss and LossTold and NamedLossSigned
 
 
 
