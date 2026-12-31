@@ -47,6 +47,9 @@ const (
 	closeTimeout = 10 * time.Second
 	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
+
+	// commandTry is how long the dispatch command has for the one send of its own.
+	commandTry = time.Minute
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -85,19 +88,64 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 	}, time.Now)
 }
 
-func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func(socket string) (net.Listener, error), now func() time.Time) error {
-	kept, err := journal.Open(settings.Journal, now)
+// SendSaved gives the daemon the reports that an agent left on the disk when it ended, again until each has
+// its final answer, and the ends of its turns, again until the daemon has taken each. It needs only Journal,
+// Saved and Log of the settings, and daemon gets the run that the agent was in. The journal has one owner, so
+// no Run of the same agent may go on beside it.
+func SendSaved(ctx context.Context, settings Settings, daemon func(run string) (Daemon, error)) error {
+	kept, closeJournal, err := openJournal(settings, time.Now)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := kept.Close(); err != nil {
-			settings.Log.Error("the journal did not close", "error", err)
-		}
-	}()
+	defer closeJournal()
+	r := newRunner(settings, kept)
+	owes := func() bool { return r.owesReport() || len(kept.Unconfirmed()) > 0 }
+	if !owes() {
+		return nil
+	}
+	if r.daemon, err = daemon(kept.Run()); err != nil {
+		return err
+	}
+	r.tellReports(ctx, owes)
+	return ctx.Err()
+}
+
+func openJournal(settings Settings, now func() time.Time) (kept *journal.Journal, closeJournal func(), err error) {
+	if kept, err = journal.Open(settings.Journal, now); err != nil {
+		return nil, nil, err
+	}
 	if !kept.Locked() {
 		settings.Log.Warn("the file system has no locks, so nothing keeps a second launcher away from the journal", "journal", settings.Journal)
 	}
+	return kept, func() {
+		if err := kept.Close(); err != nil {
+			settings.Log.Error("the journal did not close", "error", err)
+		}
+	}, nil
+}
+
+func newRunner(settings Settings, kept *journal.Journal) *runner {
+	return &runner{
+		settings: settings,
+		log:      settings.Log,
+		journal:  kept,
+		changed:  make(chan struct{}),
+		unshown:  make(map[string]*turn),
+		untaken:  make(map[string]bool),
+		inserted: make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
+		poked:    make(chan struct{}, 1),
+		lost:     make(chan error, 1),
+	}
+}
+
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func(socket string) (net.Listener, error), now func() time.Time) error {
+	kept, closeJournal, err := openJournal(settings, now)
+	if err != nil {
+		return err
+	}
+	defer closeJournal()
 	listener, err := listen(settings.Socket)
 	if err != nil {
 		return err
@@ -113,22 +161,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := makeSaved(settings.Saved); err != nil {
 		return err
 	}
-	r := &runner{
-		settings: settings,
-		program:  program,
-		host:     host,
-		daemon:   daemon,
-		log:      settings.Log,
-		journal:  kept,
-		changed:  make(chan struct{}),
-		unshown:  make(map[string]*turn),
-		untaken:  make(map[string]bool),
-		inserted: make(map[string]bool),
-		passed:   make(map[string]bool),
-		gotAt:    make(map[string]time.Time),
-		poked:    make(chan struct{}, 1),
-		lost:     make(chan error, 1),
-	}
+	r := newRunner(settings, kept)
+	r.program, r.host, r.daemon = program, host, daemon
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = r.heldItems()
 	}
@@ -238,7 +272,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.caughtUp(life)
 	r.tellOnce(life)
 	if ran {
-		r.tellReports(ctx)
+		r.tellReports(ctx, r.owesReport)
 	}
 	select {
 	case <-left:
@@ -259,8 +293,8 @@ func (r *runner) letGo(ctx context.Context, clients net.Listener) {
 	_ = clients.Close()
 }
 
-func (r *runner) tellReports(ctx context.Context) {
-	for failures := 1; r.owesReport(); failures++ {
+func (r *runner) tellReports(ctx context.Context, owes func() bool) {
+	for failures := 1; owes(); failures++ {
 		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
 			return
 		}
@@ -274,10 +308,10 @@ func (r *runner) tellReports(ctx context.Context) {
 func (r *runner) owesReport() bool {
 	r.telling.Lock()
 	defer r.telling.Unlock()
-	requests, _ := r.savedRequests()
-	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, wait := saved.request.(launcherwire.SavedWait)
-		return !wait && !saved.answered || r.unheard(saved)
+	requests, all := r.savedRequests()
+	counts := counted(requests)
+	return !all || slices.ContainsFunc(requests, func(saved savedRequest) bool {
+		return saved.unsentReport() || r.unheard(saved, counts)
 	})
 }
 

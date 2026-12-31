@@ -1,0 +1,14 @@
+# nats-monitored-accounts-take-a-restart-for-a-second-server: a declared server that started anew between its two answers counts as a second one of its name, where a route still names it as it was.
+# package: ./natscensus/
+# must fail: TestLiveAccountsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -64,7 +64,7 @@
+ 		i := slices.IndexFunc(servers, func(server MonitoredServer) bool { return server.Name == found.Name })
+ 		if i < 0 {
+ 			errs = append(errs, fmt.Errorf("%w: %q is no declared server", ErrPartial, found.Name))
+-		} else if id := read[i].After.ID; id != "" && id == read[i].Before.ID && id != found.ID {
++		} else if id := read[i].After.ID; id != "" && id != found.ID {
+ 			errs = append(errs, fmt.Errorf("%w: another server than the one that answered as %q runs under that name", ErrPartial, found.Name))
+ 		}
+ 	}
