@@ -311,7 +311,12 @@ func TestClaudeKeeperSaveSocketConfirmsOnlyItsFixedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	go c.k.run()
-	defer func() { c.k.finish(time.Now().Add(saveTimeout)) }()
+	defer func() {
+		c.k.finish(time.Now().Add(saveTimeout))
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("after the end the file of the save socket gives %v, want it left to the launcher", err)
+		}
+	}()
 	capability := askKeeper(t, path, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
 	if capability.Kind != keeperReady || capability.Owner == "" || capability.TranscriptFile != c.transcript {
 		t.Fatalf("capability = %+v", capability)

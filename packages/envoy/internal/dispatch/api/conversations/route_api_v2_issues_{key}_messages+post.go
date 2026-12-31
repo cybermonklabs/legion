@@ -22,11 +22,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).createIssueMessageV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:      core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
-		Refusals:    core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
-		RefusalForm: core.RefusalProblem,
+		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
+		Delegation: core.DelegationIssueMessageForAPI,
+		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
+		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
 	}
 })

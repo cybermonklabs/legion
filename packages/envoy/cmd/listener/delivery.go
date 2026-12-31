@@ -68,6 +68,7 @@ type listenerDeliveryHandlerConfig struct {
 	mailList                   *mailList
 	edge                       *edgeGrant
 	private                    *privateProjects
+	besideDispatch             bool
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -108,6 +109,7 @@ type listenerDeliveryHandlerConfig struct {
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
+	privateProjects            func() (projects []string, readable bool)
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
@@ -313,6 +315,12 @@ func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, it
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
 
+func durableEndsUnread(client *bus.Client, subject string) bool {
+	return isLegionHandoffSubject(subject) || strings.HasPrefix(subject, contracts.PrivatePrefix) ||
+		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) ||
+		client.SourceCheckEnabled() && senderUnjudged(subject)
+}
+
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	if cfg.undecided == nil {
 		panic("listener durable handler built without its undecided-message count (undecided)")
@@ -326,14 +334,14 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
+		if durableEndsUnread(cfg.client, msg.Subject) {
 			message.finalize(false)
 			return
 		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message, msg) {
+		if sourceDeliveryRefused(cfg, message) {
 			return
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -368,7 +376,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject, msg: msg}) {
 			return
 		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)

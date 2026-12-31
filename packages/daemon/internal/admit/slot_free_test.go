@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
+func TestAReleasedSlotIsGivenBackWithoutTellingTheController(t *testing.T) {
 	t.Parallel()
-	slotFree := func(issue string) []effect {
-		return []effect{{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}}
-	}
 	t.Run("a finished tree", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -27,9 +24,9 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 
 		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-750"})
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, slotFree("LEGION-750"))
+		assertControllerNotices(t, pool, nil)
 	})
-	t.Run("verified native close releases without a controller wake", func(t *testing.T) {
+	t.Run("verified native close", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -59,7 +56,7 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 
 		apply(t, pool, admission, "park-first", intake.DispatchIssue{Key: "LEGION-FIRST", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-FIRST", Rank: "A", HandedOver: handed}, engineStub{})
 		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-KEPT", Index: 2, AdmittedAt: fixedNow}})
-		assertControllerNotices(t, pool, slotFree("LEGION-FIRST"))
+		assertControllerNotices(t, pool, nil)
 	})
 	t.Run("a boot that finds a parked root", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -69,20 +66,8 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 
 		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "LEGION-750", Status: "icebox", Rank: "A", LastSeq: 2, HandedOver: true}}, 1, 1, true)
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, slotFree("LEGION-750"))
+		assertControllerNotices(t, pool, nil)
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
-
-	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
-	assertControllerNotices(t, pool, nil)
 }
 
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
