@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -44,6 +45,25 @@ func writeCacheToken(t *testing.T, body string) string {
 
 func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
+}
+
+func waitForCacheAddress(t *testing.T, stdout, stderr *lockedBuffer) string {
+	t.Helper()
+	var address netip.AddrPort
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
+		lines := strings.Split(stdout.String(), "\n")
+		for _, line := range lines[:len(lines)-1] {
+			candidate, err := netip.ParseAddrPort(line[strings.LastIndexByte(line, ' ')+1:])
+			if err == nil && candidate.Addr().IsLoopback() && candidate.Port() != 0 {
+				address = candidate
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("cache did not report a loopback address: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+	return address.String()
 }
 
 func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
@@ -216,17 +236,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		exited <- v.runContext(ctx, v.cacheArgs(), &stdout, &stderr)
 	}()
 
-	address := ""
-	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
-		for _, line := range strings.Split(stdout.String(), "\n") {
-			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
-				address = found
-			}
-		}
-		return address != ""
-	}) {
-		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
-	}
+	address := waitForCacheAddress(t, &stdout, &stderr)
 	var health repocache.Health
 	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
@@ -431,7 +441,7 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	cmd := exec.CommandContext(ctx, buildLegion(t), append([]string{"workspace-init"}, v.cacheArgs()...)...)
 	cmd.Env = append(v.process().environ,
-		"LEGION_REPOSITORY_CACHE_BUCKET=s3://example-legion-packs",
+		repocache.BucketEnv+"=s3://"+cmdTestBucket,
 		"AWS_REGION=us-west-2",
 		"AWS_ACCESS_KEY_ID=cache-writer",
 		"AWS_SECRET_ACCESS_KEY=stand-in-key",
@@ -449,19 +459,7 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
-	const serving = "workspace-init cache: serving acme/widgets on "
-	var address string
-	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		output := cacheOut.String()
-		for _, line := range strings.Split(output, "\n") {
-			if found, ok := strings.CutPrefix(line, serving); ok {
-				address = found
-			}
-		}
-		return address != ""
-	}) {
-		t.Fatalf("cache never announced its address: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
-	}
+	address := waitForCacheAddress(t, &cacheOut, &cacheErr)
 	target, err := url.Parse("http://" + address)
 	if err != nil {
 		t.Fatal(err)

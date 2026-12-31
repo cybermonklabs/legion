@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgservicefile"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 )
 
 type KeyFile struct {
@@ -72,7 +73,7 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		alertCredentialSource(alertCredential.Path),
 		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
 	}
-	if cfg.DispatchURL != "" && value("LEGION_ALERT_SNS_TOPIC_ARN") != "" {
+	if cfg.DispatchURL != "" && value(alertline.SNSTopicVariable) != "" {
 		candidates = append(candidates, snsCredentialFiles(value)...)
 	}
 	var keys []KeyFile

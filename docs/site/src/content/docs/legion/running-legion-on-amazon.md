@@ -255,15 +255,26 @@ runtime:
 ## Install Agent Sandbox where the release uses it
 
 For a release that still uses Kubernetes Agent Sandbox for its cache or image probes, install the core controller and CustomResourceDefinition before starting the daemon.
-The controller provides the Sandbox API.
-A release that selects the `gvisor` RuntimeClass for the cache or startup image probe also requires that runtime handler for those pods.
-Use a Legion release with Agent Substrate support and cache and probe settings compatible with this cluster.
 
 ```sh
 kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml
 kubectl wait --for=condition=Established crd/sandboxes.agents.x-k8s.io --timeout=2m
 kubectl rollout status deployment/agent-sandbox-controller -n agent-sandbox-system --timeout=5m
 ```
+
+If the cache or startup image probe selects the `gvisor` RuntimeClass, give those supporting pods a managed node group with a compatible runtime.
+Use a launch template with a custom EKS-optimized Amazon Linux 2023 image that includes `runsc` and `containerd-shim-runsc-v1`.
+[gVisor installation](https://gvisor.dev/docs/user_guide/install/)
+Supply the cluster's `nodeadm` bootstrap settings in the launch template user data.
+[Custom images and bootstrap on EKS](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html#launch-template-custom-ami)
+In `NodeConfig.spec.containerd.config`, add the TOML stanza for handler `runsc` with runtime type `io.containerd.runsc.v1`.
+Use the stanza for the image's containerd version so `nodeadm` can merge it with the EKS defaults.
+[Configure gVisor with containerd](https://gvisor.dev/docs/user_guide/containerd/quick_start/) · [NodeConfig reference](https://awslabs.github.io/amazon-eks-ami/nodeadm/doc/api/#containerdoptions)
+Create a RuntimeClass named `gvisor` with `handler: runsc` and set its `scheduling.nodeSelector` to a label on the supporting node group.
+Ensure Legion's node selector also allows those nodes.
+[RuntimeClass scheduling](https://kubernetes.io/docs/concepts/containers/runtime-class/#scheduling)
+Before starting Legion, run a test pod with `runtimeClassName: gvisor` and verify that it starts on the supporting node group.
+Use the separate Agent Substrate microVM group for the agents.
 
 ## Install Agent Substrate
 
@@ -484,6 +495,10 @@ kubectl ate get actor eks-counter -a ate-demo-counter-microvm -o json |
     .workerAssignment | select(.sandboxRuntime.sandboxClass == "microvm" and .nodeName != $source) | .nodeName'
 ```
 
+Before enabling actor sign-in, use Amazon deployment components that can configure named OpenID Connect (OIDC) issuers and audiences for the broker, listener, and Dispatch.
+Use service binaries that accept named issuer lists and issuer-qualified subjects.
+Check that the rendered settings for each service contain the full issuer list and that service's audience.
+
 Route the actor issuer host to `ate-idp-server`.
 Make its HTTPS discovery document and signing keys reachable from Dispatch, the broker, and the listener.
 Read the EKS cluster's issuer with `aws eks describe-cluster --name legion --region us-west-2 --query cluster.identity.oidc.issuer --output text`.
@@ -491,10 +506,10 @@ Read the EKS cluster's issuer with `aws eks describe-cluster --name legion --reg
 For Kubernetes and actor tokens, use comma-separated `name=https://issuer` entries, for example `eks=https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE,substrate=https://actors.example.com`.
 Set each audience to the value the clients request for that service.
 
-| Service | Issuer list | Audience |
+| Service | Issuer setting | Audience setting |
 | --- | --- | --- |
-| Broker | `eksOidcIssuerUrl` (`BROKER_K8S_OIDC_ISSUER`) | `BROKER_K8S_OIDC_AUDIENCE` |
-| Listener | `oidcIssuer` (`ENVOY_OIDC_ISSUER`) | `ENVOY_OIDC_AUDIENCE` |
+| Broker | `BROKER_K8S_OIDC_ISSUER` | `BROKER_K8S_OIDC_AUDIENCE` |
+| Listener | `ENVOY_OIDC_ISSUER` | `ENVOY_OIDC_AUDIENCE` |
 | Dispatch | `DISPATCH_OIDC_ISSUER` | `DISPATCH_OIDC_AUDIENCE` |
 
 With both issuers configured and `BROKER_EXCHANGE_K8S_AUDIENCE` set, list the issuer names allowed to exchange tokens in `BROKER_EXCHANGE_K8S_ISSUER`.
@@ -502,6 +517,9 @@ Use `<subject>=<issuer name>` entries for projected-token callers in `ENVOY_OIDC
 
 Configure AWS program and machine identities using the broker documentation for the release that provides those Amazon components.
 [Operate the secrets broker](/legion/broker/operate/)
+
+Verify each service with a projected EKS token and an Agent Substrate actor token.
+Use the declared audience and an allowed issuer-qualified subject for each request.
 
 Allow the actor to reach Dispatch, the broker, the daemon's secure WebSocket launcher endpoint and the session service.
 Give only the runtime components that use the S3 snapshot or cache buckets access to those buckets.
@@ -562,8 +580,8 @@ runtime:
 
 ## Serve repository cache packs from Amazon S3
 
-Use this setup with a release whose repository cache can run on your EKS nodes.
-For a cache that selects the `gvisor` RuntimeClass, install that runtime handler on the nodes that run the cache.
+Use this setup once the cache can run on the cluster.
+[Cache and startup probe runtime setup](#install-agent-sandbox-where-the-release-uses-it)
 
 Create a private general-purpose S3 bucket in the EKS cluster's region.
 The cache uses the `AWS_REGION` that EKS Pod Identity injects to reach the regional S3 endpoint.
