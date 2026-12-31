@@ -182,6 +182,7 @@ type TestServerOptions struct {
 	ControllerFeedWrites   bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	ControllerDeliveryGate bool
 
 	NewIssueLabel            string
 	NewIssueSession          string
@@ -378,6 +379,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	deps.ControllerFeedWrites = options.ControllerFeedWrites
+	deps.ControllerDeliveryGate = options.ControllerDeliveryGate
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
@@ -418,6 +420,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		publisher := options.OutboxPublisher
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
+		}
+		if options.ControllerDeliveryGate {
+			publisher = AdmittedOutboxPublisher{Publisher: publisher, Admission: ControllerDeliveryAdmission(t, database)}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
 	}

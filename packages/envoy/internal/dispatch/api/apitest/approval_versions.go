@@ -39,6 +39,13 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		cancel()
 		testwait.Receive(t, "the outbox to stop", stopped)
 	}()
+	return PublishedEventDeliveries(t, database, eventType, id)
+}
+
+// PublishedEventDeliveries waits for an outbox already running on database to publish every
+// eventType event about id, and reads each one's notify and destinations, in order.
+func PublishedEventDeliveries(t *testing.T, database *store.Store, eventType, id string) []eventDelivery {
+	t.Helper()
 	const about = `from events where type = $1 and payload->>'id' = $2`
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every %s event for %s (the count unpublished of the count in all)", eventType, id), func() (string, bool) {
 		var unpublished, total int

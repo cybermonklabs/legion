@@ -224,7 +224,10 @@ func (i UnsubscribeIssue) RequireEnded(t testing.TB, when, session string, follo
 	})
 }
 
-// Touch writes a later event on the issue and returns its id once every destination has it.
+// Touch writes a later event on the issue and returns its id once the bus holds it on the issue's
+// own subject, which a follower of the issue reads. A copy the event owes the issue's route session
+// stays owed while DISPATCH_CONTROLLER_DELIVERY_GATE is off, so Touch does not wait for the whole
+// event to be published.
 func (i UnsubscribeIssue) Touch(t testing.TB) string {
 	t.Helper()
 	answer := send(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
@@ -236,8 +239,12 @@ func (i UnsubscribeIssue) Touch(t testing.TB) string {
 		i.Key).Scan(&id); err != nil {
 		t.Fatalf("read the later event of %s: %v", i.Key, err)
 	}
-	i.awaitPublished(t, events.EnvelopeEventID(id))
-	return events.EnvelopeEventID(id)
+	eventID, followed := events.EnvelopeEventID(id), contracts.LegacyDispatchIssueSubject(i.Key, "issue.updated")
+	testwait.Until(t, "the bus to hold "+eventID+" on "+followed+" (the subjects it holds it on)", func() ([]string, bool) {
+		subjects := i.Subjects(t, eventID)
+		return subjects, slices.Contains(subjects, followed)
+	})
+	return eventID
 }
 
 func (i UnsubscribeIssue) awaitPublished(t testing.TB, eventID string) {

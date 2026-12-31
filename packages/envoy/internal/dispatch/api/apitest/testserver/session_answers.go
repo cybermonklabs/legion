@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,12 +25,13 @@ import (
 )
 
 type AnswersFixture struct {
-	Handler  http.Handler
-	Database *store.Store
-	Deps     core.Deps
-	Served   *api.ServerForTest
-	Issue    string
-	title    string
+	Handler   http.Handler
+	Database  *store.Store
+	Deps      core.Deps
+	Served    *api.ServerForTest
+	Issue     string
+	title     string
+	admission *bus.Client
 }
 
 func NewAnswersFixture(t *testing.T) *AnswersFixture {
@@ -49,7 +51,7 @@ func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 		{"session_id":"`+apitest.AnswersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		EnvoyURL: listener.URL, Clock: c, OutboxPublisher: publisher, Relay: true,
+		EnvoyURL: listener.URL, Clock: c, OutboxPublisher: publisher, Relay: true, ControllerDeliveryGate: true,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -185,15 +187,19 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 
 func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 	t.Helper()
+	if f.admission == nil {
+		f.admission = ControllerDeliveryAdmission(t, f.Database)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: f.Database, Publisher: apitest.AcceptingPublisher{}, Broker: f.Deps.Events,
+			Store: f.Database, Publisher: AdmittedOutboxPublisher{Publisher: apitest.AcceptingPublisher{}, Admission: f.admission}, Broker: f.Deps.Events,
 			Listen:     f.Database.Pool.Listener,
 			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent,
+			Intents:                api.ServerBackgroundForTest(f.Served).RelayIntent,
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	defer func() {

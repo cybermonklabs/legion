@@ -45,12 +45,14 @@ func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, 
 }
 
 func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+	_, admitted := publisher.(AdmittedOutboxPublisher)
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-		Intents: api.ServerBackgroundForTest(served).RelayIntent,
+		Intents:                api.ServerBackgroundForTest(served).RelayIntent,
+		ControllerDeliveryGate: admitted,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

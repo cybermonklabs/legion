@@ -96,7 +96,7 @@ func removalRow1(t *testing.T, rig *removalRig) {
 
 func (rig *removalRig) requireCarriedOut(
 	t *testing.T, issue apitest.UnsubscribeIssue, program *apitest.SessionProgram, press func() apitest.UnsubscribeAnswer,
-) []string {
+) (string, []string) {
 	t.Helper()
 	session, topic := program.Session, issue.Topic()
 	second := rig.program(t, issue, session+"_second")
@@ -125,7 +125,7 @@ func (rig *removalRig) requireCarriedOut(
 	if subjects := issue.Subjects(t, report); len(subjects) != 0 {
 		t.Fatalf("the bus carries the report %s on %q, want no message of it", report, subjects)
 	}
-	return issue.Subjects(t, request)
+	return request, issue.Subjects(t, request)
 }
 
 func requireFollow(t *testing.T, when string, program *apitest.SessionProgram, topic string, want bool) {
@@ -393,16 +393,32 @@ func removalRow15(t *testing.T, rig *removalRig) {
 			program := rig.program(t, issue, removal.session)
 			program.Start(t)
 			credential := removal.credential(t)
-			subjects := rig.requireCarriedOut(t, issue, program, func() apitest.UnsubscribeAnswer {
+			request, subjects := rig.requireCarriedOut(t, issue, program, func() apitest.UnsubscribeAnswer {
 				return issue.Remove(t, program.Session, credential)
 			})
-			if !slices.Contains(subjects, contracts.LegacyAgentSubject(program.Session)) ||
-				slices.Contains(subjects, contracts.LegacyAgentSubject(router.Session)) != removal.copied {
-				t.Fatalf("the request went out on %q, want the session's own agent subject, and a copy to the route %s: %t",
-					subjects, router.Session, removal.copied)
+			routed := contracts.LegacyAgentSubject(router.Session)
+			if !slices.Contains(subjects, contracts.LegacyAgentSubject(program.Session)) || slices.Contains(subjects, routed) {
+				t.Fatalf("the request went out on %q, want the session's own agent subject, and no copy to the route %s while %s is off",
+					subjects, router.Session, bus.ControllerDeliveryGateEnvVar)
+			}
+			if owed := owedKeys(t, issue, request); slices.Contains(owed, model.OwedRoutineTargetPrefix+routed) != removal.copied {
+				t.Fatalf("the request owes %q, want a routine copy to the route %s owed: %t", owed, router.Session, removal.copied)
 			}
 		})
 	}
+}
+
+func owedKeys(t *testing.T, issue apitest.UnsubscribeIssue, eventID string) []string {
+	t.Helper()
+	id, ok := events.ParseEnvelopeEventID(eventID)
+	if !ok {
+		t.Fatalf("%q names no Dispatch event", eventID)
+	}
+	var owed []string
+	if err := issue.Database.Pool.QueryRow(t.Context(), `select coalesce(owed_keys, '{}') from events where id = $1`, id).Scan(&owed); err != nil {
+		t.Fatalf("read what %s owes: %v", eventID, err)
+	}
+	return owed
 }
 
 func removalRow16(t *testing.T, rig *removalRig) {
@@ -588,15 +604,14 @@ func removalRow21(t *testing.T, rig *removalRig) {
 		return waiting, waiting == 0
 	})
 	const other = "ses_removal_21_other"
-	rig.refused.Store(contracts.LegacyAgentSubject(other), true)
 	issue.RouteTo(t, other)
-	earlier := testwait.Until(t, "the outbox to back off the event that owes "+other+" alone a send", func() (int64, bool) {
+	earlier := testwait.Until(t, "the outbox to back off the event that owes "+other+" alone a routine copy", func() (int64, bool) {
 		var id int64
 		err := issue.Database.Pool.QueryRow(t.Context(), `
 			update events set next_attempt_at = now() + interval '6 hours'
 			where issue_key = $1 and published_at is null and next_attempt_at > now() and owed_keys = array[$2::text]
 			returning id
-		`, issue.Key, contracts.LegacyAgentSubject(other)).Scan(&id)
+		`, issue.Key, model.OwedRoutineTargetPrefix+contracts.LegacyAgentSubject(other)).Scan(&id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("put the next try of the event that owes %s a send six hours away: %v", other, err)
 		}
@@ -684,30 +699,6 @@ type removalRig struct {
 	dispatch string
 	server   apitest.UnsubscribeIssue
 	handler  http.Handler
-	refused  sync.Map
-}
-
-type refusingPublisher struct {
-	*bus.Client
-	refused *sync.Map
-}
-
-func (p refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return refusingSender{Sender: p.Client.WindowUntil(deadline), refused: p.refused}
-}
-
-type refusingSender struct {
-	bus.Sender
-	refused *sync.Map
-}
-
-func (s refusingSender) PublishAsync(item contracts.Envelope) <-chan error {
-	if _, refused := s.refused.Load(item.Topic); !refused {
-		return s.Sender.PublishAsync(item)
-	}
-	answer := make(chan error, 1)
-	answer <- errors.New("the test refuses the send")
-	return answer
 }
 
 func newRemovalRig(t *testing.T) *removalRig {
@@ -772,7 +763,7 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: refusingPublisher{Client: client, refused: &rig.refused}, Broker: deps.Events, Listen: database.Pool.Listener,
+			Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
 			RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
 		}).Run(ctx)
 	}()
