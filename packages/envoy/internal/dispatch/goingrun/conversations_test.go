@@ -141,7 +141,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if err := Sweep(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConversationOf(ctx, pool, run.ID, "alice"); err != nil {
+	if _, _, err := ConversationOf(ctx, pool, run.ID, atSignIn("alice")); err != nil {
 		t.Fatalf("the sweep removed a conversation whose result was saved six days ago: %v", err)
 	}
 
@@ -180,7 +180,7 @@ func TestAConversationReadsItsTurnsWithTheirStepsAndFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conversation, turns, err := ConversationOf(ctx, pool, first.ID, "alice")
+	conversation, turns, err := ConversationOf(ctx, pool, first.ID, atSignIn("alice"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,14 +204,14 @@ func TestAConversationReadsItsTurnsWithTheirStepsAndFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	execTest(t, pool, `update going_run_events set data = data || '{"offers":["continue"]}' where run_id = $1 and name = 'end'`, followUp.ID)
-	if conversation, _, err = ConversationOf(ctx, pool, first.ID, "alice"); err != nil || len(conversation.Offers) != 1 {
+	if conversation, _, err = ConversationOf(ctx, pool, first.ID, atSignIn("alice")); err != nil || len(conversation.Offers) != 1 {
 		t.Fatalf("conversation after its newest run offered to continue = %+v, %v", conversation, err)
 	}
 	for _, tc := range []struct{ name, id, login string }{
 		{"another person", first.ID, "bob"},
 		{"a later run's ID", followUp.ID, "alice"},
 	} {
-		if _, _, err := ConversationOf(ctx, pool, tc.id, tc.login); !errors.Is(err, pgx.ErrNoRows) {
+		if _, _, err := ConversationOf(ctx, pool, tc.id, atSignIn(tc.login)); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the conversation as %s: %v; want none", tc.name, err)
 		}
 	}

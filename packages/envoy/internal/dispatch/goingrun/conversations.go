@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -146,10 +147,16 @@ func ConversationsOf(ctx context.Context, q store.Queryer, login string, waiting
 	return conversations, total, err
 }
 
-// ConversationOf answers the person's kept conversation id, the ID of its first run, with its
+// ConversationOf answers the caller's kept conversation id, the ID of its first run, with its
 // newest runs (at most ConversationTurns of them), the oldest first. Another person's, a removed
-// and a missing conversation, and the ID of a later run, all return pgx.ErrNoRows.
-func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Conversation, []Turn, error) {
+// and a missing conversation, the ID of a later run, and a first run that the caller may not read
+// (visibleRun), all return pgx.ErrNoRows.
+func ConversationOf(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Conversation, []Turn, error) {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return Conversation{}, nil, err
+	}
+	login := model.CanonicalLogin(caller.ID)
 	conversation, err := scanConversation(q.QueryRow(ctx, `
 		with m as (
 			select r.id, (select count(*)::int from going_runs c where coalesce(c.conversation_id, c.id) = r.id and c.author_login = $2) as turns,
@@ -158,7 +165,7 @@ func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Con
 		)
 		select `+conversationColumns+`
 		from m `+conversationNewest("$2")+`
-	`, id, login, kept.Seconds()))
+	`, args...))
 	if err != nil {
 		return Conversation{}, nil, err
 	}

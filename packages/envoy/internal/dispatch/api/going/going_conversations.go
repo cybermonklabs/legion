@@ -111,7 +111,7 @@ func (s *Server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	conversation, turns, err := goingrun.ConversationOf(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID))
+	conversation, turns, err := goingrun.ConversationOf(ctx, s.Deps.Store.Pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
