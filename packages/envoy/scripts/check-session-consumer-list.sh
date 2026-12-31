@@ -173,10 +173,10 @@ say "NATS address: ${nats_host}"
 say "building refillrig and fixturebuckets, and natsd unless given"
 if ! (
   cd "$envoy_dir" || exit 1
-  go build -o "$rig" ./internal/testnats/cmd/refillrig || exit 1
-  go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
+  go build $(scripts/nats-server-stamp.sh) -o "$rig" ./internal/testnats/cmd/refillrig || exit 1
+  go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
   if [[ -z "$natsd_bin" ]]; then
-    go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd || exit 1
+    go build $(scripts/nats-server-stamp.sh) -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd || exit 1
   fi
 ); then
   say "ERR: refillrig, fixturebuckets or natsd did not build"

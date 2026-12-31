@@ -4,12 +4,11 @@ packages/envoy/scripts/card_questions.py reads a server's log with it.
 A line takes one of three forms: slog's text line (time=... level=... msg="..." key=value, a value
 with a space quoted as Go quotes it), slog's JSON object (time, level, msg, then each attribute)
 and the JSON object of packages/envoy/internal/logging's NewCloudHandler (time, severity, message,
-then each attribute). The server's default logger writes slog's text and its writers with handlers
-of their own write slog's JSON; a build that logs through NewCloudHandler writes the Cloud form.
-Each reader takes every form. It takes and refuses the lines that
-packages/dispatch/scripts/dispatch-log-line.ts's logFields takes and refuses, and gives a line's
-fields in that shape: a line of slog's forms has its msg as message and its level as severity,
-named as Cloud Logging names it (slog's WARN is WARNING), and a text line's values are strings.
+then each attribute). The writers of one server do not share one form, so each reader takes every
+form. It takes and refuses the lines that packages/dispatch/scripts/dispatch-log-line.ts's logFields
+takes and refuses, and gives a line's fields in that shape: a line of slog's forms has its msg as
+message and its level as severity, named as Cloud Logging names it (slog's WARN is WARNING), and a
+text line's values are strings.
 """
 
 import json
@@ -23,9 +22,7 @@ TEXT_FIELD = re.compile(rf'(?:^| )([^ "=]+)=({TEXT_VALUE})')
 
 
 def json_line_fields(line):
-    """The fields of one line of this tree's own server, as line_fields reads them: the server
-    writes slog's text and its writers with handlers of their own slog's JSON, so this reader
-    takes every form."""
+    """The fields of one line of this tree's own server, in any form, as line_fields reads them."""
     return line_fields(line)
 
 

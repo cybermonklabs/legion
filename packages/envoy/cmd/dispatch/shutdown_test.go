@@ -1660,31 +1660,12 @@ func (p *dispatchProcess) url(path string) string {
 
 const listeningMessage = "dispatch: listening"
 
-func listeningAddress(output string) (string, bool) {
-	end := strings.LastIndexByte(output, '\n')
-	if end < 0 {
-		return "", false
-	}
-	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if !strings.Contains(raw, listeningMessage) {
-			continue
-		}
-		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
-			if line, err := read(raw); err == nil && line.Message == listeningMessage {
-				return line.Field("addr")
-			}
-		}
-	}
-	return "", false
-}
-
 func (p *dispatchProcess) address() string {
 	return "127.0.0.1:" + strconv.Itoa(p.port)
 }
 
 func (p *dispatchProcess) listening() bool {
-	address, found := listeningAddress(p.Output.String())
-	return found && address == p.address()
+	return p.listeningWant().in(p.Output.String())
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {

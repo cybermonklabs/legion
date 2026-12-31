@@ -527,7 +527,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if _, listened := listeningAddress(process.Output.String()); listened {
+		if logLine(listeningMessage).in(process.Output.String()) {
 			return true, true
 		}
 		select {
@@ -551,7 +551,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if _, listened := listeningAddress(output); code == 0 || !strings.Contains(output, naming) || listened {
+	if code == 0 || !strings.Contains(output, naming) || logLine(listeningMessage).in(output) {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }
@@ -578,9 +578,10 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 }
 
 // TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
-// slog's text handler, as this tree's server writes, and of one with logging.NewCloudHandler's
-// JSON, each the output of a start that served one GET /api/v1/whoami and one on the previous
-// shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token line.
+// slog's text handler and of one with logging.NewCloudHandler's JSON, the form Cloud Logging reads,
+// each the output of a start that served one GET /api/v1/whoami and one on the previous shared
+// token, the fields c-l-proxy (3) reads of the request line and of the previous-token line. The
+// reader takes slog's JSON too, which dispatchlog's own tests hold it to.
 func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ fixture, host string }{

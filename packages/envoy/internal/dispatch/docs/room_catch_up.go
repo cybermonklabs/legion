@@ -267,7 +267,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoom(room, err)
@@ -305,7 +305,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if cursor == nil {
 		return false, nil
 	}
-	err = s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	err = s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 		return lockDocumentRoom(ctx, tx, room)
 	}, func(tx pgx.Tx) error {
 		if err := cursor.resolved(ctx); err != nil {

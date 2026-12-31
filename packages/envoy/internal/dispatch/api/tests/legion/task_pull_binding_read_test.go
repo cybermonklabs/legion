@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -726,14 +728,8 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 	}
 }
 
-func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	const repo = "acme/widgets"
-	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-
+func planWaitingForItsRepository(t *testing.T, rig testserver.TaskWorkflowRig, repo string) (pgx.Tx, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
 	branchWriter, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -757,6 +753,18 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 	if early, answered := storetest.WaitForQueuedBehind(t, branchWriter, pid, answers); answered {
 		t.Fatalf("the plan's write did not wait for the repository: %d %s", early.Code, early.Body)
 	}
+	return branchWriter, answers
+}
+
+func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+
+	branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
 	var headFree bool
 	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+store.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
 		repo, 73).Scan(&headFree); err != nil || !headFree {
@@ -769,4 +777,89 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 		t.Fatal(err)
 	}
 	apitest.WantStatus(t, "save the plan once the default branch is written", apitest.AwaitResponse(t, answers), http.StatusOK)
+}
+
+// The number of a bound pull request can be one of an earlier repository of the same name. Its row
+// then credits another pull request, and the binding's own read of GitHub takes that issue away.
+func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name                    string
+		race, deliveryOnly, own bool
+	}{
+		{name: "it was credited to the plan's own issue"},
+		{name: "it is credited to another issue after the plan read it", race: true},
+		{name: "its delivery row alone credits another issue", deliveryOnly: true},
+		{name: "its delivery row alone credits the plan's own issue", deliveryOnly: true, own: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			_, pullID := apitest.TestPullIDs(repo, 73)
+			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+			if !tc.deliveryOnly {
+				apitest.SeedExec(t, rig.Database, "store another pull request of this name and number, without its repository's id", `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+						verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_id)
+					values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3, $4)`, repo, apitest.TaskWorkflowHead, at, pullID+1)
+			}
+			credit := func(issue string) {
+				t.Helper()
+				apitest.SeedExec(t, rig.Database, "credit it", `update pull_request_heads set issue_key = $1, attribution_source = 'branch' where number = 73`, issue)
+			}
+			refused := func(answer *httptest.ResponseRecorder) {
+				t.Helper()
+				apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
+				if !strings.Contains(answer.Body.String(), "already belongs to other work") {
+					t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
+				}
+			}
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			table, want, moves := "pull_request_heads", rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
+			switch {
+			case tc.race:
+				want, moves = rig.RouteTour.Issue(t).Key, nil
+				branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
+				credit(want)
+				if err := branchWriter.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				refused(apitest.AwaitResponse(t, answers))
+			case tc.deliveryOnly:
+				table, moves = "delivery_pull_requests", nil
+				if !tc.own {
+					want = rig.RouteTour.Issue(t).Key
+				}
+				apitest.SeedExec(t, rig.Database, "store its delivery row", `
+					insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+					values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`, repo, at, want)
+				if tc.own {
+					rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+					break
+				}
+				refused(rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+					"source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+				}))
+			default:
+				credit(want)
+				rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			}
+			var issue string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from `+table+` where number = 73`).Scan(&issue); err != nil || issue != want {
+				t.Errorf("the pull request is credited to %q, %v; want %s", issue, err, want)
+			}
+			rows, err := rig.Database.Pool.Query(t.Context(), `
+				select coalesce(payload->>'from', 'nobody') || ' to ' || coalesce(payload->>'to', 'nobody') from events where type = $1 order by id`, model.IssuePullRequestAttributionChanged.Type())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, moves) {
+				t.Errorf("the recorded moves are %q, %v; want %q", got, err, moves)
+			}
+		})
+	}
 }

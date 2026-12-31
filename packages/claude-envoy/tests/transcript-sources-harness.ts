@@ -106,7 +106,10 @@ export async function expectStated(
 
   expect(replay.transcriptSources).toEqual(sources)
   expect(history.transcriptSources).toEqual(sources)
-  for (const frame of frames()) expect(frame.transcriptSources).toEqual(sources)
+  const rowKinds = ["message", "tool-result", "conversation-cleared"]
+  const stateFrames = frames().filter(({ kind }) => !rowKinds.includes(kind))
+  expect(stateFrames).not.toBeEmpty()
+  for (const frame of stateFrames) expect(frame.transcriptSources).toEqual(sources)
 }
 
 export async function stated(

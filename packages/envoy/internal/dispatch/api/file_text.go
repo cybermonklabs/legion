@@ -27,7 +27,7 @@ const (
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
 // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
-// EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
+// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
 // Membership on processes.MembershipChannel.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
@@ -59,9 +59,11 @@ type FileTextWakes struct {
 // pause keeps thousands of old files to under a tenth of that lock's time.
 //
 // The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
-// and at its start and after each change of the registry's members it first owes the item of each
-// text file the search table lacks (store.OweFileSearchItemsMissing): the search items worker of a
-// release before this one reads no file, so it deletes the item of a file whose queue row it takes.
+// and at its start and after each change of the registry's members it first owes, with
+// store.FileSearchAll alone, the item of each text file the search table lacks
+// (store.OweFileSearchItemsMissing): a process with another FileSearch leaves files out, and the
+// search items worker of a release before this one reads no file, so it deletes the item of a file
+// whose queue row it takes.
 // While another build serves it looks again every 10 s, since a process whose heartbeat lapses
 // notifies nothing.
 //
