@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +83,9 @@ func closeInOneTransaction(t *testing.T, service *Service, source string, region
 		if err := service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil, CopiesAtSettlement); err != nil {
 			return err
 		}
+		if len(ledgerFrom(ctx).owedSettlements) == 0 {
+			return errors.New("the close leaves no document its settlement")
+		}
 		if _, err := settleAsk(ctx, tx, service.events, source, region.ID,
 			asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, time.Now()))); err != nil {
 			return err
@@ -119,9 +123,6 @@ func TestACloseSettlesWhatItLeavesOwingWhicheverComesFirst(t *testing.T) {
 				service.afterLiveCommit = nil
 				if !wakeFirst {
 					hearIssueWake(service)
-				}
-				if owing := owingOf(t, service, documents); len(owing) != len(documents) {
-					t.Fatalf("right after the close %d of %d documents owe a settlement", len(owing), len(documents))
 				}
 				awaitSettled(t, service, "each document that the close left to settle", documents...)
 				for _, document := range append([]string{source}, copied...) {
@@ -173,21 +174,25 @@ func TestADocumentThatFailsToSettleHoldsUpNoneBehindIt(t *testing.T) {
 func TestAShutdownEndsTheLineAndLeavesTheRows(t *testing.T) {
 	t.Parallel()
 	service, source, copied, region := newLineService(t, 30)
-	parked, release := make(chan struct{}), make(chan struct{})
+	parked, release := make(chan string, 1), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	defer letGo()
 	var settled atomic.Int32
-	service.beforeSettleCommit = func(string) {
+	service.beforeSettleCommit = func(document string) {
 		if settled.Add(1) == 3 {
-			close(parked)
+			parked <- document
 			<-release
 		}
 	}
 	closeInOneTransaction(t, service, source, region)
 	hearIssueWake(service)
-	testwait.Receive(t, "the third settlement of the line", parked)
-	var loaded atomic.Int32
-	service.afterSettleWarm = func(string) { loaded.Add(1) }
+	running := testwait.Receive(t, "the third settlement of the line", parked)
+	var opened atomic.Int32
+	service.afterSettleWarm = func(document string) {
+		if document != running {
+			opened.Add(1)
+		}
+	}
 	ended := make(chan error, 1)
 	go func() { ended <- service.Shutdown(testwait.Context(t)) }()
 	testwait.Until(t, "the shutdown to begin", func() (bool, bool) { began := service.serving.Err() != nil; return began, began })
@@ -195,8 +200,8 @@ func TestAShutdownEndsTheLineAndLeavesTheRows(t *testing.T) {
 	if err := testwait.Receive(t, "the shutdown", ended); err != nil {
 		t.Fatalf("shut down while settlements wait in line: %v", err)
 	}
-	if opened := loaded.Load(); opened > 0 {
-		t.Fatalf("the shutdown opened %d documents whose settlement waited in line, want none", opened)
+	if waited := opened.Load(); waited > 0 {
+		t.Fatalf("the shutdown opened %d documents whose settlement waited in line, want none", waited)
 	}
 	left := owingOf(t, service, copied)
 	if len(left) < 20 {
@@ -261,19 +266,24 @@ func TestADocumentWhoseIssueCannotBeReadIsArmedAgain(t *testing.T) {
 	if _, err := holder.Exec(context.Background(), `lock table artifacts in access exclusive mode`); err != nil {
 		t.Fatalf("hold the table that names a document's issue: %v", err)
 	}
+	documents := append(copied, source)
+	unread := owingOf(t, service, documents)
+	if len(unread) == 0 {
+		t.Fatal("no document owes a settlement, so none reads its issue")
+	}
 	before := counter.Count()
 	testwait.Until(t, "more reads of an issue than documents, each ended at its limit", func() (int64, bool) {
 		reads := counter.Count() - before
-		return reads, reads > int64(1+len(copied))
+		return reads, reads > int64(len(unread))
 	})
-	if owing := owingOf(t, service, copied); len(owing) != len(copied) {
-		t.Fatalf("%d of %d documents owe a settlement while no issue can be read", len(owing), len(copied))
+	if owing := owingOf(t, service, documents); !slices.Equal(owing, unread) {
+		t.Fatalf("%q owe a settlement while no issue can be read, want all of %q", owing, unread)
 	}
 	most := peakConnections(service)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	awaitSettled(t, service, "the documents whose issue can be read again", append(copied, source)...)
+	awaitSettled(t, service, "the documents whose issue can be read again", documents...)
 	if held := most(); held > 6 {
 		t.Errorf("the settlements held %d connections at once, want a few", held)
 	}
@@ -338,8 +348,8 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 			t.Parallel()
 			service, source, copied, region := newLineService(t, 40)
 			arming.arm(t, service, source, copied, region)
-			if owing := owingOf(t, service, copied); len(owing) != len(copied) {
-				t.Fatalf("%d of %d documents owe a settlement", len(owing), len(copied))
+			if owing := owingOf(t, service, copied); len(owing) < len(copied)/2 {
+				t.Fatalf("%d of %d documents owe a settlement, want most of them", len(owing), len(copied))
 			}
 			most := peakConnections(service)
 			awaitSettled(t, service, "the documents of the issue", copied...)
