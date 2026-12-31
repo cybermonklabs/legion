@@ -410,7 +410,10 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 	}
 	r.await(t, "the relist line", time.Minute, func() bool { return r.lines(t, retainedRelistMsg) == 1 })
 	r.await(t, "the relist's read of the issue", time.Minute, func() bool { return r.board.shownReads(r.moved) > before })
-	time.Sleep(10 * time.Second)
+	r.await(t, "the close at seq 4 applied", time.Minute, func() bool {
+		got := readIssue(t, r.st.Pool(), r.moved)
+		return got != nil && got.LastDispatchSeq == 4
+	})
 	r.state(t)
 	t.Logf("reads of %s's row after the board changed: %d", r.moved, r.board.shownReads(r.moved)-before)
 	if tries := r.tries(t); tries != dropped {
