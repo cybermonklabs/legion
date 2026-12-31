@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -144,4 +145,9 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 		"The report is still in the file `%s`. Do not do the work again. "+
 		"Run `dispatch start-task`. When you may start, correct what the answer names, or write the report anew, and report again. "+
 		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
+}
+
+func withNewWorkspace(blocks []acp.ContentBlock, fresh journal.Workspace) []acp.ContentBlock {
+	return append(slices.Clone(blocks), acp.TextBlock("Your workspace was made anew at "+fresh.Made.Format(time.RFC3339)+
+		": the files and commits that you had not pushed before that are gone, whatever this conversation says of them. Look at what is there before you go on."))
 }

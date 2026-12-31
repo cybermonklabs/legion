@@ -37,6 +37,7 @@ type state struct {
 	Retry        Retry             `json:"retry,omitzero"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
+	Workspace    Workspace         `json:"workspace,omitzero"`
 }
 
 type entry struct {

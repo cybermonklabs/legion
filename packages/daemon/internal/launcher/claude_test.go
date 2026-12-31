@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,11 +20,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const claudeSession = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
@@ -1631,4 +1634,87 @@ func TestClaudeCodesDirectoryOfAWorkingDirectory(t *testing.T) {
 
 func semanticTranscript(body string) string {
 	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
+}
+
+func TestAnOrderedConversationIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t *testing.T) {
+	t.Parallel()
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	made := saved.Add(time.Hour)
+	unread := newWorkspace(t)
+	write(t, filepath.Join(unread, ".jj", "legion-created"), "yesterday\n", time.Now())
+	workspaceOf := func(at time.Time) string {
+		dir := newWorkspace(t)
+		if err := workspace.RecordCreated(dir, at); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for name, tc := range map[string]struct {
+		workspace, conversation string
+		row                     bool
+		want                    time.Time
+		says                    string
+	}{
+		"a workspace from after its last line":  {workspaceOf(made), claudeSession, true, made, ""},
+		"a workspace from before its last line": {workspaceOf(saved.Add(-time.Hour)), claudeSession, true, time.Time{}, ""},
+		"a workspace that names no time":        {newWorkspace(t), claudeSession, true, time.Time{}, ""},
+		"a workspace whose time cannot be read": {unread, claudeSession, true, time.Time{}, "not recreated"},
+		"no workspace, as for the controller":   {"", claudeSession, true, time.Time{}, ""},
+		"a conversation without a copy":         {workspaceOf(made), claudeSession, false, time.Time{}, "holds no copy"},
+		"a new conversation":                    {workspaceOf(made), "", true, time.Time{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			if tc.row {
+				if err := ompsessions.Replace(t.Context(), r.conn, r.file(claudeSession), ompsessions.Absent, []byte("{\"n\":1}\n"), saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := r.keeper(tc.conversation).newWorkspace(t.Context(), append(r.env, "LEGION_WORKSPACE="+tc.workspace), r.log)
+			if err != nil || !got.Equal(tc.want) {
+				t.Errorf("the workspace is new since %s, %v; want %s", got, err, tc.want)
+			}
+			if log := r.log.String(); !strings.Contains(log, tc.says) || (tc.says == "" && log != "") {
+				t.Errorf("the launcher logged %q, want %q", log, tc.says)
+			}
+		})
+	}
+}
+
+func TestARunIsToldThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &runKeeperRig{t: t, conn: c.conn, log: c.stderr, state: t.TempDir(), directory: directory}
+	saved := time.Now().Add(-2 * time.Hour)
+	c.seed(filepath.Join(r.state, agentConfigDir, "projects", projectOf(directory), claudeSession+".jsonl"), "{\"n\":1}\n", saved)
+	dir, made := newWorkspace(t), saved.Add(time.Hour)
+	if err := workspace.RecordCreated(dir, made); err != nil {
+		t.Fatal(err)
+	}
+	role, installer := filepath.Join(r.state, "role.md"), filepath.Join(t.TempDir(), "activate-role")
+	write(t, role, "the role", time.Now())
+	if err := os.WriteFile(installer, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	order := r.order(claudeSession)
+	order.Env = []string{"XDG_STATE_HOME=" + r.state, "LEGION_WORKSPACE=" + dir,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + c.dsnFile}
+	order.Agent.RoleTextFile, order.Agent.SkillInstaller = role, installer
+	if got := c.start(order); got.OK || !strings.Contains(got.Error, "skills") {
+		t.Fatalf("the start with a skill installer that fails = %#v, want its refusal", got)
+	}
+	var kept struct {
+		Workspace journal.Workspace `json:"workspace"`
+	}
+	if err := json.Unmarshal([]byte(local(t, filepath.Join(r.state, agentJournalDir, "state.json"))), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept.Workspace; got.Conversation != claudeSession || !got.Made.Equal(made) || got.Heard {
+		t.Errorf("the journal of the run has the workspace %+v, want the one of %s from %s, so that the next run says it too", got, claudeSession, made)
+	}
 }
