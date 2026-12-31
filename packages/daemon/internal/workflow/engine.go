@@ -61,6 +61,7 @@ type Config struct {
 	SlotRule             record.SlotRule
 	ReadTotals           func(issue string, discover FactAgents) *FactTotals
 	FinalWriteCovers     func(record.LaunchKey, time.Time) bool
+	RecoverDeliveredEnds bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -70,6 +71,7 @@ type Engine struct {
 	log                   *slog.Logger
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
+	deliveredEndsRead     atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
 }

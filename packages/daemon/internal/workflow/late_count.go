@@ -99,7 +99,7 @@ const LateCountUncountableLine = "workflow: a step's late count is dropped, its 
 const lateCountUnavailableLine = "workflow: a step's late count is dropped after its launch reported that model totals are unavailable"
 
 func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
-	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project)
+	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project, e.recoveringDeliveredEnds())
 	if err != nil {
 		return err
 	}
@@ -166,24 +166,28 @@ func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *recor
 	}
 	earliest := awaits[0].Generation
 	for _, awaited := range awaits {
+		if awaited.Span < 0 || awaited.Span >= len(spans) {
+			return nil, nil, fmt.Errorf("resolve the stale late count of %s: it awaits span %d of %d",
+				count.Record.ID, awaited.Span, len(spans))
+		}
 		earliest = min(earliest, awaited.Generation)
 	}
 	launches, err := e.store.AgentLaunches(ctx, tx, claim.Token(count.Record.Agent), earliest)
 	if err != nil {
 		return nil, nil, err
 	}
-	if count.EndBoundary.IsZero() && count.Starts == 0 && count.AwaitRead == nil && count.StartGeneration == 0 {
-		count.EndBoundary, err = record.LegacyLateCountEnd(ctx, tx, *count)
+	if count.NeedsLegacyStepEnd() {
+		end, retained, err := record.LegacyLateCountEnd(ctx, tx, *count)
 		if err != nil {
 			return nil, nil, err
 		}
+		if !retained && e.recoveringDeliveredEnds() {
+			return spans, awaits, nil
+		}
+		count.EndBoundary = end
 	}
 	var missing []record.AwaitedEnd
 	for _, awaited := range awaits {
-		if awaited.Span < 0 || awaited.Span >= len(spans) {
-			return nil, nil, fmt.Errorf("resolve the stale late count of %s: it awaits span %d of %d",
-				count.Record.ID, awaited.Span, len(spans))
-		}
 		launch := launches.At(awaited.Generation)
 		readPending := count.AwaitRead != nil && *count.AwaitRead == awaited
 		span := &spans[awaited.Span]
@@ -361,4 +365,13 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 		e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, count.Awaits, reason)
 	}
 	return nil
+}
+
+func (e *Engine) recoveringDeliveredEnds() bool {
+	return e.cfg.RecoverDeliveredEnds && !e.deliveredEndsRead.Load()
+}
+
+// FinishDeliveredEndRecovery resumes ordinary expiry after bounded legacy readback.
+func (e *Engine) FinishDeliveredEndRecovery() {
+	e.deliveredEndsRead.Store(true)
 }

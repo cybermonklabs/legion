@@ -112,7 +112,12 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			t.Fatalf("age the other project's late count: %v", err)
 		}
 		must(t, store.KeepLateCount(t.Context(), tx, count(second, 2)))
-		dropped, err := store.DropStaleLateCounts(t.Context(), tx, "LEGION")
+		duringRecovery, err := store.DropStaleLateCounts(t.Context(), tx, "LEGION", true)
+		must(t, err)
+		if len(duringRecovery) != 0 {
+			t.Fatalf("expiry dropped legacy counts during end recovery: %+v", duringRecovery)
+		}
+		dropped, err := store.DropStaleLateCounts(t.Context(), tx, "LEGION", false)
 		must(t, err)
 		if want := count(first, 2); len(dropped) != 1 || !reflect.DeepEqual(dropped[0], want) {
 			t.Fatalf("the stale counts dropped = %+v, want the count older than %s alone: %+v", dropped, LateCountKept, want)

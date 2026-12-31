@@ -447,7 +447,7 @@ type Store interface {
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
 	LateCountOfRun(ctx context.Context, tx pgx.Tx, project string, ref StepRef, id string, agent claim.Token) (LateCount, bool, error)
 
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error)
 
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error

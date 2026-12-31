@@ -36,6 +36,12 @@ type LateCount struct {
 	EndBoundary     time.Time    `json:"endBoundary,omitzero"`
 }
 
+// NeedsLegacyStepEnd reports whether the predecessor kept a count without its end boundary.
+func (c LateCount) NeedsLegacyStepEnd() bool {
+	return c.EndBoundary.IsZero() && c.Starts == 0 && c.AwaitRead == nil &&
+		c.StartGeneration == 0 && len(c.Awaits) != 0
+}
+
 type lateCountFields LateCount
 
 type lateCountJSON struct {
@@ -133,7 +139,7 @@ func (s *Postgres) LateCountOfRun(ctx context.Context, tx pgx.Tx, project string
 }
 
 // LegacyLateCountEnd reads the original step end still in the outbox for an old pending count.
-func LegacyLateCountEnd(ctx context.Context, tx pgx.Tx, count LateCount) (time.Time, error) {
+func LegacyLateCountEnd(ctx context.Context, tx pgx.Tx, count LateCount) (time.Time, bool, error) {
 	write := count.Record
 	rows, err := tx.Query(ctx, `select distinct payload->>'ended_at' from outbox
 		where issue = $1 and kind = 'step_record' and payload->>'ended_at' is not null
@@ -141,20 +147,54 @@ func LegacyLateCountEnd(ctx context.Context, tx pgx.Tx, count LateCount) (time.T
 			'task', $5::text, 'kind', $6::text, 'step', $7::integer) and project = $8
 		limit 2`, count.Issue, write.ID, write.Agent, int64(write.Generation), write.Task, write.Kind, write.Step, count.Project)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
+		return time.Time{}, false, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
 	}
 	ends, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
+		return time.Time{}, false, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
 	}
 	if len(ends) != 1 || count.StartedAt.IsZero() {
-		return time.Time{}, nil
+		return time.Time{}, len(ends) != 0, nil
 	}
 	end, err := time.Parse(time.RFC3339Nano, ends[0])
 	if err != nil || end.Before(count.StartedAt) {
-		return time.Time{}, nil
+		return time.Time{}, true, nil
 	}
-	return end, nil
+	return end, true, nil
+}
+
+const legacyAwaitingEnd = `cardinality(awaits) > 0
+	and not (count ?| array['endBoundary', 'starts', 'awaitRead', 'startGeneration'])`
+
+// LegacyLateCounts lists the predecessor's pending rows for recovery beside the event path.
+func (s *Postgres) LegacyLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	rows, err := tx.Query(ctx, `select count from step_late_counts
+		where project = $1 and (`+legacyAwaitingEnd+`) order by id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[LateCount])
+}
+
+// KeepLegacyStepEnd installs a proven end only while the matching legacy row still waits.
+func (s *Postgres) KeepLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) error {
+	var current LateCount
+	err := tx.QueryRow(ctx, `select count from step_late_counts where project = $1 and issue = $2
+		and id = $3 and agent = $4 for update`, old.Project, old.Issue, old.Record.ID, old.Record.Agent).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	write, was := current.Record, old.Record
+	if !current.NeedsLegacyStepEnd() || !current.StartedAt.Equal(old.StartedAt) ||
+		write.ID != was.ID || write.Task != was.Task || write.Step != was.Step || write.Kind != was.Kind ||
+		write.Agent != was.Agent || write.Generation != was.Generation {
+		return nil
+	}
+	current.EndBoundary = end
+	return s.KeepLateCount(ctx, tx, current)
 }
 
 // KeepAwaitedEndRead preserves a covering authenticated read for the exact end that awaits it.
@@ -174,10 +214,11 @@ func KeepAwaitedEndRead(ctx context.Context, tx pgx.Tx, project, issue string, b
 	return err
 }
 
-func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error) {
 	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1
-		and coalesce((count->>'keptAt')::timestamptz, kept_at) < now() - make_interval(secs => $2) returning count`,
-		project, LateCountKept.Seconds())
+		and coalesce((count->>'keptAt')::timestamptz, kept_at) < now() - make_interval(secs => $2)
+		and (not $3::boolean or not (`+legacyAwaitingEnd+`)) returning count`,
+		project, LateCountKept.Seconds(), keepLegacy)
 	if err != nil {
 		return nil, fmt.Errorf("drop the late counts older than %s: %w", LateCountKept, err)
 	}

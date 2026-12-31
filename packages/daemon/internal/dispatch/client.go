@@ -489,6 +489,27 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	}, nil)
 }
 
+// IssueStepEnds reads the workflow records that can prove an already delivered step end.
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+	var response struct {
+		Issue string `json:"issue"`
+		Tasks []struct {
+			Steps []StepEnd `json:"steps"`
+		} `json:"tasks"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Issue != key {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
+	}
+	var ends []StepEnd
+	for _, task := range response.Tasks {
+		ends = append(ends, task.Steps...)
+	}
+	return ends, nil
+}
+
 func (c *HTTPClient) PutStep(ctx context.Context, key, id string, write StepWrite) error {
 	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id), stepWrite{
 		StepWrite: write,

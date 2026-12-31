@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"golang.org/x/sync/errgroup"
 )
@@ -181,6 +182,16 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
+	group.Go(func() error {
+		if w.engine != nil {
+			defer w.engine.FinishDeliveredEndRecovery()
+			recovering, cancel := context.WithTimeout(pg.Worker(running, pg.ClassFacts), record.LateCountKept)
+			defer cancel()
+			retryUntilApplied(recovering, w.log, bootRetryFirst, bootRetryMax,
+				"recover delivered legacy step ends", w.recoverDeliveredLateCounts)
+		}
 		return nil
 	})
 	if w.startFailures != nil {
