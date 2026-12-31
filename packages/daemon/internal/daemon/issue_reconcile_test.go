@@ -658,8 +658,9 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 		if first.ID == second.ID || first.EventID != second.EventID {
 			t.Fatalf("the Todo give-ups have IDs %d and %d for %q and %q, want distinct records for one event", first.ID, second.ID, first.EventID, second.EventID)
 		}
+		const newTitle = "retitled in Dispatch"
 		retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson,
-			func(row *dispatch.IssueSummary) { row.Title = "retitled in Dispatch" })
+			func(row *dispatch.IssueSummary) { row.Title = newTitle })
 		readReconcileIssue(t, rig, backlogStopRoot)
 		resumed := reconciledRunOf(t, rig, backlogStopRoot)
 		if resumed.phase != phase.Admitted || resumed.status != "todo" || resumed.dispatchStatus != "todo" ||
@@ -686,10 +687,14 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			t.Fatalf("the next replay of give-up %d = %v, want its closed already-applied result", first.ID, err)
 		}
 		rig.receive(t, retitle)
-		beforeDuplicate := reconciledRunOf(t, rig, backlogStopRoot)
+		wantRetitled := reconciledRun{phase: phase.Admitted, status: "todo", dispatchStatus: "todo", generation: 2,
+			dispatchSeq: retitle.Seq, readmittedSeq: todo.Seq}
+		if got, title := reconciledRunOf(t, rig, backlogStopRoot), backlogStopViewOf(t, rig.w.pool, backlogStopRoot).Title; got != wantRetitled || title != newTitle {
+			t.Fatalf("after the retitle the root = %+v with title %q, want %+v and %q", got, title, wantRetitled, newTitle)
+		}
 		rig.receive(t, todo)
-		if got := reconciledRunOf(t, rig, backlogStopRoot); got != beforeDuplicate || got.generation != 2 || got.readmittedSeq != todo.Seq || got.stoppedBy != "" {
-			t.Fatalf("the late Todo left %+v, want the state after the retitle %+v and the recovered generation", got, beforeDuplicate)
+		if got := reconciledRunOf(t, rig, backlogStopRoot); got != wantRetitled {
+			t.Fatalf("the late Todo left %+v, want the retitled state %+v", got, wantRetitled)
 		}
 	})
 
@@ -718,6 +723,16 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 					}
 				}
 				rig.receive(t, later)
+				if got := reconciledRunOf(t, rig, backlogStopRoot); got != beforeDelivery {
+					t.Fatalf("delivery of %s before Todo left %+v, want the stop %+v", laterStatus, got, beforeDelivery)
+				}
+				if laterStatus == "backlog" {
+					todoID := intake.DispatchEventID(1000 + todo.Seq)
+					applied, err := intake.Applied(t.Context(), rig.w.pool, "dispatch", []string{todoID})
+					if err != nil || applied[todoID] {
+						t.Fatalf("before the old Todo is delivered, its processed receipt is %t (%v), want a fresh delivery of the superseded event", applied[todoID], err)
+					}
+				}
 				rig.receive(t, todo)
 				want := beforeDelivery
 				if laterStatus == "in_progress" {
@@ -810,30 +825,41 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 				todo := rig.client.moveWith(t, key, "status", actor, fields, backlogStopTo("todo"))
 				later := rig.client.move(t, key, "status", backlogStopPerson, backlogStopTo("in_progress"))
 				if readFirst {
+					_, _, _, before := rig.client.reads()
 					readReconcileIssue(t, rig, key)
+					_, _, _, after := rig.client.reads()
+					if after[key] <= before[key] {
+						t.Fatalf("the give-up read did not consult the workflow of %s at the later status", key)
+					}
 					if got := reconciledRunOf(t, rig, key); got != stopped {
 						t.Fatalf("%s after the read before its Todo arrived = %+v, want the stop left at %+v", key, got, stopped)
 					}
 				}
 				rig.receive(t, todo)
-				afterTodo := reconciledRunOf(t, rig, key)
+				want := stopped
 				if key == child {
-					want := reconciledRun{phase: phase.Admitted, status: "todo", dispatchStatus: "todo", generation: 2,
+					want = reconciledRun{phase: phase.Admitted, status: "todo", dispatchStatus: "todo", generation: 2,
 						dispatchSeq: todo.Seq, readmittedSeq: todo.Seq}
-					if afterTodo != want {
-						t.Fatalf("%s after the controller's Todo = %+v, want %+v", key, afterTodo, want)
-					}
-				} else if afterTodo.phase != stopped.phase || afterTodo.status != stopped.status ||
-					afterTodo.stoppedBy != stopped.stoppedBy || afterTodo.stopSeq != stopped.stopSeq || afterTodo.generation != stopped.generation {
-					t.Fatalf("%s after the controller's Todo = %+v, want the root's stop and generation kept from %+v", key, afterTodo, stopped)
+				} else {
+					want.dispatchStatus, want.dispatchSeq = "todo", todo.Seq
 				}
+				if got := reconciledRunOf(t, rig, key); got != want {
+					t.Fatalf("%s after the controller's Todo = %+v, want %+v", key, got, want)
+				}
+				_, _, _, beforeLater := rig.client.reads()
 				rig.receive(t, later)
-				afterLater := reconciledRunOf(t, rig, key)
-				rig.receive(t, todo)
-				if got := reconciledRunOf(t, rig, key); got != afterLater {
-					t.Fatalf("%s after duplicate Todo = %+v, want the state after the later edit %+v", key, got, afterLater)
+				_, _, _, afterLater := rig.client.reads()
+				if afterLater[key] <= beforeLater[key] {
+					t.Fatalf("delivery of in_progress did not read the workflow of %s", key)
 				}
-				return afterLater
+				if got := reconciledRunOf(t, rig, key); got != want {
+					t.Fatalf("%s after reading the in_progress notification = %+v, want the same workflow state %+v", key, got, want)
+				}
+				rig.receive(t, todo)
+				if got := reconciledRunOf(t, rig, key); got != want {
+					t.Fatalf("%s after duplicate Todo = %+v, want %+v", key, got, want)
+				}
+				return reconciledRunOf(t, rig, key)
 			}
 			var control reconciledRun
 			if !t.Run("event first", func(t *testing.T) { control = run(t, false) }) {
