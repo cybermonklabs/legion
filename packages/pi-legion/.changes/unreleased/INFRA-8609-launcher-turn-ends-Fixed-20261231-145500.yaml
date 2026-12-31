@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where Legion's launcher runs Oh My Pi, the extension no longer reports how a turn ended. The launcher tells the daemon itself, and tries again after a model error. Before, the daemon counted such an error twice, and an error that cannot clear failed the task while the launcher still tried.
+time: 2026-12-31T14:55:00Z
+custom:
+  Issue: INFRA-8609

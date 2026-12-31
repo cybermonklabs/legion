@@ -236,6 +236,7 @@ function createHarness(
     },
     closeSubjects: (_sessionID, subjects) => closedSubjects.push(...subjects),
     roleTopics,
+    programBeside: false,
   });
 
   return {

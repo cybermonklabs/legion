@@ -80,6 +80,11 @@ export interface RegistrationStateDeps {
   ) => Promise<boolean>;
   readonly closeSubjects: (sessionID: string, subjects: readonly string[]) => void;
   readonly roleTopics: RoleTopicFollows;
+  /**
+   * Envoy's program beside the agent claims the role, keeps it and gives it back. This state then only knows its name:
+   * a claim from here has another client instance, so each of the two would take the role from the other.
+   */
+  readonly programBeside: boolean;
 }
 
 const holderText = (holder: string): string =>
@@ -192,6 +197,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const holds = createHandBackLedger({
     client: deps.client,
     clientInstanceID,
+    programBeside: deps.programBeside,
     warn: (message, context) => deps.log.warn(message, context),
   });
   const askedFor = new Set<string>();
@@ -397,6 +403,18 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
+      const land = (): Promise<void> =>
+        moveHold(topic, id, previousTopic, previousHoldID, () =>
+          deps.appendRoleClaimEntry({
+            role: topic.slice(ROLE_TOPIC_PREFIX.length),
+            sessionID: id,
+            clientInstanceID,
+          })
+        );
+      if (deps.programBeside) {
+        await land();
+        return { claimed: true, warnings: [] };
+      }
       const ask = (): Promise<SetRoleResult> =>
         sendClaim({
           sessionID: id,
@@ -472,13 +490,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false, holder };
       }
-      await moveHold(topic, id, previousTopic, previousHoldID, () =>
-        deps.appendRoleClaimEntry({
-          role: topic.slice(ROLE_TOPIC_PREFIX.length),
-          sessionID: id,
-          clientInstanceID,
-        })
-      );
+      await land();
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
@@ -525,6 +537,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
       const id = actingFor();
       guard();
+      if (deps.programBeside) return { decided: true };
       const topic = ROLE_TOPIC_PREFIX + role;
       const client = deps.client();
       const stillHolds = (): boolean => claimedRoleTopic === topic;

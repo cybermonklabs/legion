@@ -41,6 +41,27 @@ test("a turn the provider refused is reported refused, with the provider's own m
   });
 });
 
+// If this regresses, the daemon counts one model error twice, and an error that cannot clear fails the task while the
+// launcher still tries again.
+test("an agent that the launcher runs reports no turn, and still knows the reply of its last one", async () => {
+  const { report, runReply, runStarted, posted, classified } = rig({ launched: true });
+  const refused = {
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: "invalid x-api-key",
+    errorStatus: 401,
+  };
+
+  runStarted(SESSION);
+  await report(SESSION, clean);
+  runStarted(SESSION);
+  await report(SESSION, { messages: [refused] });
+
+  expect(posted).toEqual([]);
+  expect(classified).toEqual([]);
+  expect(runReply()).toBe(refused);
+});
+
 test("the sequence counts this plugin's own turns, from one and in order, within the generation", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
   const first = { role: "assistant", stopReason: "stop" };

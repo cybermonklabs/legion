@@ -22,13 +22,14 @@ const Unsubscribed = z.object({
   kept: Topics,
   registration_error: z.string().optional(),
 });
+const Role = z.object({ released: z.string().optional(), warnings: z.array(z.string()) });
 const Session = z.object({ topics: z.array(z.object({ topic: z.string() })) });
 const Inbox = z.object({ messages: z.array(z.record(z.string(), z.unknown())) });
 const Fault = z.object({ error: z.string() });
 
 /**
- * Envoy's own program beside the agent. It holds the session's registration, so the session's topics
- * and its inbox are asked of it. Each request can be sent again: a second one changes nothing more.
+ * Envoy's own program beside the agent. It holds the session's registration and its role, so the session's
+ * topics, its role and its inbox are asked of it. Each request can be sent again: a second one changes nothing more.
  */
 export interface ProgramBeside {
   readonly subscribe: (
@@ -40,6 +41,8 @@ export interface ProgramBeside {
     topics: readonly string[] | undefined,
     signal?: AbortSignal
   ) => Promise<z.infer<typeof Unsubscribed>>;
+  /** It refuses another role than the one that Legion gave the agent. */
+  readonly takeRole: (role: string) => Promise<z.infer<typeof Role>>;
   readonly following: (signal?: AbortSignal) => Promise<readonly string[]>;
   readonly inbox: (signal?: AbortSignal) => Promise<readonly Readonly<Record<string, unknown>>[]>;
 }
@@ -82,6 +85,7 @@ export function programBesideAt(socket: string): ProgramBeside {
   return {
     subscribe: (topics, signal) => ask(Subscribed, "/subscribe", { topics }, signal),
     unsubscribe: (topics, signal) => ask(Unsubscribed, "/unsubscribe", { topics }, signal),
+    takeRole: (role) => ask(Role, "/role", { role }),
     following: async (signal) =>
       (await ask(Session, "/session", undefined, signal)).topics.map(({ topic }) => topic),
     inbox: async (signal) =>

@@ -39,7 +39,6 @@ import {
   parseAgentStreamInterrupt,
   publicForm,
   ROLE_TOPIC_PREFIX,
-  SESSION_LIVE_WINDOW_MS,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   zodSchemaApi,
@@ -116,7 +115,6 @@ import {
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
-  unreachedRetryDelayMs,
 } from "@legion/envoy-client/envoy-settings";
 import {
   hasErrnoCode,
@@ -1161,7 +1159,7 @@ interface EnvoyExtensionSetup {
   readonly envoy: SessionSettings["envoy"];
   readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
   readonly inbound: boolean;
-  /** Envoy's own program runs beside the agent: it holds the registration and delivers the messages. */
+  /** Envoy's own program runs beside the agent: it holds the registration and the role, and delivers the messages. */
   readonly programBeside: boolean;
   /** That program's socket, where the launcher named one. */
   readonly program: ProgramBeside | undefined;
@@ -7771,7 +7769,8 @@ function installRegistration(
     later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
-  const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
+  // Beside the program the plugin follows nothing, so a role opens no topics here.
+  const roleTopics = readRoleTopics(programBeside ? undefined : process.env[ROLE_TOPICS_VAR]);
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
   const roleTopicFollows = createRoleTopicFollows({ roleTopics, follow: followNew });
   later.roleTopicFollows = roleTopicFollows;
@@ -7855,6 +7854,7 @@ function installRegistration(
     sessionOpen,
     visit: () => registrations.visit(),
     stopping: () => vars.shuttingDown,
+    programBeside,
     deadlineMs: passDeadlineMs,
     notify: (message, level) => notify(vars.activeSessionContext, message, level),
     log: logger,
@@ -8901,7 +8901,7 @@ function installReconcile(
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
       failureText === undefined ? undefined : { sessionID: host, text: failureText };
-    // The program beside the agent registers the session; the pass goes on to check the role.
+    // The program beside the agent registers the session.
     const registration = programBeside
       ? undefined
       : await registrations
@@ -9176,9 +9176,11 @@ function installReconcile(
     options: Parameters<TaskHandle["claimRole"]>[1]
   ): Promise<void> => {
     const branch = branchOrWholeJournal(vars.activeSessionContext);
+    // The program keeps its own record of the role that it asked for and the one that it left.
     const mayLeaveRole =
-      roleToLeave(host, branch, role) !== undefined ||
-      openNote(host, branch, holdsOwnRole()) !== undefined;
+      !programBeside &&
+      (roleToLeave(host, branch, role) !== undefined ||
+        openNote(host, branch, holdsOwnRole()) !== undefined);
     if (mayLeaveRole) {
       await claimNotedRole(handle, host, role, options);
       return;
@@ -9470,41 +9472,6 @@ function installRoleClaimBridge(
       }
     );
 
-  // The program registers the session from its own process, so a claim can come before it. The
-  // listener answers that with 404, which would end the agent's start as a refusal. A program that
-  // never registers must end it: the wait is as long as that of Claude Code's plugin (ROLE_CLAIM_WAIT_MS).
-  const registrationWaitMs = SESSION_LIVE_WINDOW_MS + 10_000;
-  const onceRegistered = async <T>(
-    targetSessionID: string,
-    role: string,
-    attempt: () => Promise<T>
-  ): Promise<T> => {
-    const deadline = Date.now() + registrationWaitMs;
-    for (let retries = 0; ; retries += 1) {
-      try {
-        return await attempt();
-      } catch (error) {
-        const early =
-          programBeside &&
-          error instanceof EnvoyApiError &&
-          error.details.status === 404 &&
-          Date.now() < deadline;
-        if (!early) throw error;
-        if (retries === 0) {
-          logger.warn(
-            "envoy: Envoy's program beside the agent has not registered this session yet; the role is claimed again until it has",
-            { role, sessionID: targetSessionID }
-          );
-        }
-      }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, unreachedRetryDelayMs(retries));
-      await promise;
-      refuseClaimWhileStopping(role);
-      if (!sessionOpen(targetSessionID)) throw sessionLeftDuringClaim(targetSessionID, role, false);
-    }
-  };
-
   const claimNow: LegionRoleClaim = async (
     targetSessionID,
     role,
@@ -9532,20 +9499,18 @@ function installRoleClaimBridge(
       });
     }
     let claimAdopted = false;
-    const claimed = await onceRegistered(targetSessionID, role, () =>
-      registrationState.roleMoves.run(
-        async (handle) => {
-          handle.actFor(targetSessionID);
-          await claimForLegion(handle, targetSessionID, role, {
-            previousSessionID: replaces,
-            ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
-          });
-          return true;
-        },
-        (refusal) => {
-          claimAdopted = refusal.claimAdopted;
-        }
-      )
+    const claimed = await registrationState.roleMoves.run(
+      async (handle) => {
+        handle.actFor(targetSessionID);
+        await claimForLegion(handle, targetSessionID, role, {
+          previousSessionID: replaces,
+          ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
+        });
+        return true;
+      },
+      (refusal) => {
+        claimAdopted = refusal.claimAdopted;
+      }
     );
     if (claimed === undefined) {
       refuseClaimWhileStopping(role);
@@ -11096,7 +11061,7 @@ function installEnvoyToolExecute(
     if (refusal !== undefined) throw new LoggableError(refusal);
   };
   later.execute = execute;
-  // Envoy's program has the main conversation's topics and inbox. A task subagent's are not there.
+  // Envoy's program has the main conversation's topics, role and inbox. A task subagent's are not there.
   const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> => {
     if (!programBeside || (await isSubagent(context))) return undefined;
     if (program === undefined) requireInbound();
@@ -11412,6 +11377,9 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
+          const beside = await programFor(context);
+          // The role is the main conversation's: a task subagent takes none from the program.
+          if (programBeside && beside === undefined) requireInbound();
           refuseClaimWhileStopping(role);
           let target = vars.sessionID;
           let claimAdopted = false;
@@ -11429,6 +11397,11 @@ function installEnvoyToolExecute(
                 throw new Error(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
+              }
+              if (beside !== undefined) {
+                const { released, warnings } = await beside.takeRole(role);
+                await handle.claimRole(role);
+                return { released, warnings, following: [] };
               }
               const claimed = await claimNotedRole(handle, target, role);
               return { ...claimed, following: roleTopicFollows.subjects() };
