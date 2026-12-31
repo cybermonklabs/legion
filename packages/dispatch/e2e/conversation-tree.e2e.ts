@@ -1680,14 +1680,20 @@ for (const width of [1440, 800] as const) {
   });
 }
 
-for (const what of ["post", "question"] as const) {
+for (const what of ["post", "question", "requirement", "check"] as const) {
   // SLOW(>=2s): a seeded issue, a draft in one tab, a second tab that loads twice, and their reads.
   test(`tree-edit-earlier-build: an edit of a ${what} that a tab of an earlier build left unanswered is not sent over newer words while another tab holds a draft of that row; the draft is stored, and the earlier words can be copied`, async ({
     page,
   }) => {
     await page.setViewportSize(DESK);
     const seeded = await seedTree();
-    const id = await ownRow(seeded.key, what, "The newer saved words.");
+    const node = what === "requirement" ? seeded.second : seeded.only;
+    const isPosted = what === "post" || what === "question";
+    const saved = "The newer saved words.";
+    const id = isPosted ? await ownRow(seeded.key, what, saved) : rowIdOf(node.address);
+    if (!isPosted) {
+      await nodeOperations(seeded.key, [{ node: node.address, op: "text", text: saved }]);
+    }
     const path = `/issues/${seeded.key}/conversation?conversation=tree`;
     const draft = "The draft of the newer page.";
     const earlier = "Words of the earlier build.";
@@ -1700,8 +1706,27 @@ for (const what of ["post", "question"] as const) {
 
     const old = await page.context().newPage();
     await old.setViewportSize(DESK);
-    const [kind = "", node = ""] = id.split("/");
-    const key = `earlier-${node}`;
+    const key = `earlier-${id.replace("/", "-")}`;
+    const requests = {
+      check: {
+        body: {
+          ops: [{ node: node.address, op: "text", revision: node.revision, text: earlier }],
+        },
+        method: "POST",
+        path: `/api/v2/issues/${seeded.key}/node-operations`,
+      },
+      post: {
+        body: { body: earlier },
+        method: "PATCH",
+        path: `/api/v1/comments/${id.replace("comment/", "")}`,
+      },
+      question: {
+        body: { question: earlier },
+        method: "PATCH",
+        path: `/api/v2/asks/${id.replace("ask/", "")}`,
+      },
+    };
+    const request = isPosted ? requests[what] : requests.check;
     await old.addInitScript(
       ({ entry, name }) => {
         if (window !== window.top || window.sessionStorage.getItem("seeded") !== null) return;
@@ -1710,7 +1735,7 @@ for (const what of ["post", "question"] as const) {
       },
       {
         entry: {
-          carried: "PATCH",
+          carried: request.method,
           detail: null,
           issue: seeded.key,
           key,
@@ -1721,10 +1746,7 @@ for (const what of ["post", "question"] as const) {
           made: "saved",
           presentation: "indicator",
           pressedAt: Date.now(),
-          request:
-            kind === "comment"
-              ? { body: { body: earlier }, method: "PATCH", path: `/api/v1/comments/${node}` }
-              : { body: { question: earlier }, method: "PATCH", path: `/api/v2/asks/${node}` },
+          request,
           sent: true,
           state: { status: "sending" },
           target: null,
@@ -1734,8 +1756,8 @@ for (const what of ["post", "question"] as const) {
       }
     );
     const sent: string[] = [];
-    old.on("request", (request) => {
-      if (request.method() === "PATCH") sent.push(request.postData() ?? "");
+    old.on("request", (each) => {
+      if (each.method() === request.method) sent.push(each.postData() ?? "");
     });
     for (const load of ["the first load", "the next load"]) {
       await old.goto(path);
