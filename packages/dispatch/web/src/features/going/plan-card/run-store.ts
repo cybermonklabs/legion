@@ -83,6 +83,10 @@ export function runIsGone(id: string): boolean {
 export function markGone(id: string): void {
   runsGone.add(id);
   stopsOwed.delete(id);
+  if (choices.has(id)) {
+    choices = new Map([...choices].filter(([run]) => run !== id));
+    for (const listener of listeners) listener();
+  }
   forgetRun(id);
 }
 

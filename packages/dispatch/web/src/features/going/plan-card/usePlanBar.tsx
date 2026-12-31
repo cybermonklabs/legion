@@ -133,6 +133,7 @@ interface Ticket {
   readonly key: string;
   readonly line: RunLine;
   readonly said: readonly string[];
+  stopLost?: boolean;
   readonly typed: string;
   readonly waits: Ticket | undefined;
   readonly words: string;
@@ -196,6 +197,9 @@ const PLAN_MOVED = "The plan changed before your approval, and nothing was appro
 const PLAN_GONE_WITH_THE_STOP =
   "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again.";
 
+const STOP_NOT_CONFIRMED =
+  "Dispatch did not confirm the stop. If the run goes on to a plan, nothing changes until you approve it.";
+
 const QUOTED_AT_MOST = 60;
 
 const CLOSED_BEFORE_SENT = "The bar closed before the request was sent.";
@@ -229,6 +233,7 @@ interface Status {
   readonly failure?: string | undefined;
   readonly moved?: boolean;
   readonly notKept?: string | undefined;
+  readonly reply: string | undefined;
   readonly undo: UndoAnswer | undefined;
   readonly waits: boolean;
 }
@@ -237,7 +242,7 @@ function statusOf(
   phase: RunPhase,
   plan: ChangePlan | undefined,
   local: RunLocal,
-  { failure, moved = false, notKept, undo, waits }: Status
+  { failure, moved = false, notKept, reply, undo, waits }: Status
 ): string {
   if (local.note !== undefined) return local.note;
   switch (phase) {
@@ -255,7 +260,7 @@ function statusOf(
     case "rejected":
       return "Nothing changed";
     case "question":
-      return local.reply ?? "";
+      return reply ?? "";
     case "failure":
       return failure ?? "";
   }
@@ -479,12 +484,12 @@ function restingModel(
     plan,
     readable: live.readable,
     reject: live.reject,
-    reply: local.reply,
+    reply: live.reply,
     spoken:
       local.undo === undefined
         ? ""
-        : statusOf(live.phase, plan, local, { undo: live.undo, waits: false }),
-    status: statusOf(live.phase, plan, local, { undo: live.undo, waits: false }),
+        : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -516,7 +521,8 @@ function EarlierTurn({
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
   useEffect(() => {
-    if (live.gone || (live.ended && !undoOpen)) forgetRun(id);
+    if (live.gone) markGone(id);
+    else if (live.ended && !undoOpen) forgetRun(id);
   }, [id, live.ended, live.gone, undoOpen]);
   useEffect(() => {
     if (!undone || !pressed.current) return;
@@ -574,7 +580,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, []);
   useEffect(() => {
     if (id === undefined) return;
-    if (gone || (settled && !undoOpen && phase !== "question")) forgetRun(id);
+    if (gone) markGone(id);
+    else if (settled && !undoOpen && phase !== "question") forgetRun(id);
   }, [gone, id, phase, settled, undoOpen]);
   useEffect(() => {
     if (shown !== undefined && phase === "question") input.inputRef.current?.focus();
@@ -674,6 +681,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const carryable = (): Choices | undefined => {
+    if (gone) return undefined;
     if (shown?.id === undefined) return shown?.choices;
     return plan !== undefined && plan.state !== "waiting" ? undefined : live.choices;
   };
@@ -767,13 +775,31 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         })),
       () => note(card, (now) => ({ ...now, lost: [...now.lost, askedOf(ticket)] }))
     );
+    const stopLost = () => {
+      ticket.stopLost = true;
+      if (mounted.current) {
+        setShown((current) => (current?.ticket === ticket ? { ...current } : current));
+      }
+    };
     ticket.ending = asked.then(
       async (made) => {
         if (!ticket.cancelled) return undefined;
-        await stopChangeRun(made.id, input.login).catch(() => undefined);
+        const ended = await stopChangeRun(made.id, input.login).then(
+          () => true,
+          () => false
+        );
+        if (!ended) {
+          if (input.login !== undefined) {
+            keepRun({ facts: card.facts, id: made.id, login: input.login, place, typed });
+          }
+          stopLost();
+        }
         return made.id;
       },
-      () => undefined
+      (error: unknown) => {
+        if (ticket.cancelled && (!isRefusal(error) || isKeyInFlight(error))) stopLost();
+        return undefined;
+      }
     );
     void ticket.ending;
     asked.then(
@@ -799,7 +825,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           if (vanished) markGone(ticket.sent.id);
           start({
             back: ticket.back,
-            choices,
+            choices: vanished ? undefined : choices,
             continues: undefined,
             earlier,
             line,
@@ -892,7 +918,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         line: "do",
         words,
       },
-      () => setDraft((current) => (current === "" ? words : current))
+      () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`))
     );
   };
 
@@ -1098,7 +1124,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             ),
         },
         own: true,
-        text: shown.lostPlan ? PLAN_GONE_WITH_THE_STOP : STOPPED_BEFORE_CHANGES,
+        text:
+          ticket.stopLost === true
+            ? STOP_NOT_CONFIRMED
+            : shown.lostPlan
+              ? PLAN_GONE_WITH_THE_STOP
+              : STOPPED_BEFORE_CHANGES,
       }
     : startFailed !== undefined
       ? {
@@ -1204,11 +1235,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     plan,
     readable: live.readable && planReady({ ...stateOf("all", drawn), busy: false }),
     reject,
-    reply: local.reply,
+    reply: live.reply,
     status: statusOf(shownPhase, plan, local, {
       failure: shownFailure?.text,
       moved: live.changed.size > 0,
       notKept,
+      reply: live.reply,
       undo: live.undo,
       waits: kept,
     }),

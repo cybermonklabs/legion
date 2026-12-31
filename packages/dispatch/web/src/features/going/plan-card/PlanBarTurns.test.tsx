@@ -27,7 +27,7 @@ import {
 } from "./plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "./plan-fixture";
 import type { ChangeRun, PlanRow } from "./run-api";
-import { resetKeptRun } from "./run-store";
+import { keptChoices, resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2191,6 +2191,130 @@ test("a correction keeps the Undo of a change made before the plan waited again"
     if (earlier === null) throw new Error("the run that made a change left the results");
     expect(within(earlier).getByRole("button", { name: "Undo" })).toBeDefined();
   } finally {
+    bar.restore();
+  }
+});
+
+test("an ended run's question comes from its read when the stream gave none", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: QUESTION, state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().textContent).toContain(QUESTION);
+  } finally {
+    bar.restore();
+  }
+});
+
+const STOP_NOT_CONFIRMED =
+  "Dispatch did not confirm the stop. If the run goes on to a plan, nothing changes until you approve it.";
+
+async function stopBeforeTheNumber(bar: Bar, answer: () => Promise<unknown>): Promise<() => void> {
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async () => {
+    await held.promise;
+    return answer();
+  });
+  await typeWords(bar, ASKED);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+  await flush();
+  return () => held.resolve();
+}
+
+test("a stop before the run has its number whose stop Dispatch did not confirm says so, and keeps the run in the list", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () => {
+    throw new TypeError("Failed to fetch");
+  });
+  try {
+    const release = await stopBeforeTheNumber(bar, async () => starts({ words: ASKED }));
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    expect(end?.textContent).toContain(STOP_NOT_CONFIRMED);
+    expect(end?.textContent).not.toContain("Stopped");
+    bar.reopen();
+    await flush();
+    expect(keptLines().map((line) => line.textContent)).toEqual([
+      expect.stringContaining(`“${ASKED}”`),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a stop before the run has its number whose start answer was lost does not say Stopped", async () => {
+  const bar = openBar();
+  try {
+    const release = await stopBeforeTheNumber(bar, async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    expect(end?.textContent).toContain(STOP_NOT_CONFIRMED);
+    expect(end?.textContent).not.toContain("Stopped");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the choices of a run that is gone leave the tab, and a fresh conversation does not name them", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const title = within(runView()).getByRole("textbox", { name: NEW_TITLE });
+    await bar.user.clear(title);
+    await bar.user.type(title, "Hidden harbour");
+    expect(keptChoices("run-1")).toBeDefined();
+    bar.runs.delete("run-1");
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      const made = changeRun({ id: "run-2", words: wordsOf(body) });
+      bar.runs.set("run-2", made);
+      return made;
+    });
+    await give(bar, "run-1", "row", {});
+    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    await showPlan(bar, changePlan([planRow(0)], { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    expect(runView().textContent).not.toContain("Hidden harbour");
+    expect(keptChoices("run-1")).toBeUndefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up that waited for a stop that failed comes back before the words typed after it", async () => {
+  const bar = openBar();
+  const held = Promise.withResolvers<void>();
+  try {
+    await startRun(bar);
+    bar.answers.set(`PUT ${stateOf("run-1")}`, async () => {
+      await held.promise;
+      throw new ApiError(409, { code: "GOING_RUN_BUSY", error: "the run could not stop now" });
+    });
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await typeWords(bar, "and DEMO-17 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await act(async () => held.resolve());
+    await flush();
+    expect(box().value).toBe("and DEMO-16 too\nand DEMO-17 too");
+  } finally {
+    held.resolve();
     bar.restore();
   }
 });

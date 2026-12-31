@@ -522,3 +522,35 @@ test("an approved plan that waits while changes are off says the approval is kep
     bar.restore();
   }
 });
+
+test("ticks and titles are closed while an approval is on its way", async () => {
+  const bar = openBar();
+  const held = Promise.withResolvers<void>();
+  bar.answers.set(`PUT ${REVIEW}`, async () => {
+    await held.promise;
+    return changePlan(
+      threeRows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    );
+  });
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    const [first] = ticks();
+    if (first === undefined) throw new Error("the plan has no tick");
+    await bar.user.click(first);
+    const title = within(runView()).getByRole<HTMLInputElement>("textbox", { name: NEW_TITLE });
+    await bar.user.type(title, " too");
+    await flush();
+    expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual([
+      "true",
+      "true",
+      "true",
+    ]);
+    expect(title.value).toBe("Parse footnotes");
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});

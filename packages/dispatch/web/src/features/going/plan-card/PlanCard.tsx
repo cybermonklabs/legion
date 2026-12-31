@@ -51,7 +51,7 @@ import {
   type ValueChange,
 } from "./plan-rows";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer, UndoLine } from "./run-api";
-import { forgetRun } from "./run-store";
+import { markGone } from "./run-store";
 import { phaseOf, useRunRead } from "./useRun";
 
 export type RunPhase =
@@ -390,6 +390,7 @@ function NewIssueFields({
           <Input
             aria-label={`Title of the new issue in row ${row + 1}`}
             onChange={(event) => model.edit(row, event.target.value)}
+            readOnly={model.busy === "approve"}
             value={fields.title}
           />
         </Field>
@@ -429,10 +430,12 @@ function BodyBlock({
   body,
   editable,
   onEdit,
+  readOnly,
 }: {
   readonly body: RowBody;
   readonly editable: boolean;
   readonly onEdit: (words: string) => void;
+  readonly readOnly: boolean;
 }): ReactNode {
   if (editable) {
     const lines = body.text.split("\n").length + Math.floor(body.text.length / 72);
@@ -440,6 +443,7 @@ function BodyBlock({
       <Field label={body.label}>
         <Textarea
           onChange={(event) => onEdit(event.target.value)}
+          readOnly={readOnly}
           rows={Math.min(8, Math.max(2, lines))}
           value={body.text}
         />
@@ -666,6 +670,7 @@ function PlanRowItem({
             data-plan-tick={row.row}
             label={`${row.row + 1}.`}
             onCheckedChange={(checked) => model.toggle(row.row, checked)}
+            readOnly={model.busy === "approve"}
           />
         ) : (
           <>
@@ -733,6 +738,7 @@ function PlanRowItem({
             body={view.body}
             editable={reviewing}
             onEdit={(words) => model.edit(row.row, words)}
+            readOnly={model.busy === "approve"}
           />
         )}
         {view.summary === undefined && view.diff.length === 0 ? null : (
@@ -1367,7 +1373,7 @@ function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
   const statusId = useId();
   const { gone, lost, run } = useRunRead(line.id);
   useEffect(() => {
-    if (gone) forgetRun(line.id);
+    if (gone) markGone(line.id);
   }, [gone, line.id]);
   if (gone) return null;
   const lead = keptLead(run);

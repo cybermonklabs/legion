@@ -243,6 +243,7 @@ export interface Run extends Phase {
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
   readonly reject: () => void;
+  readonly reply: string | undefined;
   readonly reread: () => void;
   readonly run: ChangeRun | undefined;
   readonly stop: () => void;
@@ -363,7 +364,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const ticks = fits ? choices.ticks : NO_TICKS;
   const edits = fits ? choices.edits : NO_EDITS;
   const choose = (change: (now: Choices) => Partial<Choices>) => {
-    if (id === undefined || plan === undefined) return;
+    if (id === undefined || plan === undefined || local.busy === "approve") return;
     const now: Choices = fits
       ? choices
       : { edits: NO_EDITS, notKept: NOTHING_LOST, on: choicePlan(plan), ticks: NO_TICKS };
@@ -547,6 +548,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     readable,
     reading,
     reject,
+    reply: local.reply ?? (run?.reply === "" ? undefined : run?.reply),
     reread,
     run,
     stop,
