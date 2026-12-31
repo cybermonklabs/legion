@@ -1103,6 +1103,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			`); err != nil {
 				return err
 			}
+			result, err := tx.Exec(ctx, `delete from public.session_projects
+				where session_id = 'another-author' and project_key = 'ASOL'`)
+			if err != nil || result.RowsAffected() != 1 {
+				return fmt.Errorf("drop exactly one planted session project row: %d rows, %v", result.RowsAffected(), err)
+			}
 			got, err := readGrowthSessionRows(ctx, tx)
 			if err != nil {
 				return err
