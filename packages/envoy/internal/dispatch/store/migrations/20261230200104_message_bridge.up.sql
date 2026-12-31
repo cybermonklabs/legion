@@ -65,7 +65,9 @@
 --
 -- A trigger on an update names the columns its function reads. The row security's propagation and
 -- its fill write a row's project keys alone, in up to every row of these tables, and such a write
--- runs none of the bridge.
+-- runs none of the bridge. The fill also names the author of an older attempt's error, which both
+-- attempts' triggers read. It fills each of the two tables from the receipts and stops itself where a
+-- batch changes another table, so an attempt that it writes (dispatch.key_fill) does not cross.
 --
 -- The release before this one writes both tables without knowing the bridge. Rolling back past it is
 -- an image rollback alone.
@@ -386,7 +388,7 @@ declare
   v_saved text;
   v_made boolean;
 begin
-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or pg_catalog.current_setting('dispatch.key_fill', true) <> '' then
     return null;
   end if;
   v_made := not exists (select from public.comments where id = new.message_id);
@@ -453,7 +455,7 @@ declare
   v_reply uuid;
   v_session text := coalesce(new.session_id, case when new.target like 'session:%' then pg_catalog.substr(new.target, 9) end, '');
 begin
-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on'
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or pg_catalog.current_setting('dispatch.key_fill', true) <> ''
      or not exists (select from public.messages m where m.id = new.comment_id and m.target = new.target) then
     return null;
   end if;

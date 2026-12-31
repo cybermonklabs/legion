@@ -238,11 +238,11 @@ const sessionTitleWritersOfEvents = `
 	select count(*), count(*), 0 from changed
 `
 
-type errorReceipt struct{ event, post string }
+type errorReceipt struct{ events, post string }
 
 var errorReceipts = map[string]errorReceipt{
-	"comment_deliveries": {event: "comment.delivery", post: "comment_id"},
-	"message_deliveries": {event: "message.delivery", post: "message_id"},
+	"comment_deliveries": {events: "'comment.delivery', 'message.delivery'", post: "comment_id"},
+	"message_deliveries": {events: "'message.delivery'", post: "message_id"},
 }
 
 func (r errorReceipt) of(delivery, event string) string {
@@ -250,10 +250,11 @@ func (r errorReceipt) of(delivery, event string) string {
 }
 
 func (r errorReceipt) ofAttempt(delivery, event string) string {
-	on := event + ".type = '" + r.event + "' and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
+	on := event + ".type in (" + r.events + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
-		on += " and " + event + ".payload ->> 'target' = " + delivery + ".target"
+		on += " and case " + event + ".type when 'comment.delivery' then " + event + ".payload ->> 'target' = " + delivery + ".target" +
+			" else exists (select from public.messages moved where moved.id = " + delivery + ".comment_id and moved.target = " + delivery + ".target) end"
 	}
 	return on
 }
