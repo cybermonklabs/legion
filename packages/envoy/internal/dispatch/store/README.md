@@ -1561,7 +1561,9 @@ Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
 A page waits for no event that another transaction holds, since an older publisher locks the events of one batch in an order of its own and a wait could end in a deadlock.
 It copies the free events, keeps the cursor in front of the held one and tries again after 250 milliseconds.
 At the 40th try for one event the pass logs `dispatch: seed event delivery state` with that event's id at ERROR and ends, and a later pass tries again.
-An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
+An unfinished pass in which a page returned without an error, or whose cursor passed an event that was held before, is followed by the boot repairs' first wait again: one minute, and up to a tenth more at random.
+So a large history is copied in many passes of up to 30 seconds with about a minute between them.
+After a pass that met only errors, or waited for one held event the whole time, the wait doubles, up to 64 minutes.
 An append writes its event's state row in its own statement, and an older build's append gets it from the bridge.
 The bridge queues either event from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
 The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.

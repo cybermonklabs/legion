@@ -2271,7 +2271,9 @@ Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. What a repair committed
+the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
+an error, or which gets past an event that another transaction held, so a large history is copied in
+attempts of up to 30 seconds with about a minute between them. What a repair committed
 stays written (tokens, review hashes and event delivery state in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
 The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.

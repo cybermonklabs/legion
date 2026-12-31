@@ -74,9 +74,9 @@ var bootRepairJobs = [...]bootRepairJob{
 	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
 	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		horizon := events.NewHorizon(deps.Store.Pool)
-		return bootRepairOutcome{finished: runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
+		return runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
 			return events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
-		})}
+		})
 	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
@@ -84,17 +84,24 @@ var bootRepairJobs = [...]bootRepairJob{
 	}},
 }
 
-func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Context) (bool, error)) bool {
+func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Context) (bool, error)) bootRepairOutcome {
+	var outcome bootRepairOutcome
 	var held int64
 	tries := 0
 	for ctx.Err() == nil {
 		done, err := page(ctx)
+		if err == nil {
+			outcome.progressed = true
+		}
 		if done {
-			return true
+			outcome.finished = true
+			return outcome
 		}
 		pause := deliverySeedPause
 		if busy, ok := errors.AsType[*store.DeliverySeedBusyError](err); ok {
 			if busy.EventID != held {
+				// A page names the first held event past the cursor, so another one shows that the cursor passed the last.
+				outcome.progressed = outcome.progressed || held != 0
 				held, tries = busy.EventID, 0
 			}
 			if tries++; tries < deliverySeedBusyTries {
@@ -102,16 +109,16 @@ func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Con
 			}
 		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return false
+			if ctx.Err() == nil {
+				logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
 			}
-			return logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
+			return outcome
 		}
 		if clk.Sleep(ctx, pause) != nil {
-			return false
+			return outcome
 		}
 	}
-	return false
+	return outcome
 }
 
 func oneShotBootRepairLeases() []string {
