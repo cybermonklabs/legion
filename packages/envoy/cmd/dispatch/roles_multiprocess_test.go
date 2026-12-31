@@ -1213,7 +1213,17 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	if cursor = textversionstest.Cursor(t, database); cursor < outstanding {
 		t.Fatalf("the refused search answered 200 with the fill at event %d, before event %d", cursor, outstanding)
 	}
-	if testwait.Holds(3*time.Second, 100*time.Millisecond, refused) {
+	next := writeKeywordFillComments(t, database, 1)[0]
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the fill to write event %d and to store a reach of %v or later", next, cut), func() (string, bool) {
+		var at int64
+		var reach *time.Time
+		if err := database.Pool.QueryRow(reading, `select event_id, reach from search_text_versions_fill where id = 1`).Scan(&at, &reach); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("event %d, reach %v", at, reach), at >= next && reach != nil && !reach.Before(cut)
+	})
+	if refused() {
 		t.Fatalf("a search at %v was refused again after it had answered 200", cut)
 	}
 	if !workerHoldIs(t, database, textversions.HoldName, second) {
