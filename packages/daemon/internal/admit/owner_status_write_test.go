@@ -109,7 +109,6 @@ type ownerRig struct {
 	mirrored  bool
 	notices   map[string][]intake.StopReached
 	logHead   map[string]int64
-	todoMoves map[string]int64
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -253,14 +252,6 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
 	before := r.stopSources()
-	if move := fact.TodoMove(); fact.Status == "todo" && move > 0 {
-		if r.todoMoves == nil {
-			r.todoMoves = map[string]int64{}
-		}
-		r.todoMoves[fact.Key] = max(r.todoMoves[fact.Key], move)
-	} else if fact.Status != "todo" && (fact.StatusChanged || fact.StatusMoveSeq > 0) {
-		delete(r.todoMoves, fact.Key)
-	}
 	handlers := []intake.Handler{issueWorkerCustody{notices: r.notices}}
 	if r.mirrored {
 		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
@@ -317,12 +308,12 @@ func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSo
 	}
 }
 
-func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
+func (r *ownerRig) rereadAsTheIssueReconcile(key string, todo int64) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
 	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
 		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
-		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
+		LastSeq: recorded.LastDispatchSeq}, todo)}, 1, 1, true)
 }
 
 type issueWorkerCustody struct {
@@ -856,14 +847,15 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
+		beforeDone := effects(t, rig.pool)
 		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check != nil {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done and no check: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		closing := rowsFor(before, ownerChild)
+		closing := rowsFor(before[len(beforeDone):], ownerChild)
 		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) {
-			t.Fatalf("the rows a person's done on %s after its merge wrote = %#v, want the implementer's session closed: "+
+			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed: "+
 				"the comparison would be of two writes that did nothing", ownerChild, closing)
 		}
 		recorded := issue(t, rig.pool, ownerChild)

@@ -43,6 +43,7 @@ export const STEP_ROWS: readonly RegExp[] = STEPS.map((step) => {
 export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(step) > 0);
 
 export const ROLE_WORDS: Readonly<Record<string, string>> = {
+  exhausted: "failed",
   failed: "failed",
   "failed to start": "failed",
   idle: "idle",
