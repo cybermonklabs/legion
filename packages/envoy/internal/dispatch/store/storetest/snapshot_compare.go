@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -174,6 +175,7 @@ func CheckSnapshotCopy(socket, pgDump, checked, fresh string) error {
 	}
 	size, err := equalSnapshotDumps(dumps[0], dumps[1])
 	if err != nil {
+		reportDumpDifference(dumps[0], dumps[1])
 		return fmt.Errorf("compare snapshot template %s with fresh setup %s: %w", checked, fresh, err)
 	}
 	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{checked}.Sanitize()+" with allow_connections false"); err != nil {
@@ -370,4 +372,46 @@ func snapshotDatabaseFacts(ctx context.Context, socket, name string) ([]string, 
 func quotedSnapshotRelation(name string) string {
 	schema, table, _ := strings.Cut(name, ".")
 	return pgx.Identifier{schema, table}.Sanitize()
+}
+
+// This diagnostic reads only as far as the first differing record. It logs the
+// dump section, byte offset and differing field positions without printing values.
+func reportDumpDifference(first, second *os.File) {
+	for _, dump := range []*os.File{first, second} {
+		if _, err := dump.Seek(0, io.SeekStart); err != nil {
+			fmt.Fprintln(os.Stderr, "dump diagnostic:", err)
+			return
+		}
+	}
+	a, b := bufio.NewReader(first), bufio.NewReader(second)
+	var offset int64
+	var lineNumber int
+	section := "preamble"
+	for {
+		x, errA := a.ReadString('\n')
+		y, errB := b.ReadString('\n')
+		lineNumber++
+		if x != y {
+			fieldsA, fieldsB := strings.Split(x, "\t"), strings.Split(y, "\t")
+			var different []int
+			for i := range min(len(fieldsA), len(fieldsB)) {
+				if fieldsA[i] != fieldsB[i] {
+					different = append(different, i+1)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "dump diagnostic: section %q, line %d, byte %d, lengths %d/%d, field counts %d/%d, differing fields %v\n",
+				section, lineNumber, offset, len(x), len(y), len(fieldsA), len(fieldsB), different)
+			return
+		}
+		if strings.HasPrefix(x, "COPY ") {
+			section = strings.TrimSpace(x)
+		} else if x == "\\.\n" {
+			section = "after " + section
+		}
+		if errA != nil || errB != nil {
+			fmt.Fprintf(os.Stderr, "dump diagnostic: read stopped at byte %d with %v / %v\n", offset, errA, errB)
+			return
+		}
+		offset += int64(len(x))
+	}
 }
