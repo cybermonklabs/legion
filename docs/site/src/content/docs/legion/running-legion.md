@@ -1202,22 +1202,15 @@ What each part is for:
   image's daemon was tested against the role service itself. The daemon asks one question at its start:
   a missing row ends the start with an error that names that setting, and no answer keeps the daemon
   waiting and not ready.
-- **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens
-  (`-project`, `-project-access`, `-private-dispatch` and `-private-project`)
-  and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
-  and digits in lower case.
-  The two readers of the project's own wakes, `-wake-project` and `-private-wake`, keep their names
-  whatever this key says.
-  `fixed` (the default) keeps those names.
-  `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
-  An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
-  Set `fresh` once the operator's
-  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
-  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
-  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
-  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
-  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
+- **`consumer_names`** (optional) accepts only `fixed`, the default.
+  The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
+  With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
+  The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+  An absent key or one with no value (null) uses the default.
+  The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+  Write `consumer_names: fixed`, or remove the key.
+  An empty string or any other value is refused.
+  `legion state` reports `fixed` as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -2237,12 +2230,12 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
+  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
+  not taken. A new release alone restarts no agent.
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
