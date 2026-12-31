@@ -196,7 +196,7 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 			const sessionID = "ses_old_end_heard"
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.relays.setOwned(true)
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			rig.subscribe(t, consumerRegistrationIn(t, sessionID, "epoch-1", "/work/before"))
 			var sent []contracts.Envelope
 			var seqs []uint64
 			relay := func() {
