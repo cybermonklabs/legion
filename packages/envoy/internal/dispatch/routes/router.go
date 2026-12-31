@@ -693,7 +693,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
-		if !reader.SeesEverything() {
+		if !reader.SeesEverything() && database == nil {
 			caller = reader
 		}
 	}
