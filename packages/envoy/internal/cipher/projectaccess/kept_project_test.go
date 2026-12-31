@@ -164,6 +164,36 @@ func TestAPublicKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
+func TestAKeptPublicProjectServedDuringAnOutageIsLoggedAndCounted(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+	answer, err := r.client.Access(t.Context(), "PUB", keptAda)
+	if err != nil || !answer.Visible || !answer.Public() || answer.AskedAt.IsZero() {
+		t.Fatalf("Access(PUB, ada) while Dispatch answers = %+v, %v; want a dated public answer", answer, err)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(2 * time.Hour)
+
+	for range 2 {
+		kept, err := r.client.Access(projectaccess.OrKeptPublic(t.Context()), "PUB", keptAda)
+		if err != nil || !kept.Visible || !kept.Public() {
+			t.Fatalf("Access(OrKeptPublic, PUB, ada) during the outage = %+v, %v; want a saved public answer", kept, err)
+		}
+	}
+	warnings := r.warned(projectaccess.KeptProjectMessage, keptAda)
+	asked := answer.AskedAt.UTC().Format(time.RFC3339Nano)
+	if len(warnings) != 1 || warnings[0]["project"] != "PUB" || warnings[0]["kept"] != "public" ||
+		warnings[0]["asked_at"] != asked || warnings[0]["error"] == "" {
+		t.Errorf("two reads using a saved public answer logged %v; want one WARN %q with PUB, public, asked_at=%s and the Dispatch error",
+			warnings, projectaccess.KeptProjectMessage, asked)
+	}
+	if got := r.projectUnchecked(t, "public"); got != 1 {
+		t.Errorf(`broker_project_visibility_unchecked_total{kept="public"} after two reads in a minute = %d; want 1`, got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAKeptNoProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
