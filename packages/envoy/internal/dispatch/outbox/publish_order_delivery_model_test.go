@@ -1003,30 +1003,53 @@ func (r *deliveryModelReplay) checkRows() error {
 	return nil
 }
 
+func deliveryModelModule(mode string) string {
+	switch mode {
+	case "project", "document":
+		return "owners"
+	case "kept":
+		return "kept_handover"
+	case "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined":
+		return "wake"
+	}
+	return mode
+}
+
+// deliveryModelTraces runs quint once for each module, since a start of it takes most of a replay's time.
+func deliveryModelTraces(t *testing.T, quint modelreplay.QuintRunner) map[string][]modelreplay.Trace {
+	t.Helper()
+	traces := map[string][]modelreplay.Trace{}
+	var mu sync.Mutex
+	if !t.Run("traces", func(t *testing.T) {
+		for _, module := range []string{"owners", "forward", "kept_handover", "refusal", "http", "record", "controller", "wake", "mailbox"} {
+			t.Run(module, func(t *testing.T) {
+				t.Parallel()
+				steps := 20
+				if module == "mailbox" {
+					steps = 24
+				}
+				got := quint.Run(t, modelreplay.RunOptions{
+					Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt",
+					Module: "publish_order_delivery_" + module + "_replay", Seed: "0x717b", Traces: 1, Samples: 1, Steps: steps,
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				traces[module] = got
+			})
+		}
+	}) {
+		t.FailNow()
+	}
+	return traces
+}
+
 func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
-	seen := map[string]int{}
+	traces, seen := deliveryModelTraces(t, quint), map[string]int{}
 	for _, mode := range []string{"owners", "forward", "kept", "refusal", "http", "project", "document", "record", "controller", "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
 		if !t.Run(mode, func(t *testing.T) {
-			module := mode
-			switch mode {
-			case "project", "document":
-				module = "owners"
-			case "kept":
-				module = "kept_handover"
-			case "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined":
-				module = "wake"
-			}
-			steps := 20
-			if mode == "mailbox" {
-				steps = 24
-			}
-			traces := quint.Run(t, modelreplay.RunOptions{
-				Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt",
-				Module: "publish_order_delivery_" + module + "_replay", Seed: "0x717b", Traces: 1, Samples: 1, Steps: steps,
-			})
-			for _, trace := range traces {
+			for _, trace := range traces[deliveryModelModule(mode)] {
 				if mode == "http" {
 					replayDeliveryHTTP(t, trace)
 					seen["HTTP intent retry"]++
