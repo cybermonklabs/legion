@@ -83,7 +83,7 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
 import { useTreeRowWords } from "./tree-row-words";
 
 const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
-  query.state.status === "error" ? "always" : false;
+  query.state.status === "error" ? "always" : "always";
 
 export const EVENT_FRESH = {
   refetchOnWindowFocus: refetchFailedOnFocus,
