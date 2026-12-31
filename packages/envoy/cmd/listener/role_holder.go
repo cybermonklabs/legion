@@ -63,6 +63,9 @@ func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resol
 // roleHolderRefusal is the refusal of a message to role as result found it. held are the topics on which other projects'
 // roles of that name are held.
 func roleHolderRefusal(role string, result roles.Resolution, held []string) listenerwire.RoleRefusal {
+	if selectedControl == "bare-name-says-nothing" {
+		return roleHolderRefusalControlBareNameSaysNothing(role, result, held)
+	}
 	response := listenerwire.RoleRefusal{
 		Reason:        result.State,
 		ClaimRevision: result.ClaimRevision,
@@ -237,3 +240,38 @@ func roleHolderReadBound() time.Duration {
 var claimReadTimeoutBuild string
 
 var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadBound())
+
+func roleHolderRefusalControlBareNameSaysNothing(role string, result roles.Resolution, held []string) listenerwire.RoleRefusal {
+	response := listenerwire.RoleRefusal{
+		Reason:        result.State,
+		ClaimRevision: result.ClaimRevision,
+	}
+	switch result.State {
+	case roles.Unclaimed:
+		response.Error = fmt.Sprintf("no holder for role %s", role)
+		if false && len(held) > 0 {
+			response.Error += "; a role of this name is held as " + strings.Join(held, " and as ")
+		}
+	case roles.Lapsed:
+		response.Holder = result.Holder
+		response.HolderEpoch = result.HolderEpoch
+		response.ClaimedAt = result.HolderClaimedAt
+		response.HolderState = result.HolderState
+		response.ClientInstanceID = result.HolderClientInstanceID
+		response.HandedBack = result.HolderHandedBack
+		lastSeen := " (last seen unavailable)"
+		if result.LastSeen != 0 {
+			response.LastSeen = &result.LastSeen
+			lastSeen = fmt.Sprintf(" (last seen %d)", result.LastSeen)
+		}
+		claimReleased := false
+		response.ClaimReleased = &claimReleased
+		response.Error = fmt.Sprintf(
+			"role %s holder %s lapsed; claim retained%s",
+			role,
+			result.Holder,
+			lastSeen,
+		)
+	}
+	return response
+}

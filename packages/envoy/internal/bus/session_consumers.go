@@ -909,6 +909,9 @@ func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string,
 }
 
 func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
+	if selectedControl == "unsaved" {
+		return s.deleteSessionControlUnsaved(ctx, sessionID, listed)
+	}
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -1387,6 +1390,9 @@ func (s *SessionConsumers) SetOwed(owed func(ctx context.Context, sessionID, str
 }
 
 func (s *SessionConsumers) startAtOwed(ctx context.Context, sessionID string, state sessionStreamState, startSeq uint64) (uint64, error) {
+	if selectedControl == "new-start-ignores-owed" {
+		return s.startAtOwedControlNewStartIgnoresOwed(ctx, sessionID, state, startSeq)
+	}
 	if s.owed == nil || startSeq <= state.firstStart() {
 		return startSeq, nil
 	}
@@ -1603,6 +1609,15 @@ type SessionConsumerCreate struct {
 }
 
 func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
+	if selectedControl == "past-the-end-is-lowered" {
+		return s.planCreateControlPastTheEndIsLowered(ctx, sessionID, name, filters, start)
+	}
+	if selectedControl == "resume-record-is-lowered" {
+		return s.planCreateControlResumeRecordIsLowered(ctx, sessionID, name, filters, start)
+	}
+	if selectedControl == "unkept" {
+		return s.planCreateControlUnkept(ctx, sessionID, name, filters, start)
+	}
 	var state sessionStreamState
 	var err error
 	if start.judged != nil {
@@ -1956,4 +1971,253 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)
 	}
 	return nil
+}
+
+func (s *SessionConsumers) startAtOwedControlNewStartIgnoresOwed(ctx context.Context, sessionID string, state sessionStreamState, startSeq uint64) (uint64, error) {
+	if s.owed == nil || startSeq <= state.firstStart() {
+		return startSeq, nil
+	}
+	oldest, err := s.owed(ctx, sessionID, state.id, state.firstSeq)
+	if err != nil {
+		return 0, fmt.Errorf("read what session %s is still owed: %w", sessionID, err)
+	}
+	if oldest == 0 {
+		return startSeq, nil
+	}
+	return startSeq, nil
+}
+
+func (s *SessionConsumers) planCreateControlPastTheEndIsLowered(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
+	var state sessionStreamState
+	var err error
+	if start.judged != nil {
+		state = start.judged.read
+	} else if state, err = s.streamState(ctx); err != nil {
+		return nil, err
+	}
+	var record SessionResumeRecord
+	var recorded bool
+	startSeq := start.seq
+	asks := startSeq == 0 || start.caller
+	if asks {
+		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
+			return nil, err
+		}
+	}
+	handedOut := max(s.handedOutOf(name), record.HandedOut)
+	if handedOut > 0 {
+		s.setHandedOut(name, handedOut)
+	}
+	asked, lowered := startSeq, false
+	switch {
+	case startSeq > 0:
+		if recorded && record.Floor+1 < startSeq {
+			startSeq, lowered = record.Floor+1, true
+		}
+	case recorded:
+		startSeq = record.Floor + 1
+	case start.afterStop:
+		startSeq = state.firstStart()
+	default:
+		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+			return nil, err
+		}
+	}
+	unclamped := startSeq
+	bound, clamped := state, true
+	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
+		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	if clamped && !asks {
+		startSeq = bound.firstStart()
+	} else if asks && !recorded {
+		if startSeq, err = s.startAtOwed(ctx, sessionID, bound, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	config := jetstream.ConsumerConfig{
+		Durable:       name,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:   startSeq,
+	}
+	s.applySettings(&config, filters)
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	if handedOut = min(handedOut, bound.lastSeq); !clamped && handedOut >= startSeq {
+		answer.HandedOut = handedOut
+		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(handedOut, 10)}
+	}
+	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
+	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
+	return planned, nil
+}
+
+func (s *SessionConsumers) planCreateControlResumeRecordIsLowered(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
+	var state sessionStreamState
+	var err error
+	if start.judged != nil {
+		state = start.judged.read
+	} else if state, err = s.streamState(ctx); err != nil {
+		return nil, err
+	}
+	var record SessionResumeRecord
+	var recorded bool
+	startSeq := start.seq
+	asks := startSeq == 0 || start.caller
+	if asks {
+		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
+			return nil, err
+		}
+	}
+	handedOut := max(s.handedOutOf(name), record.HandedOut)
+	if handedOut > 0 {
+		s.setHandedOut(name, handedOut)
+	}
+	asked, lowered := startSeq, false
+	switch {
+	case startSeq > 0:
+		if recorded && record.Floor+1 < startSeq {
+			startSeq, lowered = record.Floor+1, true
+		}
+	case recorded:
+		startSeq = record.Floor + 1
+	case start.afterStop:
+		startSeq = state.firstStart()
+	default:
+		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+			return nil, err
+		}
+	}
+	unclamped := startSeq
+	bound, clamped := state, true
+	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
+		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	if clamped {
+		startSeq = bound.firstStart()
+	} else if asks {
+		if startSeq, err = s.startAtOwed(ctx, sessionID, bound, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	config := jetstream.ConsumerConfig{
+		Durable:       name,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:   startSeq,
+	}
+	s.applySettings(&config, filters)
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	if handedOut = min(handedOut, bound.lastSeq); !clamped && handedOut >= startSeq {
+		answer.HandedOut = handedOut
+		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(handedOut, 10)}
+	}
+	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
+	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
+	return planned, nil
+}
+
+func (s *SessionConsumers) planCreateControlUnkept(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
+	var state sessionStreamState
+	var err error
+	if start.judged != nil {
+		state = start.judged.read
+	} else if state, err = s.streamState(ctx); err != nil {
+		return nil, err
+	}
+	var record SessionResumeRecord
+	var recorded bool
+	startSeq := start.seq
+	asks := startSeq == 0 || start.caller
+	if asks {
+		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
+			return nil, err
+		}
+	}
+	handedOut := max(s.handedOutOf(name), record.HandedOut)
+	if handedOut > 0 {
+		s.setHandedOut(name, handedOut)
+	}
+	asked, lowered := startSeq, false
+	switch {
+	case startSeq > 0:
+		if recorded && record.Floor+1 < startSeq {
+			startSeq, lowered = record.Floor+1, true
+		}
+	case recorded:
+		startSeq = record.Floor + 1
+	case start.afterStop:
+		startSeq = state.firstStart()
+	default:
+		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+			return nil, err
+		}
+	}
+	unclamped := startSeq
+	bound, clamped := state, true
+	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
+		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	if clamped {
+		startSeq = bound.firstStart()
+	} else if asks && !recorded {
+		if startSeq, err = s.startAtOwed(ctx, sessionID, bound, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	config := jetstream.ConsumerConfig{
+		Durable:       name,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:   startSeq,
+	}
+	s.applySettings(&config, filters)
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	if handedOut = min(handedOut, bound.lastSeq); false && !clamped && handedOut >= startSeq {
+		answer.HandedOut = handedOut
+		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(handedOut, 10)}
+	}
+	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
+	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
+	return planned, nil
+}
+
+func (s *SessionConsumers) deleteSessionControlUnsaved(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
+	if s.fresh != nil {
+		return s.freshDelete(ctx, sessionID, listed)
+	}
+	name, ok := SessionConsumerName(sessionID)
+	if !ok {
+		return SessionConsumerDelete{}, nil
+	}
+	info := listed
+	if info == nil {
+		read, err := s.info(ctx, name)
+		if errors.Is(err, ErrSessionConsumerNotFound) {
+			floor, err := s.recordDroppedStart(ctx, sessionID, name)
+			return SessionConsumerDelete{Floor: floor}, err
+		}
+		if err != nil {
+			return SessionConsumerDelete{}, err
+		}
+		info = read
+	}
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), 0, s.isPendingPastEnd(name))
+	if err != nil {
+		return SessionConsumerDelete{}, err
+	}
+	s.setPendingStart(name, 0)
+	s.forgetRestartRecord(name)
+	deleted, err := s.delete(ctx, name)
+	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	if deleted {
+		answer.Owed = info.NumPending + uint64(info.NumAckPending)
+	}
+	return answer, err
 }
