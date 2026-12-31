@@ -623,7 +623,7 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 			t.Parallel()
 			r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 			r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, pages: tc.pages}
-			err := r.queue.applyStopReached(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6})
+			err := r.queue.applyStopReached(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}, r.queue.work.dispatch.IssueEvent)
 			unavailable := "Dispatch history of " + writeChild + " is unavailable at revision 5"
 			if got := r.child(); (err != nil) != tc.fails || err != nil && !strings.Contains(err.Error(), unavailable) || got.StoppedBy != "" || got.Generation != done.Generation || r.taken(6) {
 				t.Fatalf("%s after its notice at 6 = error %v, stopped by %q, generation %d, notice taken %t; want the notice left untaken (an error %q: %t)",
@@ -710,13 +710,13 @@ func TestAStopNoticeReadsAgainWhenItsRecipientShowsDoneOnlyAsItDecides(t *testin
 		return nil
 	}}))
 	notice := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1007, Revision: 7}
-	err := r.queue.applyStopReached(t.Context(), notice)
+	err := r.queue.applyStopReached(t.Context(), notice, r.queue.work.dispatch.IssueEvent)
 	if got := r.child(); err == nil || !strings.Contains(err.Error(), "shows done only in the notice's apply transaction") || r.mirrored() != record.DoneStatus || got.StoppedBy != "" || r.taken(7) {
 		t.Fatalf("%s after its notice at 7, with a listing at done at 5 committed just before the notice's apply transaction = error %v, mirrored at %q, stopped by %q, notice taken %t; "+
 			"want the notice left untaken with an error, so the issue worker reads it again",
 			writeChild, err, r.mirrored(), got.StoppedBy, r.taken(7))
 	}
-	if err := r.queue.applyStopReached(t.Context(), notice); err != nil || r.child().StoppedBy != "" || r.taken(7) {
+	if err := r.queue.applyStopReached(t.Context(), notice, r.queue.work.dispatch.IssueEvent); err != nil || r.child().StoppedBy != "" || r.taken(7) {
 		t.Fatalf("%s after its notice at 7 read again = error %v, stopped by %q, notice taken %t; want the notice left untaken for the move at 6 its record has not taken",
 			writeChild, err, r.child().StoppedBy, r.taken(7))
 	}
