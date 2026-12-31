@@ -86,7 +86,9 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const other = "agent:leg-9-implementer"
-				r := steered(t)
+				r := newRig(t)
+				r.wrap, r.agent.Steering, r.agent.Unshown = answersAtOnce, true, true
+				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
@@ -177,16 +179,21 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.savesIn("Do it.", nil)
+		key := r.savesIn("Do it.", nil)
 		r.daemon.refusal = replaced
 		r.launch()
 		r.turn("m-1", "Do it.").next()
 		pass(time.Hour)
-		live := r.view("watch").messages()
-		if len(live) != 2 || !strings.Contains(live[1], "the task was replaced") || !strings.Contains(live[1], fmt.Sprintf(" by %q at ", legionacp.ActorLegion)) {
-			t.Fatalf("the client has the messages %q, want the one of the daemon and then the refusal by %q", live, legionacp.ActorLegion)
+		told := func(delivery string) {
+			t.Helper()
+			lines := r.view("watch").messages()
+			if len(lines) != 2 || !strings.HasPrefix(lines[1], fmt.Sprintf("%q: A report that you saved was refused.", delivery)) ||
+				!strings.Contains(lines[1], fmt.Sprintf(" by %q at ", legionacp.ActorLegion)) {
+				t.Fatalf("the client has the messages %q, want the one of the daemon and then the refusal %q by %q", lines, delivery, legionacp.ActorLegion)
+			}
 		}
+		told("")
 		r.dies()
-		wantLines(t, r.view("watch").messages(), live...)
+		told("saved-report-refused/" + *key)
 	})
 }

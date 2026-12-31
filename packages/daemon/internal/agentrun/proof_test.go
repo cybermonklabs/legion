@@ -437,7 +437,7 @@ func TestAMessageWhoseOwnTurnFailsForGoodIsDropped(t *testing.T) {
 				if tries > 0 {
 					v.wantStates("m-81")
 				}
-				pass(24 * time.Hour)
+				pass(2 * time.Hour)
 				v.wantStates("m-81", "dropped")
 				v.steer("m-81", "Use main.", held)
 				r.agent.Refuse = nil
@@ -578,7 +578,7 @@ func TestARepeatAfterEightDaysGoesInNoMore(t *testing.T) {
 	for name, dies := range map[string]bool{"in the same run": false, "after a restart": true} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := commanded(t)
+				r := commandedBy(t, answersAtOnce)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() == "/compact" {
 						return agentruntest.Outcome{}
