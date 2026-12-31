@@ -241,6 +241,26 @@ func TestTheCopyStopsAtAValueThatNoServerWrites(t *testing.T) {
 	requireRefusedBeforeItWrites(t, database, "the source holds values in merge_bot_staging_left.named_pull_requests, columns that")
 }
 
+// TestTheCopyStopsAtACommentOfADirectConversation gives the source a comment of the kinds that the schema
+// admits and no server writes yet, and the copy starts with none of them.
+func TestTheCopyStopsAtACommentOfADirectConversation(t *testing.T) {
+	t.Parallel()
+	for name, owner := range map[string]string{
+		"a session's":         `(direct_session_id, author, body) values ('ses-emp', `,
+		"a broadcast's copy":  `(direct_session_id, broadcast_id, broadcast_position, author, body) values ('ses-emp', '60000000-0000-4000-8000-000000000003', 1, `,
+		"an issue's, in part": `(issue_key, broadcast_id, broadcast_position, author, body) values ('EMP-1', '60000000-0000-4000-8000-000000000003', 1, `,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openStoredKeysSource(t)
+			if _, err := database.Pool.Exec(t.Context(), `insert into comments `+owner+`'{"kind":"user","id":"alice"}', 'The weir leaks at noon.')`); err != nil {
+				t.Fatal(err)
+			}
+			requireRefusedBeforeItWrites(t, database, "the source holds 1 comments with a direct_session_id or a broadcast_id")
+		})
+	}
+}
+
 // TestTheCopyRefusesAKeyTriggerInAnotherMode copies a source with one trigger that fills stored keys
 // always on and one off, a mode that the end of the copy would not give back.
 func TestTheCopyRefusesAKeyTriggerInAnotherMode(t *testing.T) {

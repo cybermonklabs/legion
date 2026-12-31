@@ -306,6 +306,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("the source holds values in %s, columns that the copy expects no server to fill (copyEmptyColumns): it reads none of them, "+
 				"so it copies nothing until each has a class in its table's rule", strings.Join(filled, ", "))
 		}
+		direct, err := copyDirectComments(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		if direct > 0 {
+			return nil, fmt.Errorf("the source holds %d comments with a direct_session_id or a broadcast_id: the copy expects no server to write one, and its rules would keep the text of a private conversation, "+
+				"so it copies nothing until they say who may read such a comment", direct)
+		}
 		end, err := copyDataEnd(ctx, database.Pool, source)
 		if err != nil {
 			return nil, err
@@ -577,6 +585,25 @@ func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
+
+// copyDirectComments counts the comments of a direct conversation with a session and those that a
+// broadcast made. The schema admits them one release before a server writes one. Such a comment can name no
+// issue and no document, and each rule that reads who may see a comment takes that one for public.
+func copyDirectComments(ctx context.Context, pool *store.Pool) (int64, error) {
+	var admitted bool
+	if err := pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = 'public.comments'::regclass and attname = 'direct_session_id' and not attisdropped)`).Scan(&admitted); err != nil {
+		return 0, fmt.Errorf("read whether a comment can belong to a session: %w", err)
+	}
+	if !admitted {
+		return 0, nil
+	}
+	var direct int64
+	if err := pool.QueryRow(ctx, `select count(*) from comments where direct_session_id is not null or broadcast_id is not null`).Scan(&direct); err != nil {
+		return 0, fmt.Errorf("count the comments of direct conversations and broadcasts: %w", err)
+	}
+	return direct, nil
+}
 
 func copyNodesReservedAmiss(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select kind, id from graph_nodes where visibility = '`+graphstore.VisibilityAuthor+`'`)

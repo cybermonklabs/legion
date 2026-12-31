@@ -382,6 +382,7 @@ With `empty`, or a schema without `key_fills`, a row of the copy has no stored k
 The one exception is a migration that writes rows at a start after the scrub has ended: the copy keeps the keys that it stores, which can name only the replacements that the scrub made.
 Each trigger ends in the normal mode, so the copy refuses a source that has one off or in another mode, and `-check-complete` refuses a copy that does.
 In a table without such a trigger no server fills these columns, so the copy refuses a source with a value in one there.
+It also refuses a source with a comment that has a `direct_session_id` or a `broadcast_id`: the schema admits such a comment one release before a server writes one, and the scrub's rules would take a private conversation's text for public.
 Before a real copy, count the rows of `embeddings` with a stored key: `select count(*) from embeddings where num_nonnulls(subject_project, owner, parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties) > 0`.
 Each of them goes into the HNSW indexes once more, since the scrub empties its keys before the multiply drops those indexes.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
