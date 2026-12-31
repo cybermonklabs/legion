@@ -1041,10 +1041,6 @@ func TextInTransaction(text *crdt.YXmlText) string {
 	return plain.String()
 }
 
-func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
-	return newStrictTexts().deltaOf(text)
-}
-
 type strictTexts struct {
 	walk   liveWalk
 	delta  []crdt.Delta
