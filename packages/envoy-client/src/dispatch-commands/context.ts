@@ -229,6 +229,7 @@ export interface SessionContext {
   readonly linkBase: string | undefined;
   readonly hostSession: string | undefined;
   newClient(options?: DispatchClientOptions): DispatchClient;
+  elapsedMs(): number;
 }
 
 export interface CommandContext extends SessionContext {
@@ -270,7 +271,8 @@ export function dispatchClientFor(
 
 export function sessionContext(
   input: ExecuteDispatchToolInput,
-  checked: CheckedCall
+  checked: CheckedCall,
+  elapsedMs: () => number
 ): SessionContext {
   const { url } = input.config;
   const configUrl = urlForText(url, "the configured Dispatch URL");
@@ -283,5 +285,6 @@ export function sessionContext(
     linkBase: linkBaseOf(input.config.publicUrl ?? url),
     hostSession: input.sessionId === undefined ? undefined : goTrimSpace(input.sessionId),
     newClient: (options = {}) => dispatchClientFor(input, options),
+    elapsedMs,
   };
 }

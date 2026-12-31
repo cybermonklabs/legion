@@ -33,14 +33,10 @@ const READ_EVERY_MS = 500;
 
 export async function compareAsk(
   client: DispatchClient,
-  owner: AskOwner,
+  target: AskOwner,
   input: CreateAskInput,
   clock: Clock
 ): Promise<AskComparison> {
-  const target: AskOwner =
-    owner.kind === "issue"
-      ? { kind: "issue", issue: await client.resolveIssue(owner.issue) }
-      : owner;
   const id = crypto.randomUUID();
   const session = input.actor?.kind === "session" ? input.actor.id : undefined;
   const limit = new AbortController();

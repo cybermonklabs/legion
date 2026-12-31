@@ -1657,7 +1657,7 @@ export class DispatchClient {
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
-  readonly #madeAt: number;
+  #madeAt: number;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
 
@@ -4466,6 +4466,19 @@ export class DispatchClient {
     const now = performance.now();
     this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
     this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  async outsideDeadline<Result>(work: () => Promise<Result>): Promise<Result> {
+    const began = performance.now();
+    const beganRetrying = this.#now();
+    try {
+      return await work();
+    } finally {
+      const now = performance.now();
+      this.#deadlineAt += now - began;
+      this.#madeAt += this.#now() - beganRetrying;
+      this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+    }
   }
 
   #now(): number {

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { ASK_COMPARISON_LIMIT_MS, NO_ROUTE_MESSAGE_PREFIX, type Sleep } from "@legion/contracts";
@@ -76,13 +76,19 @@ interface Sent {
   readonly at: number;
 }
 
-type Answer = (sent: Sent, signal: AbortSignal | undefined) => Response | Promise<Response>;
+type Answer = (
+  sent: Sent,
+  signal: AbortSignal | undefined,
+  clock: DrivenClock
+) => Response | Promise<Response>;
 
 interface Server {
   readonly start?: Answer;
   readonly read?: Answer;
   readonly create?: Answer;
   readonly related?: Answer;
+  readonly resolve?: Answer;
+  readonly upload?: Answer;
 }
 
 const running: Answer = ({ body }) =>
@@ -127,8 +133,37 @@ interface Outcome {
   readonly error?: unknown;
 }
 
+const uploaded: Answer = () =>
+  Response.json(
+    { artifact: { id: "picture", slug: "shot-png", name: "shot.png" }, version: { number: 1 } },
+    { status: 201 }
+  );
+
+const after =
+  (ms: number, answer: Answer): Answer =>
+  async (sent, signal, clock) => {
+    await clock.sleep(ms, signal);
+    return answer(sent, signal, clock);
+  };
+
+function deadlinesOn(clock: DrivenClock): void {
+  spyOn(performance, "now").mockImplementation(clock.now);
+  spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const ended = new AbortController();
+    void clock
+      .sleep(ms)
+      .then(() => ended.abort(new DOMException("The operation timed out.", "TimeoutError")));
+    return ended.signal;
+  });
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
 async function asking(server: Server, args: Record<string, unknown> = {}) {
   const clock = drivenClock();
+  deadlinesOn(clock);
   const sent: Sent[] = [];
   let silent = 0;
   const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -143,24 +178,23 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
       at: clock.now(),
     };
     sent.push(request);
-    const answer = (given: Answer | undefined) => {
+    const answer = async (given: Answer | undefined) => {
       if (given === undefined) throw new Error(`unexpected ${request.method} ${request.path}`);
-      if (given !== silence) return given(request, signal);
       silent += 1;
-      return hang(signal).finally(() => {
+      try {
+        return await given(request, signal, clock);
+      } finally {
         silent -= 1;
-      });
+      }
     };
     if (request.path.endsWith("/ask-comparisons")) return await answer(server.start);
     if (request.path.startsWith("/api/v2/ask-comparisons/")) return await answer(server.read);
     if (request.path.endsWith("/asks")) return await answer(server.create ?? created());
     if (request.path.endsWith("/related")) return await answer(server.related);
     if (request.path.endsWith("/artifacts") && request.method === "POST") {
-      return Response.json(
-        { artifact: { id: "picture", slug: "shot-png", name: "shot.png" }, version: { number: 1 } },
-        { status: 201 }
-      );
+      return await answer(server.upload ?? uploaded);
     }
+    if (request.path === "/api/v1/issues/resolve") return await answer(server.resolve);
     if (request.path === "/api/v1/projects/DEMO/artifacts/guide") {
       return Response.json({ id: DOCUMENT_ID, project: "DEMO", slug: "guide", name: "guide.md" });
     }
@@ -208,7 +242,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
   };
 }
 
-const silence: Answer = () => hang(undefined);
+const silence: Answer = (_sent, signal) => hang(signal);
 
 const NOT_COMPARED = "Not compared with earlier answers: ";
 
@@ -564,6 +598,104 @@ describe("the search by meaning after a create whose own ran out of time", () =>
       expect(asked.text).not.toContain("DSP-7");
     }
   );
+});
+
+describe("the 60 seconds of the command", () => {
+  const PICTURES = ["a", "b", "c", "d"].map((name) => path.join(directory, `${name}.png`));
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+  beforeAll(() => {
+    for (const [index, file] of PICTURES.entries()) {
+      writeFileSync(file, Buffer.from([...PNG, index]));
+    }
+  });
+
+  const withPictures = {
+    question: `Is this right?\n\n${PICTURES.map((file) => `![shot](${path.basename(file)})`).join("\n\n")}`,
+    images: PICTURES,
+  };
+  const slowUploads = { upload: after(12_000, uploaded) };
+  const slowLookup = { resolve: after(46_000, () => Response.json({ key: ISSUE })) };
+  const byReference = { issue: "acme/widgets#41" };
+  const clearAt13 = {
+    start: running,
+    read: (({ at }) =>
+      Response.json({ id: "comparison", state: at < 13_000 ? "running" : "clear" })) as Answer,
+  };
+
+  test.each([
+    ["uploads of 48 s", slowUploads, withPictures, 48_000],
+    ["a lookup of 46 s", slowLookup, byReference, 46_000],
+  ])("are enough for %s with --force", async (_what, server, args, at) => {
+    const asked = await asking(server, { ...args, force: true });
+    expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+    expect(asked.error).toBeUndefined();
+  });
+
+  test.each([
+    ["uploads of 48 s", { ...slowUploads, ...clearAt13 }, withPictures, 61_000],
+    ["uploads of 48 s", { ...slowUploads, start: silence }, withPictures, 63_000],
+    ["a lookup of 46 s", { ...slowLookup, start: silence }, byReference, 61_000],
+  ])("are as many for %s after a comparison", async (_what, server, args, at) => {
+    const asked = await asking(server, args);
+    expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+    expect(asked.error).toBeUndefined();
+  });
+
+  test("are no more after a comparison than with --force", async () => {
+    const server = { ...clearAt13, upload: after(16_000, uploaded) };
+    for (const args of [withPictures, { ...withPictures, force: true }]) {
+      const asked = await asking(server, args);
+      expect(asked.creates).toEqual([]);
+      expect(asked.error).toBeDefined();
+    }
+  });
+
+  test("leave the create as long to send again after a comparison as with --force", async () => {
+    for (const [args, at] of [
+      [{ ...withPictures, force: true }, 36_000],
+      [withPictures, 49_000],
+    ] as const) {
+      let full = true;
+      const asked = await asking(
+        {
+          ...clearAt13,
+          upload: after(9_000, uploaded),
+          create: (...given) => {
+            if (!full) return created()(...given);
+            full = false;
+            return Response.json({ code: "EDIT_QUEUE_FULL", error: "busy" }, { status: 503 });
+          },
+        },
+        args
+      );
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at, at]);
+      expect(asked.error).toBeUndefined();
+    }
+  });
+
+  test("hold the lookup too when the second search asks how long the command has run", async () => {
+    const asked = await asking(
+      {
+        resolve: after(11_500, () => Response.json({ key: ISSUE })),
+        start: lost,
+        create: created(
+          { outcome: "not_made", reason: "start" },
+          {
+            suggestions: {
+              outcome: "none",
+              search: "keywords_only",
+              search_note: "meaning search did not answer within the write's 200ms search budget",
+              related: [],
+            },
+          }
+        ),
+      },
+      byReference
+    );
+    expect(asked.creates.map((sent) => sent.at)).toEqual([11_500]);
+    expect(asked.searches).toEqual([]);
+  });
 });
 
 describe("a failed call of the comparison", () => {

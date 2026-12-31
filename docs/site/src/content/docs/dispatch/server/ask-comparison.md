@@ -13,8 +13,8 @@ The comparison is off until you set its model group.
 
 1. The command sends the question with an id that it made.
    Dispatch refuses here what it would refuse at the create, such as a question on a closed issue.
-   Only the create looks for an anchor's quote or mark in the document.
    Otherwise it answers at once and compares in the background.
+   Only the create looks for an anchor's quote or mark in the document.
 
 2. Dispatch finds the 20 nearest answered questions by meaning.
    It looks in the question's project and on the parent of its issue, and only at what the agent may read.

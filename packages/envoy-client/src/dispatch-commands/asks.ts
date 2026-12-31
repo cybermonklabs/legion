@@ -326,9 +326,9 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolveDocument,
     writePictures,
     issue,
+    newClient,
+    elapsedMs,
   } = context;
-  const now = input.now ?? Date.now;
-  const began = now();
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
   const artifactReference =
@@ -363,12 +363,14 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const target: AskOwner =
     resolved?.owner.kind === "project"
       ? { kind: "document", id: resolved.artifact.id }
-      : { kind: "issue", issue: issue() };
+      : { kind: "issue", issue: await client.resolveIssue(issue()) };
   let compared: Pick<CreateAskInput, "comparison" | "force" | "unread">;
   if (optionalBoolean(args, "force") === true) {
     compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
   } else {
-    const comparison = await compareAsk(client, target, written, { sleep: input.sleep ?? sleep });
+    const comparison = await client.outsideDeadline(() =>
+      compareAsk(newClient(), target, written, { sleep: input.sleep ?? sleep })
+    );
     if (comparison.kind === "repeat") return repeatedAskResult(comparison);
     compared = {
       ...defined("comparison", comparison.comparison),
@@ -395,7 +397,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
   const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
   const advice =
-    now() - began > MEANING_CHECK_STARTS_WITHIN_MS
+    elapsedMs() > MEANING_CHECK_STARTS_WITHIN_MS
       ? ask.advice
       : await comparedByMeaning(
           context,

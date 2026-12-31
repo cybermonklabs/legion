@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answered. The body is the create's (POST /api/v2/artifacts/{id}/asks) with id, a UUID that the caller makes, and without " +
 			"comparison, force and unread. " +
 			"It refuses what the create refuses, with the create's code (404 ARTIFACT_NOT_FOUND, 400 ARTIFACT_LINKED), except " +
-			"an anchor whose quote or mark the document does not hold, which the create alone finds. It opens no ask and appends no event. Answers 201 {id, state} without waiting for the comparison: running, or not_made with the reason " +
+			"a refusal that comes from marking the anchor's quote or finding its mark in the document, which the create alone does. It opens no ask and appends no event. Answers 201 {id, state} without waiting for the comparison: running, or not_made with the reason " +
 			"private for a project that is private or off for a server that sets no model group for it (DISPATCH_ASK_COMPARE_MODEL_*). " +
 			"GET /api/v2/ask-comparisons/{id} reads its result, which comes within 15 seconds. A start repeated with the same id " +
 			"starts nothing again; the id of another session's comparison is 404 ASK_COMPARISON_NOT_FOUND. A caller who is no session " +
