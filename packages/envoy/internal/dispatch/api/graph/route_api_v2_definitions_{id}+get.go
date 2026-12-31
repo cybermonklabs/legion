@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, " +

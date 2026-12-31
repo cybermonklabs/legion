@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "A person's own Define draft, as server-sent events. A draft frame carries the meanings so far " +

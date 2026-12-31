@@ -20,7 +20,6 @@ GET /api/v1/issues/{key}/artifacts/{slug}
 GET /api/v1/issues/{key}/artifacts/{slug}/blocks
 GET /api/v1/issues/{key}/artifacts/{slug}/text
 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}
-GET /api/v1/me/definitions
 GET /api/v1/me/reviews
 GET /api/v1/projects/{key}/artifacts
 GET /api/v1/projects/{key}/artifacts/{slug}

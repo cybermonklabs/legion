@@ -483,8 +483,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 			}
 		}
 	}
-	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
-		pattern == "/api/v1/definitions/{id}/stream" ||
+	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
