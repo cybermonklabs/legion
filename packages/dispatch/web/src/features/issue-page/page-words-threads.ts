@@ -23,6 +23,8 @@ export const THREADS_WORDS = freeze({
   chooser: "Agent",
   chooser_filter: "Filter agents",
   message_box: "Message",
+  choose_first: "Choose an agent first.",
+  write_first: "Write your message first.",
 } as const);
 
 const UNASKED: readonly unknown[] = [THREADS_WORDS];

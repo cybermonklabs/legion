@@ -354,11 +354,16 @@ describe("the boxes and the send (R9, R11)", () => {
       await user.click(
         within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
       );
+      const send = within(box(parent.id) as HTMLElement).getByRole<HTMLButtonElement>("button", {
+        name: CONTROL_LABELS.send,
+      });
+      expect(send).toHaveAttribute("data-palette", "page");
+      expect(heldNotDisabled(send, CONTROL_LABELS.send)).toBe(true);
+      await user.click(send);
+      expect(create).not.toHaveBeenCalled();
       await user.click(replyField(parent.id));
       await user.paste(BODY);
-      await user.click(
-        within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
-      );
+      await user.click(send);
       expect(create.mock.calls.map(([, input]) => input.reply_to)).toEqual([parent.id]);
     } finally {
       create.mockRestore();

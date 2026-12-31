@@ -314,7 +314,9 @@ test("a pending send and its refusal stay in the footer through preset-only swit
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(writeField()).toHaveValue("Sent at rest");
   expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
-  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+  const retry = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry });
+  expect(retry).toHaveAttribute("data-palette", "page");
+  await user.click(retry);
   await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
   expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
@@ -844,6 +846,10 @@ type AfterRefusal =
   | "move with r"
   | "move with Reply";
 
+function refusedReplyTo(author: string, words: string): string {
+  return `${replyingTo(author, "comment")} · ${words}`;
+}
+
 async function afterRefusedPlannerReply(
   then: AfterRefusal,
   { ownLink, remount }: { readonly ownLink: boolean; readonly remount: boolean }
@@ -880,7 +886,9 @@ async function afterRefusedPlannerReply(
   if (remount) {
     first.view.unmount();
     page = renderPage({}, plannerOutline(), first.client);
-    await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
+    await waitFor(() =>
+      expect(targetWords()).toBe(refusedReplyTo("Planner", "The relay is fixed"))
+    );
     expect(page.writer().reply?.id).toBe("comment-3");
     expect(writeField().value).toBe(written);
   }
@@ -1058,7 +1066,7 @@ test("a box mounted again over a refused reply takes no focus, and the reader's 
   );
 
   page.remountWriter();
-  await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+  await waitFor(() => expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words")));
   expect(writeField().value).toBe(written);
   expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
     document.body
@@ -1088,7 +1096,7 @@ test("a link to the agent the reader writes at the front over a refused reply, i
 
   first.view.unmount();
   const page = renderPage({}, plannerOutline(), first.client);
-  await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
+  await waitFor(() => expect(targetWords()).toBe(refusedReplyTo("Planner", "The relay is fixed")));
   expect(page.writer().reply?.id).toBe("comment-3");
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
   await user.click(writeField());
@@ -1715,7 +1723,7 @@ test("r on a statement keeps the box on a refused reply, and the send carries th
 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
-  expect(targetWords()).toBe(replyingTo("bob", "comment"));
+  expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words"));
   expect(page.writer().reply?.id).toBe("comment-1");
   expect(page.writer().statement).toBeUndefined();
   expect(writeField().value).toBe("My reply to bob");
@@ -1726,6 +1734,45 @@ test("r on a statement keeps the box on a refused reply, and the send carries th
     body: "My reply to bob",
     reply_to: "comment-1",
   });
+});
+
+test("a box that keeps a refused reply shows the words it answers, also after Reply on another comment of that agent", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(400, { code: "INVALID_INPUT", error: "The reply was refused." })
+    )
+  );
+  const drawn = plannerOutline();
+  reads.comments.push(
+    commentRecord("comment-3", PLANNER, "The relay is fixed"),
+    commentRecord("comment-4", PLANNER, "The queue is **empty**")
+  );
+  const page = renderPage(
+    {},
+    {
+      ...drawn,
+      children: [...drawn.children, commentNode("comment-4", PLANNER, "The queue is **empty**")],
+    }
+  );
+  await replyToPlanner(user, page);
+  await user.keyboard("Thanks{Enter}");
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+  );
+  const kept = refusedReplyTo("Planner", "The relay is fixed");
+  expect(targetWords()).toBe(kept);
+
+  await page.press(user, "comment-4", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  expect(page.writer().reply?.id).toBe("comment-3");
+  expect(targetWords()).toBe(kept);
+
+  await user.click(
+    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
+  );
+  await page.press(user, "comment-4", "r");
+  await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
 });
 
 type DrawnPage = Pick<BoxPage, "press" | "writer">;
@@ -1745,7 +1792,7 @@ async function refuseReply(user: UserEvent, page: DrawnPage): Promise<void> {
 }
 
 async function onRefusedReply(page: DrawnPage): Promise<void> {
-  expect(targetWords()).toBe(replyingTo("bob", "comment"));
+  expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words"));
   expect(page.writer().answer).toBeUndefined();
   expect(page.writer().editing).toBeUndefined();
   expect(page.writer().reply?.id).toBe("comment-1");
@@ -1805,9 +1852,9 @@ test("a refused reply let go with the target line's control frees a Reply on ano
   const page = renderPage();
   await refuseReply(user, page);
 
-  await user.click(
-    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
-  );
+  const letGo = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
+  expect(letGo).toHaveAttribute("data-palette", "page");
+  await user.click(letGo);
   await waitFor(() => expect(targetWords()).toBeNull());
 
   await page.press(user, "ask-2", "r");
@@ -1846,6 +1893,9 @@ test("a stopped reply let go with the target line's control is sent under a new 
     const tried = createComment.mock.calls.length;
     expect(tried).toBeGreaterThan(0);
     down = false;
+    expect(
+      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.discard_draft })
+    ).toHaveAttribute("data-palette", "page");
 
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })

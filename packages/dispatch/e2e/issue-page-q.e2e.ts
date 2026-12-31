@@ -60,7 +60,6 @@ import {
 import { planBody } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
 import {
-  computedBorderWidth,
   controlLook,
   decisionStatementNames,
   decisionsBody,
@@ -459,7 +458,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       `a row outside the review part draws Keep or Change ${at}`
     ).toEqual([]);
 
-    const border = await computedBorderWidth(page, "1.5px");
     for (const decision of [newer, older]) {
       const row = nodeRow(page, decision).first();
       expect(
@@ -472,7 +470,7 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       ).toEqual({
         background: PAPER,
         borderColors: [VIOLET, VIOLET, VIOLET, VIOLET],
-        borderWidths: [border, border, border, border],
+        borderWidths: ["1px", "1px", "1px", "1px"],
         color: VIOLET,
       });
     }

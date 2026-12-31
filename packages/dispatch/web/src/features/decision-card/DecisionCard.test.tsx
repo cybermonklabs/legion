@@ -415,35 +415,57 @@ test.each(PALETTES)("a held Enter on Change is one press, in the %s palette", as
   }
 });
 
-test("Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing", async () => {
+test.each(["main", "page"] as const)(
+  "Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const change = mock(() => {});
+    const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change }, palette });
+    try {
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const send = within(card).getByRole<HTMLButtonElement>("button", {
+        name: DECISION_ACT_WORDS.send_change,
+      });
+      const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
+      expect(heldNotDisabled(send, "Send change")).toBe(true);
+      expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+      expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
+      await user.click(send);
+      await user.type(box, "   ");
+      await user.click(send);
+      expect(send).toHaveFocus();
+      expect(change).not.toHaveBeenCalled();
+      await user.click(box);
+      await user.tab();
+      expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
+
+      await user.type(box, "Use a queue.");
+      await user.tab();
+      expect(send).toHaveFocus();
+      expect(heldNotDisabled(send, "Send change")).toBe(false);
+      expect(send).not.toHaveAccessibleDescription();
+      await user.click(send);
+      expect(change).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("the card's buttons in the %s palette have the mark %p", async (palette, mark) => {
   const user = userEvent.setup();
-  const change = mock(() => {});
-  const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change } });
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP, palette });
   try {
     await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const send = within(card).getByRole<HTMLButtonElement>("button", {
-      name: DECISION_ACT_WORDS.send_change,
-    });
-    const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
-    expect(heldNotDisabled(send, "Send change")).toBe(true);
-    expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
-    expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
-    await user.click(send);
-    await user.type(box, "   ");
-    await user.click(send);
-    expect(send).toHaveFocus();
-    expect(change).not.toHaveBeenCalled();
-    await user.click(box);
-    await user.tab();
-    expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
-
-    await user.type(box, "Use a queue.");
-    await user.tab();
-    expect(send).toHaveFocus();
-    expect(heldNotDisabled(send, "Send change")).toBe(false);
-    expect(send).not.toHaveAccessibleDescription();
-    await user.click(send);
-    expect(change).toHaveBeenCalledTimes(1);
+    const { cancel, change, keep, send_change } = DECISION_ACT_WORDS;
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("data-palette")])
+    ).toEqual([keep, change, send_change, cancel].map((name) => [name, mark]));
   } finally {
     view.unmount();
   }
