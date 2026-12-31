@@ -630,6 +630,7 @@ func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
 type KeyedAnswerFieldsForTest struct {
 	Request *http.Request
 	W       http.ResponseWriter
+	Unkeyed bool
 }
 
 func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
@@ -826,7 +827,7 @@ func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 }
 
 func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
+	return &KeyedAnswer{Request: f.Request, W: f.W, Unkeyed: f.Unkeyed}
 }
 
 var NewLensForTest = NewLens

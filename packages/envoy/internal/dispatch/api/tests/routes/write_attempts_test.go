@@ -593,6 +593,84 @@ func TestTheLineOfAWriteThatRanAgainNamesNoRefusalOfItsFirstRun(t *testing.T) {
 	}
 }
 
+type refusalWitness struct {
+	*httptest.ResponseRecorder
+	name       string
+	code       apicode.Code
+	callStatus int
+}
+
+func (w *refusalWitness) HoldRefusal(name string) { w.name = name }
+
+func (w *refusalWitness) RecordRefusalCode(code apicode.Code, callStatus int) {
+	w.code, w.callStatus = code, callStatus
+}
+
+type toldAnswer struct {
+	Status     int
+	Header     http.Header
+	Body       string
+	Name       string
+	Code       apicode.Code
+	CallStatus int
+}
+
+func answerTold(answer func(http.ResponseWriter)) toldAnswer {
+	w := &refusalWitness{ResponseRecorder: httptest.NewRecorder()}
+	answer(w)
+	return toldAnswer{Status: w.Code, Header: w.Header(), Body: w.Body.String(), Name: w.name, Code: w.code, CallStatus: w.callStatus}
+}
+
+func TestAHeldAnswerHandsOnAllThatItsRefusalTells(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPut, "/api/v2/things/a", nil)
+	refuse := func(message string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "1")
+			apirefusal.WriteBody(w, request, apirefusal.V2Problem, apicode.AnswerNotKept, http.StatusConflict, func(name string) any {
+				return apirefusal.ErrorBody{Code: name, Error: message}
+			})
+		}
+	}
+	short, long := refuse("refused"), refuse(strings.Repeat("a", core.KeyedAnswerKeptForTest))
+	stored := func(w http.ResponseWriter) { core.WriteJSON(w, http.StatusCreated, map[string]string{"stored": "a"}) }
+	told := reflect.TypeFor[toldAnswer]()
+	for i := range told.NumField() {
+		if reflect.ValueOf(answerTold(short)).Field(i).IsZero() {
+			t.Errorf("a refusal tells a plain writer no %s, so no case here compares it", told.Field(i).Name)
+		}
+	}
+	for _, unkeyed := range []bool{false, true} {
+		for _, held := range []struct {
+			name            string
+			earlier, answer func(http.ResponseWriter)
+		}{
+			{"a refusal", nil, short},
+			{"a refusal longer than a key keeps", nil, long},
+			{"a stored write after a refused run", short, stored},
+		} {
+			t.Run(fmt.Sprintf("%s, unkeyed=%t", held.name, unkeyed), func(t *testing.T) {
+				t.Parallel()
+				got := reflect.ValueOf(answerTold(func(w http.ResponseWriter) {
+					answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: w, Request: request, Unkeyed: unkeyed})
+					if held.earlier != nil {
+						held.earlier(answer)
+						answer.Reset()
+					}
+					held.answer(answer)
+					answer.Deliver()
+				}))
+				want := reflect.ValueOf(answerTold(held.answer))
+				for i := range told.NumField() {
+					if got, want := got.Field(i).Interface(), want.Field(i).Interface(); !reflect.DeepEqual(got, want) {
+						t.Errorf("behind a held answer the writer is told the %s %.200s, want %.200s", told.Field(i).Name, fmt.Sprint(got), fmt.Sprint(want))
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAWriteWhoseRoomDoesNotComeBackInTimeDoesNotRunAgain(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"", "no-room"} {
