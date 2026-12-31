@@ -1212,7 +1212,7 @@ var unindexedWriteTriggers = map[string][]unindexedWriteTrigger{
 		{name: "user_threads_ask", writes: []string{"user_threads"}},
 	},
 	"comments": {
-		{name: "comments_search_items_queue", writes: []string{"search_items_queue"}},
+		{name: "comments_search_term_queue", writes: []string{"search_items_queue"}},
 		{name: "comments_search_term_queue", writes: []string{"search_term_queue"}},
 		{name: "meaning_vectors_comment_insert", writes: []string{"meaning_vectors_owner_repairs"}},
 		{name: "user_threads_comment", writes: []string{"user_threads"}},
