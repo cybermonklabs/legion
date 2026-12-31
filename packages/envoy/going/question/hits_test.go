@@ -1,11 +1,14 @@
 package question
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func searchFor(words string) string {
@@ -330,5 +333,50 @@ func TestASuggestionThatWasAcceptedOrRejectedIsGivenAsSuchAndNotAsOpen(t *testin
 	}
 	if said := head("The order is saved for each sailing."); strings.Contains(said, "suggestion") {
 		t.Errorf("a comment that suggests no edit is given as a suggestion: %q", said)
+	}
+}
+
+func TestTheNewestCommentsOfALongThreadAreAmongTheItemsTheAnswerChecksFirst(t *testing.T) {
+	const words = "the winter timetable status"
+	var comments []string
+	for n := range 40 {
+		comments = append(comments, fmt.Sprintf(`{"id":"b%d","author":{"kind":"user","id":"ben@example.com"},"body":"Backfill batch %d ran; nothing to report.","created_at":"%s"}`,
+			n, n, time.Date(2026, 10, 1, n, 0, 0, 0, time.UTC).Format(time.RFC3339)))
+	}
+	comments = append(comments,
+		`{"id":"c20","author":{"kind":"user","id":"chen@example.com"},"body":"The timetable is at step 4 of 6.","created_at":"2026-11-16T09:00:00Z"}`,
+		`{"id":"c21","author":{"kind":"user","id":"dana@example.com"},"body":"Step 5, the cutover, waits for the window on 20 November.","created_at":"2026-11-17T10:00:00Z"}`)
+	run := ferryRun("It waits for the window.")
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration","status":"in_progress"},"id":"c21","snippet":"Step 5 of the <mark>timetable</mark>, the cutover."}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-20/comments?limit=100"] = `{"items":[` + strings.Join(comments, ",") + `],"total":` + strconv.Itoa(len(comments)) + `}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY/issues"})
+	at := slices.IndexFunc(run.decided, func(ids []string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, answersAsk) })
+	})
+	if at < 0 {
+		t.Fatalf("no decision asks which items answer the question: %v", run.decided)
+	}
+	var checked struct {
+		Items []string `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(run.states[at]), &checked); err != nil {
+		t.Fatal(err)
+	}
+	if len(checked.Items) < answeringChecked {
+		t.Fatalf("the answer checks %d items, fewer than the %d this case needs to prove anything:\n%s", len(checked.Items), answeringChecked, strings.Join(checked.Items, "\n"))
+	}
+	place := func(body string) int {
+		return slices.IndexFunc(checked.Items, func(item string) bool { return strings.Contains(item, body) })
+	}
+	newest, older := place("Step 5, the cutover"), place("at step 4 of 6")
+	if newest < 0 || older < 0 {
+		t.Fatalf("the items checked do not hold the two newest comments of FERRY-20, the newest at %d and the one before at %d:\n%s", newest, older, strings.Join(checked.Items, "\n"))
+	}
+	if newest > older {
+		t.Errorf("the newest comment of FERRY-20 is item %d, after the older one at %d", newest, older)
+	}
+	if oldest := place("Backfill batch 0 ran;"); oldest >= 0 {
+		t.Errorf("the oldest comment of FERRY-20 is checked, at %d, before its newer ones", oldest)
 	}
 }
