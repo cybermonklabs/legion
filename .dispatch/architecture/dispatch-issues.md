@@ -3,6 +3,7 @@ title: Dispatch issues
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-github: build
   dispatch-graph: build
   dispatch-identity: build

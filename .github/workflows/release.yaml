@@ -192,38 +192,29 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - &setup_bun
         uses: ./.github/actions/setup-bun
-
       - &plugin_install
         name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.version }}
         run: .github/scripts/release-pi-envoy-version.sh
-
       - name: Point extensions at the packed bundle
         run: .github/scripts/release-pi-envoy-extensions.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-pi-envoy-manifest-repository.sh
-
       - name: Pack extension
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-envoy
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
-
       - uses: *upload_archive_action
         with:
           name: pi-envoy-tarball
           path: packages/pi-envoy/*.tgz
           if-no-files-found: error
-
       - &credential_tripwire
         name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
@@ -240,35 +231,26 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.version }}
         run: .github/scripts/release-pi-legion-version.sh
-
       - name: Point extensions at the packed bundle
         run: .github/scripts/release-pi-legion-extensions.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-pi-legion-manifest-repository.sh
-
       - name: Pack extension
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-legion
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
-
       - uses: *upload_archive_action
         with:
           name: pi-legion-tarball
           path: packages/pi-legion/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   pi_dispatch_build:
@@ -283,29 +265,22 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.version }}
         run: .github/scripts/release-pi-dispatch-manifest.sh
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/pi-dispatch
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
-
       - uses: *upload_archive_action
         with:
           name: pi-dispatch-tarball
           path: plugins/pi-dispatch/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   claude_envoy_build:
@@ -320,48 +295,36 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-version.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-claude-envoy-manifest-repository.sh
-
       - name: Build, check and pack the plugin
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
-
       - name: Put the checked build into the checkout
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/claude-envoy
-
       - name: Check the packed tarball names the publishing repository and the release, and holds the build and the skills
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
-
       - uses: *upload_archive_action
         with:
           name: claude-envoy-tarball
           path: packages/claude-envoy/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   codex_envoy_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -369,51 +332,39 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-claude-envoy-version.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-claude-envoy-manifest-repository.sh
-
       - name: Build, check and pack the plugin
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
-
       - name: Put the checked build into the checkout
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
-
       - name: Build and pack the Codex plugin
         run: |
           bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
           mkdir "$RUNNER_TEMP/codex-envoy-tarball"
           cd "$RUNNER_TEMP/codex-envoy" && bun pm pack --destination "$RUNNER_TEMP/codex-envoy-tarball"
         working-directory: packages/claude-envoy
-
       - name: Check the packed Codex tarball names the publishing repository and the release, and holds the build and the skills
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
-
       - uses: *upload_archive_action
         with:
           name: codex-envoy-tarball
           path: ${{ runner.temp }}/codex-envoy-tarball/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   pi_cipher_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_cipher_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_cipher_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -421,37 +372,28 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           PACKAGE: plugins/pi-cipher
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_cipher.version }}
         run: .github/scripts/release-cipher-manifest.sh
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/pi-cipher
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-cipher
-
       - uses: *upload_archive_action
         with:
           name: pi-cipher-tarball
           path: plugins/pi-cipher/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   claude_code_cipher_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_cipher_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_cipher_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -459,41 +401,32 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           PACKAGE: plugins/claude-code-cipher
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_cipher.version }}
         run: .github/scripts/release-cipher-manifest.sh
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/claude-code-cipher
-
       - name: Check the packed tarball
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_cipher.version }}
         run: |
           .github/scripts/release-check-packed-repository.sh plugins/claude-code-cipher
           tar -xzOf plugins/claude-code-cipher/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
-
       - uses: *upload_archive_action
         with:
           name: claude-code-cipher-tarball
           path: plugins/claude-code-cipher/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   codex_cipher_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_cipher_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_cipher_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -501,41 +434,32 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           PACKAGE: plugins/codex-cipher
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_cipher.version }}
         run: .github/scripts/release-cipher-manifest.sh
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/codex-cipher
-
       - name: Check the packed tarball
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_cipher.version }}
         run: |
           .github/scripts/release-check-packed-repository.sh plugins/codex-cipher
           tar -xzOf plugins/codex-cipher/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
-
       - uses: *upload_archive_action
         with:
           name: codex-cipher-tarball
           path: plugins/codex-cipher/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   claude_code_dispatch_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_dispatch_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -543,45 +467,35 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           PACKAGE: packages/claude-code-dispatch
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
         run: .github/scripts/release-dispatch-host-manifest.sh
-
       - name: Build dist
         run: bun scripts/build.ts
         working-directory: packages/claude-code-dispatch
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/claude-code-dispatch
-
       - name: Check the packed tarball names the publishing repository and the host descriptor
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
         run: |
           .github/scripts/release-check-packed-repository.sh packages/claude-code-dispatch
           tar -xzOf packages/claude-code-dispatch/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
-
       - uses: *upload_archive_action
         with:
           name: claude-code-dispatch-tarball
           path: packages/claude-code-dispatch/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   codex_dispatch_build:
     needs: plan_and_reserve
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_dispatch_state == 'reserved'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -589,38 +503,30 @@ jobs:
     steps:
       - *ref_check
       - *plugin_checkout
-
       - *setup_bun
-
       - *plugin_install
-
       - name: Write the release into the manifest
         env:
           PACKAGE: plugins/codex-dispatch
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_dispatch.version }}
         run: .github/scripts/release-dispatch-host-manifest.sh
-
       - name: Build dist
         run: bun run build
         working-directory: plugins/codex-dispatch
-
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/codex-dispatch
-
       - name: Check the packed tarball names the publishing repository and the host descriptor
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_dispatch.version }}
         run: |
           .github/scripts/release-check-packed-repository.sh plugins/codex-dispatch
           tar -xzOf plugins/codex-dispatch/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
-
       - uses: *upload_archive_action
         with:
           name: codex-dispatch-tarball
           path: plugins/codex-dispatch/*.tgz
           if-no-files-found: error
-
       - *credential_tripwire
 
   worker_image:
@@ -995,7 +901,9 @@ jobs:
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       - name: Container smoke test (testcontainers)
         # The test reads GITHUB_SHA to check the revision embedded in the image.
-        run: GITHUB_SHA="$RELEASE_SHA" go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
+        run: |
+          # shellcheck disable=SC2046
+          GITHUB_SHA="$RELEASE_SHA" go test $(scripts/nats-server-stamp.sh) -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: *docker_build_push
@@ -1265,7 +1173,9 @@ jobs:
       - name: Vet envoy-infra, its live-test tags included
         run: go -C packages/envoy/infra vet -tags natslive ./...
       - name: Unit test envoy-infra
-        run: go -C packages/envoy/infra test ./...
+        run: |
+          # shellcheck disable=SC2046
+          go -C packages/envoy/infra test $(packages/envoy/scripts/nats-server-stamp.sh) ./...
       - *credential_tripwire
 
   infra_build:
