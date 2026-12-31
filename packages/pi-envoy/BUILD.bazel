@@ -61,6 +61,7 @@ _HOST_RECORDS = [
     "shell",
     "stop-returns",
     "stops",
+    "unsubscribe",
 ]
 
 _OMP = glob(["extensions/*-omp.test.ts"])
