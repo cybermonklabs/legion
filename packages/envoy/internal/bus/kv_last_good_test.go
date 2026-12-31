@@ -13,6 +13,61 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A newer nats-server can answer the read of a message that it cannot load with its store's error, and not
+// with "no message found".
+func TestLastGoodGoesByTheListWhereTheStoreFailsToReadAValue(t *testing.T) {
+	t.Parallel()
+	const (
+		bucket = "kv_last_good_failed"
+		stream = "KV_" + bucket
+		key    = "group.small"
+	)
+	url := testnats.URL(t)
+	client, err := Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := made.Create(key, []byte("good")); err != nil {
+		t.Fatal(err)
+	}
+	failing := testnats.AnswerStoreFailure(t, client.Conn)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream)
+	read, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(read.Close)
+	readJS, err := read.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := OpenKeyValue(t.Context(), read.Conn, readJS, bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := func(value []byte) bool { return string(value) == "good" }
+	for failures, want := range map[int]error{1: nil, 2: nil, 4: ErrUnreadableSubject} {
+		relay.Misdirect(0, failures, failing)
+		got, _, err := kv.LastGood(testwait.Context(t), key, good)
+		if !errors.Is(err, want) || (err == nil) != (want == nil) || (err == nil) != (string(got.Value) == "good") {
+			t.Errorf("after %d failed reads LastGood = %+v, %v; want the error %v", failures, got, err, want)
+		}
+	}
+	relay.Misdirect(0, 4, failing)
+	if got, newest, err := kv.LastGood(testwait.Context(t), "group.rest", good); err != nil || got.Kind != LeaderAbsent || newest != 0 {
+		t.Errorf("of a key that nobody wrote LastGood = %+v, %d, %v; want nothing", got, newest, err)
+	}
+}
+
 func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 	t.Parallel()
 	const (

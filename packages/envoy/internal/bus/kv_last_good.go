@@ -34,7 +34,7 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
 	for range 2 {
 		now, err := kv.valueFromLeader(ctx, key, 0)
-		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) || isGood(now) {
+		if err != nil && !LeaderReturnedNoMessage(err) || isGood(now) {
 			return now, now.Revision, err
 		}
 		listed, most, err := kv.valuesListed(ctx, key)
@@ -45,7 +45,7 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 		read := 0
 		for ; read < listed; read++ {
 			entry, err := kv.valueFromLeader(ctx, key, newest+1)
-			if errors.Is(err, nats.ErrMsgNotFound) {
+			if LeaderReturnedNoMessage(err) {
 				break
 			}
 			if err != nil {
