@@ -110,14 +110,14 @@ type orderFixture struct {
 	outcomes     *deliveryOutcomes
 	roleReceipts *metrics.Counter
 	logger       *logging.Logger
-	baseline     [32]float64
+	baseline     []float64
 	reusable     bool
 }
 
 type orderRelay struct {
 	relays                         *sessionRelays
 	met                            *metrics.Registry
-	baseline, observed             [32]float64
+	baseline, observed             []float64
 	clock                          *clocktest.Fake
 	run                            *relayRun
 	runs                           int
@@ -158,6 +158,7 @@ func newOrderFixture() *orderFixture {
 		outcomes:     newDeliveryOutcomes(met),
 		roleReceipts: met.NewCounter(orderRoleReceiptsMetric, "The order test's role receipts, by result."),
 		logger:       logging.NewWithWriter("test", io.Discard),
+		baseline:     make([]float64, len(orderCounted)),
 	}
 }
 
@@ -543,7 +544,7 @@ func (r *orderRelay) answer(e orderEvent) {
 }
 
 func (r *orderRelay) counts() orderCounts {
-	var values [32]float64
+	values := make([]float64, len(orderCounted))
 	for line := range strings.SplitSeq(string(r.met.Text(orderSeries...)), "\n") {
 		at := strings.LastIndexByte(line, ' ')
 		if at < 0 || line[0] == '#' {
@@ -553,7 +554,7 @@ func (r *orderRelay) counts() orderCounts {
 			values[i], _ = strconv.ParseFloat(line[at+1:], 64)
 		}
 	}
-	r.observed = values
+	r.observed = slices.Clone(values)
 	for i := range values {
 		if i < 9 || i >= 12 {
 			values[i] -= r.baseline[i]
