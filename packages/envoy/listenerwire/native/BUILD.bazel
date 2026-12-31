@@ -28,8 +28,6 @@ go_library(
         "json.go",
         "lane_message_id.go",
         "leaseread.go",
-        "marks.go",
-        "marks_generated.go",
         "position.go",
         "presence.go",
         "publishersource.go",
@@ -75,7 +73,6 @@ go_test(
         "frames_vectors_test.go",
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
-        "marks_vectors_test.go",
         "position_vectors_test.go",
         "presence_fit_test.go",
         "presence_vectors_test.go",
@@ -110,7 +107,6 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/heartbeat.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
@@ -212,7 +208,6 @@ filegroup(
         "fanout_generated.go",
         "frames_generated.go",
         "heartbeat_generated.go",
-        "marks_generated.go",
         "records_generated.go",
         "role_calls_generated.go",
         "role_chain_generated.go",

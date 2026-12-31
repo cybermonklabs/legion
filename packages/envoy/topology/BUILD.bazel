@@ -9,10 +9,8 @@ go_library(
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
-        "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
-        "role_stores.go",
         "topology.go",
         "waiting_items.go",
     ],
@@ -20,7 +18,6 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/consumernames",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -32,9 +29,7 @@ go_test(
     size = "small",
     srcs = [
         "fanout_slice_test.go",
-        "fixed_infra-9512_test.go",
         "lacking_servers_test.go",
-        "role_stores_test.go",
         "topology_test.go",
         "waiting_items_test.go",
     ],
@@ -43,9 +38,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_stretchr_testify//require",
     ],
 )
 

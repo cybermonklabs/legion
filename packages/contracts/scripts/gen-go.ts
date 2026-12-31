@@ -295,7 +295,6 @@ import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
-import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeNumbers } from "./gen-go-envoy-native-numbers";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
@@ -2538,11 +2537,6 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
     rendered: renderEnvoyNativeTokenGo(),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/marks_generated.go"),
-    rendered: renderEnvoyNativeMarksGo(),
     language: "go",
   },
   {

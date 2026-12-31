@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -59,9 +58,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "fanout" {
-		return fanoutcmd.Command(ctx, args[1:], stdout, stderr)
-	}
 	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
 		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, openStack)
 	}
@@ -74,7 +70,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, waiting-items-metrics, barrier-read or step-read, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, waiting-items-metrics, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -84,7 +80,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
-	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	if help {

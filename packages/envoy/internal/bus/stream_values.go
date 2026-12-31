@@ -14,25 +14,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamSummary is what a stream's leader says of it: its identity and its last sequence.
-type StreamSummary struct {
-	ID      string
-	LastSeq uint64
-}
-
-// ReadStreamSummary reads the summary of stream from its leader.
-func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (StreamSummary, error) {
-	info, err := leaderInfo(ctx, api, stream, nil)
-	if err != nil {
-		return StreamSummary{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
-	}
-	id := info.Config.Metadata[StreamIDMetadataKey]
-	if id == "" {
-		return StreamSummary{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
-	}
-	return StreamSummary{ID: id, LastSeq: info.State.LastSeq}, nil
-}
-
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
 // nil. FromServer says that the server can have written the message: its header block is none that a
 // client writes (WrittenByClient). A message without a header says nothing of it. The zero StreamValue is

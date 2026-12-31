@@ -22,10 +22,6 @@ func (unanswered) RequestWithContext(ctx context.Context, _ string, _ []byte) (*
 func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 	api := bus.JetStreamAPI{Requests: unanswered{}}
 	for name, read := range map[string]func(context.Context) error{
-		"the summary": func(ctx context.Context) error {
-			_, err := bus.ReadStreamSummary(ctx, api, "S")
-			return err
-		},
 		"the last value": func(ctx context.Context) error {
 			_, err := bus.LastValue(ctx, api, "S", "s.a", "test")
 			return err

@@ -59,7 +59,7 @@ case $mode in
     cp "$1" .github/ci-tools.yaml
     shift
     "$models" validate
-    selected=$(for model in agentsession suspended-marks suspended-marks-small role-service; do
+    selected=$(for model in agentsession role-service; do
       "$models" select --depth ci --model="$model" | jq -r '.[].id'
     done | LC_ALL=C sort)
     declared=$(printf '%s\n' "$@" | LC_ALL=C sort)

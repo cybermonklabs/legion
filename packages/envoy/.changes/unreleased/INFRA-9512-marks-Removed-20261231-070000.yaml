@@ -1,0 +1,18 @@
+kind: Removed
+body: |-
+  Everything for the marks of suspended sessions is gone. No program ever set such a mark, and no hub has
+  their store, so nothing changes for agents, and an update needs no step for it.
+
+  - The command `envoy-infra fanout`, with `marks end` and `marks complete`.
+  - The Go packages `marks`, `marks/markstore` and `marks/markowner`. In `topology`: `SessionMarks`,
+    `OwnerReaders` and `WithMarkOwners`. In `listenerwire/native`: the mark, its answers, its keys and
+    `MarksBucket`.
+  - The row of the store `envoy_session_marks` in the account layout. Every other store keeps its place and
+    its rights.
+  - What `envoy-admin session give-again` said of a `suspended` session.
+
+  The most projects that one role send names is still 64. Its name in `listenerwire/native` is now
+  `RoleSendProjectsMax`, not `MarkProjectsMax`.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: INFRA-9512

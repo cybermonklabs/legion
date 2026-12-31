@@ -46,7 +46,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
   and its reader `DecodeDeliveryReady`, from `src/legion-wake-report.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
+  `role_calls_generated.go`, `role_chain_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
   `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
   connection and the saved requests, from `schemas/launcher.schema.json`),
