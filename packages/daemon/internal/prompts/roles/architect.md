@@ -19,6 +19,8 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Write the spec
 
+For a conversation spec (`skill://dispatch-writing-specs` says which): hold the interview of step 1 in the issue's conversation tree as that skill says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill in place of step 5 and of the rule above on a change after the first approval.
+
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
 2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:
    - `task(agent="design-outsider")`: Should this exist? What is the smallest useful solution? Give it only the request.
