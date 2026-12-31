@@ -30,6 +30,7 @@ export type HostEvent =
   | "the turn ends"
   | "an Escape"
   | "a Stop"
+  | "a Stop that Claude Code answers late"
   | "a /clear"
   | "a /resume"
   | "a /resume back"
@@ -56,6 +57,7 @@ interface Message {
   readonly uuids: Set<string>
   state: "to write" | "open" | "done" | "told"
   comesAgain: boolean
+  waitsForTurn: boolean
   lastRow?: Row
 }
 
@@ -123,9 +125,10 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const writtenIn = (text: string): Message | undefined =>
     messages.find(({ words }) => text === words || text === personRow(words))
 
-  const refuses = (): boolean => {
+  const refuses = (message: Message | undefined): boolean => {
     const refused = isRefusing
     isRefusing = false
+    if (refused && message !== undefined && turn !== undefined) message.waitsForTurn = true
     return refused
   }
 
@@ -142,6 +145,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     conversations.set(session, [...rows(), row])
     if (message === undefined) return row
     message.lastRow = row
+    message.waitsForTurn = false
     if (session !== OWN_SESSION) fault(`${message.id} shows in another session`)
     if (message.state === "told") fault(`${message.id} shows after its sender heard of its end`)
     if (rows().filter((other) => other.message === message).length > 1) {
@@ -196,7 +200,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       return { saved: true }
     }
     if (message.state === "told") return { saved: false, ended: true }
-    if (!refuses()) return { saved: true }
+    if (!refuses(message)) return { saved: true }
     message.comesAgain = true
     return { saved: false }
   }
@@ -209,8 +213,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     const engine: WriterHost = {
       append: ({ message }) =>
         alive((): SessionAppendResult => {
-          if (refuses()) return { deny: "not now" }
-          const { uuid } = addRow(textOf(message.content), true)
+          const text = textOf(message.content)
+          if (refuses(writtenIn(text))) return { deny: "not now" }
+          const { uuid } = addRow(text, true)
           return { uuid, message: { ...message, isMeta: true, role: "user" } }
         }),
       submit: ({ text, asUser, wait }: PromptSubmitArgs) =>
@@ -282,6 +287,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (next !== OWN_SESSION) return
     for (const message of messages) {
       if (message.state !== "to write" && message.state !== "open") continue
+      message.waitsForTurn = false
       if (rows().some((row) => holds(row, message))) message.state = "done"
       else offer(message, true)
     }
@@ -294,6 +300,13 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     openSession(next)
   }
 
+  const takesBack = (prompt: QueuedPrompt): boolean => {
+    if (!writer.claimForeignRow([{ type: "text", text: prompt.text }])) return false
+    addRow("a message for the session before this one was taken back")
+    prompt.answer({ text: prompt.text })
+    return true
+  }
+
   const enterPrompt = async (prompt: QueuedPrompt): Promise<Row | undefined> => {
     const { text } = prompt
     const claim = writer.claimRow([{ type: "text", text }])
@@ -301,7 +314,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     const token = claim?.name?.token
     const isRefused =
       token === undefined
-        ? refuses()
+        ? refuses(writtenIn(text))
         : !(await attribute({ token, uuid, door: "prompt", submitted: true, phase: "before-next" }))
             .saved
     if (isRefused) {
@@ -343,6 +356,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
 
   const abort = async (): Promise<void> => {
     const typed = turn?.isAnswered === false ? turn.typed : undefined
+    for (const { message, waits } of rows()) if (waits && message) message.waitsForTurn = true
     keepRows(({ waits }) => !waits)
     if (typed !== undefined) {
       for (const row of rows().slice(rows().indexOf(typed) + 1)) row.isCutNext = true
@@ -357,6 +371,15 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     await settled()
     await abort()
   }
+
+  const tellOpen = (isLeft: (message: Message) => boolean): void => {
+    for (const message of messages) {
+      if (hasRecords && message.state === "open" && isLeft(message)) tell(message, "not known")
+    }
+  }
+
+  const isQueued = (message: Message): boolean =>
+    message.kind !== "card" && queue.some(({ text }) => writtenIn(text) === message)
 
   const sendRequest = (): void => {
     if (turn === undefined || step === undefined || step.isSent) return
@@ -380,6 +403,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         uuids: new Set(),
         state: "to write",
         comesAgain: false,
+        waitsForTurn: false,
       }
       messages.push(message)
       offer(message)
@@ -403,10 +427,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       const prompt = queue.shift()
       if (prompt === undefined) throw new Error("no prompt waits")
       keepRows(({ isCutNext }) => !isCutNext)
-      if (writer.claimForeignRow([{ type: "text", text: prompt.text }])) {
-        addRow("a message for the session before this one was taken back")
-        prompt.answer({ text: prompt.text })
+      if (takesBack(prompt)) {
         startTurn()
+        writer.abortsTurn()
         await abort()
         return
       }
@@ -417,6 +440,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       const entering = queue.filter(({ entersTurn }) => entersTurn)
       queue = queue.filter(({ entersTurn }) => !entersTurn)
       for (const prompt of entering) {
+        if (takesBack(prompt)) continue
         const row = await enterPrompt(prompt)
         if (row !== undefined && turn.isFirst) turn.firstRequest.push(row)
       }
@@ -456,11 +480,20 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       if (turn === undefined) throw new Error("no turn runs")
       const { id: turnId } = turn
       writer.withdraw({ turnId, token: turnId, deadline: Date.now() + 60_000, waiting: [] })
-      for (const message of messages) {
-        const isDirect = message.kind === "direct message as a card"
-        if (hasRecords && isDirect && message.state === "open") tell(message, "not known")
-      }
+      tellOpen(({ kind }) => kind === "direct message as a card")
       await interrupt()
+    },
+    "a Stop that Claude Code answers late": async () => {
+      if (turn === undefined) throw new Error("no turn runs")
+      const { id: turnId } = turn
+      const deadline = Date.now() + LONGEST_SLEEP_MS / 2
+      writer.withdraw({ turnId, token: turnId, deadline, waiting: [] })
+      tellOpen(({ kind }) => kind === "direct message as a card")
+      isStopped = true
+      await abort()
+      for (const wake of sleepers.splice(0)) wake()
+      await settled()
+      tellOpen(isQueued)
     },
     "a /clear": () => switchTo("cleared"),
     "a /resume": () => switchTo("resumed"),
@@ -492,6 +525,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       }
     }
     events.push("an Escape", "a Stop")
+    if (hasRecords && messages.some((message) => message.state === "open" && isQueued(message))) {
+      events.push("a Stop that Claude Code answers late")
+    }
     return events
   }
 
@@ -563,8 +599,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     }
     if (!isStopped) {
       for (const message of messages) {
-        const isOpen = message.state === "open" || message.state === "to write"
-        if (isOpen && !rows().some((row) => holds(row, message))) {
+        const isDue = !message.waitsForTurn && ["open", "to write"].includes(message.state)
+        if (isDue && !rows().some((row) => holds(row, message))) {
           fault(`${message.id} waits for a person's prompt in an idle session`)
         }
       }
