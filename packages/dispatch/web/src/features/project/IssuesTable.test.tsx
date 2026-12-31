@@ -4544,6 +4544,7 @@ test.each([
     kind: "Merge",
     rows: () => mergeRows("in_progress"),
     steps: [
+      ["status-change", "CORE-1", sourceDoneDryRun],
       ["PATCH", "CORE-3", { parent: "CORE-2" }],
       ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
       ["PATCH", "CORE-1", { status: "done" }],
@@ -4559,6 +4560,7 @@ test.each([
   async ({ begin, rows, steps }) => {
     const user = userEvent.setup();
     const search = "?group=epic";
+    answerStatusChanges().mockResolvedValue({ changed: [], issue: savedIssue("CORE-1") });
     const unanswered = answerIssuePatches().mockReturnValue(Promise.withResolvers<never>().promise);
     const alices = table(rows(), search);
     await begin(user);
