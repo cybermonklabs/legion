@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its document. A selection that text does not hold gets the record's definition alone, and a Define none of whose " +
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is " +
 			"the definition's id, with no message row and no event; its answer comes within 60 s to POST " +
-			"/api/v1/messages/{id}/reply and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
+			"/api/v2/messages/{id}/replies and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
 			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records " +
 			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
 			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
