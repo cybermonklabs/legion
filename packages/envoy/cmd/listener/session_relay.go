@@ -1776,6 +1776,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
+	mayWait := !run.missingUntil.IsZero() || run.lost != nil && run.lost.MayLeaveRequest()
 	if err == nil {
 		run.missingUntil = time.Time{}
 	}
@@ -1792,6 +1793,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		requestLeft, unfollowed := run.requestLeft, run.unfollowed
 		publish = m.restarted(run, at, start, filter)
 		if side == sessionpath.NotKnown {
+			if mayWait {
+				requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+			}
 			run.requestLeft, run.unfollowed = requestLeft, unfollowed
 		}
 	}
