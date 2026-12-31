@@ -32,6 +32,7 @@ A browser or shell suite can call `with_tools_test` itself.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
 Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`.
+`checkout.sh` puts a variable's value in the place of `${NAME}` in an argument, and fails when the variable is not set; a BUILD file writes `$${NAME}`, because Bazel expands a single `$`.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
 The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`).
@@ -92,14 +93,24 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A check that reads only import lines, and tolerates an import that Go cannot resolve, names `go_sdk` alone and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
 - `@go_module_proxy_graph//:proxy` is no tool: it holds what Go's module commands make of the workspace files, for `//bazel/go:check_go_work_sum` alone.
-  Its action runs `go mod download all` at the root, in the worker image's workspace and in each module by itself, then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
-  The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
+  Its action runs `go mod download all` at the root, in the worker image's workspace and in each module by itself, including each module of `TIDY_MODULES_OUTSIDE_WORK` (`bazel/go/tidy_modules.bzl`), then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
+  The skeleton takes `.go` files, including tests, and `go.mod` files, including nested module boundaries, from the workspace sources and every module in `TIDY_MODULES_OUTSIDE_WORK`.
   The action declares the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module of `TIDY_MODULES_OUTSIDE_WORK`.
   A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.
+  `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the graph action's input files before any action runs, so the contents of a `go.mod` cannot choose them.
+  `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
+  The workspace packages repository rule records the Git index's `go.mod` paths before analysis, and the test fails if Bazel omits a tracked manifest outside `testdata`.
+  The test normalizes repository-relative paths and checks that every `go.work` member has a supplied manifest, including members under `testdata`.
+  It reads each supplied `go.mod` outside `go.work` and outside `testdata` with `go mod edit -json`, and prints its class and the `replace` lines that determine it.
+  A module that replaces a module with a local directory must be in the list, because a change to that directory can change what `go mod tidy` writes for it; a module in the list must have such a `replace`.
+  It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
+  `//bazel/go:check_go_modules_listed_test` exercises an excluded tracked manifest and alternate workspace path spellings.
+  `//bazel/go:check_go_work_sum_held_module_test` runs the checksum check on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.
+  It first makes the graph results with the production downloader, from a small workspace and the module's `module_files` manifests alone, so a held module whose `replace` names a local directory must declare that directory's `go.mod` there as well.
 
 - `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
   The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.
@@ -167,8 +178,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Chromium launchers use those runfiles without changing what other test processes load.
   Every browser launcher that `bazel/chromium.bzl` writes, Firefox's and WebKit's included, unsets `FONTCONFIG_PATH` and `FONTCONFIG_SYSROOT` and sets `FONTCONFIG_FILE` to its repository's own `fonts.conf`, so a caller's fontconfig variables reach no browser and the build machine's fonts draw no page.
   Its one exception is `LEGION_BROWSER_FONTCONFIG_FILE`: a test that draws without the declared fonts, such as the Inbox test that draws each thread type's mark in a browser with no font installed (`packages/dispatch/e2e/inbox-thread-type.e2e.ts`), names its own fontconfig file in that variable in the environment it launches the browser with, and the launcher gives the browser that file.
+  The Dispatch browser tests launch that browser through one helper, `packages/dispatch/e2e/fontless.ts`.
   The name must be an absolute path to a readable file that is not empty; any other name is printed and stops the launcher with exit 2, because fontconfig given a missing, empty or relative name reads the machine's own configuration and fonts.
-  The launcher does not parse the file, and fontconfig falls back the same way on one it cannot parse, so a test that names a file also checks what its browser draws, as the Inbox test does with its probe word.
+  The launcher does not parse the file, and fontconfig falls back the same way on one it cannot parse, so a test that names a file also checks what its browser draws, as that helper does with its probe word.
   `bazel/chromium_launcher_test.py` (`//bazel:chromium_launcher_test`) runs the launcher of that template with a stub binary and holds both readings.
   Fetching the repository needs no libraries or fonts from the build machine.
   To run Chromium, the machine still supplies Linux and its glibc loader and runtime.

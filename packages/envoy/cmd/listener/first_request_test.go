@@ -189,6 +189,29 @@ func TestARelayAsksForAFullBatchOnceItsSessionAnswers(t *testing.T) {
 	tap.requireBatches(t, "an awake session's pull", 1, bus.SessionConsumerMaxAckPending)
 }
 
+func TestARelayAsksForAFullBatchAfterAnyWordOfItsSession(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak} {
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, relayNakDelayMax
+			sessionID := "ses_first_request_word_" + id.New()
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			unread := rig.storeEvents(t, sessionID, 2)
+			tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
+
+			rig.relays.setOwned(true)
+			first := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{first}, unread[0])
+			standIn.reply(first, word)
+			requireFrames(t, standIn.receive(t, 1), unread[1])
+			tap.requireBatches(t, "a pull whose first message the session answered "+word, 1, bus.SessionConsumerMaxAckPending)
+		})
+	}
+}
+
 func TestARelayAsksForTwiceAsManyWhileItSettlesEveryMessageItself(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
