@@ -42,7 +42,10 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 		buildFlatCostFixture(t)
 		return
 	}
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" || os.Getenv("DISPATCH_FLAT_COST_FINGERPRINT") != "" {
+	if storetest.WithoutOwableIndexes() {
+		// The archived databases contain the current indexes. Open builds an index-free seed in this mode.
+		t.Log("growing the flat-cost fixture without owable indexes")
+	} else if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" || os.Getenv("DISPATCH_FLAT_COST_FINGERPRINT") != "" {
 		readRestoredFlatCostFixture(t)
 		return
 	}

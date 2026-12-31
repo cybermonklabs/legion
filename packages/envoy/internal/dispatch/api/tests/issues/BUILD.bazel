@@ -426,6 +426,7 @@ test_parts(
         "norace_test",
     ],
     part_inputs = {
+        "alone_test": {"race": "off"},
         "norace_test": {
             "data": [":flat_cost_fingerprint.json"],
             "env": {"DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)"},

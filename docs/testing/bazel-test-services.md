@@ -66,13 +66,19 @@ With remote execution, the workers build and restore the archive, and the image 
 The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
 `storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
 
-The archive's bytes depend only on its inputs, so test results are shared between machines that each built it; `dispatch_snapshot_bytes_test` builds it again and compares, against another machine's build where the archive came from Bazel's cache.
+The migrated snapshot's bytes depend only on its inputs, so test results are shared between machines that each built it; `dispatch_snapshot_bytes_test` builds it again and compares, against another machine's build where the archive came from Bazel's cache.
 The action's server runs with `fixed_clock.c` preloaded: its clock stands at the newest migration's time, and `initdb` gets a fixed process id and fixed random bytes, from which PostgreSQL makes the system identifier, the login nonce and the password's salt.
 Every copy therefore has the same system identifier and the same password verifier, which is fine only for a test's own server on loopback.
 No test's server has the library; `dispatch_server_clock_test` checks that.
 A row that a migration wrote with `now()` carries the newest migration's time in a copy, not the test's: a test that needs a fresh row writes it.
 A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
+
+`postgres_dispatch_flat_cost` starts from the migrated snapshot and adds the small and large physical fixture databases used by `//packages/envoy/internal/dispatch/api/tests/issues:norace_test`.
+The `PostgresFixture` action runs the seed and grower from an uninstrumented test binary and writes the archive and both catalog fingerprints. Tests clone the prepared databases, verify the fingerprints and measure the live queries.
+The seed opens asks with database-generated identifiers, so independent builds can produce different archive bytes.
+With `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1`, the flat-cost case grows its seed at test time so `storetest` can drop those indexes before measuring.
+To compare the restored large fixture with a fresh growth of the small fixture, run the case by name with `--test_arg=-verify-flat-cost-restore`.
 
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.

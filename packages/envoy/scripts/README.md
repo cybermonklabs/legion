@@ -1094,7 +1094,13 @@ The table is one single-quoted shell word, so a line writes an apostrophe `\u002
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
 The `documents`, `issues`, `plain` and `search` test packages leave out cases listed in their `test_membership/on_request` groups.
 Each package's `on_request` target (`bazel/go/by_hand.bzl`) builds its tests without the race detector and runs that group with `bazel run`, using the shell's environment.
-For example, run `DISPATCH_PRIORITIES_HEAVY=1 bazel run //packages/envoy/internal/dispatch/api/tests/issues:on_request -- -test.run '^(TestThePrioritiesReadAtTenTimesTheMembers)$'`.
+Start a disposable PostgreSQL server with the test extensions and set `DISPATCH_TEST_DATABASE_URL` to its URL.
+
+```bash
+DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:?set the disposable PostgreSQL URL}" DISPATCH_PRIORITIES_HEAVY=1 \
+  bazel run //packages/envoy/internal/dispatch/api/tests/issues:on_request -- -test.run '^(TestThePrioritiesReadAtTenTimesTheMembers)$'
+```
+
 The edit timing gets its variables from `scripts/edit-time.sh`.
 `api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.

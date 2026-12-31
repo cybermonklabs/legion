@@ -535,6 +535,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, inputs):
     own_build = part.plain and not plain
     data = merge_data(part.data, inputs.get("data", []))
     env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env
+    build = {"race": inputs["race"]} if "race" in inputs else {}
     if own_build and data:
         # A part with its own build replaces the go_test's data.
         data = merge_data(native.existing_rule(_go_test_name() + "_inner")["data"], data)
@@ -558,6 +559,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, inputs):
         shared_inner = own_build,
         tags = part.tags,
         tools = part.tools,
+        **build
     )
 
 def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
@@ -567,7 +569,7 @@ def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
-      part_inputs: data, environment, and service overrides for named parts of this package.
+      part_inputs: data, environment, service, and race overrides for named parts of this package.
     """
     groups = _groups()
     plain = None
@@ -582,7 +584,7 @@ def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + list(part_inputs) if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
     if groups.get(_BY_HAND):
