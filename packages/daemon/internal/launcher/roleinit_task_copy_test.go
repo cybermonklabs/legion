@@ -29,6 +29,10 @@ func runTaskCopyHelper() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := mountProc("/proc"); err != nil {
+		fmt.Fprintln(os.Stderr, "mount the role's own /proc:", err)
+		os.Exit(1)
+	}
 	if err := roleWorkspace(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
