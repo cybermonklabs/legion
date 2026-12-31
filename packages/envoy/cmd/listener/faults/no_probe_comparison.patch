@@ -6,6 +6,6 @@
  	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 -	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +	checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
- 	verdict, taken := frameDrops(refusal), roleFrameResult{}
- 	if refusal != "" {
- 		refuseStoredFrame(m.cfg, msg.Subject, msg.Data, refusal)
+ 	checked, verdict := m.sourceVerdict(msg, checked, refusal)
+ 	taken := roleFrameResult{}
+ 	if refusal != "" && verdict.source == nil {
