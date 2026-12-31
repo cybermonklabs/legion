@@ -194,6 +194,13 @@ func Start(t testing.TB, options Options) *Store {
 		if err := emptyStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
+		if replicated {
+			for i, statement := range []string{"SELECT 1", "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic"} {
+				if err := telemetry.NewClient(servers[i].URL, Admin).Exec(ctx, statement); err != nil {
+					t.Fatalf("plant: %s on %s: %v", statement, servers[i].Name, err)
+				}
+			}
+		}
 	} else if options.prebuilt && options.backup != "" && !replicated {
 		// The server restored this backup when it started; a later case gets the same store
 		// back, not a migration of an empty one.
