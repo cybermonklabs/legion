@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,37 +32,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+func settledTaskSnapshot(project, issue string) dispatch.WorkflowSnapshot {
+	return dispatch.WorkflowSnapshot{
+		Issue: issue, Project: project, Revision: 10, Status: "in_progress", Open: true, Labeled: true,
+		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
+			{ID: "implement", Role: "implementer"}, {ID: "test", Role: "tester"}, {ID: "retro", Role: "retro"},
+			{ID: "cancelled", Role: "reviewer"},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "implement", Key: "code", Role: "implementer", Attempt: "attempt-implementation"},
+			{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"},
+			{ID: "retro", Key: "retro", Role: "retro", Attempt: "attempt-retro"},
+			{ID: "cancelled", Key: "cancelled", Role: "reviewer", Cancelled: true},
+		},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: "attempt-implementation", Task: "implement", TaskKey: "code", Current: true,
+				Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}},
+			{ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
+				Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted}},
+			{ID: "attempt-retro", Task: "retro", TaskKey: "retro", Current: true},
+		},
+		People: &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{
+			{TaskKey: new("retro"), Attempt: new("attempt-retro"), Current: true},
+			{TaskKey: new("test"), Attempt: new("superseded-test-attempt"), Current: true},
+			{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true, AcknowledgedEventID: new(int64(6))},
+		}},
+	}
+}
+
 func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	t.Parallel()
 	const project, issue = "LEGION", "LEGION-208"
 	const path = "/api/v2/issues/" + issue
-	settled := func() dispatch.WorkflowSnapshot {
-		return dispatch.WorkflowSnapshot{
-			Issue: issue, Project: project, Revision: 10, Status: "in_progress", Open: true, Labeled: true,
-			Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
-				{ID: "implement", Role: "implementer"}, {ID: "test", Role: "tester"}, {ID: "retro", Role: "retro"},
-				{ID: "cancelled", Role: "reviewer"},
-			}},
-			Tasks: []dispatch.WorkflowTaskSlot{
-				{ID: "implement", Key: "code", Role: "implementer", Attempt: "attempt-implementation"},
-				{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"},
-				{ID: "retro", Key: "retro", Role: "retro", Attempt: "attempt-retro"},
-				{ID: "cancelled", Key: "cancelled", Role: "reviewer", Cancelled: true},
-			},
-			Attempts: []dispatch.WorkflowAttempt{
-				{ID: "attempt-implementation", Task: "implement", TaskKey: "code", Current: true,
-					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}},
-				{ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
-					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted}},
-				{ID: "attempt-retro", Task: "retro", TaskKey: "retro", Current: true},
-			},
-			People: &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{
-				{TaskKey: new("retro"), Attempt: new("attempt-retro"), Current: true},
-				{TaskKey: new("test"), Attempt: new("superseded-test-attempt"), Current: true},
-				{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true, AcknowledgedEventID: new(int64(6))},
-			}},
-		}
-	}
+	settled := func() dispatch.WorkflowSnapshot { return settledTaskSnapshot(project, issue) }
 
 	var mu sync.Mutex
 	snapshot := settled()
@@ -97,7 +100,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 	st := openOutboxStore(t, isolatedOutboxPool(t))
-	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: project,
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
 		log: quietLogger(), requestClose: client.RequestClose}
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return work.applyTaskSnapshot(ctx, current, client, nil)
@@ -270,6 +273,87 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	released.Revision = 20
 	if err := read(released, 20, http.StatusOK, ""); err != nil || len(requests()) != 9 {
 		t.Fatalf("released task with a selected delivered result: error %v, close requests %+v, want one new request", err, requests())
+	}
+}
+
+func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	const notJoined = issue + " stays open: the result of task join holds the inputs of f1 and not of f2, which are not joined."
+	var mu sync.Mutex
+	snapshot := settledTaskSnapshot(project, issue)
+	var closes int
+	code, message := "", ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+			closes++
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	pool := isolatedOutboxPool(t)
+	st := openOutboxStore(t, pool)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
+		log: quietLogger(), requestClose: client.RequestClose}
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return work.applyTaskSnapshot(ctx, current, client, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(revision int64, refusal, why string) {
+		t.Helper()
+		mu.Lock()
+		snapshot.Revision, code, message = revision, refusal, why
+		mu.Unlock()
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Revision: revision, Reload: true}); err != nil {
+			t.Fatalf("reconcile at revision %d with Dispatch refusing %s: %v", revision, refusal, err)
+		}
+	}
+	told := func() []string {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), `select payload->>'reason' from outbox
+			where issue = $1 and kind = $2 and payload->>'kind' = 'close-refused' and payload->>'role' = 'architect' order by id`,
+			issue, record.OutboxKindNotice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reasons
+	}
+
+	refuse(10, "CLOSE_DELIVERY_MISSING", notJoined)
+	first := told()
+	if len(first) != 1 || !strings.Contains(first[0], "CLOSE_DELIVERY_MISSING: "+notJoined) {
+		t.Fatalf("the architect's close-refused notices = %q, want one that gives Dispatch's code and cause", first)
+	}
+	refuse(10, "CLOSE_DELIVERY_MISSING", notJoined)
+	refuse(11, "CLOSE_DELIVERY_MISSING", notJoined)
+	if got := told(); len(got) != 1 || closes != 3 {
+		t.Fatalf("after %d close requests refused for the same cause the notices are %q, want the first alone", closes, got)
+	}
+	refuse(12, dispatch.CloseRevisionStale, "the issue moved")
+	if got := told(); len(got) != 1 {
+		t.Fatalf("a stale revision told the architect %q, want no new notice", got)
+	}
+	refuse(13, "CLOSE_CHECK_PENDING", issue+" stays open: check c-tests has not passed.")
+	if got := told(); len(got) != 2 || !strings.Contains(got[1], "CLOSE_CHECK_PENDING") {
+		t.Fatalf("a refusal for another cause left the notices %q, want a second that names it", got)
 	}
 }
 
