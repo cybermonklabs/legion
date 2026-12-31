@@ -114,8 +114,7 @@ func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05
 // over every line of the route; and the stack's lines by the form their User-Agent names, at the
 // base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
 // forms in the list of one priority and in no size class, and a form of one priority of another id
-// in both. The rows over the lines the Job's load runs write are skipped while those files are not
-// committed.
+// in both.
 func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	mix := issueListMix(t)
 	t.Run("production's advances forms", func(t *testing.T) {
