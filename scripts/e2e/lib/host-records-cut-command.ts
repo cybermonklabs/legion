@@ -7,17 +7,25 @@ import { record, until } from "./host-records-runtime";
 
 export interface CutCommandOptions {
   readonly relay: Relay;
+  /** Counts the runs of the command, and keeps it from its end. */
   readonly model: Model;
   readonly session: string;
   readonly dir: string;
+  /** The text of a message that holds `mark` and makes the host run the model's command for it; asked for before the upgrade. */
   readonly command: (mark: string) => string;
+  /** Sends a session's message and waits until the conversation shows it. */
   readonly handle: (label: string) => Promise<unknown>;
   readonly changeBuild: (build: "base" | "head", between?: () => Promise<unknown>) => Promise<void>;
   readonly rows: (words: string) => Promise<number>;
+  /** Whether the base release tells the person that the result of a started command is not known. */
   readonly baseTells: boolean;
+  /** Whether the base release may show the command to the agent as a card. */
   readonly mayShow: boolean;
+  /** Runs before the head first starts; the schedule ends there if it returns true. */
+  readonly boundary?: () => Promise<boolean>;
 }
 
+/** A command that the head runs is cut off by a return to the base release, and then the head comes back. */
 export async function cutCommand(options: CutCommandOptions): Promise<void> {
   const { relay, model, session, dir, command, handle, changeBuild, rows } = options;
   const { baseTells, mayShow } = options;
@@ -26,6 +34,7 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   model.holdShell(mark);
 
   await handle("before-the-upgrade");
+  if (await options.boundary?.()) return;
   await changeBuild("head");
   const { id } = await relay.person(session, body);
   const delivery = await relay.delivery(session, mark);
