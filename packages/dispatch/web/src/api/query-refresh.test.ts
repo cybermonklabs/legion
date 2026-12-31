@@ -500,7 +500,8 @@ const QUESTION_READS: Record<ReferenceSourceKind, "document map" | "source bindi
 const SOURCE_KINDS = Object.keys(QUESTION_READS) as ReferenceSourceKind[];
 
 function textOf(kind: ReferenceSourceKind, id = `${kind}-1`): TextSource {
-  return { document: undefined, id, issue: "CORE-1", kind };
+  const identity = { document: undefined, id, issue: "CORE-1" };
+  return kind === "message" ? { ...identity, kind, authorKind: undefined } : { ...identity, kind };
 }
 
 const ACCESS_CHANGED = {
