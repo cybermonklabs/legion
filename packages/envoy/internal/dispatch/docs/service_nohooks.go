@@ -133,7 +133,9 @@ func (*serviceSeams) runBeforeRowsBehindDecode(string) {}
 
 func (*serviceSeams) runAfterNew(*Service) {}
 
-func (*serviceSeams) leavesOwedAtStop() bool { return false }
+func (*serviceSeams) roomsSettledAtStop(rooms []string) []string { return rooms }
+
+func (*serviceSeams) settlementAtStop(settle func()) func() { return settle }
 
 func (*serviceSeams) runAfterAnchorRefresh(string, int) {}
 
@@ -147,7 +149,7 @@ func (*serviceSeams) runBeforeSettleVersionRender(string, *pmdoc.Node, bool) {}
 
 func (*serviceSeams) runAfterSettleVersionRead(string, bool) {}
 
-func (*serviceSeams) runAfterBlockIndexWrite(string) error { return nil }
+func (*serviceSeams) runAfterBlockIndexWrite(_ string, err error) error { return err }
 
 func (*serviceSeams) runAfterSettleCommitFailed(string, error) {}
 

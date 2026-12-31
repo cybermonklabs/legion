@@ -920,10 +920,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		}
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
-	if err != nil {
-		return false, false, err
-	}
-	if err := s.serviceSeams.runAfterBlockIndexWrite(document.id); err != nil {
+	if err := s.serviceSeams.runAfterBlockIndexWrite(document.id, err); err != nil {
 		return false, false, err
 	}
 	if s.overtaken(document.id, schema) {

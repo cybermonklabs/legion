@@ -328,7 +328,19 @@ func (*serviceSeams) runAfterNew(service *Service) {
 	}
 }
 
-func (h *serviceSeams) leavesOwedAtStop() bool { return h.leaveOwedOnStop }
+func (h *serviceSeams) roomsSettledAtStop(rooms []string) []string {
+	if h.leaveOwedOnStop {
+		return nil
+	}
+	return rooms
+}
+
+func (h *serviceSeams) settlementAtStop(settle func()) func() {
+	if h.leaveOwedOnStop {
+		return func() {}
+	}
+	return settle
+}
 
 func (h *serviceSeams) runAfterAnchorRefresh(artifactID string, refreshed int) {
 	if h.afterAnchorRefresh != nil {
@@ -366,9 +378,9 @@ func (h *serviceSeams) runAfterSettleVersionRead(room string, repaired bool) {
 	}
 }
 
-func (h *serviceSeams) runAfterBlockIndexWrite(artifactID string) error {
-	if h.afterBlockIndexWrite == nil {
-		return nil
+func (h *serviceSeams) runAfterBlockIndexWrite(artifactID string, err error) error {
+	if err != nil || h.afterBlockIndexWrite == nil {
+		return err
 	}
 	return h.afterBlockIndexWrite(artifactID)
 }
