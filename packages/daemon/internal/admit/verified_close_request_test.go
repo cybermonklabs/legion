@@ -48,7 +48,7 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsCloseWasVerified(t *
 		key           string
 		child         bool
 		verifiedClose bool
-		notReopen     bool // the event moves the status to todo and leaves closed_at as it was
+		notReopen     bool
 		want          outcome
 	}{
 		{
