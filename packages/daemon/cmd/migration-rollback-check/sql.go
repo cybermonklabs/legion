@@ -412,8 +412,6 @@ func createdNames(stmt *pgquery.Node) []string {
 			addRelation(node.GetRelation())
 		case *pgquery.IntoClause:
 			addRelation(node.GetRel())
-		case *pgquery.ViewStmt:
-			addRelation(node.GetView())
 		case *pgquery.CompositeTypeStmt:
 			addRelation(node.GetTypevar())
 		case *pgquery.CreateEnumStmt:
