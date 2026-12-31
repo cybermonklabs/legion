@@ -8,13 +8,13 @@ import (
 
 func skillScenariosReadInput(route string, request *http.Request) (known, untyped bool, err error) {
 	switch route {
-	case "POST /api/v1/issues":
+	case "POST /api/v1/issues", "POST /api/v2/issues":
 		return true, false, decodeJSON(request, new(createIssueInput))
-	case "PATCH /api/v1/issues/{key}":
+	case "PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}":
 		return true, false, decodeJSON(request, new(updateIssueInput))
-	case "POST /api/v1/issues/{key}/claim":
+	case "POST /api/v1/issues/{key}/claim", "PUT /api/v2/issues/{key}/claim":
 		return true, false, decodeJSON(request, new(claimIssueInput))
-	case "DELETE /api/v1/issues/{key}/claim":
+	case "DELETE /api/v1/issues/{key}/claim", "DELETE /api/v2/issues/{key}/claim":
 		return true, false, decodeJSON(request, new(actorInput))
 	case "POST /api/v1/artifacts/{id}/approval-requests":
 		return true, false, decodeJSON(request, new(approvalRequestInput))

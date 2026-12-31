@@ -364,7 +364,7 @@ def main():
     status, made = call("POST", "/api/v1/projects", {"key": "TSTB", "name": "Leading marks"})
     if not check("create project", status in (200, 201), f"{status} {made}"):
         return 1
-    status, issue = call("POST", "/api/v1/issues", {"project": "TSTB", "title": "Leading marks"})
+    status, issue = call("POST", "/api/v2/issues", {"project": "TSTB", "title": "Leading marks"})
     if not check("create issue", status in (200, 201), f"{status} {issue}"):
         return 1
     key = issue["key"]
@@ -714,7 +714,7 @@ r.COOKIE = r.sign_in("alice")
 status, project = r.call("POST", "/api/v1/projects", {"key": "SNIP", "name": "Snippet cuts"})
 if not r.check("create snippet project", status == 201, str(project)):
     raise SystemExit(1)
-status, issue = r.call("POST", "/api/v1/issues", {"project": "SNIP", "title": "Content mark snippets"})
+status, issue = r.call("POST", "/api/v2/issues", {"project": "SNIP", "title": "Content mark snippets"})
 if not r.check("create snippet issue", status == 201, str(issue)):
     raise SystemExit(1)
 key = issue["key"]
@@ -783,7 +783,7 @@ def main():
     status, made = r.call("POST", "/api/v1/projects", {"key": "FLN", "name": "First lines", "default_assignee": "alice"})
     if not r.check("create project", status in (200, 201), str(made)[:300]):
         return 1
-    status, issue = r.call("POST", "/api/v1/issues", {"project": "FLN", "title": "First lines of marked texts"})
+    status, issue = r.call("POST", "/api/v2/issues", {"project": "FLN", "title": "First lines of marked texts"})
     if not r.check("create issue", status in (200, 201) and isinstance(issue, dict) and bool(issue.get("key")),
                    f"{status} {str(issue)[:300]}"):
         return 1
@@ -879,7 +879,7 @@ def wait_for(name, probe, attempts=180):
 
 
 def seed_issue(project, label, marked, cut, current=False):
-    status, issue = r.call("POST", "/api/v1/issues", {"project": project, "title": f"Keep across renderers {label}",
+    status, issue = r.call("POST", "/api/v2/issues", {"project": project, "title": f"Keep across renderers {label}",
                                                     "spec": "# Spec\n\nThe spec words.\n"})
     if not r.check(f"{label}: issue created", status == 201, str(issue)[:300]):
         return None

@@ -139,7 +139,7 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
         "GET /api/v1/agents",
-        "GET /api/v1/issues/{key}/coverage",
+        "GET /api/v2/issues/{key}/coverage",
         "GET /api/v1/issues/{key}/references",
         "GET /api/v1/references",
       ],

@@ -729,7 +729,7 @@ await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${
 await asPerson("POST", "/api/v1/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
-const issue = (await asPerson("POST", "/api/v1/issues", {
+const issue = (await asPerson("POST", "/api/v2/issues", {
   project: "DIN",
   title: "The delivery intents proof",
 }).catch((error: unknown) => setupFailed("the issue", error))) as Json;

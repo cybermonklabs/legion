@@ -494,7 +494,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const env = running().jobEnv(runAt(at, 106));
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
-        ["POST", "/api/v1/issues", { project, title: "An issue a CI job writes" }],
+        ["POST", "/api/v2/issues", { project, title: "An issue a CI job writes" }],
         ["GET", `/api/v1/projects/${project}/results?commit=${at}`, null],
         ["POST", `/api/v1/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
       ];
@@ -523,7 +523,7 @@ console.log(JSON.stringify(answers));
 
       expect(answers).toEqual([
         `GET /api/v1/issues?project=${project}: 403 airlock REQUEST_NOT_ALLOWED`,
-        "POST /api/v1/issues: 403 airlock REQUEST_NOT_ALLOWED",
+        "POST /api/v2/issues: 403 airlock REQUEST_NOT_ALLOWED",
         `GET /api/v1/projects/${project}/results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
         `POST /api/v1/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
       ]);
