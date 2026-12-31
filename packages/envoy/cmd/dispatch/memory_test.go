@@ -486,37 +486,37 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode(t 
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginEmptyListItems, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginParenUnderscores, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTwoColumnTables, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHTMLSpans, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHardBreaks, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginImages, 2)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 type shapePart struct {
@@ -671,7 +671,11 @@ func requireWriteLimits(t *testing.T) {
 			}
 			var cold *memoryServer
 			for index, write := range writes {
-				cold = memory.start(t)
+				if index == 0 && shape.name == "a thousand headings" {
+					cold = memory.startWithBlockIndexLease(t)
+				} else {
+					cold = memory.start(t)
+				}
 				var answer response
 				peak := cold.peakAboveIdle(t, func() { answer = cold.edit(t, issue.PrimaryArtifactID, write.op) })
 				if index < len(writes)-1 {
@@ -973,25 +977,6 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-type fullMarginPart string
-
-const (
-	fullMarginHeaviest           fullMarginPart = "heaviest"
-	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
-	fullMarginEmptyListItems     fullMarginPart = "empty list items"
-	fullMarginParenUnderscores   fullMarginPart = ")_"
-	fullMarginTwoColumnTables    fullMarginPart = "two-column tables"
-	fullMarginHTMLSpans          fullMarginPart = "HTML spans"
-	fullMarginHardBreaks         fullMarginPart = "hard breaks"
-	fullMarginImages             fullMarginPart = "images"
-	fullMarginOther              fullMarginPart = "other"
-	fullMarginLast               fullMarginPart = "last"
-	fullMarginDelimiters         fullMarginPart = "delimiters"
-	fullMarginFourColumnTable    fullMarginPart = "four-column table"
-	fullMarginAutolinks          fullMarginPart = "autolinks"
-	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
-)
-
 var fullMarginDocumentIndexSlot = sync.OnceValue(func() chan struct{} {
 	slot := make(chan struct{}, 2)
 	for range cap(slot) {
@@ -1021,40 +1006,40 @@ func fullMarginParts() []shapePart {
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 1)
+	requireFullMarginMemoryBound(t, fullMarginDocumentIndexSlot())
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginOther, 1)
+	requireFullMarginMemoryBound(t, nil)
 }
 
 func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginLast, 1)
+	requireFullMarginMemoryBound(t, nil)
 }
 
 func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
+	requireFullMarginMemoryBound(t, nil)
 }
 
 func TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginFourColumnTable, 1)
+	requireFullMarginMemoryBound(t, nil)
 }
 
 func TestAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginAutolinks, 1)
+	requireFullMarginMemoryBound(t, nil)
 }
 
 func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginBreaksAndFootnotes, 2)
+	requireFullMarginMemoryBound(t, nil)
 }
 
-func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
+func requireFullMarginMemoryBound(t *testing.T, documentIndexSlot chan struct{}) {
 	t.Helper()
 	builds := heaviestAdmittedBuilds()
 	names := make([]string, 0, len(builds))
@@ -1062,37 +1047,18 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 		names = append(names, build.name)
 	}
 	mine := shapesOfThisPart(t, names, fullMarginParts())
-	selected := builds[:0]
-	for _, build := range builds {
-		if mine[build.name] {
-			selected = append(selected, build)
-		}
-	}
-	if len(selected) != want {
-		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
-	}
-	var documentIndexSlot chan struct{}
-	switch part {
-	case fullMarginHeaviest, fullMarginEmptyFootnotes, fullMarginEmptyListItems, fullMarginParenUnderscores,
-		fullMarginTwoColumnTables, fullMarginHTMLSpans, fullMarginHardBreaks, fullMarginImages:
-		documentIndexSlot = fullMarginDocumentIndexSlot()
-	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for _, build := range selected {
+	for _, build := range builds {
+		if !mine[build.name] {
+			continue
+		}
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
-			if part == fullMarginDelimiters {
+			if build.name == "a_b*" {
 				requireLiveUploadSettles(t)
 			}
-			markdown, units, err := heaviestAdmitted(build)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if units != build.units {
-				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
-			}
-			shape := admittedShape{name: build.name, markdown: markdown}
+			shape := requireAdmittedShape(t, build)
 			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
 			noMarginDB, artifactID := stored.open(t)
 			if documentIndexSlot == nil {

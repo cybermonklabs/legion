@@ -111,6 +111,39 @@ type admittedBuild struct {
 	build func(units int) string
 }
 
+func (build admittedBuild) subtestName() string {
+	switch build.name {
+	case ")_":
+		return "paren_underscore"
+	case "a_b*":
+		return "mixed_delimiters"
+	case `\~a`:
+		return "escaped_tilde"
+	case `)\_`:
+		return "paren_escaped_underscore"
+	case `\)\_`:
+		return "escaped_paren_and_underscore"
+	case `\[a`:
+		return "escaped_bracket"
+	case "&#95;a":
+		return "underscore_entity"
+	default:
+		return strings.ReplaceAll(build.name, " ", "_")
+	}
+}
+
+func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
+	t.Helper()
+	markdown, units, err := heaviestAdmitted(build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if units != build.units {
+		t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+	}
+	return admittedShape{name: build.name, markdown: markdown}
+}
+
 func heaviestAdmittedBuilds() []admittedBuild {
 	repeated := func(unit string) func(int) string {
 		return func(units int) string { return strings.Repeat(unit, units) }

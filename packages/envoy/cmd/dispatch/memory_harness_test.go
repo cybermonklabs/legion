@@ -136,6 +136,24 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	return server
 }
 
+func (h *memoryHarness) startWithBlockIndexLease(t *testing.T) *memoryServer {
+	t.Helper()
+	release, err := tryHoldBlockIndexLease(testwait.Context(t), t.Name(), h.database.Pool, func() string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	server := h.start(t)
+	if err := server.waitForBlockedIndexAttempt(0, time.Time{}); err != nil {
+		t.Fatalf("the periodic block-index worker's first attempt: %v", err)
+	}
+	return server
+}
+
 func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
 	server := h.launch(t, append([]string{"GOGC=100"}, env...)...)
@@ -712,7 +730,11 @@ func (p *memoryServer) blockedIndexAttempt() error {
 	if _, err := p.database.Pool.Exec(p.waitCtx, `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
 		return fmt.Errorf("wake the block-index worker: %w", err)
 	}
-	return waitForMemory(p.waitCtx, p.testName, "the block-index worker, woken while the harness holds its lease, to find the lease held", func() (string, bool, error) {
+	return p.waitForBlockedIndexAttempt(written, since)
+}
+
+func (p *memoryServer) waitForBlockedIndexAttempt(written int, since time.Time) error {
+	return waitForMemory(p.waitCtx, p.testName, "the block-index worker to find its lease held", func() (string, bool, error) {
 		logged := p.outputFrom(written)
 		if line, found := blockIndexPassIn(logged, since); found {
 			return "", false, fmt.Errorf("the block-index worker indexed while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
@@ -728,7 +750,7 @@ func (p *memoryServer) blockedIndexAttempt() error {
 			return "", false, fmt.Errorf("the server exited before its block-index worker tried a pass:\n%s", p.outputTail())
 		default:
 		}
-		return "what the server wrote since the wake: " + tailOf(logged), false, nil
+		return "what the server wrote since the attempt began: " + tailOf(logged), false, nil
 	})
 }
 
