@@ -350,6 +350,68 @@ for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
+    test("scratch: what moves the rows when an answer is sent", async ({ page }) => {
+      test.skip(width !== 390, "phone only");
+      test.setTimeout(170_000);
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      await page.addInitScript(() => {
+        const lines: string[] = [];
+        Reflect.set(window, "topLines", lines);
+        const read = () => {
+          const tree = document.querySelector("[role=tree]");
+          if (tree) {
+            const top = tree.getBoundingClientRect().top;
+            const rows: string[] = [];
+            for (const node of document.querySelectorAll<HTMLElement>("body *")) {
+              if (tree.contains(node) || node.contains(tree)) continue;
+              const box = node.getBoundingClientRect();
+              if (box.height === 0 || box.width === 0 || box.top >= top) continue;
+              const own = [...node.childNodes].filter((each) => each.nodeType === 3).map((each) => each.textContent).join("|");
+              const role = node.getAttribute("role") ?? "";
+              if (own === "" && role === "") continue;
+              rows.push(`${node.tagName.toLowerCase()}[${role}]${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.width)}x${Math.round(box.height)}"${own.slice(0, 40)}"`);
+            }
+            const now = `tree ${Math.round(top)} scroll ${Math.round(window.scrollY)} :: ${rows.join(" ; ")}`;
+            if (lines.at(-1) !== now) lines.push(now);
+          }
+          requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      });
+      let asked = 0;
+      await page.route(/\/api\//u, async (route) => {
+        asked += 1;
+        await new Promise((resolve) => setTimeout(resolve, (asked * 104_729) % 260));
+        await route.continue().catch(() => undefined);
+      });
+      let moved = 0;
+      for (let round = 0; round < 10; round += 1) {
+        const key = await newIssue(`An answer that stays put at ${width} px, ${round}`);
+        const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+        const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
+        const later = await comment(key, `dispatch://${key}`, "A post after the question.");
+        await ask(key, `dispatch://${key}/comment/${later}`, "And where do we meet?", OPTIONS);
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        const question = rowOf(page, `ask/${id}`);
+        const field = question.locator("[data-ask-answer]");
+        await expect(field).toBeVisible();
+        const above = await topOf(rowOf(page, `comment/${post}`));
+        const mark = await page.evaluate(() => (Reflect.get(window, "topLines") as string[]).length);
+        await question.getByRole("radio", { name: "Other" }).click();
+        await expect(field).toBeFocused();
+        await writeUntilTwoLines(field);
+        await field.press("Control+Enter");
+        await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+        await page.waitForTimeout(1_500);
+        const after = await topOf(rowOf(page, `comment/${post}`));
+        if (after !== above) moved += 1;
+        const lines = await page.evaluate(() => Reflect.get(window, "topLines") as string[]);
+        console.log(`TOPLINE ROUND ${round}: above ${above} -> ${after}; ${lines.length} forms, ${mark} at the start`);
+        for (const each of lines.slice(Math.max(0, mark - 2))) console.log(`TOPLINE ${each}`);
+      }
+      expect(moved).toBe(-1);
+    });
+
     // SLOW(>=2s): one page load; an answer started, grown, refused by the server and sent.
     test("tree-answer-place: the answer's field is one line high, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
       page,
