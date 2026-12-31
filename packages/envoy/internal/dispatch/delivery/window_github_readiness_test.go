@@ -803,6 +803,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	const repo = "acme/widgets"
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	for n, head := range []string{"h1", "h2"} {
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": head,
 			"check_runs": []any{map[string]any{"name": "ci-ok", "id": 100 * (n + 1), "conclusion": "success", "app_id": 15368}}})
@@ -940,6 +941,7 @@ func TestGitHubReadinessChecksEventDuringASweepsFirstObservationReadsIt(t *testi
 func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *store.Pool) (*mergewindow.GitHubReadiness, string) {
 	t.Helper()
 	const repo = "acme/widgets"
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	rerun := &contracts.Envelope{EventID: "checks-h2", Source: "github", SourceEventID: "checks-h2",
 		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
@@ -1119,6 +1121,7 @@ func sweepCoversUnlessRecordWritten(t *testing.T, table string, record func(t *t
 func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.Pool, gate *storetest.StatementGate) (held, stored *mergewindow.GitHubReadiness, covered bool) {
 	t.Helper()
 	const repo = "acme/widgets"
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	writerPool := pool
 	if gate != nil {
 		writerPool, _ = windowChecksConnection(t, pool, gate)
