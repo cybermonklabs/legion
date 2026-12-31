@@ -182,7 +182,9 @@ func TestTheHubAdmitsAKeptFullTwoHoursIntoADispatchOutage(t *testing.T) {
 
 			decision, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
 			if row.refusal != "" {
-				requirePathRefusal(t, err, s.answer.Session, row.refusal)
+				var refused *Refusal
+				require.ErrorAs(t, err, &refused, "the session was admitted")
+				require.Equal(t, row.refusal, refused.Label)
 				require.Equal(t, Decision{}, decision)
 				return
 			}
