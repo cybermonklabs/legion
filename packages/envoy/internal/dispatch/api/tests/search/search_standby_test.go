@@ -50,6 +50,7 @@ func newStandbyWorld(t *testing.T) *standbyWorld {
 	options.SearchItemsWorkerRuns = true
 	w := &standbyWorld{sent: &storetest.StatementRecorder{}}
 	w.handler, w.primary, _, w.served = testserver.NewRegisteredTestServer(t, options)
+	apitest.CreateSuggestionProject(t, w.handler, "HOME")
 	testserver.SeedMember(t, w.primary, w.served.Deps, standbyReader, "full", "")
 	return w
 }
@@ -58,9 +59,10 @@ func (w *standbyWorld) cases(t *testing.T, lists core.SearchKeywordListsForTest)
 	t.Helper()
 	mark := map[core.SearchKeywordListsForTest]string{kindLists: "kinds", oneList: "one"}[lists]
 	project := "VAULT" + strings.ToUpper(mark)
-	hidden := apitest.CreateInteractionIssue(t, w.handler, "HOME", "Quillwort"+mark+" ledger", "").Key
-	private := apitest.CreateInteractionIssue(t, w.handler, project, "Saltmarsh"+mark+" ledger", "").Key
-	thread := apitest.CreateInteractionIssue(t, w.handler, "HOME", "Harbour rota "+mark, "").Key
+	apitest.CreateSuggestionProject(t, w.handler, project)
+	hidden := apitest.CreateSearchIssue(t, w.handler, "HOME", "Quillwort"+mark+" ledger", "")
+	private := apitest.CreateSearchIssue(t, w.handler, project, "Saltmarsh"+mark+" ledger", "")
+	thread := apitest.CreateSearchIssue(t, w.handler, "HOME", "Harbour rota "+mark, "")
 	testserver.MakeProjectPrivate(t, w.primary, w.served.Deps, project)
 	testserver.SeedMember(t, w.primary, w.served.Deps, standbyReader, "full", project)
 	only := func(id string) func(string) []string { return func(string) []string { return []string{id} } }

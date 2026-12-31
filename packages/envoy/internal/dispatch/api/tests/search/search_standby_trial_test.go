@@ -487,7 +487,7 @@ func (r *standbyTrial) meaning() {
 		r.note("set transaction snapshot on the standby: %s", sqlState(err))
 	}
 	core.NewMeaningVectorResidency().Prewarm(context.Background(), r.standby, time.Minute)
-	r.note("tables that a standby cannot read (unlogged, temporary): %v", r.read(r.primary, "", `select relname || ' ' || relkind || ' ' || relpersistence from pg_class where relpersistence in ('u', 't') order by 1`))
+	r.note("tables that a standby cannot read (unlogged, temporary): %v", r.read(r.primary, "", `select relname || ' ' || relkind::text || ' ' || relpersistence::text from pg_class where relpersistence in ('u', 't') order by 1`))
 	r.note("the standby's reading of meaning_vectors_residency: %v", r.read(r.standby, "", `select count(*)::text from meaning_vectors_residency`))
 	r.note("the standby's reading of meaning_vectors_residency_epochs: %v", r.read(r.standby, "", `select count(*)::text from meaning_vectors_residency_epochs`))
 }
@@ -631,7 +631,7 @@ func (r *standbyTrial) seedVectors(rows, from int) {
 	r.t.Helper()
 	apitest.SeedExec(r.t, r.primary, "a crowd of vectors", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select m.project_key, m.kind, m.owner_id || '#x' || g, m.owner_id, m.author_kind, m.model,
-		       (select array_agg(random() - 0.5 + 0 * g) from generate_series(1, 1536) d)::halfvec(1536)
+		       (select array_agg(random() - 0.5 + 0 * g * d) from generate_series(1, 1536) d)::halfvec(1536)
 		  from (select distinct on (kind) * from meaning_vectors where project_key = 'ARM' and kind in ('comment_block', 'document_block') and id not like '%#x%' order by kind, id) m,
 		       generate_series($2::int, $2::int + $1::int - 1) g`, rows, from)
 }
