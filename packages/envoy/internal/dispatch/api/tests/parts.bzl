@@ -313,6 +313,11 @@ _PARTS = {
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([_DISPATCH_BINARY, _LISTENER_BINARY])},
     ),
+    "report_authority_test": _part(
+        ["report_authority"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "round_trips_test": _part(
         ["round_trips"],
         check = _SKIPS_CHECK,

@@ -427,7 +427,12 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
-		if err := s.ActThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	} else if session != "" {
+		if err := s.ReadThroughSession(r, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
