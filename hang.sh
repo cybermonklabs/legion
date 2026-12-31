@@ -1,0 +1,13 @@
+# hang.sh: HEAD_IS=<commit> [RUNS=4] [STILL=150: seconds with no new line and no work before it counts as a hang] [LIMIT=25m] [RX=<tests>]: the whole package of the search tests in one process, again and again until it hangs. A hang prints who waits for whom in PostgreSQL and where the goroutines stand.
+set -uo pipefail
+J=${HEAD_IS:?name the head}; [ "$(git rev-parse HEAD)" = $J ] || { echo NOT THE HEAD; exit 71; }
+OUT=${OUT:-/work/out}; KIT=${KIT:-/work/tmp/kit}; mkdir -p $OUT; P=packages/envoy/internal/dispatch/api/tests/search; U=${DISPATCH_TEST_DATABASE_URL:?}; hangs=0
+echo "INPUT head=$J cpus=$(nproc) $(date -u +%T)"
+[ -s $OUT/search.test ] || (cd packages/envoy && go test -c -tags testhooks -o $OUT/search.test ./internal/dispatch/api/tests/search) > $OUT/build.log 2>&1 || { tail -20 $OUT/build.log; echo 'PROVES NOTHING: no build'; exit 1; }
+who() { psql "$U" -XAt -F ' | ' -c "select 'ACT', a.pid, a.datname, a.state, coalesce(a.wait_event_type || ':' || a.wait_event, 'works'), round(extract(epoch from clock_timestamp() - coalesce(a.xact_start, a.query_start)))::text || ' s', pg_blocking_pids(a.pid)::text, regexp_replace(left(a.query, 260), '\s+', ' ', 'g') from pg_stat_activity a where a.backend_type = 'client backend' and a.pid <> pg_backend_pid() and (a.state <> 'idle' or a.pid in (select unnest(pg_blocking_pids(b.pid)) from pg_stat_activity b)) order by a.xact_start nulls last limit 60" -c "select 'LOCK', l.pid, l.locktype, coalesce(l.relation::text, l.objid::text), l.mode, l.granted from pg_locks l where not l.granted or l.locktype = 'advisory' order by l.granted, l.pid limit 40" -c "select 'SESSIONS', state, count(*) from pg_stat_activity where backend_type = 'client backend' group by state order by 2" 2>&1; }
+for r in $(seq ${RUNS:-4}); do L=$OUT/run-$r.log; t0=$SECONDS; (cd $P && exec $OUT/search.test -test.v -test.count=1 -test.timeout ${LIMIT:-25m} ${RX:+-test.run "$RX"}) > $L 2>&1 & p=$!; size=-1 quiet=0 seen=
+  while kill -0 $p 2>/dev/null; do sleep 5; s=$(stat -c %s $L); if [ $s = $size ]; then quiet=$((quiet + 5)); else quiet=0 size=$s; fi
+    [ $quiet -ge ${STILL:-150} ] && [ -z "$seen" ] && { seen=1; echo "HANG $r: no new line for $quiet s, after $((SECONDS - t0)) s $(date -u +%T)"; who | cut -c1-460; sleep 20; echo "AGAIN $r, 20 s later"; who | grep -E '^(ACT|SESSIONS)' | cut -c1-200; kill -QUIT $p; }; done; wait $p; c=$?
+  echo "RUN $r exit=$c passed=$(grep -c -- '^--- PASS' $L) failed=$(grep -c -- '^--- FAIL' $L) skipped=$(grep -c -- '^--- SKIP' $L) in $((SECONDS - t0)) s $(date -u +%T)"; grep -aE '^--- FAIL' $L | cut -c1-160
+  [ -z "$seen" ] || { hangs=$((hangs + 1)); python3 -I $KIT/stacks.py $L; break; }; done
+echo "HANG_DONE hangs=$hangs of $r runs"
