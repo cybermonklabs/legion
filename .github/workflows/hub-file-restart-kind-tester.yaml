@@ -1,0 +1,92 @@
+name: Hub file restart kind proof (tester)
+
+on:
+  push:
+    branches: [scratch/INFRA-9582-tester-hub-file-kind-16]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  merged:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: move-gke, test: TestZZTesterMove, gke: '1', break: none}
+    env:
+      HEAD_UNDER_TEST: 8f2daf42d35f361438ffabf7f48dfd1d235d11d1
+      BASE_UNDER_TEST: dade9a53acef00155eaa31a733dbc4d9c83561bf
+      TREE_UNDER_TEST: 23ce3c16e8eab4a8b6d626ba9c2179e615437767
+      ZZ_HUB_GKE: ${{ matrix.gke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Merge the base into the head and hold the tree
+        run: |
+          drivers=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$HEAD_UNDER_TEST"
+          git checkout -q --detach "$HEAD_UNDER_TEST"
+          git config user.name example && git config user.email example@example.invalid
+          git merge -q --no-ff -m merged "$BASE_UNDER_TEST"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE_UNDER_TEST"
+          echo "tree $(git rev-parse 'HEAD^{tree}')"
+          if [ "${{ matrix.test }}" != TestHubFileOnKubernetes ]; then
+            git checkout "$drivers" -- packages/envoy/infra/gcp/clusteredhub_zz_{guide,later,newhub,tester,whole}_test.go
+            git show "$drivers:.github/zz-await.patch" | git apply
+            sed -i "s/'^TestHubFileOnKubernetes\$'/'^${{ matrix.test }}\$'/; s/-test.timeout 60m/-test.timeout 105m/" scripts/e2e/hub-file-restart-kind.sh
+            grep -n 'test.run' scripts/e2e/hub-file-restart-kind.sh | grep '${{ matrix.test }}' | grep 105m
+          fi
+          if [ -n "$ZZ_HUB_GKE" ]; then
+            git checkout "$drivers" -- packages/envoy/infra/gcp/clusteredhub_zz_gke_test.go packages/envoy/infra/gcp/clusteredhub_zz_move_test.go
+            git show "$drivers:.github/zz-gke.patch" | git apply
+            sed -i 's/^apiVersion: kind.x-k8s.io\/v1alpha4$/&\nnetworking: {apiServerAddress: 127.0.0.1, apiServerPort: 443}/' scripts/e2e/hub-file-restart-kind.sh
+            grep -n -A1 '^apiVersion: kind.x-k8s.io' scripts/e2e/hub-file-restart-kind.sh | grep 'apiServerPort: 443'
+            mkdir -p "$RUNNER_TEMP/plugin" "$RUNNER_TEMP/evidence"
+            git show "$drivers:.github/gke-gcloud-auth-plugin" > "$RUNNER_TEMP/plugin/gke-gcloud-auth-plugin"
+            chmod +x "$RUNNER_TEMP/plugin/gke-gcloud-auth-plugin"
+            echo "$RUNNER_TEMP/plugin" >> "$GITHUB_PATH"
+            echo "ZZ_PLUGIN_LOG=$RUNNER_TEMP/evidence/plugin.log" >> "$GITHUB_ENV"
+          fi
+          case "${{ matrix.break }}" in
+            none) ;;
+            .github/*) git show "$drivers:${{ matrix.break }}" | git apply ;;
+            *) git apply "${{ matrix.break }}" ;;
+          esac
+          git status --short
+          git diff --stat
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          cache: false
+          token: ''
+      - name: Run the proof
+        env:
+          HUB_FILE_RESTART_EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: |
+          command -v gke-gcloud-auth-plugin || echo "no gke-gcloud-auth-plugin on PATH"
+          ls -la ~/.kube 2>&1 || true
+          bash scripts/e2e/hub-file-restart-kind.sh
+      - name: Who asked the plugin
+        if: always()
+        run: |
+          if [ -n "$ZZ_HUB_GKE" ]; then
+            sed -E 's/^[^ ]+ //' "$RUNNER_TEMP/evidence/plugin.log" | sed -E 's#/[^ ]*/##g' | sort | uniq -c
+          fi
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/evidence

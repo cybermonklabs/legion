@@ -1,0 +1,19 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_file_automation_test.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file_automation_test.go
+@@ -231,11 +231,16 @@
+ 	return h
+ }
+ 
++var scratchCluster func(*gcp.ClusteredNatsHubArgs, string)
++
+ func newHubStackOn(t *testing.T, plugins, kubeconfig string, limit time.Duration) *hubStack {
+ 	t.Helper()
+ 	h := &hubStack{t: t, limit: limit}
+ 	h.stack = newPulumiStack(t, plugins, "hub-file", func(ctx *pulumi.Context) error {
+ 		h.args.Kubeconfig = pulumi.String(kubeconfig)
++		if scratchCluster != nil {
++			scratchCluster(h.args, kubeconfig)
++		}
+ 		_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
+ 		return err
+ 	})
