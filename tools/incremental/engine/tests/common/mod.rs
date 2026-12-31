@@ -21,6 +21,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -147,7 +148,7 @@ pub struct Closures<'a> {
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
-    pub claims: RefCell<Vec<String>>,
+    pub claims: Rc<RefCell<Vec<String>>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
@@ -201,7 +202,7 @@ impl<'a> Closures<'a> {
             replaces_unread: false,
             loaded: None,
             claim: None,
-            claims: RefCell::default(),
+            claims: Rc::default(),
             hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),

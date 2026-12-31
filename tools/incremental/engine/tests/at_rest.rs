@@ -6,12 +6,13 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Question, Ran, Unit, Why};
+use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Question, Ran, Unit, Use, Why};
 use incremental::store::Withdrawal;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::rc::Rc;
 
 /// How often each unit started.
 type Starts = RefCell<BTreeMap<String, usize>>;
@@ -465,5 +466,80 @@ fn a_run_ends_in_which_somebody_withdraws_a_result_before_another_one_is_given_o
         }
         most_now.set(0);
         runs_nothing(&scratch, &mut plugin);
+    }
+}
+
+/// The units of which the plug-in holds a claim, by what it was asked and told.
+fn held(claims: &[String]) -> BTreeSet<&str> {
+    let mut held = BTreeSet::new();
+    for line in claims {
+        let (unit, what) = line.split_once(' ').unwrap();
+        match what {
+            "let go" => held.remove(unit),
+            "starts" => false,
+            _ => held.insert(unit),
+        };
+    }
+    held
+}
+
+/// Another run was there when `a` was to be put back, so it is decided again under its claim, and by then no result may be used: it
+/// has to run, and keeps the claim. But it starts no more in this run: it took too long in it (`took_long`), or it started as often as
+/// a unit can. Then its claim is given back at once, before `last`, which needs the other one, starts: else the other run waits for it as
+/// long as the units take that are left.
+#[test]
+fn the_claim_of_a_unit_that_does_not_start_any_more_is_given_back() {
+    for took_long in [true, false] {
+        let scratch = Scratch::new();
+        let (starts, store) = (Starts::default(), scratch.store());
+        let (is_on, claims) = (Cell::new(false), Rc::new(RefCell::new(Vec::new())));
+        let off = || {
+            store.withdraw(&Withdrawal::Off { why: "a test".to_owned() }).unwrap();
+        };
+        let run = |name: &str| {
+            count(&starts, name);
+            claims.borrow_mut().push(format!("{name} starts"));
+            let is_first = starts.borrow()[name] == 1;
+            if is_on.get() && (name == "a" || took_long && is_first) {
+                store.withdraw(&Withdrawal::On).unwrap();
+            }
+            let to = format!("out/{name}");
+            scratch.write(&to, "1");
+            with_path(done(name, Vec::new()), "text", &to)
+        };
+        let mut long = unit("a");
+        long.time_ms = Some(if took_long { 200 } else { 60_000 });
+        let units = vec![long, unit("beside"), needs("last", &["beside"])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+        plugin.claims = claims.clone();
+        plugin.claim = Some(Box::new(|name, what| {
+            if name != "a" || !is_on.get() {
+                return Claim::Mine;
+            }
+            match what {
+                Use::Keep => fs::remove_file(scratch.path("out/a")).unwrap(),
+                Use::PutBack => off(),
+            }
+            Claim::Again
+        }));
+        scratch.drive(&mut plugin);
+        starts.take();
+        claims.take();
+        is_on.set(true);
+        if took_long {
+            off();
+            plugin.endless = vec!["a".to_owned()];
+        }
+        let ends = scratch.drive(&mut plugin);
+        let claims = claims.take();
+        let what = format!("{took_long}: {starts:?}, {ends:?}, {claims:?}");
+        let says = if took_long { "it took longer than its" } else { "it started 18 times in this run" };
+        assert!(matches!(&ends["a"], End::Failed(_, why) if why.contains(says)), "{what}");
+        assert!(claims.iter().any(|line| line == "a PutBack Again"), "{what}");
+        assert_eq!(held(&claims), BTreeSet::new(), "{what}");
+        let after = claims.iter().rposition(|line| line == "a PutBack Again").unwrap();
+        let place = |what: &str| claims[after..].iter().position(|line| line == what);
+        let (gone, starts) = (place("a let go").unwrap(), place("last starts"));
+        assert!(starts.map_or(took_long, |starts| gone < starts), "{what}");
     }
 }

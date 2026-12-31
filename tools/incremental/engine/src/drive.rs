@@ -886,6 +886,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             if matches!(verdict, Verdict::Run(_))
                 && let Some(end) = self.stays_failed(&unit.unit).cloned()
             {
+                done.push(unit.unit.clone());
                 self.end(&unit, end)?;
                 continue;
             }
@@ -1047,6 +1048,8 @@ impl<'a, 'b> Drive<'a, 'b> {
                     }
                 };
                 self.engine.stays_failed_now(&unit.unit);
+                // Nobody starts it, so no end of a run gives its claim back.
+                self.engine.let_go(&[&unit.unit])?;
                 self.end(&unit, end)?;
             }
             if units.is_empty() {
