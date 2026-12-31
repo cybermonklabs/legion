@@ -1810,6 +1810,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = {"LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     services = ["postgres"],
+    shard_count = 4,
     tools = ["postgresql"],
     deps = [
         "//packages/envoy/clock",

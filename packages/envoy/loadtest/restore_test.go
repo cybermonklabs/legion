@@ -652,6 +652,7 @@ func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) 
 	}
 	for _, stmt := range []string{
 		`create extension if not exists pg_textsearch`,
+		`create table projects (key text, created_at timestamptz)`,
 		`create table bm25_items (id integer, body text) with (parallel_workers = 2)`,
 		`insert into bm25_items select g, 'word' || (g % 97) from generate_series(1, 100000) g`,
 		`analyze bm25_items`,
