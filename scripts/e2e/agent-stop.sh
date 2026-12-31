@@ -88,7 +88,7 @@ list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-
   } | sort -u -k 1,1 |
   while read -r file known; do
     each=${file%/environ}
-    read -r state 2>/dev/null <"$each/stat" || continue
+    state=$(cat "$each/stat" 2>/dev/null) || continue
     set -- ${state##*) }
     case $1 in [XZ]) continue ;; esac
     id=${each#/proc/}:${20}
