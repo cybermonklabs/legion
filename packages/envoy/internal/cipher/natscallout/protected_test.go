@@ -59,7 +59,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		t.Helper()
 		req.UserNkey = userKey
 		req.Received = now
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -77,7 +77,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind == config.NATSOperator {
 			continue
 		}
@@ -131,6 +131,13 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
+				}
+			case config.NATSDispatchListener:
+				entry.MachineID = "example-machine"
+				owner = natsgrant.ListenerPairOwner(entry.MachineID)
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
 				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
@@ -207,8 +214,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				require.Equal(t, account, decision.Account)
 				check(t, Request{}, decision, []string{
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
-					"$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + bus.RetentionDurable,
 				}, []string{

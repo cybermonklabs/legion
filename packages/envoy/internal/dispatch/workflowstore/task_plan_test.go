@@ -130,3 +130,36 @@ func TestNamedMergerHoldsNextChangeUntilDeliveryStands(t *testing.T) {
 		})
 	}
 }
+
+// TestANeedByAMovedFixsBlockBelongsToTheNextChange checks the next change's membership when a fix
+// was moved onto a document task's block: the fix keeps its earlier slot key, and a task needs it by
+// the stored block key. That task belongs to the next change, so it does not hold the fix. The
+// control row adds an unstarted current task, which holds the fix.
+func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
+	t.Parallel()
+	const issue = "LEG-1"
+	fix := PlanTask{ID: "x-doc", BlockID: issue + "/plan#x-doc@1", SlotKey: "default/x", Role: "implementer"}
+	after := PlanTask{ID: "x-after", Role: "implementer",
+		QualifiedNeeds: []report.TaskNeed{{Reference: "dispatch://" + issue + "/plan#x-doc", Issue: issue, TaskKey: fix.BlockID}}}
+	for _, tc := range []struct {
+		name  string
+		tasks []PlanTask
+		held  bool
+	}{
+		{name: "the task that needs the fix by its block", tasks: []PlanTask{fix, after}},
+		{name: "control: an unstarted current task beside them", tasks: []PlanTask{fix, after, {ID: "current", Role: "implementer"}}, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tc.tasks}, bySlug: map[string]int{},
+				byTaskKey: map[string]taskSlotState{fix.TaskKey(): {fixesDefect: "defect-receipt"}}}
+			w.Issue = issue
+			for i, task := range tc.tasks {
+				w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
+				w.bySlug[task.ID] = i
+			}
+			if held := w.currentChangeUnfinished(); held != tc.held {
+				t.Fatalf("the next change is held %t, want %t: fix key %s, need key %s", held, tc.held, fix.TaskKey(), fix.BlockID)
+			}
+		})
+	}
+}

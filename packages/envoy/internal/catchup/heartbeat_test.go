@@ -23,14 +23,14 @@ func TestTheWaitOfARefusalIsDrawnAtRandomBetweenOneAndFiveSeconds(t *testing.T) 
 	}
 }
 
-func TestTheMomentOfARenewalIsDrawnAtRandomBetweenFourAndSixMinutesBeforeTheEnd(t *testing.T) {
+func TestTheMomentOfARenewalIsDrawnAtRandomBetweenSixAndEightMinutesBeforeTheEnd(t *testing.T) {
 	t.Parallel()
 	drawn := map[int]int{}
 	for range 1000 {
 		before := catchup.RenewBefore()
-		require.GreaterOrEqual(t, before, 4*time.Minute)
-		require.LessOrEqual(t, before, 6*time.Minute)
-		drawn[int((before-4*time.Minute)/(30*time.Second))]++
+		require.GreaterOrEqual(t, before, 6*time.Minute)
+		require.LessOrEqual(t, before, 8*time.Minute)
+		drawn[int((before-6*time.Minute)/(30*time.Second))]++
 	}
 	for half := range 4 {
 		require.Greater(t, drawn[half], 100, "renewals of 1000 by half minute: %v", drawn)

@@ -4,7 +4,6 @@ package schemanodes
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -126,7 +125,7 @@ func TestThisBuildServesItsOwnCreationsFromAStoreOfEitherText(t *testing.T) {
 				t.Errorf("from a store that holds %+v this build serves the creations %+v, want %+v", row.stored, created, row.want)
 			}
 			text, wanted := encodeSchema(t, served), encodeSchema(t, own)
-			t.Logf("store %+v: serves %+v at version %d, SHA-256 %x; blocks.json %x", row.stored, creationsOf(t, served), served.Version, sha256.Sum256(text), sha256.Sum256(wanted))
+			t.Logf("store %+v: serves %+v at version %d", row.stored, creationsOf(t, served), served.Version)
 			if row.want == release && string(text) != string(wanted) {
 				t.Errorf("this build serves\n%s\nwant its own manifest\n%s", text, wanted)
 			}
