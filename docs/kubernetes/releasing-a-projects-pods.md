@@ -265,6 +265,7 @@ It also takes each claim of the pod out of any pod update round, so a round open
 The release waits up to twice `worker_stop_timeout_seconds` for each such stop to be stored before it finishes.
 Each such claim's line ends `queued (the next boot does not start it)`.
 When the stop was not stored in that time, the line names how the claim's own record stands instead and whether the next boot starts it, and adds why the stop was not stored, in parentheses.
+In a daemon left running, the read of the task roster that the finish asks for can start such a claim again in the pod it left, where the release reopened the task its phase held: it runs there on its disk, as the retry in step 2 below starts it.
 The controller's pod, a repository cache or an image probe is left when the volume guard refuses its delete or when the Sandbox was written after the release read it.
 The controller's pod is left too when the controller's claim was not stored stopped in time, and so is a Sandbox whose labels name no kind that the release deletes.
 When the controller's pod is left, the release gives the controller's claim the daemon's stop, as it gives a left issue pod's claims, and waits for that stop in the same way, so the controller's line ends `queued (the next boot does not start it)`.
@@ -274,7 +275,7 @@ Move nothing while such a pod stands, and recover it in this order:
    The boot ends the release and starts each claim it stopped again in that cluster, except the claims the boot leaves stopped, as this section says above, and the left pod's claims stay queued, which no boot starts.
    If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
 
-2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
+2. For each claim of that pod that is still queued (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
    Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read finds work).
 
 3. Run the release again.

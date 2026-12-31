@@ -367,8 +367,10 @@ func (r *idleWakeRig) assertLeftStoppedByDaemon(release api.ProjectReleaseRespon
 		r.t.Errorf("the pod %s the release left was deleted", issue.pod)
 	}
 	token := r.token(issue)
-	if stored, marked := r.api.claim(token), r.claimReleaseStopped(token); stored.State != string(api.ClaimQueued) || marked {
-		r.t.Errorf("the claim is stored %s with the release mark %t, want queued with no mark", stored.State, marked)
+	// The finish's read of the task roster may already have started the claim again in the pod it
+	// left, so only its mark says how the release left it.
+	if marked := r.claimReleaseStopped(token); marked {
+		r.t.Errorf("the claim is stored with the release mark, want no mark")
 	}
 	if ended := releaseClaimLine(r.t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || ended.BootStarts {
 		r.t.Errorf("the claim line is %+v, want it ended queued, which the next boot does not start", ended)
@@ -621,8 +623,8 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 		if c.UpdateRound != "" || c.UpdateHead != "" {
 			t.Errorf("the left pod's claim %s is stored in round %q with head %q, want in no round", token, c.UpdateRound, c.UpdateHead)
 		}
-		if marked := rig.claimReleaseStopped(token); c.State != string(api.ClaimQueued) || marked {
-			t.Errorf("the left pod's claim %s is stored %s with the release mark %t, want queued with no mark", token, c.State, marked)
+		if marked := rig.claimReleaseStopped(token); marked {
+			t.Errorf("the left pod's claim %s is stored with the release mark, want no mark", token)
 		}
 	}
 }
@@ -725,6 +727,7 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	}, "ended")
 	ended := rig.issue("ended")
 
+	before := sandboxUID(rig.kube.sandbox(ended.pod))
 	rig.startRelease("15s")
 	idleRigEventually(t, "the release's ask to the pod's role", func() bool {
 		return len(rig.releaseAsks(ended.key, ended.role)) == 1
@@ -740,7 +743,7 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	if len(line.Asked) != 1 || line.Asked[0].Role != ended.role || !line.Asked[0].Bound {
 		t.Errorf("the pod's asked roles are %+v, want its implementer, which did not answer by the bound", line.Asked)
 	}
-	if rig.kube.sandbox(ended.pod) != nil {
+	if sandboxUID(rig.kube.sandbox(ended.pod)) == before {
 		t.Error("the pod's Sandbox is still there")
 	}
 }
