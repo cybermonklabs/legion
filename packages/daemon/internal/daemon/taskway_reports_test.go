@@ -55,6 +55,7 @@ type savedReportRig struct {
 	role   claim.Token
 	taker  *reportTaker
 	record *recordedLaunches
+	told   []string
 	logged *bytes.Buffer
 }
 
@@ -74,7 +75,11 @@ func newSavedReportRig(t *testing.T) *savedReportRig {
 		launch(custodyTestIssue, 4, mustClaimToken(t, custodyTestIssue, claim.RoleReviewer)),
 		launch("LEGION-210", 3, mustClaimToken(t, "LEGION-210", claim.RoleImplementer)),
 	}}, logged: &bytes.Buffer{}}
-	rig.savedReports = savedReports{launches: rig.record, dispatch: rig.taker, log: slog.New(slog.NewJSONHandler(rig.logged, nil))}
+	rig.savedReports = savedReports{launches: rig.record, dispatch: rig.taker, log: slog.New(slog.NewJSONHandler(rig.logged, nil)),
+		tellArchitect: func(_ context.Context, _, _, reason string) error {
+			rig.told = append(rig.told, reason)
+			return nil
+		}}
 	return rig
 }
 
