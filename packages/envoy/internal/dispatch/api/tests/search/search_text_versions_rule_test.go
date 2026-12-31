@@ -176,6 +176,20 @@ type r3World struct {
 	deps                          core.Deps
 	keys, specs                   []string
 	firstComments, messages, asks []string
+	owing, committing             time.Duration
+	commits                       int
+}
+
+// r3Steps is INFRA-9347 measurement only: the time each step of the test took, logged in one line.
+type r3Steps struct {
+	last  time.Time
+	steps []string
+}
+
+func (s *r3Steps) mark(step string) {
+	now := time.Now()
+	s.steps = append(s.steps, step+"="+now.Sub(s.last).Round(time.Millisecond).String())
+	s.last = now
 }
 
 func newR3World(t *testing.T) *r3World {
@@ -251,7 +265,11 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
+	owingFrom := time.Now()
 	apitest.AwaitOwingNothingOn(t, w.database, w.specs[n])
+	w.owing += time.Since(owingFrom)
+	committingFrom := time.Now()
+	defer func() { w.committing += time.Since(committingFrom); w.commits++ }()
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -357,68 +375,109 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
+	steps := &r3Steps{last: began}
+	w := &r3World{}
+	defer func() {
+		t.Logf("r3 steps: %s; spec-version owing waits %s, %d spec-version commits %s",
+			strings.Join(steps.steps, " "), w.owing.Round(time.Millisecond), w.commits, w.committing.Round(time.Millisecond))
+	}()
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
-	w := newR3World(t)
+	w = newR3World(t)
+	steps.mark("world")
 	clients := storetest.RequireClients(t, w.database)
+	steps.mark("clients")
 
 	for round := range r3Half {
 		w.writeRound(t, round)
+		steps.mark(fmt.Sprintf("round%d", round))
 	}
 	w.Settle(t)
+	steps.mark("settle1")
 	apitest.FillTextVersions(t, w.database)
+	steps.mark("fillW1")
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
 		t.Fatalf("C's first sweep: %v", err)
 	}
+	steps.mark("sweepW1")
 	for round := r3Half; round < r3Rounds; round++ {
 		w.writeRound(t, round)
+		steps.mark(fmt.Sprintf("round%d", round))
 	}
 	w.Settle(t)
+	steps.mark("settle2")
 	last := r3LastCut(t, w.database)
 	written := time.Since(began)
+	steps.mark("lastcut")
 	apitest.FillTextVersionsPast(t, w.database, last.cut)
+	steps.mark("fillW2")
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
 		t.Fatalf("C's second sweep: %v", err)
 	}
+	steps.mark("sweepW2")
 	if firstSweep.Narrowed == 0 || secondSweep.Narrowed == 0 {
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	keywordless := clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...))
+	keywordlessDump := clients.Dump(t, w.database, r3KeywordTables...)
+	steps.mark("dumpW")
+	keywordless := clients.Restore(t, keywordlessDump)
+	steps.mark("restoreA")
 	copied := storetest.CopyOf(t, keywordless)
+	steps.mark("copyB")
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
+	steps.mark("openAB")
 	apitest.FillTextVersionsPast(t, a, last.cut)
+	steps.mark("fillA")
 	apitest.FillTextVersionsPast(t, b, last.cut)
+	steps.mark("fillB")
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
 	}
+	steps.mark("sweepB")
 	if swept.Narrowed == 0 || swept.KeptWhole == 0 || swept.Left != 0 {
 		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
 	}
 	requireR3Specials(t, w, b)
+	steps.mark("specials")
 	cuts := r3Cuts(t, a, last)
+	steps.mark("cuts")
 	if stripped {
 		r3Strip(t, b)
 		r3Strip(t, w.database)
+		steps.mark("strip")
 	}
-	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
+	bDump := clients.Dump(t, b)
+	steps.mark("dumpB")
+	restoredD := clients.Restore(t, bDump)
+	steps.mark("restoreD")
+	d := r3Open(t, restoredD, "D")
+	steps.mark("openD")
 	built := time.Since(began)
 
+	servedA := r3Served(t, a)
+	steps.mark("serveA")
+	servedB := r3Served(t, b)
+	steps.mark("serveB")
+	servedD := r3Served(t, d)
+	steps.mark("serveD")
 	databases := []r3Database{
-		{"A (filled, no sweep)", r3Served(t, a)},
-		{"B (filled and swept)", r3Served(t, b)},
+		{"A (filled, no sweep)", servedA},
+		{"B (filled and swept)", servedB},
 		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
-		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
+		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", servedD},
 	}
-	for _, database := range databases {
+	for index, database := range databases {
 		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
+		steps.mark(fmt.Sprintf("analyze%d", index))
 	}
 	queries := r3ReadQueries(t, w)
+	steps.mark("queries")
 	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
 		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
 
@@ -438,6 +497,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		}
 	}
 	statementsRan := time.Since(statementsFrom)
+	steps.mark("statements")
 
 	mismatches, statements := 0, 0
 	for index, at := range cuts {
@@ -470,6 +530,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	if mismatches > 10 {
 		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
 	}
+	steps.mark("compare")
 
 	narrowed, latest, returned := 0, 0, map[string]bool{}
 	for index, at := range cuts {
@@ -497,9 +558,11 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
 			narrowed, latest)
 	}
+	steps.mark("versionsAt")
 	if missed := r3IssueVersionsNotIn(t, a, returned); len(missed) > 0 {
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
+	steps.mark("versionsNotIn")
 
 	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
@@ -515,6 +578,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 			}
 		}
 	}
+	steps.mark("routes")
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
 	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
