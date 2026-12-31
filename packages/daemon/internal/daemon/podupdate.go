@@ -640,13 +640,6 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, cacheHeldReason(err), clock)
 		return
 	}
-	if err := s.endOutsideTaskScopesBeforeReplacement(ctx, pod, live); err != nil {
-		if ctx.Err() == nil {
-			s.log.Info("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
-				"issue", issue, "round", round, "pod", pod, "error", err)
-		}
-		return
-	}
 	replace.openedAt, replace.repository = roundOpenedAt(told, round), origin
 	recorded, ok := s.recordRoundReplacement(ctx, replace)
 	if !ok {
@@ -658,6 +651,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		ended    roundEnd
 		asked    bool
 		cacheErr error
+		scopeErr error
 	)
 	due := rc.due(issue, round, recorded.Operation, at, &ended)
 	check := func(ctx context.Context) error {
@@ -669,9 +663,23 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
-		return due(ctx)
+		if err := due(ctx); err != nil {
+			return err
+		}
+		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, live); scopeErr != nil {
+			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
+		}
+		return nil
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
+		if errors.Is(err, errReplacementNotDue) && scopeErr != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
+					"issue", issue, "round", round, "pod", pod, "error", err)
+			}
+			s.tellLateRound(ctx, issue, live, round, pod, reasons, outsideScopeReason(scopeErr), clock)
+			return
+		}
 		if errors.Is(err, errReplacementNotDue) {
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			if cacheErr != nil {
@@ -726,12 +734,36 @@ func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context,
 				return fmt.Errorf("end the scope of %s task %s in pod %s before the round replaces it: %w", launch.Issue, launch.Task, pod, err)
 			}
 			err := s.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now()})
-			if err != nil && !errors.Is(err, store.ErrTaskCustodyChanged) {
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				err = s.scopeEndRecordedSince(ctx, launch, pod)
+			}
+			if err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (s *supervision) scopeEndRecordedSince(ctx context.Context, launch store.SavedTaskLaunch, pod string) error {
+	now, err := s.supervisor.store.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if loc := now.ProcessLocator; now.ScopeEnd == nil && loc != nil && loc.Sandbox != nil && loc.Sandbox.PodUID == pod {
+		return fmt.Errorf("the scope end of %s task %s in pod %s was not recorded, and its launch still names that pod", launch.Issue, launch.Task, pod)
+	}
+	return nil
+}
+
+func outsideScopeReason(err error) stallReason {
+	return func() string {
+		return boundPastReason + "The daemon does not replace the pod until the scope of each task run for another team in it has ended. " +
+			"Ending such a scope returned: " + readError(err) + "."
+	}
 }
 
 func cacheHeldReason(err error) stallReason {

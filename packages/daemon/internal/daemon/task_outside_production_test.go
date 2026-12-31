@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
@@ -915,12 +916,109 @@ func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThe
 	if ended.ScopeEnd == nil || ended.EndedAt == nil {
 		t.Fatalf("after the round the outside launch is %+v, want its scope end recorded against the recorded pod", ended)
 	}
-	replaced := &outsideScopeFixture{prove: func(context.Context, runtime.Locator, uint64) error {
-		return fmt.Errorf("task: pod replaced-pod is not the recorded pod %s", podUpdatePod)
+	var queued int
+	if err := rig.st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and issue = $2
+		and payload->>'sourceIssue' = $3 and payload->>'attempt' = $4 and (payload->>'launch')::bigint = $5
+		and payload->'execution'->'scope_end'->>'kind' = 'stopped'`, string(record.OutboxKindTaskLaunchExecution), podUpdateIssue,
+		outside.Issue, outside.Attempt, outside.Launch).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 {
+		t.Fatalf("the round queued %d executions of the outside launch with its stopped scope for %s, want 1", queued, podUpdateIssue)
+	}
+}
+
+func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	ctx := rig.ctx
+	implementer := rig.claimOf(claim.RoleImplementer)
+	if _, err := rig.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now()) on conflict do nothing`, podUpdateIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := rig.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda", Launch: 1},
+		team.TeamRun, implementer.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+		t.Fatal(err)
+	}
+	var held []supervise.PodReplacementHold
+	var afterGone supervise.Claim
+	rig.s.runtime = &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(context.Context, runtime.Locator, uint64) error {
+		held = append(held, rig.claimOf(claim.RoleImplementer).PodReplacement)
+		rig.sup.post(implementer.Token, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *implementer.Locator, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the round stopped the outside task's scope",
+		}})
+		rig.awaitPosted(claim.RoleImplementer)
+		afterGone = rig.claimOf(claim.RoleImplementer)
+		return nil
 	}}
-	w := &workflowRuntime{bootStore: rig.st, outbox: &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: replaced}}}, now: time.Now}
-	if err := w.endOutsideTaskScope(ctx, ended, nil); err != nil {
-		t.Fatalf("the relaunch after the replacement still needs the replaced pod: %v", err)
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.awaitReplacement(1, "once the implementer answered")
+	if len(held) != 1 || !held[0].Matches(implementer.Locator) {
+		t.Fatalf("the round stopped the outside task's scope while the implementer held %+v, want its process held for the replacement", held)
+	}
+	if afterGone.Budgets != implementer.Budgets || afterGone.DeathCharged || afterGone.EndedWork.Died || !afterGone.EndedWork.Displaced {
+		t.Fatalf("once the round stopped its outside task's scope the implementer is %s with budgets %+v (before %+v), death charged %t and ended work %+v, want it displaced with nothing charged",
+			afterGone.State, afterGone.Budgets, implementer.Budgets, afterGone.DeathCharged, afterGone.EndedWork)
+	}
+}
+
+func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	ctx := rig.ctx
+	implementer := rig.claimOf(claim.RoleImplementer)
+	if _, err := rig.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now()) on conflict do nothing`, podUpdateIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := rig.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda", Launch: 1},
+		team.TeamRun, implementer.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("the launcher of the pod is not connected")
+	rig.s.runtime = &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(context.Context, runtime.Locator, uint64) error { return refused }}
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	testwait.Eventually(t, "the round to try its replacement and find the outside scope not ended", func() bool {
+		rig.tick()
+		return len(rig.notDue()) > 0
+	})
+	rig.awaitClaim(claim.RoleImplementer, "its process released from the replacement that did not happen", func(c supervise.Claim) bool {
+		return c.PodReplacement == (supervise.PodReplacementHold{})
+	})
+	if notices := rig.notices(); len(notices) != 0 {
+		t.Fatalf("before the bound the controller was told %+v, want nothing", notices)
+	}
+
+	rig.clockAt(podUpdateBound)
+	rig.tick()
+	if replaced := rig.replacements(); len(replaced) != 0 {
+		t.Fatalf("the pod was replaced %+v while the outside task's scope in it had not ended", replaced)
+	}
+	notices := rig.notices()
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "until the scope of each task run for another team in it has ended") ||
+		!strings.Contains(notices[0].Reason, refused.Error()) {
+		t.Fatalf("at the bound the controller was told %+v, want one update-stalled notice that names the outside scope and %q", notices, refused)
 	}
 }
 
