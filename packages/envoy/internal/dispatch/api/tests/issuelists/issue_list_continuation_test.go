@@ -2055,27 +2055,52 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 	}
 }
 
-// TestTheIssueListContinuationRefusesInTheSpecsOrder sends each request of the refusals' decision
-// table, one subtest each, on both routes where a row applies, over issuelistseed.AccessTree: PA
-// public, PB private, Member on PB's access list and Outsider not. Each refusal asserts its status
-// and code, a body with no member of the list, no rel="next", and no write anywhere in the
-// database (databaseFingerprint). The rows that answer 200 assert their own answers: row 4 the
-// cursor page of changed_after and no change to either continuation table; row 16 a new
-// continuation, its row, key rows and rel="next", beside the one that answered 410 (row 15's on
-// GET /api/v2/issues, one whose stored expires_at passed on the project route); row 17 the same
-// items, total, offset and Link as the same page without continuation=true, and no new row. The
-// expired rows set no clock: row 7 re-encodes the token's own expiry into the past and sends it
-// while its row is live, then moves the row's stored expires_at into the past by SQL, runs one
-// maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again; row
-// 9 moves the stored expires_at alone and sends the token its first page answered, whose own
+// The parts of TestTheIssueListContinuationRefusesInTheSpecsOrder send each request of the
+// refusals' decision table, one subtest each, on both routes where a row applies, over
+// issuelistseed.AccessTree: PA public, PB private, Member on PB's access list and Outsider not.
+// Each refusal asserts its status and code, a body with no member of the list, no rel="next", and
+// no write anywhere in the database (databaseFingerprint). The rows that answer 200 assert their
+// own answers: row 4 the cursor page of changed_after and no change to either continuation table;
+// row 16 a new continuation, its row, key rows and rel="next", beside the one that answered 410
+// (row 15's on GET /api/v2/issues, one whose stored expires_at passed on the project route); row 17
+// the same items, total, offset and Link as the same page without continuation=true, and no new
+// row. The expired rows set no clock: row 7 re-encodes the token's own expiry into the past and
+// sends it while its row is live, then moves the row's stored expires_at into the past by SQL, runs
+// one maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again;
+// row 9 moves the stored expires_at alone and sends the token its first page answered, whose own
 // expiry is still to come; row 10 re-encodes another expiry still to come, its row live. Rows 15,
-// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 13 also sends another
-// owner's token at a place at and past its list's total and on another route, each 400
+// 16 and 18 run last in part 1, as row 15 takes Member off PB's access list. Row 13 also sends
+// another owner's token at a place at and past its list's total and on another route, each 400
 // PAGE_TOKEN_CALLER, since a row's owner is compared before its other fields. Row 14 also sends a
 // sort the first page did not, and another filter at a place outside the list, which is 400
-// PAGE_TOKEN_FILTERS too, since the filters are compared before the place.
-func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
+// PAGE_TOKEN_FILTERS too, since the filters are compared before the place. Each part runs its rows
+// on a server and an AccessTree of its own, beside the other parts: part 1 rows 1 to 6 and 15 to
+// 18, part 2 rows 7 to 13 and part 3 row 14 and a token's refusal before a filter's. On one server
+// the rows ran one after another, close to the 60 s that a case may take.
+func TestTheIssueListContinuationRefusesInTheSpecsOrderPart1(t *testing.T) {
 	t.Parallel()
+	requireContinuationRefusalsPart(t, 1)
+}
+
+func TestTheIssueListContinuationRefusesInTheSpecsOrderPart2(t *testing.T) {
+	t.Parallel()
+	requireContinuationRefusalsPart(t, 2)
+}
+
+func TestTheIssueListContinuationRefusesInTheSpecsOrderPart3(t *testing.T) {
+	t.Parallel()
+	requireContinuationRefusalsPart(t, 3)
+}
+
+// continuationRefusalParts is the count of the functions
+// TestTheIssueListContinuationRefusesInTheSpecsOrderPartN above. A part function added there needs
+// this count raised; runIn refuses a row that names a part outside 1 to this count, but it cannot see
+// a part function that is missing.
+const continuationRefusalParts = 3
+
+// requireContinuationRefusalsPart runs the rows of TestTheIssueListContinuationRefusesInTheSpecsOrder
+// that name the part.
+func requireContinuationRefusalsPart(t *testing.T, part int) {
 	ctx := t.Context()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
@@ -2129,12 +2154,24 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		apitest.AssertUnchanged(t, label, before, unchanged)
 		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, apitest.ResponseCode(t, resp))
 	}
+	// The rows of parts 1 and 2 send the tokens of these first pages; part 3's rows read pages of their own.
 	lists := map[string]continued{}
-	for _, route := range routes {
-		lists[route.path] = firstPage(t, member, route.path, "limit=40")
+	if part != 3 {
+		for _, route := range routes {
+			lists[route.path] = firstPage(t, member, route.path, "limit=40")
+		}
 	}
 
-	t.Run("row 1: the decoder's refusal of a malformed value comes first", func(t *testing.T) {
+	runIn := func(of int, name string, row func(t *testing.T)) {
+		if of < 1 || of > continuationRefusalParts {
+			t.Fatalf("%q names part %d, want a part from 1 to %d", name, of, continuationRefusalParts)
+		}
+		if of == part {
+			t.Run(name, row)
+		}
+	}
+
+	runIn(1, "row 1: the decoder's refusal of a malformed value comes first", func(t *testing.T) {
 		for _, route := range routes {
 			refused(t, 1, "offset=x beside page_token on "+route.name, member,
 				route.path+"?offset=x&page_token="+lists[route.path].token.Encode(), http.StatusBadRequest, apicode.InvalidOffset)
@@ -2145,7 +2182,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			pbPath+"?offset=x&page_token="+lists[routes[1].path].token.Encode(), http.StatusBadRequest, apicode.InvalidOffset)
 	})
 
-	t.Run("row 2: the project route's 404 for a project the caller may not see", func(t *testing.T) {
+	runIn(1, "row 2: the project route's 404 for a project the caller may not see", func(t *testing.T) {
 		for _, query := range []struct{ label, query string }{
 			{"with a token", "page_token=" + lists[routes[1].path].token.Encode()},
 			{"with continuation=true", "continuation=true&limit=5"},
@@ -2155,7 +2192,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 3: changed_after takes neither continuation nor page_token", func(t *testing.T) {
+	runIn(1, "row 3: changed_after takes neither continuation nor page_token", func(t *testing.T) {
 		for _, route := range routes {
 			token := lists[route.path].token.Encode()
 			for _, query := range []struct{ label, query string }{
@@ -2168,7 +2205,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 4: changed_after with continuation=false reads its cursor page", func(t *testing.T) {
+	runIn(1, "row 4: changed_after with continuation=false reads its cursor page", func(t *testing.T) {
 		unchanged = nil
 		read := apitest.UnderTheSharedWait(t, "a changed_after read beside continuation=false", handler)
 		for _, route := range routes {
@@ -2192,7 +2229,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 5: offset beside page_token or continuation=true", func(t *testing.T) {
+	runIn(1, "row 5: offset beside page_token or continuation=true", func(t *testing.T) {
 		for _, route := range routes {
 			for _, query := range []struct{ label, query string }{
 				{"offset=0 beside page_token", "offset=0&page_token=" + lists[route.path].token.Encode()},
@@ -2204,7 +2241,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 6: a token that does not decode", func(t *testing.T) {
+	runIn(1, "row 6: a token that does not decode", func(t *testing.T) {
 		valid := lists[issuesPath].token.Encode()
 		raw, err := base64.RawURLEncoding.DecodeString(valid)
 		if err != nil {
@@ -2223,7 +2260,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 7: a token whose own expiry has passed, its row live and then swept", func(t *testing.T) {
+	runIn(2, "row 7: a token whose own expiry has passed, its row live and then swept", func(t *testing.T) {
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "limit=40")
 			forged := list.token
@@ -2248,7 +2285,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 8: a live expiry and an id that names no row", func(t *testing.T) {
+	runIn(2, "row 8: a live expiry and an id that names no row", func(t *testing.T) {
 		for _, route := range routes {
 			list := lists[route.path]
 			ghost := continuation.Token{ID: uuid.New(), Place: list.token.Place, Expires: list.token.Expires}
@@ -2256,7 +2293,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 9: a row whose stored expires_at has passed", func(t *testing.T) {
+	runIn(2, "row 9: a row whose stored expires_at has passed", func(t *testing.T) {
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "limit=40")
 			apitest.ExpireContinuation(t, database, list.token.ID)
@@ -2264,7 +2301,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 10: a token whose expiry is not its row's", func(t *testing.T) {
+	runIn(2, "row 10: a token whose expiry is not its row's", func(t *testing.T) {
 		for _, route := range routes {
 			list := lists[route.path]
 			later := list.token
@@ -2273,14 +2310,14 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 11: another route's or another project path's token", func(t *testing.T) {
+	runIn(2, "row 11: another route's or another project path's token", func(t *testing.T) {
 		issues, project := lists[routes[0].path].token.Encode(), lists[routes[1].path].token.Encode()
 		refused(t, 11, "GET /api/v2/issues's token on the project route", member, routes[1].path+"?limit=40&page_token="+issues, http.StatusBadRequest, apicode.PageTokenInvalid)
 		refused(t, 11, "the project route's token on GET /api/v2/issues", member, issuesPath+"?limit=40&page_token="+project, http.StatusBadRequest, apicode.PageTokenInvalid)
 		refused(t, 11, "another project path's token", member, pbPath+"?limit=40&page_token="+project, http.StatusBadRequest, apicode.PageTokenInvalid)
 	})
 
-	t.Run("row 12: a place outside the list", func(t *testing.T) {
+	runIn(2, "row 12: a place outside the list", func(t *testing.T) {
 		for _, route := range routes {
 			list := lists[route.path]
 			for _, place := range []struct {
@@ -2294,7 +2331,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 13: another owner's token", func(t *testing.T) {
+	runIn(2, "row 13: another owner's token", func(t *testing.T) {
 		for _, route := range routes {
 			list := lists[route.path]
 			refused(t, 13, "another owner's token on "+route.name, owner, list.target, http.StatusBadRequest, apicode.PageTokenCaller)
@@ -2312,7 +2349,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			routes[1].path+"?limit=40&page_token="+lists[routes[0].path].token.Encode(), http.StatusBadRequest, apicode.PageTokenCaller)
 	})
 
-	t.Run("row 14: another filter set", func(t *testing.T) {
+	runIn(3, "row 14: another filter set", func(t *testing.T) {
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "status=done&status=todo&limit=5")
 			token := list.token.Encode()
@@ -2334,7 +2371,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("a token's refusal comes before a filter's", func(t *testing.T) {
+	runIn(3, "a token's refusal comes before a filter's", func(t *testing.T) {
 		named := make([]string, contracts.MaxIssuePageLimit+1)
 		for i := range named {
 			named[i] = fmt.Sprintf("key=PA-%d", i+1)
@@ -2365,7 +2402,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("row 17: continuation=true beside a page_token reads as the same page without it", func(t *testing.T) {
+	runIn(1, "row 17: continuation=true beside a page_token reads as the same page without it", func(t *testing.T) {
 		unchanged = nil
 		for _, route := range routes {
 			list := lists[route.path]
@@ -2394,6 +2431,9 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
+	if part != 1 {
+		return
+	}
 	var lost continuation.Token
 	var lostTarget string
 	pbList := firstPage(t, member, pbPath, "limit=5")

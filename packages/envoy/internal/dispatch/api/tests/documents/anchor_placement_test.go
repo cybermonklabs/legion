@@ -149,6 +149,7 @@ func requireUploadRows(t *testing.T, server *testserver.AnchorServer, rows []upl
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := server.Rig(t, row.seed)
 			comment := rig.Comment(t, "On "+row.quote+".", row.quote, new(row.occurrence))
 			held := *comment.Anchor.BlockID
@@ -756,6 +757,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
+		t.Parallel()
 		rig := server.Rig(t, "Q Q\n\nQ\n")
 		comment := rig.Comment(t, "On the last Q of the first paragraph.", "Q", new(1))
 		first := *comment.Anchor.BlockID
@@ -784,6 +786,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a resolved row with an empty block id", func(t *testing.T) {
+		t.Parallel()
 		for _, mark := range []struct {
 			name string
 			take func(t *testing.T, rig *testserver.AnchorRig)
@@ -837,6 +840,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a mark across top-level blocks whose block goes", func(t *testing.T) {
+		t.Parallel()
 		rig := peers.Rig(t, "Intro.\n\nOne two three four.\n\nOutro.\n")
 		comment := rig.Comment(t, "On the marked words.", "two three four", nil)
 		held := *comment.Anchor.BlockID
@@ -860,6 +864,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a mark across two paragraphs whose words an accept deletes", func(t *testing.T) {
+		t.Parallel()
 		rig := peers.Rig(t, seedLong)
 		comment, held, _ := rig.MarkAcrossTwoParagraphs(t)
 		suggestion := rig.Suggestion(t, "beta gamma delta", "omega", nil)
@@ -882,6 +887,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a mark across two paragraphs whose words a peer deletes", func(t *testing.T) {
+		t.Parallel()
 		rig := peers.Rig(t, seedLong)
 		comment, held, peer := rig.MarkAcrossTwoParagraphs(t)
 
@@ -899,6 +905,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a peer's split into a paragraph with no id, then a named version", func(t *testing.T) {
+		t.Parallel()
 		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
@@ -924,6 +931,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a peer's split that repeats the id, then a named version", func(t *testing.T) {
+		t.Parallel()
 		for _, half := range []struct {
 			name, quote string
 		}{{name: "the mark in the first half", quote: "Alpha"}, {name: "the mark in the second half", quote: "beta"}} {
@@ -974,6 +982,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a create inside a peer's repeat of the id, then the settlement", func(t *testing.T) {
+		t.Parallel()
 		rig := peers.Rig(t, seedShort)
 		held := rig.BlockID(t, "Alpha beta.")
 		peer := rig.Peer(t)
