@@ -1107,6 +1107,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		if judged.turnsOnHolder {
 			withheld, err := keptRoleWithheld(ctx, cfg, role, holder)
 			if err != nil {
+				clearLedgerAttempt(cfg, judged.item, ledgered)
 				result.end = roleKeepDrainFailed
 				return result, fmt.Errorf("read the projects of role %s's holder %s before its kept message at %d: %w", role, holder, stored.Sequence, err)
 			}

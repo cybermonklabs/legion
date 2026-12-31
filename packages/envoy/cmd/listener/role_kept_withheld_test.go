@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -176,4 +177,36 @@ func TestAKeptMessageOfAPrivateRoleThatWaitedReachesItsHolderOnceItsEntryNamesTh
 	claims("PRIV")
 	runKeptRoleDrain(ctx, cfg, role)
 	handed("once the holder's entry names PRIV", 1)
+}
+
+func TestAKeptDrainThatCannotReadTheHoldersProjectsLeavesNoAttemptOpen(t *testing.T) {
+	t.Parallel()
+	const role, holder = "PRIV.kept-unread-projects", "ses_kept_unread_projects"
+	ctx, harness := testwait.Context(t), newListenerDeliveryHarness(t)
+	cfg := harness.config
+	cfg.privateProjects = listedCopy("PRIV").current
+	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}
+	entry.SetTokenProjects(session.TokenProjects{Named: []string{"PRIV"}, CheckedAt: time.Now().UnixMilli()})
+	claimRoleWith(t, harness, holder, role, entry)
+	item := passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "a message of PRIV")
+	if _, err := keepRoleMessage(cfg, role, item, bus.Keep{Keyed: true}); err != nil {
+		t.Fatalf("keep the message; the listener's log says why:\n%s", harness.logs.String())
+	}
+	head, err := readKeptLaneHead(ctx, harness.client, keptLane{role: role})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := setupPublishTestClient(t)
+	if cfg.sessions, err = session.OpenSessionRegistry(ctx, closed.Conn, session.WithSessionReplicas(1)); err != nil {
+		t.Fatalf("open the session registry that loses its connection: %v", err)
+	}
+	t.Cleanup(cfg.sessions.StopWatch)
+	closed.Close()
+	result, err := walkKeptRole(ctx, cfg, keptLane{role: role}, holder, entry, head, time.Now, func(report func()) { report() })
+	if err == nil || result.end != roleKeepDrainFailed || !strings.Contains(err.Error(), "read the projects of role") {
+		t.Fatalf("UNKNOWN: the walk ended %+v (%v), want it to fail reading the holder's projects", result, err)
+	}
+	if ledgerAttempted(t, cfg, bus.MsgIDKey(item).String(), holder) {
+		t.Errorf("the walk that could not read the holder's projects left its attempt of the message open in the delivery ledger")
+	}
 }
