@@ -228,7 +228,7 @@ func (c *ownersCase) take(n int) {
 	}
 	p := c.processes[n]
 	how := "with the writer it had"
-	if p == nil || p.stopped || p.queued > 0 || c.oneIn(2) {
+	if p == nil || p.stopped || c.oneIn(2) {
 		how = "as a new process"
 		if p != nil {
 			p.stopped = true
@@ -262,7 +262,9 @@ func (c *ownersCase) take(n int) {
 		p.again = c.mayStand(row.word)
 	}
 	c.say("%s takes the slice %s under %s; its row names %s; it sends %d earlier words again", p.name, how, p.log, c.entry(row.number), len(p.again))
-	p.w.Known(c.session, row.number, time.Now().UnixNano())
+	if !p.w.Known(c.session, row.number, time.Now().UnixNano()) {
+		c.fail("Known does not take effect for a session with nothing under way")
+	}
 }
 
 func (c *ownersCase) mayStand(word int) []int {
@@ -308,7 +310,7 @@ func (c *ownersCase) run(p *sliceProcess, words int) {
 			p.w.Send(c.words[i].copy, message, func(got Result) {
 				p.queued--
 				c.result(p, i, got)
-				if p.queued == 0 || p.ended {
+				if p.queued == 0 {
 					close(done)
 				}
 			})
@@ -327,6 +329,16 @@ func (c *ownersCase) run(p *sliceProcess, words int) {
 
 func (c *ownersCase) result(p *sliceProcess, i int, got Result) {
 	word := c.words[i]
+	if errors.Is(got.Err, errHeld) {
+		c.say("%s holds %s back", p.name, word.shown)
+		if !p.ended {
+			c.fail("a word is held back though no word before it failed")
+		}
+		return
+	}
+	if p.ended {
+		c.fail("a word behind one that failed is not held back")
+	}
 	if got.Answer.Outcome != Stored {
 		p.ended = true
 		c.say("%s ends at %s: %v", p.name, word.shown, got.Err)
