@@ -176,6 +176,44 @@ func TestAWaitReopenedBetweenItsDeadlinesReadAndItsForgetKeepsItsDeadlineWhenThe
 	}
 }
 
+func TestADeadlineRowWhoseReadFailsAfterAReopenReadWroteTheWaitsNextRowLeavesTheWaitOneRow(t *testing.T) {
+	t.Parallel()
+	g := newTaskWaitDeadlineRig(t)
+	ctx := t.Context()
+
+	row := g.deadlineRow()
+	g.client.edit(func(s *dispatch.WorkflowSnapshot) { s.Open, s.Status = false, "done" })
+	failed := errors.New("the read of the issue after the deadline forgot its mark failed")
+	g.runner.readAffectedIssue = func(ctx context.Context, _ string) error {
+		g.client.edit(func(s *dispatch.WorkflowSnapshot) { s.Open, s.Status = true, "in_progress" })
+		if err := g.w.scheduleTaskWaits(ctx, g.client.read(), g.team); err != nil {
+			t.Errorf("read the reopened issue's waits after the deadline forgot its mark: %v", err)
+		}
+		return failed
+	}
+	g.now = g.deadline
+	if scheduled, _ := g.deadlineRows(); scheduled != 1 {
+		t.Fatalf("the premise does not stand: before the deadline runs, wait %s has %d deadline rows, want one", taskWaitDeadlineID, scheduled)
+	}
+	if err := g.runner.run(ctx, row); err != nil {
+		t.Fatalf("the deadline whose read failed after a reopen read wrote the wait's next row returned %v, want nil: "+
+			"the outbox runs the row again beside the next row, and the wait has two deadlines", err)
+	}
+	scheduled, next := g.deadlineRows()
+	if scheduled != 2 || next.ID == row.ID || len(g.sent) != 0 || len(g.client.endedProofs()) != 0 {
+		t.Fatalf("after the reopen read and the failed read, wait %s has %d deadline rows (newest %d, the run's %d), sent %+v and ended %+v; "+
+			"want the reopen read's own row beside the finished one, nothing sent and nothing ended",
+			taskWaitDeadlineID, scheduled, next.ID, row.ID, g.sent, g.client.endedProofs())
+	}
+	if err := g.runner.run(ctx, next); err != nil {
+		t.Fatalf("run the reopen read's deadline row of wait %s: %v", taskWaitDeadlineID, err)
+	}
+	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
+		t.Fatalf("the reopen read's deadline row ended %+v and sent %+v, want the wait ended once with the launch's proof %+v "+
+			"and one message to session %s", ended, g.sent, g.proof(), g.session)
+	}
+}
+
 type taskWaitDeadlineRig struct {
 	t        *testing.T
 	st       *store.Store
