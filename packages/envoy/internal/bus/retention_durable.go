@@ -65,11 +65,7 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 			return err
 		}
 	}
-	_, err := sentAgain(ctx, c.log(), Stream+" CONSUMER.CREATE "+RetentionDurable, func() (*nats.ConsumerInfo, error) {
-		try, cancel := c.ownClock().WithTimeout(ctx, retentionCreateTry)
-		defer cancel()
-		return r.createConsumer(try, Stream, RetentionDurableConfig())
-	})
+	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
 	eventline.APIError("Client.ensureRetentionDurable", "CONSUMER.CREATE", err)
 	var api *nats.APIError
 	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
