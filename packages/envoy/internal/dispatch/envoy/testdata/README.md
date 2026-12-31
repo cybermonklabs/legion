@@ -22,8 +22,8 @@ From `packages/envoy`, with Bash, `curl` (7.76 or later for `--fail-with-body`),
 ```bash
 binaries=$(mktemp -d "$TMPDIR/envoy-fixture-binaries.XXXXXX")
 go build -o "$binaries/listener" ./cmd/listener
-go build -o "$binaries/natsd" ./internal/testnats/cmd/natsd
-go build -o "$binaries/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+go build $(scripts/nats-server-stamp.sh) -o "$binaries/natsd" ./internal/testnats/cmd/natsd
+go build $(scripts/nats-server-stamp.sh) -o "$binaries/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 go build -o "$binaries/dev-oidc-issuer" ./cmd/dev-oidc-issuer
 bash internal/dispatch/envoy/testdata/capture.sh --binaries "$binaries" --out internal/dispatch/envoy/testdata
 rm -rf -- "$binaries"

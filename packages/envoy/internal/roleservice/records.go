@@ -1,0 +1,69 @@
+package roleservice
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+func (e *Engine) lease(ctx context.Context, role rolelease.Role) (rolelease.Lease, uint64, error) {
+	record, err := e.stores.Leases.Read(ctx, role.Key())
+	if err != nil || !record.Found {
+		return rolelease.Lease{Role: role}, record.Revision, err
+	}
+	lease, err := rolelease.DecodeLease(role, record.Value)
+	return lease, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) decoded(err error) error {
+	if err != nil {
+		e.signals.UnreadableRecord()
+	}
+	return err
+}
+
+func (e *Engine) writeLease(ctx context.Context, next rolelease.Lease, read uint64) (bool, error) {
+	value, err := rolelease.EncodeLease(next)
+	if err != nil {
+		return false, err
+	}
+	return e.stores.Leases.Write(ctx, next.Role.Key(), value, read)
+}
+
+func (e *Engine) suspendedRole(ctx context.Context, role rolelease.Role) (*rolelease.SuspendedRole, uint64, error) {
+	record, err := e.stores.Links.Read(ctx, rolelease.SuspendedKey(role))
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	key, err := rolelease.DecodeSuspendedRole(role, record.Value)
+	return &key, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, error) {
+	value, err := rolelease.EncodeLink(link)
+	if err != nil {
+		return false, err
+	}
+	record, err := e.stores.Links.Read(ctx, link.Key())
+	if err != nil {
+		return false, err
+	}
+	return e.stores.Links.Write(ctx, link.Key(), value, record.Revision)
+}
+
+func (e *Engine) outcome(ctx context.Context, copyID string) (*rolelease.Outcome, uint64, error) {
+	record, err := e.stores.Outcomes.Read(ctx, copyID)
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	outcome, err := rolelease.DecodeOutcome(record.Value)
+	return &outcome, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) writeOutcome(ctx context.Context, copyID string, next rolelease.Outcome, read uint64) (bool, error) {
+	value, err := rolelease.EncodeOutcome(next)
+	if err != nil {
+		return false, err
+	}
+	return e.stores.Outcomes.Write(ctx, copyID, value, read)
+}
