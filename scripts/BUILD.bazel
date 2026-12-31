@@ -687,7 +687,7 @@ bun_test(
     script = None,
 )
 
-_HOST_RECORDS_POD_KIND_PARTS = 12
+_HOST_RECORDS_POD_KIND_PARTS = 33
 
 [
     tool_harness_test(
@@ -708,7 +708,7 @@ _HOST_RECORDS_POD_KIND_PARTS = 12
     )
 ]
 
-_FIRST_MESSAGE_POD_KIND_PARTS = 14
+_FIRST_MESSAGE_POD_KIND_PARTS = 34
 
 [
     harness_test(

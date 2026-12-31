@@ -125,7 +125,10 @@ SH
 cat >"$bin/kubectl" <<'SH'
 #!/bin/sh
 printf '%s|%s\n' "${BOUNDED_LIMIT:--}" "$*" >>"$FIXTURE/kubectl.log"
-if [ -e "$FIXTURE/fault.kubectl" ]; then printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; exec sleep 60; fi
+hang=
+if [ -e "$FIXTURE/fault.kubectl" ]; then read -r hang <"$FIXTURE/fault.kubectl"; fi
+case " $* " in *' --tail=-1 '*) read=logs ;; *) read=record ;; esac
+if [ "$hang" = "$read" ]; then printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; exec sleep 60; fi
 case " $* " in
   *' logs deployment/broker -c broker '*)
     echo 'broker: registered-session one'
@@ -135,8 +138,8 @@ esac
 echo 'kubectl output'
 SH
 
-cat >"$bin/timeout" <<'SH'
-#!/bin/sh
+printf '#!%s\n' "$BASH" >"$bin/timeout"
+cat >>"$bin/timeout" <<'SH'
 set -eu
 foreground=
 if [ "${3:-}" = --foreground ]; then
@@ -161,12 +164,16 @@ if [ "$#" -lt 2 ]; then
 fi
 asked=$1
 shift
-{ printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
-{ printf '%s|%s|' "$(date +%s%3N)" "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/started.log"
+call=$*
+call=${call//$'\n'/ }
+now=${EPOCHREALTIME//[!0-9]/}
+printf '%s|%s\n' "$asked" "$call" >>"$FIXTURE/timeout.log"
+printf '%s|%s|%s\n' "${now:0:13}" "$asked" "$call" >>"$FIXTURE/started.log"
 printf '%s|%s|%s\n' "${foreground:-none}" "$ends" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
-exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
+export BOUNDED_LIMIT=$asked
+exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" "$@"
 SH
 chmod +x "$bin"/*
 
@@ -428,8 +435,8 @@ part_credentials_kept_work() {
   if [ -n "$left" ]; then rm -rf -- "$left"; fi
 }
 
-part_rm() {
-  for fault in keep fail; do
+rm_cases() {
+  for fault in "$@"; do
     setup "rm-$fault"
     echo "$fault" >"$fx/fault.rm"
     run_case
@@ -439,6 +446,10 @@ part_rm() {
     check "$said: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
   done
 }
+
+part_rm_keep() { rm_cases keep; }
+
+part_rm_fail() { rm_cases fail; }
 
 part_ps_fail() {
   setup ps-fail
@@ -485,21 +496,33 @@ part_cleanup_hang() {
   if [ -n "$left" ]; then rm -rf -- "$left"; fi
 }
 
-part_kubectl_hang() {
-  setup kubectl-hang
-  short=2
-  echo fail >"$fx/fault.psql"
-  touch "$fx/fault.kubectl"
-  run_case
-  check "hung kubectl after a failure: the run fails" "$(is "$status" 1)"
-  check "hung kubectl after a failure: the pod logs had a deadline" "$(contains "$(<"$fx/evidence/pod-logs.txt")" '^kubectl --kubeconfig .* -n legion logs .* did not finish within 300s$')"
-  check "hung kubectl after a failure: the broker log had a deadline" "$(contains "$(<"$fx/evidence/fake-broker.log")" '^kubectl --kubeconfig .* -n legion-broker logs deployment/broker .* did not finish within 120s$')"
-  check "hung kubectl after a failure: each read of the teardown's failure record had a deadline" \
-    "$(is "$(lines "$fx/evidence/cluster-at-failure.txt" '^kubectl --kubeconfig .* did not finish within 120s$')" 5)"
-  check "hung kubectl after a failure: the cluster is still deleted" "$(empty_dir "$fx/clusters")"
-  check "hung kubectl after a failure: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
-  check "hung kubectl after a failure: the work directory is gone" "$(no_work_dir)"
+kubectl_hang_cases() {
+  for reads in "$@"; do
+    setup "kubectl-hang-$reads"
+    short=2
+    echo fail >"$fx/fault.psql"
+    echo "$reads" >"$fx/fault.kubectl"
+    run_case
+    check "hung kubectl $reads reads after a failure: the run fails" "$(is "$status" 1)"
+    case $reads in
+      logs)
+        check "hung kubectl logs reads after a failure: the pod logs had a deadline" "$(contains "$(<"$fx/evidence/pod-logs.txt")" '^kubectl --kubeconfig .* -n legion logs .* did not finish within 300s$')"
+        check "hung kubectl logs reads after a failure: the broker log had a deadline" "$(contains "$(<"$fx/evidence/fake-broker.log")" '^kubectl --kubeconfig .* -n legion-broker logs deployment/broker .* did not finish within 120s$')"
+        ;;
+      record)
+        check "hung kubectl record reads after a failure: each read of the teardown's failure record had a deadline" \
+          "$(is "$(lines "$fx/evidence/cluster-at-failure.txt" '^kubectl --kubeconfig .* did not finish within 120s$')" 5)"
+        ;;
+    esac
+    check "hung kubectl $reads reads after a failure: the cluster is still deleted" "$(empty_dir "$fx/clusters")"
+    check "hung kubectl $reads reads after a failure: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+    check "hung kubectl $reads reads after a failure: the work directory is gone" "$(no_work_dir)"
+  done
 }
+
+part_kubectl_hang_logs() { kubectl_hang_cases logs; }
+
+part_kubectl_hang_record() { kubectl_hang_cases record; }
 
 part_clusters_hang() {
   setup clusters-hang
@@ -512,8 +535,8 @@ part_clusters_hang() {
   check "hung cluster listing in the teardown: the cluster is deleted" "$(empty_dir "$fx/clusters")"
 }
 
-part_delete() {
-  for fault in hang fail; do
+delete_cases() {
+  for fault in "$@"; do
     setup "delete-$fault"
     short=2
     echo "$fault" >"$fx/fault.delete"
@@ -531,6 +554,10 @@ part_delete() {
   done
 }
 
+part_delete_hang() { delete_cases hang; }
+
+part_delete_fail() { delete_cases fail; }
+
 part_delete_kept() {
   setup delete-kept
   echo keep >"$fx/fault.delete"
@@ -544,8 +571,8 @@ part_delete_kept() {
   check "$what: the work directory is still removed" "$(no_work_dir)"
 }
 
-part_delete_unlisted() {
-  for fault in hang-once fail-once; do
+delete_unlisted_cases() {
+  for fault in "$@"; do
     setup "delete-unlisted-$fault"
     short=2
     echo "$fault" >"$fx/fault.relist"
@@ -562,6 +589,10 @@ part_delete_unlisted() {
   done
 }
 
+part_delete_unlisted_hang() { delete_unlisted_cases hang-once; }
+
+part_delete_unlisted_fail() { delete_unlisted_cases fail-once; }
+
 part_driver_hang() {
   setup driver-hang
   short=2
@@ -575,8 +606,8 @@ part_driver_hang() {
   check "hung driver: the work directory is gone" "$(no_work_dir)"
 }
 
-part_setup_hang() {
-  for stuck in probe create; do
+setup_hang_cases() {
+  for stuck in "$@"; do
     setup "setup-$stuck-hang" real-create
     short=2
     echo hang >"$fx/fault.$stuck"
@@ -593,8 +624,12 @@ part_setup_hang() {
   done
 }
 
-part_interrupt() {
-  for during in driver pg; do
+part_setup_hang_probe() { setup_hang_cases probe; }
+
+part_setup_hang_create() { setup_hang_cases create; }
+
+interrupt_cases() {
+  for during in "$@"; do
     setup "interrupt-$during"
     echo hang >"$fx/fault.$during"
     case $during in
@@ -608,6 +643,10 @@ part_interrupt() {
     check "INT during the $during call: the work directory is gone" "$(no_work_dir)"
   done
 }
+
+part_interrupt_driver() { interrupt_cases driver; }
+
+part_interrupt_pg() { interrupt_cases pg; }
 
 part_term_pid_driver() {
   setup term-pid-driver
@@ -633,8 +672,8 @@ part_term_burst_driver() {
   check "$what: the work directory is gone" "$(no_work_dir)"
 }
 
-part_int_probe() {
-  for target in pid group; do
+int_probe_cases() {
+  for target in "$@"; do
     setup "int-$target-probe" real-create
     echo hang >"$fx/fault.probe"
     interrupt '|run --rm .*--userns=host ' "$target" INT
@@ -646,6 +685,10 @@ part_int_probe() {
     check "INT to the $target during the captured /dev probe: the work directory is gone" "$(no_work_dir)"
   done
 }
+
+part_int_probe_pid() { int_probe_cases pid; }
+
+part_int_probe_group() { int_probe_cases group; }
 
 part_probe_hang_child() {
   setup probe-hang-child real-create
@@ -751,7 +794,7 @@ part_outer_timeout_status() {
   check "under timeout 60 bash <script>, a failed driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
 }
 
-parts=(full delete ps-fail interrupt driver-fails probe-hang credentials-kept-work int-probe cleanup-hang driver-hang clusters-hang pg-hang term-pid-driver kubectl-hang early term-pid-probe-stubborn-child setup-hang delete-kept delete-unlisted registrations-read rm registrations-unread probe-stubborn-child outer-timeout-status probe-hang-child term-burst-driver outer-timeout)
+parts=(full delete-hang delete-fail ps-fail interrupt-driver interrupt-pg driver-fails probe-hang credentials-kept-work int-probe-pid int-probe-group cleanup-hang driver-hang clusters-hang pg-hang term-pid-driver kubectl-hang-logs kubectl-hang-record early term-pid-probe-stubborn-child setup-hang-probe setup-hang-create delete-kept delete-unlisted-hang delete-unlisted-fail registrations-read rm-keep rm-fail registrations-unread probe-stubborn-child outer-timeout-status probe-hang-child term-burst-driver outer-timeout)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

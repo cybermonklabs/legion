@@ -170,8 +170,8 @@ cat >"$bin/git" <<'SH'
 echo "$FIXTURE_HEAD"
 SH
 
-cat >"$bin/timeout" <<'SH'
-#!/bin/sh
+printf '#!%s\n' "$BASH" >"$bin/timeout"
+cat >>"$bin/timeout" <<'SH'
 set -eu
 foreground=
 if [ "${3:-}" = --foreground ]; then
@@ -196,12 +196,16 @@ if [ "$#" -lt 2 ]; then
 fi
 asked=$1
 shift
-{ printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
-{ printf '%s|%s|' "$(date +%s%3N)" "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/started.log"
+call=$*
+call=${call//$'\n'/ }
+now=${EPOCHREALTIME//[!0-9]/}
+printf '%s|%s\n' "$asked" "$call" >>"$FIXTURE/timeout.log"
+printf '%s|%s|%s\n' "${now:0:13}" "$asked" "$call" >>"$FIXTURE/started.log"
 printf '%s|%s|%s\n' "${foreground:-none}" "$ends" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
-exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
+export BOUNDED_LIMIT=$asked
+exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" "$@"
 SH
 
 for tool in go npm psql curl python3 socat setsid sha256sum sha512sum tar zstd; do
@@ -388,9 +392,9 @@ cleanup_timing() {
   stop_to_cleanup "$what" "$sent_ms" signal
 }
 
-part_preflight() {
+preflight_cases() {
   echo "image preflight"
-  for selection in both pi claude; do
+  for selection in "$@"; do
     setup "preflight-$selection"
     extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
     if [ "$selection" = both ]; then run_case; else run_case --host "$selection"; fi
@@ -404,6 +408,12 @@ part_preflight() {
     check "$selection: no read container remains" "$(empty_dir "$fx/containers")"
   done
 }
+
+part_preflight_both() { preflight_cases both; }
+
+part_preflight_pi() { preflight_cases pi; }
+
+part_preflight_claude() { preflight_cases claude; }
 
 part_omitted_read() {
   setup omitted-read
@@ -507,8 +517,8 @@ part_full() {
   check "full run: the teardown ran under 600s" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name host-records-[0-9]* ')" 1)"
 }
 
-part_rm() {
-  for fault in keep fail; do
+rm_cases() {
+  for fault in "$@"; do
     setup "rm-$fault"
     echo "$fault" >"$fx/fault.rm"
     run_case --host pi
@@ -518,6 +528,10 @@ part_rm() {
     check "$said: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
   done
 }
+
+part_rm_keep() { rm_cases keep; }
+
+part_rm_fail() { rm_cases fail; }
 
 part_ps_fail() {
   setup ps-fail
@@ -608,8 +622,8 @@ part_delete_kept() {
   check "$what: the work directory is still removed" "$(no_work_dir)"
 }
 
-part_delete_unlisted() {
-  for fault in hang fail; do
+delete_unlisted_cases() {
+  for fault in "$@"; do
     setup "delete-unlisted-$fault"
     short=2
     echo "$fault" >"$fx/fault.kind-relist"
@@ -625,6 +639,10 @@ part_delete_unlisted() {
     check "$what: the work directory is still removed" "$(no_work_dir)"
   done
 }
+
+part_delete_unlisted_hang() { delete_unlisted_cases hang; }
+
+part_delete_unlisted_fail() { delete_unlisted_cases fail; }
 
 part_load_hang() {
   setup load-hang
@@ -688,8 +706,8 @@ part_term_twice() {
   check "a second TERM during cleanup: the work directory is gone" "$(no_work_dir)"
 }
 
-part_term_pid() {
-  for during in pg port; do
+term_pid_cases() {
+  for during in "$@"; do
     setup "term-pid-$during"
     echo hang >"$fx/fault.$during"
     case $during in
@@ -709,8 +727,12 @@ part_term_pid() {
   done
 }
 
-part_term_read() {
-  for target in pid group; do
+part_term_pid_pg() { term_pid_cases pg; }
+
+part_term_pid_port() { term_pid_cases port; }
+
+term_read_cases() {
+  for target in "$@"; do
     setup "term-$target-read"
     extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
     echo hang >"$fx/fault.read"
@@ -730,8 +752,12 @@ part_term_read() {
   done
 }
 
-part_term_burst() {
-  for during in pg read; do
+part_term_read_pid() { term_read_cases pid; }
+
+part_term_read_group() { term_read_cases group; }
+
+term_burst_cases() {
+  for during in "$@"; do
     setup "term-burst-$during"
     echo hang >"$fx/fault.$during"
     case $during in
@@ -760,7 +786,11 @@ part_term_burst() {
   done
 }
 
-parts=(wrong-image omitted-read lockfile-invalid pull-hang teardown-hang read-hang delete-kept full logs-hang term preflight ps-fail omp-build lockfile-version rm-hang rm term-read teardown-hang-after-removal term-twice probe-hang term-pg term-burst pg-hang load-hang delete-unlisted term-pid)
+part_term_burst_pg() { term_burst_cases pg; }
+
+part_term_burst_read() { term_burst_cases read; }
+
+parts=(wrong-image omitted-read lockfile-invalid pull-hang teardown-hang read-hang delete-kept full logs-hang term preflight-both preflight-pi preflight-claude ps-fail omp-build lockfile-version rm-hang rm-keep rm-fail term-read-pid term-read-group teardown-hang-after-removal term-twice probe-hang term-pg term-burst-pg term-burst-read pg-hang load-hang delete-unlisted-hang delete-unlisted-fail term-pid-pg term-pid-port)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;
