@@ -139,6 +139,15 @@ func SeenProjects(ctx context.Context, named []string) []string {
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 }
 
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if key == nil || IssueKeySeen(ctx)(*key) {
+		return key
+	}
+	return nil
+}
+
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
 // project the caller sees, with the argument that this binds. column names a row's project. While no project is
 // private it adds nothing.
