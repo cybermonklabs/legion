@@ -744,6 +744,49 @@ for (const press of ["Retry", "Discard"] as const) {
   });
 }
 
+for (const { beside, by, lands } of [
+  { beside: true, by: "a click", lands: "main" },
+  { beside: false, by: "a click", lands: "main" },
+  { beside: true, by: "Tab, then a click", lands: "Retry" },
+  { beside: false, by: "Tab, then a click", lands: "main" },
+  { beside: true, by: "a click, then a click elsewhere", lands: "body" },
+] as const) {
+  test(`Stop trying pressed by ${by}, ${beside ? "beside another change" : "the only one"}, leaves the focus on ${{ body: "the page, where the reader put it", main: "the page's main content", Retry: "the next change" }[lands]} once its change is saved`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const late = Promise.withResolvers<null>();
+    try {
+      indicatorWrite(writes, ONE, "PATCH", () => late.promise);
+      if (beside) indicatorWrite(writes, TWO, "PATCH", () => Promise.reject(verdict));
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      if (by === "Tab, then a click") act(() => stop.focus());
+      await user.click(stop);
+      await tick(5_000, 500);
+      expect(stop).toHaveFocus();
+      if (lands === "body") await user.click(screen.getByText("Page text"));
+
+      late.resolve(null);
+      await tick(1_000, 100);
+      expect(stop).not.toBeInTheDocument();
+      const place = {
+        body: () => document.body,
+        main: () => screen.getByRole("main"),
+        Retry: () => screen.getByRole("button", { name: "Retry" }),
+      }[lands]();
+      expect(place).toHaveFocus();
+      expect(readsThePage()).toBe(lands !== "Retry");
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
+}
+
 async function onPageOnFakeClock(
   body: (user: UserEvent, writes: Writes) => Promise<void>
 ): Promise<void> {

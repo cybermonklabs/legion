@@ -201,6 +201,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   const clickedOn = useRef<{
     readonly back: ReturnType<typeof returnFromPlaceOf>;
     readonly control: HTMLElement;
+    stayed: boolean;
   } | null>(null);
   const forget = useCallback(() => {
     clickedOn.current = null;
@@ -232,11 +233,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const clicked = (event: MouseEvent) => {
       const ended = press;
       const control = event.detail > 0 ? controlOfPress(event) : null;
-      if (control !== null && inPanel(control)) {
-        clickedOn.current = { back: returnFromPlaceOf(control), control };
+      if (control !== null && control !== held.current && inPanel(control)) {
+        clickedOn.current = { back: returnFromPlaceOf(control), control, stayed: false };
       }
       setTimeout(() => {
         press = null;
+        const last = clickedOn.current;
+        if (last !== null) last.stayed = last.control.isConnected;
         if (ended === "elsewhere" && !inPanel(document.activeElement)) forget();
       });
     };
@@ -261,8 +264,9 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const clicked = clickedOn.current;
     if (clicked !== null && !clicked.control.isConnected) {
       forget();
-      const sends = causedByReader(clicked.control) && pressStillReaders(pressOfWrite());
-      if (sends && focusOnDocument() && !clicked.back(null, isIdle)) landOnPage();
+      const outlastsPress = clicked.stayed || pressStillReaders(pressOfWrite());
+      const lands = outlastsPress && causedByReader(clicked.control);
+      if (lands && focusOnDocument() && !clicked.back(null, isIdle)) landOnPage();
       return;
     }
     const left = held.current;
