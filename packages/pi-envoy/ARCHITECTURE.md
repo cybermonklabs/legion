@@ -92,6 +92,8 @@ claude-envoy is the same design for Claude Code.
 - A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
   It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
   Private addresses and role lanes stay, since no saved follow names them.
+  The saved list leaves out a topic that Legion's plugin follows only for a role (`subscribeLegionNotice`), so a resume takes it out as well, and it returns with the claim of its role, when the plugin follows it again.
+  A notice that was stored on it before then is not shown.
   Where the list has no mark, as an older plugin saved it, or no follow was ever saved, the session also follows what its row holds, so that no follow is lost.
   A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
 
