@@ -59,6 +59,7 @@ import (
 
 // runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template that a test this run selects opens (first), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
@@ -76,9 +77,12 @@ import (
 // long the checks took, and fails the binary on a body that holds to none, naming its operation,
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M) int {
-	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
+func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+	if !flag.Parsed() {
+		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
+			panic("set this package's default -parallel: " + err.Error())
+		}
+		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
@@ -93,7 +97,11 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	code := listenerservertest.Run(func() int {
+		for _, templates := range first {
+			filled = append(filled, templates()...)
+		}
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
@@ -108,6 +116,11 @@ func RunTests(m *testing.M) int {
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -191,6 +204,7 @@ type TestServerOptions struct {
 	LiveSocketAge          func() time.Duration
 	LiveSocketClock        clock.Clock
 	LiveSocketPingClock    clock.Clock
+	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
@@ -203,6 +217,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
+	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -309,7 +324,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced.FileSearch = database.FileSearch
+		database = traced
 	}
 	broker := events.NewBroker()
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
@@ -392,6 +409,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
+	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
@@ -436,6 +454,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
+	}
+	if options.Serve != nil {
+		return options.Serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }

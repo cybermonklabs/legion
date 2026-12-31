@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -47,17 +48,19 @@ func TestWorkflowSocketKeepsPublicRecordsAndScopesTheirActors(t *testing.T) {
 	foreignProject := apitest.PrivateTestProject
 	actor := model.Actor{Kind: "session", ID: "foreign-workflow-actor", Project: &foreignProject, Proven: true}
 	const result = "Original result stays visible"
-	kinds := []string{report.TaskChangedEvent, report.Event, "handoff.recorded", model.PlanRecordedEventType}
-	written := make(map[int64]string, len(kinds))
-	for _, kind := range kinds {
-		event, err := rig.Deps.Events.Append(t.Context(), tx, model.Event{
-			IssueKey: &public, Project: apitest.BrokerTestProject, Type: kind, Actor: actor,
-			Payload: map[string]any{"issue": public, "body": result},
-		})
+	owner := model.Event{IssueKey: &public, Project: apitest.BrokerTestProject}
+	written := map[int64]model.Event{}
+	for _, write := range []model.Event{
+		model.WorkflowTaskChanged.New(owner, actor, report.TaskChanged{Task: result}),
+		model.WorkflowReportAccepted.New(owner, actor, report.Wake{Run: result, Receipt: "the report's receipt"}),
+		model.HandoffRecorded.New(owner, actor, model.HandoffRecordedEventPayload{HandoffID: result, Phase: "implement", Version: 1}),
+		model.PlanRecorded.New(owner, actor, model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{ID: result, Issue: public}}),
+	} {
+		event, err := rig.Deps.Events.Append(t.Context(), tx, write)
 		if err != nil {
-			t.Fatalf("append public %s: %v", kind, err)
+			t.Fatalf("append public %s: %v", write.Type, err)
 		}
-		written[event.ID] = kind
+		written[event.ID] = write
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -75,30 +78,31 @@ func TestWorkflowSocketKeepsPublicRecordsAndScopesTheirActors(t *testing.T) {
 				}
 				return
 			}
-			kind, wanted := written[event.ID]
+			wrote, wanted := written[event.ID]
 			if !wanted {
 				continue
 			}
 			seen[event.ID] = true
 			var observed struct {
-				Actor   model.Actor `json:"actor"`
-				Payload struct {
-					Issue string `json:"issue"`
-					Body  string `json:"body"`
-				} `json:"payload"`
+				Actor   model.Actor     `json:"actor"`
+				Payload json.RawMessage `json:"payload"`
 			}
 			if err := json.Unmarshal(frame.Event, &observed); err != nil {
 				t.Fatal(err)
 			}
-			if observed.Payload.Issue != public || observed.Payload.Body != result {
-				t.Errorf("%s changed the public result: %+v", kind, observed.Payload)
+			payload, err := model.DecodeEventPayload(wrote.Type, observed.Payload)
+			if err != nil {
+				t.Fatalf("decode the served %s payload %s: %v", wrote.Type, observed.Payload, err)
+			}
+			if served := model.DecodedEventPayload(model.Event{Type: wrote.Type, Payload: payload}); !reflect.DeepEqual(served, wrote.Payload) {
+				t.Errorf("%s changed the public result: %+v, want %+v", wrote.Type, served, wrote.Payload)
 			}
 			if approved {
 				if observed.Actor.ID != actor.ID || observed.Actor.Project == nil || *observed.Actor.Project != foreignProject {
-					t.Errorf("%s concealed the taking team from its own reader: %+v", kind, observed.Actor)
+					t.Errorf("%s concealed the taking team from its own reader: %+v", wrote.Type, observed.Actor)
 				}
 			} else if observed.Actor.Kind != "system" || observed.Actor.ID == actor.ID || observed.Actor.Project != nil {
-				t.Errorf("%s exposed a private actor on the public record: %+v", kind, observed.Actor)
+				t.Errorf("%s exposed a private actor on the public record: %+v", wrote.Type, observed.Actor)
 			}
 		}
 		t.Fatal("the public marker did not reach the socket")

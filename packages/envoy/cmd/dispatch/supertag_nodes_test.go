@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -243,8 +244,16 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if before.Version != 25 {
 		t.Fatalf("the store of the release before builds schema version %d, want 25", before.Version)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
+	}
+	raised := before
+	raised.Version = 26
+	if migrated := encodedStoreSchema(t, ctx, pool); migrated != string(mustMarshal(t, raised)) {
+		t.Errorf("%s.up.sql leaves the schema\n%s\nwant the release before's, which its servers still serve, with the version alone raised\n%s", linkedImagesMigrationFile, migrated, mustMarshal(t, raised))
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations after %d: %v", linkedImagesTypeMigration, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
 
@@ -688,7 +697,7 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 		t.Errorf("attribute node %q carries store name %v, want %q", node.ID, held, want)
 		drift.add(node.ID)
 	}
-	wanted := mustMarshal(t, declared.BlockAttributeSchema)
+	wanted := mustMarshal(t, withCreationsOf(declared.BlockAttributeSchema, carried.BlockAttributeSchema))
 	var hasPosition, matchesSchema bool
 	var stored string
 	if err := pool.QueryRow(ctx, `
@@ -709,16 +718,29 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
+func withCreationsOf(declared, carried pmdoc.BlockAttributeSchema) pmdoc.BlockAttributeSchema {
+	declared.CreatableSince = carried.CreatableSince
+	if declared.IssueTreeCreatableSince > 0 && carried.IssueTreeCreatableSince > 0 {
+		declared.IssueTreeCreatableSince = carried.IssueTreeCreatableSince
+	}
+	declared.ChoiceVersions = maps.Clone(declared.ChoiceVersions)
+	for choice, versions := range declared.ChoiceVersions {
+		versions.CreatableSince = carried.ChoiceVersions[choice].CreatableSince
+		declared.ChoiceVersions[choice] = versions
+	}
+	return declared
+}
+
 func requireTheStoreBuildsTheFilesSchema(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, drift *schemaDrift) {
 	t.Helper()
-	built, err := schemanodes.Read(ctx, pool)
+	stored, err := schemanodes.Read(ctx, pool)
 	if err != nil {
 		t.Fatalf("build the schema from the store's nodes: %v", err)
 	}
-	file.Nodes, file.Marks = nil, nil
-	if string(mustMarshal(t, built)) != string(mustMarshal(t, file)) {
-		t.Errorf("the schema the store's nodes build is\n%s\nwant the file's\n%s", mustMarshal(t, built), mustMarshal(t, file))
-		drift.compare(built, file)
+	served := pmdoc.AsServed(stored)
+	if string(mustMarshal(t, served)) != string(mustMarshal(t, file)) {
+		t.Errorf("the schema this build serves from the store's nodes is\n%s\nwant the file's\n%s", mustMarshal(t, served), mustMarshal(t, file))
+		drift.compare(served, file)
 	}
 }
 
@@ -749,8 +771,15 @@ func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 		index := slices.IndexFunc(built.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == want.Name })
 		if index < 0 || built.Types[index].Content != want.Content || built.Types[index].Render != want.Render ||
 			built.Types[index].WaitsOnPerson != want.WaitsOnPerson ||
-			!slices.Equal(built.Types[index].Parents, want.Parents) {
+			!slices.Equal(built.Types[index].Parents, want.Parents) ||
+			built.Types[index].Since != want.Since || built.Types[index].CreatableSince != want.CreatableSince {
 			d.add(want.Name)
+			continue
+		}
+		for _, attribute := range want.Attributes {
+			if held, declared := built.Types[index].Attributes.Lookup(attribute.Name); !declared || !reflect.DeepEqual(held, attribute.BlockAttributeSchema) {
+				d.add(want.Name + "/" + schemanodes.StoreName(want.Name, attribute.Name))
+			}
 		}
 	}
 	for _, typ := range built.Types {
@@ -786,6 +815,7 @@ func (d *schemaDrift) report(t *testing.T) {
 	t.Errorf("pmdoc/schema/blocks.json and the store's type nodes disagree on %s%s. "+
 		"A change to pmdoc/schema/blocks.json needs a store migration of its own: "+
 		"it writes the node of each type or attribute the change adds or alters, with its tuples, and moves every block type's supertag node to the new version. "+
+		"It leaves alone each creatable_since that a running release serves: a build creates an element from the later of the store's number and the file's (pmdoc.Install). "+
 		"Write one for this change. It runs once, as the runner applies every file, and joins no second run in this file (typeMigrations).",
 		what, versions)
 }

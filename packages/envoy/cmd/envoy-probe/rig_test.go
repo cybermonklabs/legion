@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestMain(m *testing.M) {
@@ -137,7 +138,7 @@ func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.Trad
 	keys := testnats.NewCalloutKeys(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	grant := natsgrant.Listener(machine)
+	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
 	url := testnats.StartWithCallout(t, keys,
 		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},

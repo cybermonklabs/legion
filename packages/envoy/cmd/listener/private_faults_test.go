@@ -137,7 +137,7 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	const hidden, shown = "ses_handed_priv", "ses_handed_pub"
 	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, hidden)
 	registerScoped(t, rig.deps.known, "named:PUB:agent@example.com", []string{"PUB"}, shown)
-	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}}
+	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}}
 	if got := send.shownRecipient(hidden); got != "" {
 		t.Errorf("the hand-off to PRIV's session names recipient %q, want none", got)
 	}
@@ -150,9 +150,6 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	}
 }
 
-// TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides holds the publish route's 413 for
-// a role message whose hand-off to a Legion daemon does not fit: it names the stopped session only to
-// a caller whose token names that session's private project.
 func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -234,25 +231,50 @@ func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 			t.Errorf("the read of %s answered %d %s, want [%s]", start, code, body, successor)
 		}
 	})
-	t.Run("the shared bearer reads the cause", func(t *testing.T) {
+	t.Run("the shared bearer reads no unchecked successor", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, false)
 		answer := rig.callShared(t, http.MethodGet, "/v1/sessions/"+start+"/successors", "")
-		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), successor) {
-			t.Errorf("the shared bearer's read of %s answered %d %s, want the 503 naming the successor it could not check", start, answer.Code, answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" || strings.Contains(answer.Body.String(), successor) {
+			t.Errorf("the shared bearer's read of %s answered %d %s Retry-After=%s, want the retryable 503 naming no successor", start, answer.Code, answer.Body.String(), answer.Header().Get("Retry-After"))
 		}
 	})
-	t.Run("a session id the bus refuses keeps its 400", func(t *testing.T) {
+	t.Run("Dispatch reads the cause (control)", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, false)
+		answer := rig.callDispatch(t, http.MethodGet, "/v1/sessions/"+start+"/successors", "")
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), successor) {
+			t.Errorf("Dispatch's read of %s answered %d %s, want the 503 naming the successor it could not check", start, answer.Code, answer.Body.String())
+		}
+	})
+	t.Run("an invalid session id follows the caller's visibility", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
-		for name, call := range map[string]func(path string) int{
-			"the shared bearer": func(path string) int { return rig.callShared(t, http.MethodGet, path, "").Code },
-			"a token naming PRIV": func(path string) int {
-				return rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, "").Code
-			},
+		for _, caller := range []struct {
+			name   string
+			call   func(path string) *httptest.ResponseRecorder
+			status int
+		}{
+			{"the shared bearer", func(path string) *httptest.ResponseRecorder {
+				return rig.callShared(t, http.MethodGet, path, "")
+			}, http.StatusOK},
+			{"a token naming PRIV", func(path string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, "")
+			}, http.StatusBadRequest},
+			{"Dispatch", func(path string) *httptest.ResponseRecorder {
+				return rig.callDispatch(t, http.MethodGet, path, "")
+			}, http.StatusBadRequest},
 		} {
-			if code := call("/v1/sessions/ses:bad/successors"); code != http.StatusBadRequest {
-				t.Errorf("%s's read of ses:bad answered %d, want 400", name, code)
+			answer := caller.call("/v1/sessions/ses:bad/successors")
+			requireStatus(t, answer, caller.status, caller.name+"'s read of ses:bad")
+			if caller.status == http.StatusOK {
+				var read listenerwire.SessionSuccessors
+				if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
+					t.Fatalf("decode %s: %v", answer.Body.String(), err)
+				}
+				if read.SessionID != "ses:bad" || len(read.Successors) != 0 || read.Principal != "" || read.ReadPending {
+					t.Errorf("%s's read of ses:bad = %+v, want no successors or principal", caller.name, read)
+				}
 			}
 		}
 	})
@@ -289,7 +311,7 @@ func TestASuccessorsFailedVisibilityCheckNamesNoSuccessor(t *testing.T) {
 func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the registry's copy of the session", func() bool {
@@ -457,13 +479,9 @@ func TestAFailedDeliveryReportOfAPrivateProjectIsNotFollowed(t *testing.T) {
 	rig := newPrivateRig(t)
 	rig.makePrivate(t, "PRIV")
 	token := rig.namedToken(privIntruder, "INFRA")
-	for _, topic := range []string{bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "PRIV.lead", bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"} {
-		answer := rig.subscribe(t, token, privIntruder, topic)
-		requireStatus(t, answer, http.StatusForbidden, "the registration following "+topic)
-		if !strings.Contains(answer.Body.String(), edgeTopicNotInProject) {
-			t.Errorf("the registration following %s answered %s, want %s", topic, answer.Body.String(), edgeTopicNotInProject)
-		}
-	}
+	topic := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "PRIV.lead"
+	requireTopicRefusal(t, rig.subscribe(t, token, privIntruder, topic), edgeTopicNotInProject, topic)
+	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">"), http.StatusOK, "the wildcard registration following role reports")
 	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+"PUB.lead"), http.StatusOK, "control: the registration following a PUB report")
 }
 
@@ -636,10 +654,11 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		logs = &logtest.Buffer{}
 		rig.harness.config.logger = logging.NewWithWriter("test", logs)
 		rig.rebuildRoutes()
-		token = rig.namedToken(sessionID, "INFRA")
+		checked := time.Now().UnixMilli()
+		token = rig.namedTokenAt(sessionID, checked, "INFRA")
 		registering := token
 		if projects != nil {
-			registering = rig.personToken(sessionID, projects...)
+			registering = mailTokenAt(rig, sessionID, checked, projects...)
 		}
 		requireStatus(t, rig.call(t, http.MethodPost, registering, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", topics...)), http.StatusOK, "the registration while PRIV is public")
 		if !consumer {
@@ -743,7 +762,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, []string{"INFRA", "PRIV"}, true); err != nil {
+						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, session.TokenProjects{Named: []string{"INFRA", "PRIV"}, CheckedAt: time.Now().UnixMilli()}, true); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -1526,21 +1545,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	})
 }
 
-// A registration refused for a private project's topic narrows the projects the session's entry
-// records to those its token names, so the relay of every listener withholds a project that token
-// does not name, the hold over a missing row included, which keeps that project's topic in the
-// consumer's filter: a session registered with a token naming PRIV, following a topic of PRIV and a
-// public one, loses its interest row, then registers with a token naming INFRA alone, asking for a
-// PRIV topic. The refusal answers the 403 and holds, and the relay of another listener, which
-// judges by its own cache of the session registry, withholds a PRIV frame once that cache holds the
-// entry the refusal narrowed, and passes a public frame. Where the first token named INFRA and
-// PRIV, the entry reads [INFRA] and the PRIV frame is dropped. Where it named PRIV alone, the entry
-// reads [] with its credential as one nothing recorded, so the PRIV frame is given back until a
-// registration records a scope, and the session stays hidden from a token naming INFRA alone, as
-// the first token's entry hid it, rather than shown as a token of no project's would be. The
-// refusal writes nothing else of the entry: its machine, delivery, registration time and admission
-// token, which the hold's judgement and the relay's owner read, stand. Control: before the refusal
-// that relay passes the PRIV frame.
 func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testing.T) {
 	t.Parallel()
 	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
@@ -1625,13 +1629,6 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 	}
 }
 
-// A refusal over a missing row answers only once its narrowing of the session's entry has ended, so
-// the session's own next registration, which its client sends after the answer, lands after it: a
-// narrowing whose write the session bucket refuses (a message limit below the entry's size) answers
-// the retryable 503 at that step, never the 403; once the bucket takes writes again, the next
-// refusal answers the 403 with the entry already narrowed when the answer comes, and names the
-// narrowing and its projects on its line, and the session's next registration, made after that
-// answer, writes its own token's projects.
 func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_refusal_order"
@@ -1678,12 +1675,6 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	}
 }
 
-// A frame of a private project the relay gives back while a refusal left the session's entry naming
-// none of its projects is never dropped for the times it came back: the session consumer carries no
-// delivery limit (MaxDeliver -1), so a PRIV frame given back again and again reaches the session
-// once its next registration, with the token naming PRIV, records that scope again. The relay is
-// pulling before the row is lost, as a relay that keeps its pull through a hold is: a relay
-// restart over the missing row would pull nothing, and the frame would wait on the consumer.
 func TestAFrameGivenBackAfterARefusalReachesTheSessionAtItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_refused_to_none"

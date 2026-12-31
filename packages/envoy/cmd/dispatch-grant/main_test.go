@@ -12,12 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch(machineID)
+	grant := natsgrant.Dispatch(machineID, natslayout.StoreAccountWords())
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
 		"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
@@ -46,7 +47,7 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()
-	want, err := render(natsgrant.Dispatch(machineID))
+	want, err := render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	require.NoError(t, err)
 
 	var stdout, stderr bytes.Buffer

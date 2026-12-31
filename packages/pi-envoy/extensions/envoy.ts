@@ -141,16 +141,15 @@ import {
   mayRepeat,
   repeats,
   STILL_HELD,
-  wordsKey,
 } from "@legion/envoy-client/host/identity";
-import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
+import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
   StartRefusedError,
 } from "@legion/envoy-client/host/record-delivery";
-import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
@@ -188,6 +187,7 @@ import {
   refusedTopicsNoticeText,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
+import { ServerClock } from "@legion/envoy-client/server-clock";
 import {
   handedConfigFile,
   type SessionSettings,
@@ -421,7 +421,6 @@ import {
   readRoleTopics,
 } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
-import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
@@ -460,6 +459,7 @@ import {
   nativeUserTurn,
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -3650,14 +3650,6 @@ const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
   reason: "the conversation holds this message, and Dispatch does not say in which attempt",
 };
 
-function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
-  const key = wordsKey(identity);
-  return [...view.commands.values()].find(
-    (command) =>
-      command.state === "queued" && key !== undefined && wordsKey(command.identity) === key
-  );
-}
-
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
@@ -6065,6 +6057,7 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeFailure: replyFailure,
         describeTools: ompToolDescriber({
           branch: () => {
             const manager = vars.activeSessionContext?.sessionManager;
@@ -6684,6 +6677,7 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren({
+    describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();

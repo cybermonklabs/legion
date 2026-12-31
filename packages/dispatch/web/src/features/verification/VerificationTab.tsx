@@ -513,15 +513,12 @@ export function VerificationTab({
       <div data-testid="verification-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
-          action={
-            <>
-              <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
-              <ReplacingUploadNote />
-            </>
-          }
           label="Verification empty state"
           message={`${issueKey} has no Verification document. Make one with:`}
-        />
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
       </div>
     );
   }
