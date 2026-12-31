@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -122,6 +123,13 @@ func (f *reportObservationReplayFixture) setReportBinding(t *testing.T, binding 
 
 func (f *reportObservationReplayFixture) recordResultBeforePullEvent(t *testing.T) {
 	t.Helper()
+	f.recordResultOn(t, f.TaskWorkflowRig)
+}
+
+// recordResultOn posts a pass of the task issue's check k1 at the reported commit from recorder's
+// issue, the task issue itself or a descendant, before any pull_request event.
+func (f *reportObservationReplayFixture) recordResultOn(t *testing.T, recorder TaskWorkflowRig) {
+	t.Helper()
 	pull, head := f.facts.PullRequest, f.facts.Commit
 	verification := f.IssueDocument(t, f.Issue.Key, "verification.md", apitest.TourChecks)
 	f.RequireMounted(t, http.MethodPost, "/issues/{key}/results")
@@ -151,12 +159,12 @@ func (f *reportObservationReplayFixture) recordResultBeforePullEvent(t *testing.
 		}})
 	})
 
-	answer := f.Call(t, http.MethodPost, "/results", TourPerson("alice"), apitest.ResultBody("k1", "pass", head, nil))
+	answer := recorder.Call(t, http.MethodPost, "/results", TourPerson("alice"), apitest.ResultBody("k1", "pass", head, nil))
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the before-merge result", answer, http.StatusCreated)).Result
 	if result.ID == "" || apitest.CountRows(t, f.Database, `select count(*) from check_results
-		where id = $1 and issue_key = $2 and check_issue_key = $2 and check_artifact_id = $3
-			and check_block_id = 'k1' and verdict = 'pass' and commit_sha = $4`, result.ID, f.Issue.Key, verification.ID, head) != 1 {
-		t.Fatalf("the result POST returned %+v, want a committed pass of k1 at %s", result, head)
+		where id = $1 and issue_key = $2 and check_issue_key = $3 and check_artifact_id = $4
+			and check_block_id = 'k1' and verdict = 'pass' and commit_sha = $5`, result.ID, recorder.Issue.Key, f.Issue.Key, verification.ID, head) != 1 {
+		t.Fatalf("the result POST on %s returned %+v, want a committed pass of %s's k1 at %s", recorder.Issue.Key, result, f.Issue.Key, head)
 	}
 	verified, lookedUp := verificationReads.Load(), pullReads.Load()
 	t.Logf("before signed pull_request delivery: result=%s head=%s GitHub commit verification GET %s calls=%d; GitHub result read-through GET %s/pulls calls=%d",
@@ -167,6 +175,76 @@ func (f *reportObservationReplayFixture) recordResultBeforePullEvent(t *testing.
 	f.checkPullHeadApplications(t, "before the signed webhook", "", 0)
 	if observed := f.readReportPullHead(t, "after the result"); observed != nil {
 		t.Errorf("recording the result stored a pull head before any pull_request webhook: %+v", observed)
+	}
+	f.checkCommitReadMark(t, "after the result", 0)
+}
+
+// CheckTaskCheckResultDiscovery records a pass of a task issue's check before any pull_request
+// event, from that issue or from a child that does not run as tasks, and requires that the result
+// read no pull request from GitHub and leave no pull identity.
+func CheckTaskCheckResultDiscovery(t *testing.T, childRecords bool) {
+	t.Helper()
+	f, _ := prepareReportObservationReplayFixture(t, apitest.SettlementPull, apitest.NewHeadCommit, false,
+		map[string]any{"id": "work", "role": "implementer", "merges": true})
+	recorder := f.TaskWorkflowRig
+	const childRepo = "acme/gadgets"
+	var childVerification, childDiscovery atomic.Int64
+	if childRecords {
+		created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Record the parent's check from a child",
+			"parent": f.Issue.Key, "force": true,
+		}, "alice")
+		recorder.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the child issue", created, http.StatusCreated))
+		f.ServeRepositoryRead(childRepo)
+		updated := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+recorder.Issue.Key,
+			map[string]any{"repo": childRepo}, "alice")
+		apitest.WantStatus(t, "set the child's own repository", updated, http.StatusOK)
+		childCommit := fmt.Sprintf("/repos/%s/commits/%s", childRepo, f.facts.Commit)
+		f.Github.Answer(http.MethodGet, childCommit, func(w http.ResponseWriter, _ *http.Request) {
+			childVerification.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprintln(w, f.facts.Commit)
+		})
+		f.Github.Answer(http.MethodGet, childCommit+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			childDiscovery.Add(1)
+			core.WriteJSON(w, http.StatusOK, []any{})
+		})
+	}
+	checkTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil || !checkTasks {
+		t.Fatalf("check issue %s runs as tasks=%t (%v), want true", f.Issue.Key, checkTasks, err)
+	}
+	recorderTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, recorder.Issue.Key)
+	if err != nil || recorderTasks == childRecords {
+		t.Fatalf("recording issue %s runs as tasks=%t (%v), want %t", recorder.Issue.Key, recorderTasks, err, !childRecords)
+	}
+	t.Logf("before recording: check issue=%s runs as tasks=%t, recording issue=%s runs as tasks=%t",
+		f.Issue.Key, checkTasks, recorder.Issue.Key, recorderTasks)
+	f.recordResultOn(t, recorder)
+	if childRecords {
+		t.Logf("child repository %s: commit verification GETs=%d pull discovery GETs=%d",
+			childRepo, childVerification.Load(), childDiscovery.Load())
+		if childVerification.Load() != 0 || childDiscovery.Load() != 0 {
+			t.Errorf("the result read the check's commit in the child's repository %s", childRepo)
+		}
+	}
+	pull := f.facts.PullRequest
+	identity, err := workflowstore.ReadNamedPullIdentity(t.Context(), f.Database.Pool, f.Issue.Key, pull.Repository, pull.Number)
+	t.Logf("named task pull reader before any pull_request event: %s#%d repository_id=%d pull_id=%d attributed=%t",
+		pull.Repository, pull.Number, identity.RepositoryID, identity.PullID, identity.Attributed)
+	if err != nil || identity.RepositoryID != 0 || identity.PullID != 0 {
+		t.Errorf("the named reader took an identity no pull_request event gave: %+v (%v)", identity, err)
+	}
+}
+
+func (f *reportObservationReplayFixture) checkCommitReadMark(t *testing.T, stage string, want int64) {
+	t.Helper()
+	pull := f.facts.PullRequest
+	got := apitest.CountRows(t, f.Database, `select count(*) from pull_request_commit_read_heads
+		where repo = lower($1) and number = $2`, pull.Repository, pull.Number)
+	t.Logf("%s %s#%d commit-read marks=%d", stage, pull.Repository, pull.Number, got)
+	if got != want {
+		t.Errorf("%s: %s#%d has %d commit-read marks, want %d", stage, pull.Repository, pull.Number, got, want)
 	}
 }
 

@@ -198,6 +198,18 @@ func TestRunReportWaitsForSignedPullAfterResultReadThrough(t *testing.T) {
 	f.CheckKeptRefusals(t, key, 0)
 }
 
+func TestTaskCheckResultDoesNotDiscoverAPullFromAChild(t *testing.T) {
+	t.Parallel()
+	t.Run("task issue posts its own check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, false)
+	})
+	t.Run("non-task child posts the task ancestor check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, true)
+	})
+}
+
 func TestRunLaunchUsesCompletePullObservations(t *testing.T) {
 	t.Parallel()
 	const repo, number = apitest.SettlementRepo, apitest.SettlementPull

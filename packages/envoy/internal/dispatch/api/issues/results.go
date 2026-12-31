@@ -101,7 +101,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.issueKey) {
+	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
+	// whether its pull requests come only from events.
+	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -119,9 +121,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	})
 }
 
-// runsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
-// only from GitHub's pull_request events: a result there reads no pull request from GitHub. Where
-// the answer cannot be read, it reads none either.
+// RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
+// only from GitHub's pull_request events: a result for a check of that issue reads no pull request
+// from GitHub. Where the answer cannot be read, it reads none either.
 func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return false
