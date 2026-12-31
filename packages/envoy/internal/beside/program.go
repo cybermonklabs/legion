@@ -107,7 +107,7 @@ func Run(ctx context.Context, s Settings) error {
 	last, silence := context.WithCancel(context.WithoutCancel(ctx))
 	defer silence()
 	l := &link{
-		Settings: s, session: session, last: last, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, changed: make(chan struct{}, 1),
+		Settings: s, session: session, last: last, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, takeBack: conversation.TakeBack, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
@@ -199,7 +199,9 @@ type link struct {
 	sources func() json.RawMessage
 	forks   func() bool
 	put     func(Message, func(refused string))
-	changed chan struct{}
+	// takeBack is Conversation.TakeBack.
+	takeBack func(message string) bool
+	changed  chan struct{}
 
 	// early: the agent's first turn has not begun, and the role from Legion waits for it.
 	early atomic.Bool
