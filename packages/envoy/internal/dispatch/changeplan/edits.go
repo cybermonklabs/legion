@@ -39,7 +39,6 @@ const (
 	whereBefore       = "before:"
 	whereEnd          = "end"
 	whereMissing      = "missing"
-	directSure        = 0.9
 	howDirect         = "direct"
 	howSuggest        = "suggest"
 	blockRunes        = 300
@@ -53,15 +52,16 @@ const suggestsQuestion = "Does `request` ask to change the words of a document: 
 	"to add, replace, correct, remove or move words in it? Answer no when it only asks to comment on a document, to reply, or to " +
 	"give feedback that proposes no new wording."
 
-const directQuestion = "The person changes the text of %s. How do the words ask for the change to be made? A change of a document " +
-	"is a suggestion that its author accepts or rejects, unless the words explicitly ask for it to be made in the text directly."
+const directQuestion = "The person changes the text of %s. A change of a document is made as a suggestion, which its author " +
+	"accepts or rejects, unless the words say how to make it. How do the words say to make the change?"
 
 var directOptions = map[string]string{
-	howDirect: "Directly: the words explicitly ask to change the document's own text at once and not as a suggestion, such as to " +
-		"edit it directly, to change the text now, or to make no suggestion.",
-	howSuggest: "As a suggestion: the words ask to suggest, propose or recommend the change.",
-	none: "Unsaid: the words say what to add, replace, remove or move, or how the text should read, and do not say whether to " +
-		"change the text directly or to suggest it.",
+	howDirect: "Directly: the words say to change the document's own text now and not as a suggestion, as in \u201cedit it directly\u201d, " +
+		"\u201cchange the text now\u201d or \u201cno suggestion\u201d.",
+	howSuggest: "As a suggestion: the words say to suggest, propose or recommend it.",
+	none: "They do not say: the words only say what to add, put, change, replace, remove or move, or how the text should read, as in " +
+		"\u201cadd that \u2026\u201d, \u201cput a note \u2026\u201d, \u201creplace X with Y\u201d or \u201cmove X before Y\u201d; such words say what " +
+		"the change is, not how it is made.",
 }
 
 const documentRules = `You write the new words of a change that a person asked for in a document of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "document", the document; "blocks", the blocks of the document to change, each with its number, its markdown now and what to do with it ("change", "remove", or "move" to the place "insert" gives); and "insert", where new words go, between the block "after" and the block "before" (either may be absent), when the request adds words or moves a block.
@@ -262,7 +262,7 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 	if err != nil {
 		return documentChange{}, err
 	}
-	change := documentChange{gap: -1, direct: found[editDirect].Choice == howDirect && chosenLikelihood(found[editDirect]) > directSure}
+	change := documentChange{gap: -1, direct: found[editDirect].Choice == howDirect && chosenLikelihood(found[editDirect]) > likely}
 	if found[editSeveral].Noul > severalSure {
 		if change.changed, change.removed, err = f.blocksChanged(called, blocks); err != nil {
 			return documentChange{}, err

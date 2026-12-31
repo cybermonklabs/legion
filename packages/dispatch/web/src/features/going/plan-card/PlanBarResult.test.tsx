@@ -502,7 +502,12 @@ test("an Undo under a hidden plan that took back each field of a change reads Un
   }));
   try {
     await startRun(bar);
-    bar.runs.set("run-1", { ...runOf(bar, "run-1"), plan: undefined, state: "done", undoable: true });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: undefined,
+      state: "done",
+      undoable: true,
+    });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     bar.runs.set("run-1", {
       ...runOf(bar, "run-1"),

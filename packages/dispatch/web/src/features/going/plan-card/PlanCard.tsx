@@ -110,6 +110,7 @@ import {
 } from "./result-words";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
+import { didWords, durationWords, type RunStep, stepWords } from "./step-words";
 import { failureKept, phaseOf, type RunningStep, useRunRead } from "./useRun";
 
 export type RunPhase =
@@ -157,7 +158,7 @@ export interface RunModel {
   readonly spoken?: string;
   readonly running: readonly RunningStep[];
   readonly status: string;
-  readonly steps: readonly string[];
+  readonly steps: readonly RunStep[];
   readonly ticks: Ticks;
   readonly undo: UndoAnswer | undefined;
   readonly undoable: boolean;
@@ -174,8 +175,6 @@ export interface RunModel {
   readonly undoRun: () => void;
   readonly values: ValueEdits;
 }
-
-const LEFT_OUT = /^Left out:/u;
 
 const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
 
@@ -228,12 +227,16 @@ function StepLabel({ label }: { readonly label: string }): ReactNode {
   );
 }
 
-function counted(list: readonly string[]): { readonly key: string; readonly words: string }[] {
+function counted<T>(
+  list: readonly T[],
+  wordsOf: (item: T) => string
+): { readonly item: T; readonly key: string }[] {
   const seen = new Map<string, number>();
-  return list.map((words) => {
+  return list.map((item) => {
+    const words = wordsOf(item);
     const count = (seen.get(words) ?? 0) + 1;
     seen.set(words, count);
-    return { key: `${count}:${words}`, words };
+    return { item, key: `${count}:${words}` };
   });
 }
 
@@ -795,13 +798,39 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
   }
 }
 
-function SpecPart({ spec }: { readonly spec: string }): ReactNode {
+function SpecPart({
+  editor,
+  spec,
+}: {
+  readonly editor?: {
+    readonly label: string;
+    readonly onEdit: (words: string) => void;
+    readonly readOnly: boolean;
+  };
+  readonly spec: string;
+}): ReactNode {
+  const lines = spec.split("\n").length + Math.floor(spec.length / 72);
   return (
     <details className="min-w-0 text-sm" data-plan-spec="">
       <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>Spec</summary>
-      <p className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}>
-        {spec}
-      </p>
+      {editor === undefined ? (
+        <p
+          className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}
+        >
+          {spec}
+        </p>
+      ) : (
+        <div className="mt-1">
+          <Field label={editor.label} labelHidden>
+            <Textarea
+              onChange={(event) => editor.onEdit(event.target.value)}
+              readOnly={editor.readOnly}
+              rows={Math.min(8, Math.max(2, lines))}
+              value={spec}
+            />
+          </Field>
+        </div>
+      )}
     </details>
   );
 }
@@ -1064,7 +1093,20 @@ function PlanRowItem({
             ))}
           </span>
         )}
-        {view.spec === undefined ? null : <SpecPart spec={view.spec} />}
+        {view.spec === undefined ? null : (
+          <SpecPart
+            editor={
+              reviewing && view.newIssue !== undefined && row.editable?.includes("spec") === true
+                ? {
+                    label: `Spec of the new issue in row ${row.row + 1}`,
+                    onEdit: (words) => model.edit(row.row, "spec", words),
+                    readOnly: model.busy === "approve",
+                  }
+                : undefined
+            }
+            spec={view.spec}
+          />
+        )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
         <RowEditors editing={editing} model={model} row={row.row} />
         {view.quote === undefined ? null : (
@@ -1310,10 +1352,11 @@ export function PlanList({
   );
 }
 
-function StepItem({ step }: { readonly step: string }): ReactNode {
+function StepItem({ step }: { readonly step: RunStep }): ReactNode {
+  const failed = step.failed !== undefined;
   return (
-    <li className="flex min-w-0 items-start gap-2">
-      {LEFT_OUT.test(step) ? (
+    <li className="flex min-w-0 items-start gap-2" data-plan-step-failed={failed ? "" : undefined}>
+      {step.kind === "left" ? (
         <span
           aria-hidden="true"
           className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${textMutedOnSurface}`}
@@ -1321,18 +1364,32 @@ function StepItem({ step }: { readonly step: string }): ReactNode {
           –
         </span>
       ) : (
-        <span className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${successText}`}>
-          <MarkIcon kind="done" />
+        <span
+          className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${failed ? dangerText : successText}`}
+        >
+          <MarkIcon kind={failed ? "failed" : "done"} />
         </span>
       )}
       <span className="min-w-0 break-words">
-        <StepLabel label={step} />
+        <StepLabel label={stepWords(step)} />
       </span>
     </li>
   );
 }
 
+function StepList({ steps }: { readonly steps: readonly RunStep[] }): ReactNode {
+  return (
+    <ul className="flex flex-col gap-1" data-plan-done-steps="">
+      {counted(steps, (step) => step.label).map(({ item, key }) => (
+        <StepItem key={key} step={item} />
+      ))}
+    </ul>
+  );
+}
+
 const SECOND_MS = 1_000;
+
+const STEPS_SHOWN = 3;
 
 function useClock(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
@@ -1345,59 +1402,78 @@ function useClock(ticking: boolean): number {
   return now;
 }
 
-function secondsWords(since: number, now: number): string {
-  const seconds = Math.floor((now - since) / SECOND_MS);
-  return seconds < 1 ? "" : ` ${seconds} s`;
-}
-
-function RunningItem({
-  now,
-  step,
+function LiveLine({
+  children,
+  timer,
+  working = false,
 }: {
-  readonly now: number;
-  readonly step: RunningStep;
+  readonly children: ReactNode;
+  readonly timer: string | undefined;
+  readonly working?: boolean;
 }): ReactNode {
-  return (
-    <li
-      className={`flex min-w-0 items-start gap-2 ${textMutedOnSurface}`}
-      data-plan-step-running=""
-    >
+  const className = `flex min-w-0 items-start gap-2 ${textMutedOnSurface}`;
+  const body = (
+    <>
       <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
         <Spinner />
       </span>
       <span className="min-w-0 break-words">
-        <StepLabel label={step.label} />…{secondsWords(step.since, now)}
+        {children}…{timer === undefined ? null : ` ${timer}`}
       </span>
+    </>
+  );
+  return working ? (
+    <p className={className} data-plan-working="">
+      {body}
+    </p>
+  ) : (
+    <li className={className} data-plan-step-running="">
+      {body}
     </li>
   );
 }
 
 function WorkingSteps({ model }: { readonly model: RunModel }): ReactNode {
   const [since] = useState(() => Date.now());
+  const [open, setOpen] = useState(false);
   const now = useClock(true);
-  const { running, steps } = model;
+  const timer = durationWords(Math.max(0, Math.floor((now - since) / SECOND_MS)));
+  const { running } = model;
+  const finished = model.steps.filter((step) => step.kind !== "left");
+  const left = model.steps.filter((step) => step.kind === "left");
+  const older = finished.slice(0, Math.max(0, finished.length - STEPS_SHOWN));
+  const shown = open ? finished : finished.slice(older.length);
+  const live = running.slice(0, STEPS_SHOWN);
+  const more = running.length - live.length;
+  const folded = didWords(older).join(" · ");
   return (
     <div
       className={`flex min-w-0 flex-col gap-1 text-sm ${textSecondaryOnSurface}`}
       data-plan-steps=""
     >
-      {steps.length === 0 && running.length === 0 ? null : (
-        <ul className="flex flex-col gap-1">
-          {counted(steps).map((step) => (
-            <StepItem key={step.key} step={step.words} />
-          ))}
-          {running.map((step) => (
-            <RunningItem key={`${step.pair ?? step.label}-${step.since}`} now={now} step={step} />
-          ))}
-        </ul>
+      {older.length === 0 ? null : (
+        <DisclosureButton onClick={() => setOpen(!open)} open={open}>
+          {`${folded.charAt(0).toUpperCase()}${folded.slice(1)}`}
+        </DisclosureButton>
       )}
-      {running.length > 0 ? null : (
-        <p className={`flex items-center gap-2 ${textMutedOnSurface}`} data-plan-working="">
-          <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
-            <Spinner />
-          </span>
-          Working…{secondsWords(since, now)}
-        </p>
+      {shown.length === 0 ? null : <StepList steps={shown} />}
+      {left.length === 0 ? null : <StepList steps={left} />}
+      {running.length === 0 ? (
+        <LiveLine timer={timer} working>
+          Thinking
+        </LiveLine>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {live.map((step, at) => (
+            <LiveLine
+              key={`${step.pair ?? step.label}-${step.since}`}
+              timer={more === 0 && at === live.length - 1 ? timer : undefined}
+            >
+              <StepLabel label={step.label} />
+            </LiveLine>
+          ))}
+          {more === 0 ? null : <LiveLine timer={timer}>and {more} more</LiveLine>}
+        </ul>
       )}
     </div>
   );
@@ -1410,15 +1486,14 @@ function answerStarted(model: RunModel): boolean {
 function Steps({ model }: { readonly model: RunModel }): ReactNode {
   const [open, setOpen] = useState(false);
   if (model.phase === "working" && !answerStarted(model)) return <WorkingSteps model={model} />;
-  const done = model.steps.filter((step) => !LEFT_OUT.test(step));
-  const left = model.steps.filter((step) => LEFT_OUT.test(step));
-  const seconds =
+  const done = model.steps.filter((step) => step.kind !== "left");
+  const left = model.steps.filter((step) => step.kind === "left");
+  const did = didWords(done, model.plan !== undefined).join(", ");
+  const summary = [
     model.worked === undefined || model.worked <= 0
       ? undefined
-      : Math.max(1, Math.round(model.worked / 1000));
-  const summary = [
-    seconds === undefined ? undefined : `Worked for ${seconds} s`,
-    done.length === 0 ? undefined : `${done.length} ${done.length === 1 ? "step" : "steps"}`,
+      : `Worked for ${durationWords(Math.max(1, Math.round(model.worked / SECOND_MS)))}`,
+    did === "" ? undefined : did,
   ].filter((part) => part !== undefined);
   return (
     <>
@@ -1431,21 +1506,13 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
           <DisclosureButton onClick={() => setOpen(!open)} open={open}>
             {summary.join(" · ")}
           </DisclosureButton>
-          {open ? (
-            <ul className="flex flex-col gap-1">
-              {counted(done).map((step) => (
-                <StepItem key={step.key} step={step.words} />
-              ))}
-            </ul>
-          ) : null}
+          {open ? <StepList steps={done} /> : null}
         </div>
       )}
       {left.length === 0 ? null : (
-        <ul className={`flex flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
-          {counted(left).map((step) => (
-            <StepItem key={step.key} step={step.words} />
-          ))}
-        </ul>
+        <div className={`text-sm ${textSecondaryOnSurface}`}>
+          <StepList steps={left} />
+        </div>
       )}
     </>
   );
@@ -1503,12 +1570,12 @@ function RequestHeading({
       </div>
       {corrections.length === 0 ? null : (
         <ol className="flex min-w-0 flex-col gap-1" data-plan-corrections="">
-          {counted(corrections).map((correction) => (
+          {counted(corrections, (words) => words).map(({ item, key }) => (
             <li
               className={`whitespace-pre-line break-words text-sm ${textSecondaryOnSurface}`}
-              key={correction.key}
+              key={key}
             >
-              {correction.words}
+              {item}
             </li>
           ))}
         </ol>

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,20 +26,45 @@ func (w *Work) Question() question.Run { return questionWork{w} }
 
 // answerSettled answers a run that has no line, or the line ask. It first reads the line of its
 // words with the first line's judgment: words that ask for a change go on to a plan, and to an
-// answer after it when they also ask something.
+// answer after it when they also ask something. A run on the line ask whose line's questions are
+// not all answered asks the rest in the answer's first decision, as that decision reads the words
+// alone too; when they ask for a change, that answer ends before it shows anything, and the plan
+// comes first.
 func (w *Work) answerSettled(ctx context.Context) (string, error) {
-	reading, err := w.lineReading(ctx)
+	ask, missing := w.lineAsk()
+	if w.run.Line != agentwire.LineAsk || len(missing) == 0 {
+		reading, err := w.lineRead(ctx, ask, missing)
+		if err != nil {
+			return "", err
+		}
+		line, settled, err := w.settle(ctx, reading)
+		if err != nil {
+			return "", err
+		}
+		if line == agentwire.LineDo {
+			return w.planThenAnswer(ctx, settled.Answers)
+		}
+		return w.answerAs(ctx, false)
+	}
+	asks := false
+	_, err := w.answerWith(ctx, false, &question.Settle{State: ask.State, Questions: missing,
+		Read: func(ctx context.Context, found map[string]agentloop.Decision) (question.Settled, error) {
+			w.holdLine(found, missing)
+			w.looked = found
+			line, settled, err := w.settle(ctx, ask.Read(w.run.LineAnswers))
+			if line == agentwire.LineDo {
+				asks = settled.Answers
+				return question.Settled{}, err
+			}
+			return settled, err
+		}})
+	if errors.Is(err, question.ErrUnasked) {
+		return w.planThenAnswer(ctx, asks)
+	}
 	if err != nil {
 		return "", err
 	}
-	line, settled, err := w.settle(ctx, reading)
-	if err != nil {
-		return "", err
-	}
-	if line == agentwire.LineDo {
-		return w.planThenAnswer(ctx, settled.Answers)
-	}
-	return w.answerAs(ctx, false)
+	return agentwire.StateDone, nil
 }
 
 // settle takes the line of the run's words from the reading of the command bar's first line
@@ -73,7 +97,7 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 func (w *Work) lineRequest() changeplan.Request {
 	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
-		request.Issue, request.Project = page.Issue, page.Project
+		request.Issue, request.Project, request.Path, request.Block, request.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
 	}
 	return request
 }
@@ -83,6 +107,11 @@ func (w *Work) lineRequest() changeplan.Request {
 // run's own, and asks AskLine's decision once for any question they miss, holding its answers
 // for the plan.
 func (w *Work) lineReading(ctx context.Context) (question.Reading, error) {
+	ask, missing := w.lineAsk()
+	return w.lineRead(ctx, ask, missing)
+}
+
+func (w *Work) lineAsk() (changeplan.LineAsk, map[string]agentloop.Question) {
 	ask := changeplan.AskLine(w.lineRequest())
 	missing := map[string]agentloop.Question{}
 	for id, asked := range ask.Questions {
@@ -90,6 +119,10 @@ func (w *Work) lineReading(ctx context.Context) (question.Reading, error) {
 			missing[id] = asked
 		}
 	}
+	return ask, missing
+}
+
+func (w *Work) lineRead(ctx context.Context, ask changeplan.LineAsk, missing map[string]agentloop.Question) (question.Reading, error) {
 	if len(missing) != 0 {
 		state, err := json.Marshal(ask.State)
 		if err != nil {
@@ -99,12 +132,20 @@ func (w *Work) lineReading(ctx context.Context) (question.Reading, error) {
 		if err != nil {
 			return question.Reading{}, err
 		}
-		if w.run.LineAnswers == nil {
-			w.run.LineAnswers = map[string]agentloop.Decision{}
-		}
-		maps.Copy(w.run.LineAnswers, found)
+		w.holdLine(found, missing)
 	}
 	return ask.Read(w.run.LineAnswers), nil
+}
+
+func (w *Work) holdLine(found map[string]agentloop.Decision, asked map[string]agentloop.Question) {
+	if w.run.LineAnswers == nil {
+		w.run.LineAnswers = map[string]agentloop.Decision{}
+	}
+	for id := range asked {
+		if answer, held := found[id]; held {
+			w.run.LineAnswers[id] = answer
+		}
+	}
 }
 
 // asksToo says whether the words of a run on the line do also ask something to answer, from its
@@ -154,7 +195,11 @@ func (w *Work) callsRemain() bool {
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level}
+	return w.answerWith(ctx, thenPlan, nil)
+}
+
+func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.Settle) (string, error) {
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle, Looked: w.looked}
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
@@ -273,15 +318,13 @@ func (w questionWork) answered(ctx context.Context, read heldRead, answer agentw
 		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
 	case refusal != nil:
 		return w.ended(ctx, read, refusal)
-	case answer.Cut:
-		return w.unread(ctx, read, agentwire.CallAnswer{Status: answer.Status, Cut: true}, "its answer is too large to read")
 	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
 		return w.unread(ctx, read, answer, "Dispatch could not answer it now")
 	}
 	read.answer = answer
 	if w.holding {
 		w.held = append(w.held, read)
-		return question.Read{Status: answer.Status, Body: answer.Body}, nil
+		return question.Read{Status: answer.Status, Body: answer.Body, Cut: answer.Cut}, nil
 	}
 	return w.savedRead(ctx, read)
 }
@@ -436,7 +479,7 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 	if refusal := refusalOf(err); refusal != nil {
 		return question.Read{}, refusal
 	}
-	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
+	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body, Cut: read.answer.Cut}, nil
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {

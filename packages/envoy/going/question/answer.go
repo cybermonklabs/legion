@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,7 +39,6 @@ const (
 	messagesRead         = 50
 	asksRead             = 50
 	eventsRead           = 100
-	fileBytes            = 512 * 1024
 	projectDocumentsRead = 100
 	documentsNamedRead   = 2
 	itemChars            = 3000
@@ -186,6 +186,14 @@ func newAnswer(run Run, request Request) *answer {
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
+	return a.getRead(ctx, label, path, into, false)
+}
+
+func (a *answer) getPart(ctx context.Context, label, path string) (Read, bool, error) {
+	return a.getRead(ctx, label, path, nil, true)
+}
+
+func (a *answer) getRead(ctx context.Context, label, path string, into any, part bool) (Read, bool, error) {
 	read, err := a.run.Get(ctx, label, path)
 	if err != nil {
 		return read, false, err
@@ -196,6 +204,10 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 		return read, false, nil
 	}
 	if read.Status == http.StatusNotFound || read.Status == http.StatusGone {
+		return read, false, nil
+	}
+	if read.Cut && !part {
+		a.unread(label, "its answer is too large to read")
 		return read, false, nil
 	}
 	if into == nil {
@@ -1002,15 +1014,32 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 	if err != nil {
 		return err
 	}
-	for _, comment := range comments {
-		if comment.DeletedAt != nil {
-			continue
+	comments = slices.DeleteFunc(comments, func(comment commentRead) bool { return comment.DeletedAt != nil })
+	newest := -1
+	for at, comment := range comments {
+		if len(comments) > 1 && (newest < 0 || madeAt(comment.CreatedAt).After(madeAt(comments[newest].CreatedAt))) {
+			newest = at
+		}
+	}
+	for at, comment := range comments {
+		text := comment.whole(issue.Key, a.request.Now)
+		switch {
+		case newest < 0:
+		case at == newest:
+			text = strings.Replace(text, ":\n", " · the newest comment on "+issue.Key+" that Dispatch read:\n", 1)
+		default:
+			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[newest].CreatedAt, a.request.Now)+":\n", 1)
 		}
 		a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key, a.request.Now), itemChars))
+			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(text, itemChars))
 	}
 	return nil
+}
+
+func madeAt(stamp string) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, stamp)
+	return at
 }
 
 func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) error {
@@ -1079,6 +1108,7 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 	if !deep || !a.look.work && !a.look.blockers {
 		return nil
 	}
+	slices.SortStableFunc(open, func(one, other issueRead) int { return cmp.Compare(waits(one), waits(other)) })
 	for _, child := range open[:min(len(open), childThreadsRead)] {
 		path := "/api/v2/issues/" + escapedPath(child.Key)
 		if err := a.readComments(ctx, child, path); err != nil {
@@ -1089,6 +1119,14 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 		}
 	}
 	return nil
+}
+
+// waits is 0 for an issue someone works on: it is claimed, or in progress, in testing or in review.
+func waits(issue issueRead) int {
+	if issue.Claim != nil || slices.Contains([]string{"in_progress", "testing", "needs_review"}, issue.Status) {
+		return 0
+	}
+	return 1
 }
 
 // childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
@@ -1198,7 +1236,7 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	}
 	content := artifact.Markdown
 	if artifact.Kind != "doc" {
-		read, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)), nil)
+		read, found, err := a.getPart(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)))
 		if err != nil || !found {
 			return err
 		}
@@ -1210,6 +1248,11 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	}
 	if strings.TrimSpace(content) == "" {
 		a.cite(item, about+" is empty.")
+		return nil
+	}
+	if artifact.Kind != "doc" && (artifact.Size > len(content) || len(content) > documentChars) {
+		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s",
+			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars)))
 		return nil
 	}
 	if len(content) > documentChars {
@@ -1234,9 +1277,6 @@ func skipFile(artifact artifactRead) (string, bool) {
 	name := strings.ToLower(artifact.Name)
 	if !slices.ContainsFunc(fileText, func(end string) bool { return strings.HasSuffix(name, end) }) {
 		return "is no text file by its name, so Dispatch did not read it.", true
-	}
-	if artifact.Size > fileBytes {
-		return fmt.Sprintf("holds %d bytes, which is more than the %d Dispatch reads, so it did not read it.", artifact.Size, fileBytes), true
 	}
 	return "", false
 }

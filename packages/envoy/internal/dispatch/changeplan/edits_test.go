@@ -36,7 +36,7 @@ func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.
 		"a sentence replaced": {specMarkdown, "In the spec of DEMO-7, replace “Fast to read.” with “Fast to read and to scan.”", unsaid, "block:3",
 			scanSuggested},
 		"the planner is in doubt of an edit": {specMarkdown, "Edit the spec of DEMO-7 directly: add at its end “" + columnSentence + "”",
-			map[string]float64{"direct": 0.9, none: 0.1}, "", specAtEnd},
+			map[string]float64{"direct": 0.45, none: 0.4, "suggest": 0.15}, "", specAtEnd},
 		"the text changed now": {specMarkdown, "Change the text now: in the spec of DEMO-7, add this sentence at its end: “" + columnSentence + "”",
 			direct, "", specEditedAtEnd},
 		"an edit made directly": {specMarkdown, "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",

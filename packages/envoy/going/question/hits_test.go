@@ -227,3 +227,28 @@ func TestACommentThatSearchFindsOnAnotherIssueIsReadWithTheNewerCommentsOfItsIss
 		}
 	}
 }
+
+func TestTheOlderCommentsOfAnIssueGiveTheTimeOfItsNewest(t *testing.T) {
+	const words, older, newer = "the winter timetable status", "2026-11-16T09:00:00Z", "2026-11-17T10:00:00Z"
+	run := ferryRun("It waits for the window.")
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration","status":"in_progress"},"id":"c20","snippet":"The <mark>timetable</mark> is at step 4 of 6."}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-20/comments?limit=100"] = `{"items":[
+		{"id":"c20","author":{"kind":"user","id":"chen@example.com"},"body":"The timetable is at step 4 of 6.","created_at":"` + older + `"},
+		{"id":"c21","author":{"kind":"user","id":"dana@example.com"},"body":"Step 5, the cutover, waits for the window on 20 November.","created_at":"` + newer + `"}],"total":2}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY/issues"})
+	lines := strings.Split(factsOf(run), "\n")
+	head := func(body string) string {
+		at := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, body) })
+		if at < 1 {
+			t.Fatalf("no comment holds %q:\n%s", body, factsOf(run))
+		}
+		return lines[at-1]
+	}
+	if olderHead := head("at step 4 of 6"); !strings.Contains(olderHead, when(newer, noon)) {
+		t.Errorf("the older comment of FERRY-20 does not give the time of the newest, %s: %q", when(newer, noon), olderHead)
+	}
+	if newestHead := head("Step 5, the cutover"); strings.Contains(newestHead, when(older, noon)) {
+		t.Errorf("the newest comment of FERRY-20 gives the time of an older one: %q", newestHead)
+	}
+}

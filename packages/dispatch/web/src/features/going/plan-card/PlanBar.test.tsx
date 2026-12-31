@@ -75,7 +75,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     ]);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
-    expect(runView().textContent).toContain("Working…");
+    expect(runView().textContent).toContain("Thinking… 0 s");
     expect(box().placeholder).toBe("Ask a follow-up…");
     expect(screen.getByTestId("plan-run").compareDocumentPosition(box())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
@@ -100,7 +100,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     ]);
     expect(planRowElement(2).textContent).toContain("after 2");
     expect(within(runView()).getByRole("status").textContent).toBe("Plan: 3 changes on 2 issues");
-    expect(screen.queryByText("Working…")).toBeNull();
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
   } finally {
     bar.restore();
   }
@@ -282,7 +282,7 @@ test("the card has a head with the request on one line, a You bubble, folded ste
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
     if (steps === null) throw new Error("the card shows no steps");
-    const fold = within(steps).getByRole("button", { name: "1 step" });
+    const fold = within(steps).getByRole("button", { name: "read 1 item, proposed a plan" });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(steps.querySelector("ul")).toBeNull();
     await bar.user.click(fold);
@@ -589,13 +589,59 @@ test("a new issue's spec is under its title and project, closed, and a reader wh
     expect(part.tagName).toBe("DETAILS");
     expect(part.hasAttribute("open")).toBe(false);
     expect(part.querySelector("summary")?.textContent).toBe("Spec");
-    expect(part.querySelector("p")?.textContent).toBe(spec);
+    expect(part.querySelector("textarea")?.value).toBe(spec);
     const fields = planRowElement(0).querySelector("[data-plan-fields]");
     expect(
       fields === null ? 0 : fields.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING
     ).not.toBe(0);
     expect(planRowElement(1).querySelector("[data-plan-spec]")).toBeNull();
-    expect(planRowElement(2).querySelector("[data-plan-spec] p")?.textContent).toBe(hidden);
+    expect(
+      planRowElement(2).querySelector<HTMLTextAreaElement>("[data-plan-spec] textarea")?.value
+    ).toBe(hidden);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's edited spec goes with the approval, and a spec no review may change is read alone", async () => {
+  const bar = openBar();
+  const rows = [
+    newIssueCall(0, { spec: "The parser reads CSV rows.", title: "Parser" }),
+    newIssueCall(
+      1,
+      { spec: "The writer writes PDF pages.", title: "Writer" },
+      { editable: ["title"] }
+    ),
+  ];
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(rows, { state: "approved" })
+  );
+  try {
+    await planSeen(bar, changePlan(rows));
+    expect(planRowElement(1).querySelector("[data-plan-spec] textarea")).toBeNull();
+    expect(planRowElement(1).querySelector("[data-plan-spec] p")?.textContent).toBe(
+      "The writer writes PDF pages."
+    );
+    const part = planRowElement(0).querySelector<HTMLDetailsElement>("[data-plan-spec]");
+    if (part === null) throw new Error("the new issue's row shows no spec");
+    await bar.user.click(within(part).getByText("Spec"));
+    const box = within(part).getByRole("textbox", { name: "Spec of the new issue in row 1" });
+    await bar.user.clear(box);
+    await bar.user.type(box, "The parser reads CSV rows and skips blank ones.");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([
+      expect.objectContaining({
+        rows: [
+          {
+            row: 0,
+            tick: true,
+            values: { spec: "The parser reads CSV rows and skips blank ones." },
+          },
+          { row: 1, tick: true },
+        ],
+      }),
+    ]);
   } finally {
     bar.restore();
   }
@@ -720,7 +766,7 @@ test("a question shows its sentence under the words, and the answer continues th
       expect.objectContaining({ continues: "run-1", line: "do", words: "DEMO-24" }),
     ]);
     expect(runView().textContent).toContain("DEMO-24");
-    expect(runView().textContent).toContain("Working…");
+    expect(runView().textContent).toContain("Thinking…");
   } finally {
     bar.restore();
   }
@@ -1003,24 +1049,26 @@ test("the request is the run's heading in its own words, and a moving mark shows
     expect(heading.className).not.toMatch(/font-(medium|semibold|bold)/u);
     expect(working()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     await give(bar, "run-1", "call", { label: "Read DEMO-15" });
-    expect(working()?.textContent).toBe("Working…");
+    expect(working()?.textContent).toBe("Thinking… 0 s");
     await showPlan(bar, changePlan(threeRows));
     expect(working()).toBeNull();
-    expect(runView().querySelector("[data-plan-steps] button")?.textContent).toBe("1 step");
+    expect(runView().querySelector("[data-plan-steps] button")?.textContent).toBe(
+      "read 1 item, proposed a plan"
+    );
     expect(within(runView()).getByRole("heading").textContent).toBe(ASKED);
   } finally {
     bar.restore();
   }
 });
 
-test("a step shows while it runs, with its seconds, and joins the done steps when it ends", async () => {
+test("a step shows while it runs, with the run's seconds, and joins the done steps when it ends", async () => {
   const bar = openBar();
   const running = () => runView().querySelector<HTMLElement>("[data-plan-step-running]");
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "running", step: 1 });
-    expect(running()?.textContent).toBe("Read DEMO-15…");
+    expect(running()?.textContent).toBe("Read DEMO-15… 0 s");
     expect(running()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(working()).toBeNull();
     await tick(5_000, 500);
@@ -1037,14 +1085,14 @@ test("a step shows while it runs, with its seconds, and joins the done steps whe
   }
 });
 
-test("the working line counts the seconds the run has worked", async () => {
+test("the Thinking line counts the seconds the run has worked from 0 s", async () => {
   const bar = openBar();
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
-    expect(working()?.textContent).toBe("Working…");
+    expect(working()?.textContent).toBe("Thinking… 0 s");
     await tick(3_000, 500);
-    expect(working()?.textContent).toBe("Working… 3 s");
+    expect(working()?.textContent).toBe("Thinking… 3 s");
   } finally {
     bar.restore();
   }
