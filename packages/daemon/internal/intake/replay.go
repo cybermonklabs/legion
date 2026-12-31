@@ -127,7 +127,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if decoded.Fact == nil {
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
-	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
+	if decoded.IssueKey != "" && (g.held == nil || g.held(decoded.IssueKey)) {
 		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
 	}
 	log := func(level slog.Level, line string, attributes ...any) {
