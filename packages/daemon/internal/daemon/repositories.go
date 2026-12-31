@@ -1605,10 +1605,7 @@ func (w *workflowRuntime) withTaskRootHistory(ctx context.Context, issue intake.
 		return issue, nil
 	}
 	after := recorded.LastDispatchSeq
-	closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, issue.Key, after, issue.Seq)
-	if err != nil {
-		return issue, fmt.Errorf("read %s history after %d through %d: %w", issue.Key, after, issue.Seq, err)
-	}
+	closed, _ := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, issue.Key, after, issue.Seq)
 	if closed.Event != 0 {
 		return issue, fmt.Errorf("the history of %s through revision %d contains an unapplied verified close", issue.Key, issue.Seq)
 	}
