@@ -95,7 +95,7 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 	})
 }
 
-// c-index-builds part (5). With ib_owed_k owed at bound 1 for longer than
+// With ib_owed_k owed at bound 1 for longer than
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, a process that runs no build job writes the overdue
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
 // check, two seconds apart, and builds nothing; the reads are told apart by the read marker
@@ -187,8 +187,7 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 	}
 }
 
-// c-index-declarations parts (1) to (3), at bound 1 with the overdue bound and the read interval at
-// a second. (1) While H holds an older snapshot, migrate of a later build, whose last extra
+// At bound 1 with the overdue bound and the read interval at a second. (1) While H holds an older snapshot, migrate of a later build, whose last extra
 // migration is the marked build of ib_decl_k on ib_decl_t, a table of rows, records it owed and
 // declares it. E, a job process of an earlier build, whose extra migrations lack that build,
 // writes the overdue line of ib_decl_k, not building, exactly once at each of two successive reads
@@ -200,7 +199,7 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 // process of a still later build, which retires the index (DISPATCH_TEST_RETIRED_INDEXES) and runs
 // no job, serves, drops it as it drops a retired index and deletes its declaration
 // (store.RetireIndexes); E writes no line of it over its next two reads. The read marker
-// (declareReadMarker) tells E's reads apart. The control of part (3) is a retirement that keeps
+// (declareReadMarker) tells E's reads apart. The control of (3) is a retirement that keeps
 // the row of the index it drops, after which E writes the line.
 //
 //nolint:paralleltest // bounded by wall time, the overdue check's reads a second apart.

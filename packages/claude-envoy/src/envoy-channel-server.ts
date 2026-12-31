@@ -5372,9 +5372,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         options.hostRecords === undefined
           ? undefined
           : endRecords(
-              [...closing, ...writers.map(([, writer]) => writer.idle())],
-              savedBy,
-              answersBy,
+              { closing, saves: writers.map(([, writer]) => writer.idle()) },
+              { settleBy, savedBy, answersBy },
             )
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {

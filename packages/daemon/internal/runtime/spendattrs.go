@@ -11,9 +11,10 @@ import (
 const SpendAttributesVariable = "OTEL_RESOURCE_ATTRIBUTES"
 
 const (
-	SpendIssueAttribute = "legion.issue"
-	SpendRoleAttribute  = "legion.role"
-	SpendArmsAttribute  = "legion.arms"
+	SpendIssueAttribute      = "legion.issue"
+	SpendRoleAttribute       = "legion.role"
+	SpendRepositoryAttribute = "legion.repository"
+	SpendArmsAttribute       = "legion.arms"
 )
 
 const SpendAttributeLimit = 255
@@ -54,6 +55,13 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	}
 	if spec.Role != "" {
 		spendMember(&b, SpendRoleAttribute, role)
+	}
+	repository := spec.Repository
+	if !spec.CurrentRepository.IsZero() {
+		repository = spec.CurrentRepository
+	}
+	if !repository.IsZero() {
+		spendMember(&b, SpendRepositoryAttribute, spendEncode(strings.ToLower(repository.String())))
 	}
 	if len(spec.Variants) > 0 {
 		spendMember(&b, SpendArmsAttribute, spendEncode(SpendArmsValue(spec.Variants)))
@@ -100,6 +108,9 @@ func SpendAttributesRefusal(value string) string {
 		}
 		if decodedKey == SpendIssueAttribute || decodedKey == SpendRoleAttribute {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch itself", trimmed, decodedKey)
+		}
+		if decodedKey == SpendRepositoryAttribute {
+			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that works in a repository", trimmed, decodedKey)
 		}
 		if decodedKey == SpendArmsAttribute {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that runs in an experiment's arm", trimmed, decodedKey)
