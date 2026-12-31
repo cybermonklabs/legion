@@ -388,11 +388,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
-	if limited && (read || placeholderTrade) {
-		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf("The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", decided.Person, oauthwire.FormProjects))
-		return
-	}
 	if err := p.actingMachine(ctx, session, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -409,6 +404,11 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			p.writeError(ctx, w, request, err)
 			return
 		}
+	}
+	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
+	if limited && (read || placeholderTrade) {
+		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf("The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", decided.Person, oauthwire.FormProjects))
+		return
 	}
 	samePerson, err := p.samePersonHolder(ctx, subjectTokenType, session.Principal, decided)
 	if err != nil {
