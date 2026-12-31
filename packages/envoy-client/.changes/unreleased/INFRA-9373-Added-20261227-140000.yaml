@@ -3,7 +3,7 @@ body: |-
   `renderInbound` shows a targeted post's request number as `attempt` in the card's `dispatch`
   block, and the comment's id and edit time on the card of a reply on an ask. It marks a targeted
   comment that no issue or document owns `direct`; `postDeliveryReply` answers such a comment at
-  `POST /api/v1/comments/{id}/direct-replies`, and `DispatchClient.acceptCommentDelivery` takes it.
+  `POST /api/v2/comments/{id}/direct-replies`, and `DispatchClient.acceptCommentDelivery` takes it.
 time: 2026-12-27T14:00:00Z
 custom:
   Issue: INFRA-9373
