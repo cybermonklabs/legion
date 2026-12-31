@@ -13,7 +13,9 @@ Through the PostgreSQL session reader it waits for each kept text in the session
 Once each start and its replays have settled, it checks that the issue pod runs one process for each role.
 It then reads both sessions again and requires each kept text there exactly once, counted over every occurrence in every input.
 
-Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest:
+Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
+The script refuses to start without `node_modules`, since the live rig packs the panes' plugins from the checkout only after the cluster is up and the image is loaded.
+It also refuses a host `kubectl` that does not run in a container, such as a version manager's shim, since it mounts that file into its driver's container:
 
 ```sh
 LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
