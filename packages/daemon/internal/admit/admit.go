@@ -536,6 +536,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		_, _, err := a.promote(ctx, tx)
 		return nil, err
 	}
+	if leave, ok := fact.(intake.TreeLeave); ok {
+		return a.applyTreeLeave(ctx, tx, leave.Issue)
+	}
 
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
@@ -598,6 +601,26 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return nil, err
 	}
 	return nil, a.issuePass(ctx, tx, reparents || observation.Parent != "")
+}
+
+func (a *operation) applyTreeLeave(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue) (*intake.Refusal, error) {
+	stored, err := a.store.Issue(ctx, tx, observation.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
+	}
+	if stored == nil {
+		return nil, nil
+	}
+	if stored.Outdates(record.EventSeq, observation.Seq) {
+		if deref(stored.Parent) != observation.Parent || !stored.HandedOver {
+			return nil, nil
+		}
+		observation.Title, observation.Rank, observation.Status = stored.Title, stored.Rank, cmp.Or(stored.DispatchStatus, observation.Status)
+	}
+	if left, err := a.leaveOnEvidence(ctx, tx, *stored, observation); err != nil || !left {
+		return nil, err
+	}
+	return nil, a.issuePass(ctx, tx, true)
 }
 
 func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) error {
@@ -1399,7 +1422,11 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 // sequence the listing recorded.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
-		return nil
+		if !workflow.DispatchEventFirstInFact(ctx, stored.Key, observation.Seq) {
+			return nil
+		}
+		_, err := a.leaveOnEvidence(ctx, tx, stored, observation)
+		return err
 	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
 		return nil
@@ -1474,7 +1501,53 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
 		return a.readmitOrphan(ctx, tx, stored, o)
 	}
+	if left, err := a.leaveOnEvidence(ctx, tx, stored, observation); err != nil || left {
+		return err
+	}
 	return a.recordObservation(ctx, tx, stored, o)
+}
+
+func (a *Admission) leaveOnEvidence(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
+	if stored.StoppedBy != "" {
+		return false, nil
+	}
+	leaves, err := a.leavesItsTree(ctx, tx, stored, observation)
+	if err != nil || !leaves {
+		return false, err
+	}
+	return true, a.readmitLeaver(ctx, tx, stored, observation)
+}
+
+func (a *Admission) leavesItsTree(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
+	if !observation.HandedOver || observation.Status == "" || record.OutOfWorkflow(observation.Status) || stored.Phase == "" || stored.Phase == phase.Done ||
+		!observation.AncestorsKnown || observation.Parent == "" && !observation.ParentKnown {
+		return false, nil
+	}
+	return a.engine.LeftTree(ctx, tx, stored, observation.Parent, observation.Ancestors)
+}
+
+func (a *Admission) readmitLeaver(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
+	left := stored.Tree
+	pg.OnCommit(ctx, func() {
+		a.log.Info("admission: a member whose Dispatch parent is outside its tree leaves that tree and runs as a tree of its own",
+			"issue", stored.Key, "tree", left, "parent", observation.Parent, "status", observation.Status)
+	})
+	o := observed{
+		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: observation.HandedOver, Seq: max(stored.LastDispatchSeq, observation.Seq),
+		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
+	}
+	if err := a.readmitHanded(ctx, tx, stored, o); err != nil {
+		return err
+	}
+	moved, err := a.store.Issue(ctx, tx, stored.Key)
+	if err != nil {
+		return err
+	}
+	if moved == nil {
+		return fmt.Errorf("tell the tree of %s that %s left it: its new generation is not recorded", left, stored.Key)
+	}
+	return a.engine.TellLeftTree(ctx, tx, moved, observation, left)
 }
 
 const unprovenObservationLine = "admission: an event re-admits no issue whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
@@ -1675,7 +1748,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.TreeGeneration = stored.Generation
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
-	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.Status, stored.DispatchStatus = "todo", cmp.Or(o.Shown, "todo")
 	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.ShowPriority(o.Priority, o.Resolved, o.PrioritySeq)

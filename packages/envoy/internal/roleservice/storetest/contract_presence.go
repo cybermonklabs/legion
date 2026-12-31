@@ -1,16 +1,20 @@
 package storetest
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
-// PresenceRig is an empty store of presences with what happens to it.
+// PresenceRig is an empty store of presences with what happens to it. Seen writes a record that cannot be
+// decoded, and Takes one that names the delivery modes of its process.
 type PresenceRig struct {
 	Store      roleservice.Presence
 	Seen, Gone func(session, process string)
+	Takes      func(session, process string, modes ...string)
 	Lose       func()
 }
 
@@ -40,6 +44,19 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 			r.Seen(session, "")
 			r.read(t, session, "", true)
 			r.read(t, session, process, false)
+		},
+		"a record says which delivery modes its process takes": func(t *testing.T, r PresenceRig) {
+			r.Takes(session, process, "steer", "aside")
+			r.Takes(session, "another")
+			r.Seen(session, "a third")
+			for id, want := range map[string]rolelease.Modes{
+				process: {Known: true, Names: []string{"steer", "aside"}}, "another": {Known: true}, "a third": {}, "no record": {},
+			} {
+				got, err := r.Store.Read(t.Context(), session, id)
+				if err != nil || got.Takes.Known != want.Known || !slices.Equal(got.Takes.Names, want.Names) {
+					t.Errorf("process %q takes %+v (%v), want %+v", id, got.Takes, err, want)
+				}
+			}
 		},
 		"a process that stopped was not seen": func(t *testing.T, r PresenceRig) {
 			r.Seen(session, process)
