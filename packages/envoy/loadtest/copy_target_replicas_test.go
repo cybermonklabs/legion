@@ -156,7 +156,8 @@ func TestEachReplicasAttemptHasItsKey(t *testing.T) {
 insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
 values ('WORK-1', 'default/build', 'build', '40000000-0000-4000-8000-000000000001');
 insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-values ('WORK-1', '40000000-0000-4000-8000-000000000001', 'default/build', 'build', '40000000-0000-4000-8000-000000000003', 'WORK', 'plan', 1, '{"id":"build"}');`,
+values ('WORK-1', '40000000-0000-4000-8000-000000000001', 'default/build', 'build', '40000000-0000-4000-8000-000000000003', 'WORK', 'plan', 1, '{"id":"build"}');
+alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert;`,
 		pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("write the source rows: %v", err)
 	}
