@@ -18,7 +18,8 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { handoffsQuery, myRepliesKey } from "../../api/queries";
+import { readState } from "../../api/page-error";
+import { askThreadQuery, handoffsQuery, issueOpenAsksQuery, myRepliesKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Comment,
@@ -235,6 +236,76 @@ async function expectCount(count: number): Promise<void> {
 async function refresh(client: QueryClient, queryKey: readonly unknown[]): Promise<void> {
   await act(() => client.invalidateQueries({ queryKey }));
 }
+
+test("Dashboard cached question disappears after its own read refuses access", async () => {
+  const store = questions(2);
+  const refusedQuestion = "Harbor gate inspection question";
+  const allowedQuestion = "Dock lighting question";
+  const [first, second] = store.asks;
+  if (first === undefined || second === undefined) throw new Error("two waiting asks are required");
+  const refused = { ...first, question: refusedQuestion, question_tree: undefined };
+  store.asks = [refused, { ...second, question: allowedQuestion, question_tree: undefined }];
+  const { client, view } = draw(
+    store,
+    "new",
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  const read = askThreadQuery(refused.id);
+  const replies = spyOn(api, "getAsk");
+  spies.push(replies);
+  try {
+    await expectCount(2);
+    expect(await screen.findByText(refusedQuestion)).toBeInTheDocument();
+    expect(screen.getByText(allowedQuestion)).toBeInTheDocument();
+
+    replies.mockRejectedValueOnce(new ApiError(403, { error: "Access refused" }));
+    await act(async () => {
+      await expect(client.fetchQuery(read)).rejects.toBeInstanceOf(ApiError);
+    });
+    expect(readState(client, read.queryKey).kind).toBe("refused");
+    await waitFor(() => expect(screen.queryByText(refusedQuestion)).not.toBeInTheDocument());
+    expect(screen.getByText(allowedQuestion)).toBeInTheDocument();
+
+    replies.mockResolvedValueOnce({ ask: refused, replies: [] } as never);
+    await act(() => client.fetchQuery(read));
+    expect(await screen.findByText(refusedQuestion)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Dashboard cached question survives an unanswered list refresh and disappears after a refusal", async () => {
+  const store = questions(1);
+  const question = "Harbor gate inspection question";
+  const [first] = store.asks;
+  if (first === undefined) throw new Error("a waiting ask is required");
+  store.asks = [{ ...first, question, question_tree: undefined }];
+  const { client, view } = draw(
+    store,
+    "today",
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  const read = issueOpenAsksQuery(KEY);
+  const replies = spyOn(api, "listIssueAsks");
+  spies.push(replies);
+  try {
+    expect(await screen.findByText(question)).toBeInTheDocument();
+    replies.mockRejectedValueOnce(new ApiError(503, { error: "Unavailable" }));
+    await refresh(client, read.queryKey);
+    expect(readState(client, read.queryKey).kind).toBe("old");
+    expect(screen.getByText(question)).toBeInTheDocument();
+
+    replies.mockRejectedValueOnce(new ApiError(403, { error: "Access refused" }));
+    await refresh(client, read.queryKey);
+    expect(readState(client, read.queryKey).kind).toBe("refused");
+    await waitFor(() => expect(screen.queryByText(question)).not.toBeInTheDocument());
+
+    await refresh(client, read.queryKey);
+    expect(await screen.findByText(question)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("K1: a question leaves the list and the count once its answer lands and the ask event refreshes", async () => {
   const store = questions(2);

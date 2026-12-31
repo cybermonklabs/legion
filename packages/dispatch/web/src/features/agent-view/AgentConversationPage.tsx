@@ -22,7 +22,14 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import {
+  ApiError,
+  agentMessageRequest,
+  apiErrorMessage,
+  interruptRequest,
+  isNotOfferedYet,
+} from "../../api/client";
+import { useReadState } from "../../api/page-error";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
@@ -64,13 +71,14 @@ import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
 import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
-import { sessionCommands, sessionSettingsView } from "./conversation";
+import { sessionCommands, sessionSettingsView, withoutRefusedMessages } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
 import { LiveAnnouncer, useLiveAnnouncement } from "./live-announcements";
 import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
+import { storedMessages as exchangeMessages } from "./stored-messages";
 import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -209,10 +217,24 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
+  const storedQuery = agentMessagesQuery(sessionId);
+  const stored = useQuery(storedQuery);
+  const storedRead = useReadState(storedQuery.queryKey);
+  const storedRefused = storedRead.kind === "refused";
+  const storedMessages = storedRefused ? undefined : stored.data;
+  const storedAccessRefused = storedRefused && !isNotOfferedYet(storedRead.error);
+  const refusedMessages = useMemo(
+    () =>
+      storedAccessRefused && stored.data !== undefined
+        ? new Set(exchangeMessages(stored.data).map(({ id }) => id))
+        : undefined,
+    [stored.data, storedAccessRefused]
+  );
+  const stream = useAgentStream(sessionId);
   const {
-    conversation,
     hasReplayOrCommands,
     history,
+    historyRefused,
     pictureReports,
     replayedIds,
     replays,
@@ -220,7 +242,11 @@ export function AgentConversationPage({
     restored,
     rowsSince,
     status,
-  } = useAgentStream(sessionId);
+  } = stream;
+  const conversation = useMemo(
+    () => withoutRefusedMessages(stream.conversation, refusedMessages),
+    [stream.conversation, refusedMessages]
+  );
   const { plan, subagents, turn } = conversation;
   const announcement = useLiveAnnouncement(sessionId, label, {
     conversation,
@@ -300,9 +326,8 @@ export function AgentConversationPage({
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
-  const stored = useQuery(agentMessagesQuery(sessionId));
   const viewer = useQuery(whoAmIQuery()).data;
-  const sessionSwitch = useSessionSwitch(sessionId, stored.data);
+  const sessionSwitch = useSessionSwitch(sessionId, storedMessages, storedAccessRefused);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
   const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
@@ -460,7 +485,7 @@ export function AgentConversationPage({
   });
   const { child } = opened;
   const threadFront = front && child === null;
-  useMarkRepliesRead(sessionId, threadFront ? stored.data : undefined);
+  useMarkRepliesRead(sessionId, threadFront ? storedMessages : undefined);
   useFootInset(footerRef, threadFront, "page");
   useKeyboardOverlay(viewRef, front);
 
@@ -531,14 +556,16 @@ export function AgentConversationPage({
           {paneControls}
         </div>
       </header>
-      {stored.isError ? (
+      {stored.isError || storedRefused ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           Could not load your messages with this session.
         </p>
       ) : null}
-      {status === "unavailable" ? (
+      {historyRefused || status === "unavailable" ? (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
-          This Dispatch cannot reach the session's conversation.
+          {historyRefused
+            ? "Dispatch refused access to this session's transcript."
+            : "This Dispatch cannot reach the session's conversation."}
         </p>
       ) : null}
       {}
@@ -584,6 +611,7 @@ export function AgentConversationPage({
               ? "Waiting for the session to answer the switch…"
               : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
           }
+          refusedMessages={refusedMessages}
           replayCount={replays}
           replayedIds={replayedIds}
           resetKey={sessionId}
@@ -603,7 +631,7 @@ export function AgentConversationPage({
             outcome: stopOutcome,
             unavailable: stopUnavailable,
           }}
-          stored={stored.data}
+          stored={storedMessages}
           storedPending={stored.isPending}
           streamStatus={status}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
@@ -726,6 +754,7 @@ export function AgentConversationPage({
                   front={front}
                   lineHold={childLine}
                   listed={opened.listed}
+                  refusedMessages={refusedMessages}
                   sessionId={sessionId}
                   subagent={child}
                   viewRef={opened.viewRef}

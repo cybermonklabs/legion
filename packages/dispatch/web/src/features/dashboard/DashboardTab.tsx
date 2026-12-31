@@ -5,7 +5,6 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
   issueCoverageQuery,
-  issueOpenAsksQuery,
   issueQuery,
   standingResultsQuery,
   whoAmIQuery,
@@ -22,7 +21,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
 import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
-import { threadQuery } from "./ThreadItem";
+import { threadQuery } from "./unread-replies";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
@@ -55,7 +54,6 @@ export default function DashboardTab({
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({
     ...standingResultsQuery(issueKey, false),
     ...EVENT_FRESH,
@@ -63,7 +61,7 @@ export default function DashboardTab({
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, { trees });
+  const { asks, items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",
@@ -117,11 +115,11 @@ export default function DashboardTab({
       ...(issue.data?.children ?? []).map((child) =>
         buildDispatchReference({ key: child.key, kind: "issue" })
       ),
-      ...(asks.data ?? []).map((ask) =>
+      ...(asks ?? []).map((ask) =>
         buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
       ),
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [asks, coverage.data, issue.data, issueKey, items, results.data]
   );
   const names = useDashboardNames(issue.data, {
     references,
@@ -148,7 +146,7 @@ export default function DashboardTab({
             />
             {issue.data === undefined ? null : (
               <Tiles
-                asks={asks.data}
+                asks={asks}
                 coverage={coverage.data}
                 issue={issue.data}
                 results={results.data}

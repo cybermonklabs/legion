@@ -40,11 +40,18 @@ type Mutual<Written, Declared> = [Written] extends [Declared]
     : false
   : false;
 
+type OwnedShape<Name extends SplitOwnedSchemaName> = z.output<(typeof OWNED_SCHEMAS)[Name]>;
+type DeclaredShape<Name extends SplitOwnedSchemaName> = components["schemas"][Name];
+
+type Agreement<Name extends SplitOwnedSchemaName> =
+  Mutual<OwnedShape<Name>, DeclaredShape<Name>> extends true
+    ? Name extends "AskApprovalDocument"
+      ? Mutual<keyof OwnedShape<Name>, keyof DeclaredShape<Name>>
+      : true
+    : false;
+
 type OwnedAgreements = {
-  [Name in SplitOwnedSchemaName]: Mutual<
-    z.output<(typeof OWNED_SCHEMAS)[Name]>,
-    components["schemas"][Name]
-  >;
+  [Name in SplitOwnedSchemaName]: Agreement<Name>;
 };
 
 type EveryOwnedNameAgrees<Agreements extends Record<SplitOwnedSchemaName, true>> = Agreements;

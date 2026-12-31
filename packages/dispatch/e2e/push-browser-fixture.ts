@@ -94,9 +94,9 @@ async function deliver(page: Page, push: unknown) {
 async function deliverShown<Push extends { readonly notification: { readonly tag: string } }>(
   page: Page,
   worker: Worker,
-  push: Push
+  push: Push,
+  tag = push.notification.tag
 ): Promise<void> {
-  const { tag } = push.notification;
   const key = `dispatchPushShown ${tag}`;
   await worker.evaluate(
     ({ key, tag }) => {

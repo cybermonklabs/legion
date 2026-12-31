@@ -377,7 +377,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	columns := []string{viewer, `array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
 	var gateKeys string
 	if asks {
-		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)
+		approvalViewer := ""
+		if !atCut {
+			approvalViewer = viewer
+		}
+		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, approvalViewer, atCut)
 		if err != nil {
 			return template{}, err
 		}
@@ -472,7 +476,7 @@ func nulls(n int) []string {
 
 // buildAskParts writes the ask half's parts: the CTEs over the page's asks and the askPartColumns
 // columns, in read.go's order.
-func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
+func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJoin, approvalViewer string, atCut bool) ([]string, string, error) {
 	visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
 	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
 	if err != nil {
@@ -520,7 +524,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 				select distinct i.key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a join issues i on i.key = a.issue_key
 				where a.id = any(` + pageAsks + `)
 			), ` + refs.IssuePriorityTerms + `
-			select ` + askrows.WholeOf("a") + `,
+			select ` + askrows.WholeForViewer("a", approvalViewer) + `,
 			       ` + refs.IssuePriorityColumns + `, ` + snoozeColumn + `,
 			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
@@ -580,7 +584,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
 					from user_threads kept
 					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)
-				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `
+				),` + bindFragment(inboxsql.MyRepliesPageWithApprovalFor("$2", `(select arg from request_visibility)`), login, visibility) + `
 				order by array_position(` + pageThreads + `, p.thread_id)
 			) listed)`,
 		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,

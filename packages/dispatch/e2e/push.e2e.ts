@@ -1,7 +1,6 @@
 /** @stack real The browser opts in through Dispatch, and the server sends the resulting push. */
-import { expect } from "@playwright/test";
+import { expect, type Request } from "@playwright/test";
 import { createAsk, createIssue, createProject } from "./api";
-import { inboxRead } from "./pick-writes";
 import {
   alice,
   answer,
@@ -28,6 +27,16 @@ import { pushTest } from "./push-rig";
 pushTest.use({ channel: "chromium" });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed server");
+
+function inboxReadKind(request: Request) {
+  if (request.method() !== "GET") return undefined;
+  const { pathname, searchParams } = new URL(request.url());
+  if (pathname === "/api/v1/inbox") return "legacy cleanup";
+  if (pathname === "/api/v2/me/inbox") {
+    return searchParams.get("shape") === "counts" ? "v2 counts" : "v2 list";
+  }
+  return undefined;
+}
 
 pushTest(
   "a signed-in page with push off has no registered or controlling worker",
@@ -82,6 +91,7 @@ pushTest(
           navigate,
           data: {
             ask_id: ask.id,
+            recipient_login: alice,
             waiting: [ask.id],
             complete: true,
             as_of: new Date().toISOString(),
@@ -118,17 +128,22 @@ pushTest(
       expect(before.status()).toBe(200);
       expect(await before.json()).toEqual({ public_key: rig.applicationServerKey });
       let page = await context.newPage();
-      const inboxReads: string[] = [];
+      const inboxReads: Request[] = [];
       page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (url.pathname === "/api/v1/inbox" || inboxRead(url)) inboxReads.push(request.url());
+        if (inboxReadKind(request) !== undefined) inboxReads.push(request);
       });
+      const countRead = page.waitForResponse(
+        (reply) => reply.ok() && inboxReadKind(reply.request()) === "v2 counts"
+      );
       await page.goto(`${rig.origin}${settings}`);
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle()).toBeEnabled();
       await expect(toggle()).not.toBeChecked();
       expect(await subscriptionCount(rig)).toBe("0");
       const badge = () => page.evaluate(() => sessionStorage.getItem("test-ask-badge"));
+      const countReply = await countRead;
+      expect(await countReply.json()).toMatchObject({ counts: { asks_waiting: 0 } });
+      expect(inboxReads).toContain(countReply.request());
       await expect.poll(badge).toBe("0");
 
       await toggle().click();
@@ -140,7 +155,7 @@ pushTest(
       );
       await createProject({ key: "PUSH", name: "Push tests", default_assignee: alice }, agent);
       const issue = await createIssue({ project: "PUSH", title }, agent);
-      expect(inboxReads).toEqual([]);
+      const readsBeforeFirstAsk = inboxReads.map(inboxReadKind);
       const open = (body: string) =>
         createAsk(
           issue.key,
@@ -151,7 +166,16 @@ pushTest(
       const firstTag = `ask-${first.id}`;
       const navigate = `${rig.origin}/issues/${issue.key}/asks/${first.id}`;
       const firstPush = await pushFor(rig, first.id);
-      await deliverShown(page, worker, firstPush.plaintext);
+      expect(firstPush.plaintext).not.toHaveProperty("app_badge");
+      expect(firstPush.plaintext.notification).not.toHaveProperty("app_badge");
+      expect(firstPush.plaintext.notification).toMatchObject({
+        title: "Dispatch",
+        body: "Open Dispatch to see what needs your attention.",
+        navigate: rig.origin,
+        tag: "dispatch-push",
+        data: { ask_id: first.id, title: `${issue.key}: ${title}`, body: question, navigate },
+      });
+      await deliverShown(page, worker, firstPush.plaintext, firstTag);
       await expect
         .poll(() => notifications(worker))
         .toEqual([
@@ -170,19 +194,32 @@ pushTest(
       await deliverRaw(worker, secondPush.plaintext);
       await expect.poll(() => tags(worker)).toEqual([firstTag, nextTag].sort());
       await expect.poll(badge).toBe("2");
+      const cleanupRead = page.waitForResponse(
+        (reply) => reply.ok() && inboxReadKind(reply.request()) === "legacy cleanup"
+      );
       await answer(context, rig.origin, first.id);
       await expect.poll(() => tags(worker), { timeout: 10_000 }).toEqual([nextTag]);
       await expect.poll(badge).toBe("1");
+      expect(inboxReads).toContain((await cleanupRead).request());
 
       const { plaintext } = secondPush;
       const snapshotAt = Date.parse(plaintext.notification.data.as_of);
+      const {
+        title: firstTitle,
+        body: firstBody,
+        navigate: firstAddress,
+        ...firstSnapshot
+      } = firstPush.plaintext.notification.data;
       await deliverRaw(worker, {
         ...plaintext,
         notification: {
-          ...plaintext.notification,
+          title: firstTitle,
+          body: firstBody,
+          navigate: firstAddress,
           tag: "ask-incomplete",
           data: {
-            ...firstPush.plaintext.notification.data,
+            ...firstSnapshot,
+            ask_id: "incomplete",
             as_of: new Date(snapshotAt + 1).toISOString(),
             waiting: [],
             complete: false,
@@ -208,6 +245,25 @@ pushTest(
       expect(await tap(worker, nextTag)).toEqual(["focus", `navigate ${nextAddress}`]);
       await deliverRaw(worker, secondPush.plaintext);
       await expect.poll(() => tags(worker)).toEqual([nextTag]);
+      const readsOnSettings = inboxReads.map(inboxReadKind);
+      const listRead = page.waitForResponse(
+        (reply) => reply.ok() && inboxReadKind(reply.request()) === "v2 list"
+      );
+      await page.goto(rig.origin);
+      const listReply = await listRead;
+      expect(await listReply.json()).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({ ask: expect.objectContaining({ id: next.id }) }),
+        ]),
+      });
+      expect(inboxReads).toContain(listReply.request());
+      expect(
+        readsBeforeFirstAsk.filter((kind) => kind !== "v2 counts"),
+        "Settings reads neither full Inbox route before an ask notice exists"
+      ).toEqual([]);
+      expect(readsOnSettings, "Settings never opens the mounted full Inbox list").not.toContain(
+        "v2 list"
+      );
       await page.close();
       expect(await tap(worker, nextTag)).toEqual([`open ${nextAddress}`]);
       const offline = await open("Can we ship without an open Dispatch tab?");

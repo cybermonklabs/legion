@@ -1,4 +1,10 @@
-import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  notifyManager,
+  type QueryClient,
+  type QueryKey,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 
 import {
@@ -10,8 +16,12 @@ import {
   boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
+import { projectVisibilityKey } from "../../api/other-reads";
+import { knownReadRefusal, readState } from "../../api/page-error";
+import { readRefusalRevision, watchListItemRecovery } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
+import { readRefusedItem } from "../refs/refused-item-read";
 import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
 
@@ -37,12 +47,34 @@ export function cardsInPages(data: BoardPages | undefined): IssueSummary[] {
 export const boardCells = (scope: BoardReadScope): readonly BoardCellAddress[] =>
   scope.lanes ? LANE_CELLS : COLUMN_CELLS;
 
+function boardVisibility(client: QueryClient, project: string) {
+  const projectRead = readState(client, projectVisibilityKey(project));
+  const projectRefused = projectRead.kind === "refused";
+  return {
+    projectError: projectRefused && projectRead.error instanceof Error ? projectRead.error : null,
+    projectRefused,
+    cell(key: QueryKey) {
+      const refused = knownReadRefusal(client, key);
+      const error = refused ? readState(client, key).error : undefined;
+      return {
+        drawable: !projectRefused && !refused,
+        error: error instanceof Error ? error : null,
+      };
+    },
+    cards(pages: BoardPages | undefined) {
+      return cardsInPages(pages).filter(({ key }) => !knownReadRefusal(client, ["issue", key]));
+    },
+  };
+}
+
 export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
-  return boardCells(scope).flatMap((cell) =>
-    cardsInPages(
-      client.getQueryData<BoardPages>(boardPageQuery(scope.project, scope.filters, cell).queryKey)
-    )
-  );
+  const visibility = boardVisibility(client, scope.project);
+  if (visibility.projectRefused) return NO_CARDS;
+  return boardCells(scope).flatMap((cell) => {
+    const { queryKey } = boardPageQuery(scope.project, scope.filters, cell);
+    if (!visibility.cell(queryKey).drawable) return NO_CARDS;
+    return visibility.cards(client.getQueryData<BoardPages>(queryKey));
+  });
 }
 
 interface CellSnapshot {
@@ -117,12 +149,16 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   }));
   const hashes = new Set(cells.flatMap(({ count, page }) => [count, page]));
   let previous: BoardProjection | undefined;
+  let seenRefusals = readRefusalRevision(client);
   const states = new Map<
     string,
     { readonly active: boolean; readonly data: unknown; readonly error: Error | null }
   >();
   const read = () => {
-    let changed = previous === undefined;
+    const revision = readRefusalRevision(client);
+    let changed = previous === undefined || seenRefusals !== revision;
+    seenRefusals = revision;
+    const visibility = boardVisibility(client, project);
     let reading = false;
     for (const hash of hashes) {
       const query = cache.get(hash);
@@ -130,8 +166,9 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       const active = query?.isActive() === true;
       reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
-      const data = state?.data;
-      const error = state?.error ?? null;
+      const access = query === undefined ? undefined : visibility.cell(query.queryKey);
+      const data = access?.drawable ? state?.data : undefined;
+      const error = access?.error ?? state?.error ?? null;
       if (old?.active === active && old.data === data && old.error === error) continue;
       changed = true;
       states.set(hash, { active, data, error });
@@ -140,7 +177,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     const snapshot: Record<string, CellSnapshot> = {};
     let total = 0;
     let awaiting = 0;
-    let error: Error | null = null;
+    let error = visibility.projectError;
     let claimWarning: BoardClaimWarning | undefined;
     for (const cell of cells) {
       const page = states.get(cell.page);
@@ -154,7 +191,8 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
-      snapshot[cell.id] = { cards: cardsInPages(pages), count: size, error: failure };
+      const cards = visibility.cards(pages);
+      snapshot[cell.id] = { cards, count: size, error: failure };
     }
     if (scope.lanes) rehomeLaneCards(snapshot);
     previous = {
@@ -171,9 +209,26 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     read,
     subscribe: (changed: () => void) => {
       const notify = notifyManager.batchCalls(changed);
-      return cache.subscribe(({ query, type }) => {
-        if (hashes.has(query.queryHash) && type !== "observerResultsUpdated") notify();
+      const stopRows = cells.map(({ page }) =>
+        watchListItemRecovery<BoardPages>(
+          client,
+          page,
+          (pages) => cardsInPages(pages).map(({ key }) => ["issue", key]),
+          (key) => readRefusedItem(client, key)
+        )
+      );
+      const stopProjection = cache.subscribe(({ query, type }) => {
+        if (
+          seenRefusals !== readRefusalRevision(client) ||
+          (hashes.has(query.queryHash) && type !== "observerResultsUpdated")
+        ) {
+          notify();
+        }
       });
+      return () => {
+        stopProjection();
+        for (const stop of stopRows) stop();
+      };
     },
   };
 }

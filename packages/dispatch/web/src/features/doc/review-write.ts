@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 
-import { createArtifactReviewRequest } from "../../api/client";
+import { createArtifactReviewRequest, isReadRefusal } from "../../api/client";
 import { readState } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -102,7 +102,9 @@ export function useReadsRefusal(refusalNow: () => string | null): string | null 
         if (
           event.type === "removed" ||
           (event.type === "updated" &&
-            (event.action.type === "error" || event.action.type === "success"))
+            (event.action.type === "error" ||
+              event.action.type === "success" ||
+              (event.action.type === "failed" && isReadRefusal(event.action.error))))
         ) {
           redraw();
         }
@@ -189,6 +191,7 @@ export function withOpenTexts(
 export const reviewWrite = defineWriteKind<ReviewScope>({
   adopts: adoptPlainReview,
   kept: keptScope,
+  labelSource: (detail) => ({ fallback: "Review", reads: [detail.read, ...detail.others] }),
   name: "review",
   retryRefusal: (client, { detail, status, subject }) => {
     const drawn = scopeDrawn(client, subject);

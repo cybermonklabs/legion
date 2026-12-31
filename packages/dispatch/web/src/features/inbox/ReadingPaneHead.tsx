@@ -2,13 +2,8 @@ import type { QueryKey } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
-import type {
-  ApprovalGateLine,
-  Artifact,
-  AskBlockArtifact,
-  InboxRow,
-  MyReplyRow,
-} from "../../api/types";
+import { useRefusedReads } from "../../api/page-error";
+import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
 import { approvalPillClassName } from "../../components/Pill";
 import { focusGoesTo } from "../../components/press-focus";
@@ -34,10 +29,17 @@ import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import {
+  askDocumentReadKeys,
+  type InboxListRow,
+  readableApprovalGate,
+  rowApprovalGate,
+  threadReferenceRoute,
+} from "./list-row";
 import { artifactQueryOptions } from "./PaneDocument";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { gateLineState, gateLineWords } from "./RowMarks";
+import { useRedactedApprovalQuestion } from "./readable-approval";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -46,28 +48,36 @@ import { useControlName } from "./useControlName";
 import { useWithinIssue } from "./within-issue";
 
 function ApprovalLines({
-  gate,
+  row,
   review,
   reviewDocument,
 }: {
-  gate: readonly ApprovalGateLine[] | undefined;
+  row: InboxListRow;
   review?: ReactNode;
   reviewDocument?: string | undefined;
 }): ReactNode {
-  if (gate === undefined || gate.length === 0) return null;
+  const refused = useRefusedReads();
+  const visible = readableApprovalGate(row, refused);
+  const lines = rowApprovalGate(row)?.filter(
+    (line) =>
+      visible?.includes(line) ||
+      (reviewDocument !== undefined && reviewDocument === line.artifact_id)
+  );
+  if (lines === undefined || lines.length === 0) return null;
   return (
     <ul
       aria-label="Approvals"
       className="flex w-full min-w-0 flex-col gap-1"
       data-inbox-approval-lines=""
     >
-      {gate.map((line) => {
-        const step = gateStepLabel(line.step);
+      {lines.map((line) => {
+        const readable = visible?.includes(line) === true;
+        const step = readable ? gateStepLabel(line.step) : undefined;
         const state = line.approval?.state ?? "draft";
         return (
           <li
             className="flex min-w-0 flex-wrap items-center gap-2"
-            data-inbox-approval-line={line.step ?? ""}
+            data-inbox-approval-line={readable ? (line.step ?? "") : undefined}
             key={line.step ?? "primary"}
           >
             {step === undefined ? null : (
@@ -182,15 +192,17 @@ export function ReadingPaneHead({
   viewer,
 }: ReadingPaneHeadProps): ReactNode {
   const assign = useAskAssign(ask.id);
-  const { name, reads } = useControlName(ask, undefined);
+  const redacted = useRedactedApprovalQuestion(ask);
+  const { name, reads } = useControlName(ask, undefined, redacted);
   const slots = useContext(ReadingViewSlotsContext);
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
+  const requestDocuments = useRequestDocuments(ask, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
   const reviews = useContext(HeadReviewsContext);
   const lead = approval === undefined ? undefined : artifact;
+  const refused = useRefusedReads();
   const gate = rowApprovalGate({ ask, kind: "ask" });
   const leadChip =
     lead === undefined ? undefined : (
@@ -203,6 +215,7 @@ export function ReadingPaneHead({
         ]}
         approve={false}
         artifact={lead}
+        documentRefused={() => refused(askDocumentReadKeys(ask, lead.id))}
         heldText={text === "drawn" ? undefined : text}
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
@@ -284,7 +297,7 @@ export function ReadingPaneHead({
         />
       )}
       {reviewDocument === undefined ? leadChip : null}
-      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
+      <ApprovalLines review={leadChip} reviewDocument={reviewDocument} row={{ ask, kind: "ask" }} />
       {lead !== undefined && approval !== undefined && allApproved ? (
         <EarlierApproval approval={approval} />
       ) : null}
@@ -329,7 +342,7 @@ export function ThreadPaneHead({
       </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
-      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+      <ApprovalLines row={{ kind: "thread", thread }} />
     </PaneHead>
   );
 }

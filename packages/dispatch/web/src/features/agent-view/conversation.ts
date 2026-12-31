@@ -78,6 +78,19 @@ export const EMPTY_CONVERSATION: AgentConversation = {
   results: {},
 };
 
+export function withoutRefusedMessages(
+  conversation: AgentConversation,
+  refused: ReadonlySet<string> | undefined
+): AgentConversation {
+  if (refused === undefined || refused.size === 0) return conversation;
+  const messages = conversation.messages.filter(
+    ({ dispatchMessageId }) => dispatchMessageId === undefined || !refused.has(dispatchMessageId)
+  );
+  return messages.length === conversation.messages.length
+    ? conversation
+    : { ...conversation, messages };
+}
+
 function clearConversation(state: AgentConversation, fence: number): AgentConversation {
   if (fence <= (state.applied.conversation ?? 0)) return state;
   const cleared = resetStreamedTurns(state, fence);

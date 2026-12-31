@@ -16,8 +16,16 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import {
+  ApiError,
+  api,
+  isAgentHistoryNoAnswer,
+  isNotOfferedYet,
+  isReadRefusal,
+} from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { useReadState } from "../../api/page-error";
+import { beginReadAttempt } from "../../api/query-client";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -104,9 +112,13 @@ export interface AgentStreamState {
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
+  readonly historyRefused: boolean;
   readonly rowsSince: number | undefined;
   readonly pictureReports: PictureReadReports;
 }
+
+export const agentHistoryKey = (sessionID: string) =>
+  ["agents", sessionID, "stream", "history"] as const;
 
 interface Heard {
   readonly conversation: AgentConversation;
@@ -117,7 +129,7 @@ interface Heard {
   readonly replayedThrough: number | undefined;
   readonly responding: boolean | undefined;
   readonly answered: boolean;
-  readonly refused: boolean;
+  readonly unavailable: boolean;
   readonly history: AgentHistory;
 }
 
@@ -127,11 +139,11 @@ const NOTHING_HEARD: Heard = {
   conversationId: undefined,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
-  refused: false,
   replayedThrough: undefined,
   replays: 0,
   responding: undefined,
   restored: { plan: undefined, subagents: undefined },
+  unavailable: false,
 };
 
 function restoredBy(
@@ -152,11 +164,21 @@ function restoredBy(
 }
 
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
-  if (heard.refused) return "unavailable";
+  if (heard.unavailable) return "unavailable";
   if (connection === "reconnecting") return "reconnecting";
   if (heard.responding === false) return "not-answering";
   if (heard.answered) return "live";
   return "connecting";
+}
+
+export function agentHistoryRefused(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status !== 400 &&
+    isReadRefusal(error) &&
+    !isAgentHistoryNoAnswer(error) &&
+    !isNotOfferedYet(error)
+  );
 }
 
 function readHistoryCursor(value: unknown): string | null | undefined {
@@ -221,7 +243,11 @@ function readReplayNotice(value: unknown): number | undefined {
 export function useAgentStream(sessionID: string): AgentStreamState {
   const queryClient = useQueryClient();
   const live = liveSocketFor(queryClient);
-  const scope = useMemo(() => ({ live, sessionID }), [live, sessionID]);
+  const scope = useMemo(
+    () => ({ live, sessionID, historyKey: agentHistoryKey(sessionID) }),
+    [live, sessionID]
+  );
+  const historyRefused = useReadState(scope.historyKey).kind === "refused";
   const connection = useSyncExternalStore(live.onState, () => live.state().state);
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; heard: Heard }>();
   const heard = snapshot?.scope === scope ? snapshot.heard : NOTHING_HEARD;
@@ -255,6 +281,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       current.request?.abort();
       current.request = undefined;
     };
+    const beginReplayRead = () => beginReadAttempt(queryClient, scope.historyKey);
+    let replayRead = beginReplayRead();
     let activeChain: AgentStreamConversationFrame | undefined;
     let handledUnwatchedThrough = 0;
     const observeConversation = (next: AgentStreamConversationFrame): boolean => {
@@ -288,7 +316,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
         onResponder: ({ responding }) => pauseForReplay(responding),
-        onEnded: pauseAsNewSubscription,
+        onEnded: () => {
+          replayRead = beginReplayRead();
+          pauseAsNewSubscription();
+        },
         onReplay: (replay) => {
           if (
             typeof replay !== "object" ||
@@ -305,6 +336,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
+          const matchesSession =
+            "v" in replay &&
+            replay.v === AGENT_STREAM_PROTOCOL &&
+            "session_id" in replay &&
+            replay.session_id === scope.sessionID;
+          if (matchesSession && !replayRead.accept()) return;
           const observeReplay = timing?.beginReplay();
           const replayedIds = new Set<string>();
           for (const value of frames) {
@@ -318,10 +355,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           let freshRecovery = false;
           if (
             "unwatchedThrough" in replay &&
-            "v" in replay &&
-            replay.v === AGENT_STREAM_PROTOCOL &&
-            "session_id" in replay &&
-            replay.session_id === scope.sessionID &&
+            matchesSession &&
             isSequence(replay.unwatchedThrough)
           ) {
             freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
@@ -413,13 +447,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             };
           });
         },
-        onUnavailable: () => {
+        onUnavailable: (code, message) => {
           timing?.cancelDraws();
           stopRead();
+          if (code === "OAUTH_SCOPE_REQUIRED") {
+            replayRead.refuse(new ApiError(403, { code, error: message }));
+          }
           update((previous) =>
-            previous.refused
+            previous.unavailable
               ? previous
-              : { ...previous, history: pauseHistory(previous), refused: true }
+              : { ...previous, history: pauseHistory(previous), unavailable: true }
           );
         },
       });
@@ -431,6 +468,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       request: undefined as AbortController | undefined,
       resubscribe: () => {
         unsubscribe();
+        replayRead = beginReplayRead();
         unsubscribe = subscribe();
       },
       restart: () => {
@@ -442,8 +480,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
     active.current = current;
     unsubscribe = subscribe();
-    const off = scope.live.onState(() => {
-      if (scope.live.state().state !== "reconnecting") return;
+    const off = scope.live.onState(({ state }) => {
+      if (state === "open") replayRead = beginReplayRead();
+      if (state !== "reconnecting") return;
       stopRead();
       update((previous) => {
         const history = pauseHistory(previous, true);
@@ -461,16 +500,17 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       unsubscribe();
       timing?.cancelDraws();
     };
-  }, [scope, update]);
+  }, [queryClient, scope, update]);
 
   const { replays } = heard;
   const probeReplay =
-    connection === "open" && !heard.refused && history.top.kind === "probe" ? replays : null;
+    connection === "open" && !heard.unavailable && history.top.kind === "probe" ? replays : null;
   useEffect(() => {
     const current = active.current;
     if (probeReplay === null || current?.scope !== scope || current.request !== undefined) return;
     const request = new AbortController();
     current.request = request;
+    const attempt = beginReadAttempt(queryClient, scope.historyKey);
     const reportSupport = (supported: boolean | undefined) => {
       if (current.request !== request) return;
       current.request = undefined;
@@ -481,11 +521,21 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
     void api
       .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
-      .then(
-        (page) => reportSupport(page.supported !== false),
-        (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
-      );
-  }, [probeReplay, scope, update]);
+      .then((page) => {
+        if (current.request !== request) return;
+        if (page.supported === false) {
+          reportSupport(false);
+          return;
+        }
+        readHistoryPage(page, scope.sessionID);
+        reportSupport(attempt.accept() ? true : undefined);
+      })
+      .catch((error: unknown) => {
+        if (current.request !== request) return;
+        if (agentHistoryRefused(error)) attempt.refuse(error);
+        reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined);
+      });
+  }, [probeReplay, queryClient, scope, update]);
 
   const status = streamStatus(heard, connection);
   const canLoad = connection === "open" && status === "live" && history.beforeReplay === undefined;
@@ -495,6 +545,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (!canLoad || current?.scope !== scope || current.request !== undefined) return;
       const request = new AbortController();
       current.request = request;
+      const attempt = beginReadAttempt(queryClient, scope.historyKey);
       current.revision += 1;
       const begun = beginHistoryPage(history, read, press);
       update((previous) => ({
@@ -509,6 +560,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         );
         if (current.request !== request) return;
         const page = readHistoryPage(answer, scope.sessionID);
+        if (!attempt.accept()) throw new Error("Agent history was refused during this read");
         const { earlier } = page;
         beforePrepend?.();
         update((previous) => ({
@@ -518,6 +570,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         if (pageNeedsReplay(begun, read, earlier)) current.restart();
       } catch (error) {
         if (current.request !== request) return;
+        if (agentHistoryRefused(error)) attempt.refuse(error);
         const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
         update((previous) => ({
           ...previous,
@@ -528,7 +581,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         if (current.request === request) current.request = undefined;
       }
     },
-    [canLoad, history, replays, scope, update]
+    [canLoad, history, queryClient, replays, scope, update]
   );
 
   const loadGap = useCallback(
@@ -638,20 +691,20 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     [scope]
   );
   return {
-    conversation: heard.conversation,
-    hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
-    history: {
-      control,
-      gaps,
-      pages: history.pages,
-    },
+    conversation: historyRefused ? EMPTY_CONVERSATION : heard.conversation,
+    hasReplayOrCommands:
+      !historyRefused && (replays > 0 || heard.conversation.commands !== undefined),
+    historyRefused,
+    history: historyRefused
+      ? { control: undefined, gaps: [], pages: 0 }
+      : { control, gaps, pages: history.pages },
     pictureReports,
     replayedIds,
     replays,
     responding: heard.responding,
     restored: heard.restored,
     rowsSince:
-      status === "live"
+      !historyRefused && status === "live"
         ? rowsSince(history, heard.conversation.messages, heard.conversationId, sessionID)
         : undefined,
     status,

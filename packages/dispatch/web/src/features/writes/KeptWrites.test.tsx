@@ -6,7 +6,9 @@ import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
+import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
@@ -192,9 +194,8 @@ test("unknown outcome: a write a reload interrupted after its request went out r
     lapse(client);
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
-    const line = within(kept).getByText(
-      "Not confirmed: Reply on “Ship it?” — it may have been posted."
-    );
+    const line = within(kept).getByText("Not confirmed: Reply — it may have been posted.");
+    expect(within(kept).queryByText(/Ship it/)).toBeNull();
     expect(
       within(line.closest("li") as HTMLElement).getByRole("button", { name: "Discard" })
     ).toBeTruthy();
@@ -217,13 +218,123 @@ test("a refusal by Dispatch and a write no request carried read Not saved on the
     lapse(client);
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
-    expect(within(kept).getByText("Reply on “Ship it?” — Not saved")).toBeTruthy();
-    expect(within(kept).getByText("Answer to “Ship it?” — Not saved")).toBeTruthy();
+    expect(within(kept).getByText("Reply — Not saved")).toBeTruthy();
+    expect(within(kept).getByText("Answer — Not saved")).toBeTruthy();
+    expect(within(kept).queryByText(/Ship it/)).toBeNull();
     expect(within(kept).queryByText(/Not confirmed/)).toBeNull();
   } finally {
     unmount();
   }
 });
+
+for (const { action, body, label, route } of [
+  {
+    action: "Create version",
+    body: { summary: "My version summary" },
+    label: "New version of Quarterly release plan",
+    route: "versions",
+  },
+  {
+    action: "Rebuild",
+    body: {},
+    label: "Rebuild of Quarterly release plan",
+    route: "rebuild",
+  },
+]) {
+  test(`a legacy kept document write hides its refused title (${route})`, async () => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const artifactId = "574032a8-8957-418f-ad3b-8de42f720058";
+    const pressedAt = Date.now();
+    const key = keyMinted(pressedAt);
+    const savedRequest = { body, method: "POST", path: `/api/v1/artifacts/${artifactId}/${route}` };
+    sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        carried: "POST",
+        detail: null,
+        key,
+        keyed: true,
+        kind: "write",
+        label,
+        login: "alice",
+        made: "saved",
+        presentation: "indicator",
+        pressedAt,
+        request: savedRequest,
+        sent: true,
+        state: { refusal: { kind: "stopped" }, status: "refused" },
+        target: null,
+        version: 1,
+      })
+    );
+    const writes = writesOf(client);
+    writes.resume("alice");
+    const view = render(
+      <QueryClientProvider client={client}>
+        <KeptWrites />
+      </QueryClientProvider>
+    );
+    const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+    const denied = new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "Artifact not found" });
+    const read = spyOn(api, "getArtifact")
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValue(unavailable);
+    const query = {
+      queryKey: ["artifact", artifactId],
+      queryFn: () => api.getArtifact(artifactId),
+    };
+    try {
+      const kept = within(screen.getByRole("region", { name: "Kept changes" }));
+      expect(kept.getByText(label, { exact: false })).toBeInTheDocument();
+      await act(async () => {
+        await expect(client.fetchQuery(query)).rejects.toBe(unavailable);
+      });
+      expect(kept.getByText(label, { exact: false })).toBeInTheDocument();
+
+      await act(async () => {
+        await expect(client.fetchQuery(query)).rejects.toBe(denied);
+      });
+      expect(kept.queryByText(/Quarterly release plan/)).toBeNull();
+      expect(kept.getByText(action, { exact: false })).toBeInTheDocument();
+      expect(kept.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+      expect(keptWriteOf(key).request).toEqual(savedRequest);
+
+      await act(async () => {
+        await expect(client.fetchQuery(query)).rejects.toBe(unavailable);
+      });
+      expect(kept.getByText(action, { exact: false })).toBeInTheDocument();
+      expect(kept.queryByText(/Quarterly release plan/)).toBeNull();
+
+      view.unmount();
+      const reopened = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      reopened.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      writesOf(reopened).resume("alice");
+      const afterReload = render(
+        <QueryClientProvider client={reopened}>
+          <KeptWrites />
+        </QueryClientProvider>
+      );
+      try {
+        const reloaded = within(screen.getByRole("region", { name: "Kept changes" }));
+        expect(reloaded.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+        expect(reloaded.queryByText(/Quarterly release plan/)).toBeNull();
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(keptWriteOf(key).request).toEqual(savedRequest);
+      } finally {
+        afterReload.unmount();
+        writesOf(reopened).clear();
+        reopened.clear();
+      }
+    } finally {
+      view.unmount();
+      read.mockRestore();
+      writes.clear();
+      client.clear();
+    }
+  });
+}
 
 async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   readonly client: QueryClient;

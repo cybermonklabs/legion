@@ -922,6 +922,11 @@ type AskApprovalDocument struct {
 	Name             string `json:"name"`
 	Version          int    `json:"version"`
 	RequestedVersion int    `json:"requested_version"`
+	Address          *struct {
+		IssueKey string `json:"issue_key,omitempty"`
+		Project  string `json:"project,omitempty"`
+		Slug     string `json:"slug"`
+	} `json:"address,omitempty"`
 }
 
 // MarshalJSON writes the approval with its four lead fields taken from Documents[0], whatever

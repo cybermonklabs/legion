@@ -1,9 +1,10 @@
 import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { QueryKey } from "@tanstack/react-query";
 
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
 import { THREADS_PAGE } from "./thread-reads";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import { type ListedThreadRecord, threadRecords } from "./thread-records";
 
 export interface ThreadPage {
   readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
@@ -12,7 +13,7 @@ export interface ThreadPage {
 }
 
 export interface MergedRows {
-  readonly rows: readonly ThreadRecord[];
+  readonly rows: readonly ListedThreadRecord[];
   readonly left: number;
   readonly refill: readonly number[];
 }
@@ -20,7 +21,7 @@ export interface MergedRows {
 interface Row {
   readonly route: number;
   readonly at: string;
-  readonly record: ThreadRecord;
+  readonly record: ListedThreadRecord;
 }
 
 export function mergeThreads({
@@ -29,16 +30,19 @@ export function mergeThreads({
   shown,
 }: {
   readonly mine?: string;
-  readonly routes: readonly (readonly ThreadPage[])[];
+  readonly routes: readonly {
+    readonly pages: readonly ThreadPage[] | undefined;
+    readonly queryKey: QueryKey;
+  }[];
   readonly shown: number;
 }): MergedRows {
-  if (routes.some((pages) => pages.length === 0)) return { left: 0, refill: [], rows: [] };
+  if (routes.some(({ pages }) => pages === undefined)) return { left: 0, refill: [], rows: [] };
   const rows: Row[] = [];
-  for (const [route, pages] of routes.entries()) {
-    for (const source of pages.flatMap((page) => page.threads ?? [])) {
+  for (const [route, { pages, queryKey }] of routes.entries()) {
+    for (const source of pages?.flatMap((page) => page.threads ?? []) ?? []) {
       for (const record of threadRecords(source)) {
         if (mine === undefined || record.writes.some((write) => isViewer(write.author, mine))) {
-          rows.push({ at: source.last_activity_at, record, route });
+          rows.push({ at: source.last_activity_at, record: { ...record, queryKey }, route });
         }
       }
     }
@@ -55,8 +59,8 @@ export function mergeThreads({
     return true;
   });
   const before = read.slice(0, Math.max(0, shown - THREADS_PAGE));
-  const refill = routes.flatMap((pages, route) => {
-    const last = pages.at(-1);
+  const refill = routes.flatMap(({ pages }, route) => {
+    const last = pages?.at(-1);
     if (shown <= THREADS_PAGE || last === undefined || last.before === null) return [];
     const waiting =
       read.filter((row) => row.route === route).length -
@@ -68,8 +72,8 @@ export function mergeThreads({
     left:
       read.length -
       drawn.length +
-      routes.reduce((sum, pages) => sum + (pages.at(-1)?.remaining ?? 0), 0),
+      routes.reduce((sum, { pages }) => sum + (pages?.at(-1)?.remaining ?? 0), 0),
     refill,
-    rows: drawn.map((row) => row.record),
+    rows: drawn.map(({ record }) => record),
   };
 }

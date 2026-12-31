@@ -84,24 +84,35 @@ Each concern goes through one module (paths under `web/src/`):
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
-  `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
+  `DispatchQueryClient` remembers refusals across retries, cancellations and cache writes, which can change the query's own error or data.
+  Removing a query to reclaim memory keeps its refusal. The sign-out cleanup removes the former reader's refusals with their reads.
   A next or previous page's answer clears only a failure of pagination; a failed refresh of pages already held stays until a read from the first page succeeds, and its Retry reads from the first page.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
-  The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
+  When a list refresh gets no answer, the sidebar keeps the links from its last readable answer. A refused list loses its links and the sidebar shows a navigation error.
+  A refusal of an individual project or issue hides its link.
+  The thread open beside the Inbox list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
-  With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
+  With a refused issue, document or agent file go its name in the browser tab and, where the margin belongs to the refused issue or document, its cached contents; the reader's unsent words stay in storage.
+  A refused item also loses its cached title, excerpt or picture in Search, links, the reference picker, the Inbox, Threads, the sidebar and the Board, where those surfaces draw it.
+  Search removes the matching Recent entry from the signed-in reader's storage and records it again only after access returns.
+  A refused document named alongside readable documents loses its name and status, including in generated approval wording. The approval request keeps its held controls.
   While the reader presses a card in the margin, a read with no answer changes nothing there until the press ends, so that no line moves the card from under the pointer; only a refusal acts at once.
-  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
-  A refusal of one page of the members stands for every page, since Dispatch checks one right for the whole list.
-  A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
-  The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal, within one retried read as between reads.
-  `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
+  Equivalent issue and ask reads share refusals. A document's metadata reads by address and ID share access when cached metadata identifies the same document. The session-and-slug route for agent files has its own access check.
+  A page of the members can refuse the whole list, since Dispatch checks one right for it; each page recovers with its own answer.
+  An attempt's refusal takes effect as soon as it is observed. Only a successful attempt begun after the most recent refusal restores the item's equivalent reads. A queued reference attempt begins when its batch goes to Dispatch. Reusing an answer already in memory does not begin a read.
+  The first confirmed refusal supplies the error while access is refused, and a rollout response from an unsupported route gives way to a confirmed refusal.
+  Agent history and its replay share a refusal for the same session. Stored exchanges have their own access check and share it with native copies identified by the same Dispatch message ID.
+  A kept write's label uses only the action name when a read that supplied its quoted words is refused. The kept row retains that refusal across reload and restores the label after a fresh answer. The write retains the reader's submitted words.
+  The notification worker checks the enrolled reader's access before displaying a queued payload or redisplaying one it already has. The worker can substitute a notice without item text when the browser requires a response.
+  `api/access-rule.test.ts` checks refused reads, unanswered reads and recovery. `components/PageError.test.tsx` checks where the focus goes.
   Outside the rule are the places that give way to their error at any failed read:
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation and an agent's card on the Agents page.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
-  The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
+  The old issue page's Threads tab keeps readable rows under one line with Retry when a refresh fails.
+  A retained row follows the read that supplied it, and a selected thread can use its own successful read after its list is refused.
+  A reader who loses access to the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
   A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
@@ -124,7 +135,7 @@ Each concern goes through one module (paths under `web/src/`):
   Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
-  An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
+  An approval request drawn as a question's card (`AskCard` or `DashboardAskBody`) holds its answer when Dispatch has refused any document named by the request.
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused, in an open dialog and on the pane's own Retry as at the first press.
   The first press and the open dialog do not wait for the first read of another document of the request; the pane's Retry of a request for changes that has stopped does.
   A kept versionless review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
@@ -164,6 +175,7 @@ Each concern goes through one module (paths under `web/src/`):
   While this tab's own sign-out request is out, any 401 counts as its end.
   A session that ended stays ended through a sign-in check that gets no answer, until a check names a person.
   Once another tab, or an answer of Dispatch, tells that somebody signed in or out (`askAfterSignInNews` in `api/query-client.ts`), a page that shows a person asks again until a check is answered, and in no other outage, since the Inbox's Retry and its number read the same check.
+  A live connection closed because the caller is gone asks immediately; unanswered connection handshakes share the sign-in check's throttle.
   The shell leaves the screen first, so that its composers keep their words for their owner; then the first person's writes stop and the draft stores change hands, so that no leave prompt asks the second person about them; then the page reloads, once, and shows a Reload button where it is still there after `SAVE_BOUND_MS`.
   From the moment a check names another person, the write store starts and keeps no write: a box that saves as it closes, or an upload that still reads what it replaces, would send the first person's words as the second person.
   Nor does it once that person has signed out, since the write would name nobody and go out as whoever holds the cookie; after a session that ended by itself the check still names them, and the write waits for them.

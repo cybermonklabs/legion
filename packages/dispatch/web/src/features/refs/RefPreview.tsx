@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
+import { useReadState } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
@@ -339,15 +340,19 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
+  const options = issueQuery(key);
+  const { data } = useQuery({
+    ...options,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const issue = useReadState(options.queryKey).kind === "refused" ? undefined : data;
   const spec = primarySpec(issue);
-  const specText = useReferenceQuery(
+  const specRefused = useReadState(["artifact", spec?.id]).kind === "refused";
+  const read = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
-  )?.data;
+  );
+  const specText = specRefused ? undefined : read?.data;
   const markdown = specText !== undefined && "markdown" in specText ? specText.markdown : undefined;
   const sourceTree =
     specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;

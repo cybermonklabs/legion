@@ -11,6 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+type myAnswersWithApprovalQuery struct {
+	Limit             int      `query:"limit"`
+	Offset            int      `query:"offset"`
+	Project           []string `query:"project"`
+	Root              string   `query:"root"`
+	ThroughToken      string   `query:"through_token"`
+	Since             string   `query:"since"`
+	Until             string   `query:"until"`
+	ApprovalDocuments bool     `query:"approval_documents" description:"When true, include approval document identities with addresses the caller can read."`
+}
+
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/me/answers",
@@ -31,9 +42,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
 		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
 		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
-		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
+		" approval_documents=true includes approval document identities with addresses the caller can read. " +
+		"GET /api/v2/me/answers takes only limit and offset and includes those identities.",
 	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
 	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myAnswersWithApprovalQuery{}},
 })

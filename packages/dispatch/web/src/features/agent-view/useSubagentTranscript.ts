@@ -1,6 +1,9 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { useReadState } from "../../api/page-error";
+import { beginReadAttempt } from "../../api/query-client";
 import {
   type AgentConversation,
   applyFrames,
@@ -8,7 +11,13 @@ import {
   mergeHistory,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
-import { type EarlierTurns, type HistoryPageFrames, readHistoryPage } from "./useAgentStream";
+import {
+  agentHistoryKey,
+  agentHistoryRefused,
+  type EarlierTurns,
+  type HistoryPageFrames,
+  readHistoryPage,
+} from "./useAgentStream";
 
 export type SubagentRead = "failed" | "loading" | "no-answer" | "read";
 
@@ -19,6 +28,7 @@ export interface SubagentTranscriptView {
   readonly earlierTurns: EarlierTurns | undefined;
   readonly pages: number;
   readonly read: SubagentRead;
+  readonly refused: boolean;
   readonly replaced: number;
   readonly retry: () => void;
   readonly retrying: boolean;
@@ -135,6 +145,9 @@ export function useSubagentTranscript(
   entry: string,
   front: boolean
 ): SubagentTranscriptView {
+  const client = useQueryClient();
+  const historyKey = useMemo(() => agentHistoryKey(sessionId), [sessionId]);
+  const refused = useReadState(historyKey).kind === "refused";
   const [held, setHeld] = useState<HeldRows>(NOTHING_HELD);
   const [read, setRead] = useState<SubagentRead>("loading");
   const [attempt, setAttempt] = useState(0);
@@ -153,6 +166,7 @@ export function useSubagentTranscript(
   useEffect(() => {
     if (!front || reading.current !== null || readFor === wanted) return;
     const request = new AbortController();
+    const readAttempt = beginReadAttempt(client, historyKey);
     reading.current = request;
     void api
       .getAgentStreamHistory(sessionId, cursor, request.signal)
@@ -168,11 +182,16 @@ export function useSubagentTranscript(
       .then(
         (newest) => {
           if (request.signal.aborted) return;
+          if (!readAttempt.accept()) {
+            setRead("failed");
+            return;
+          }
           hold((previous) => withNewest(previous, newest));
           setRead("read");
         },
         (error: unknown) => {
           if (request.signal.aborted) return;
+          if (agentHistoryRefused(error)) readAttempt.refuse(error);
           setRead(isAgentHistoryNoAnswer(error) ? "no-answer" : "failed");
         }
       )
@@ -181,7 +200,7 @@ export function useSubagentTranscript(
         reading.current = null;
         setReadFor(wanted);
       });
-  }, [cursor, front, hold, readFor, sessionId, wanted]);
+  }, [client, cursor, front, historyKey, hold, readFor, sessionId, wanted]);
 
   useEffect(
     () => () => {
@@ -198,6 +217,7 @@ export function useSubagentTranscript(
       if (typeof earlier !== "string" || earlierRequest.current !== null) return;
       const request = new AbortController();
       earlierRequest.current = request;
+      const readAttempt = beginReadAttempt(client, historyKey);
       setEarlierLoad("loading");
       try {
         const page = readHistoryPage(
@@ -205,22 +225,29 @@ export function useSubagentTranscript(
           sessionId
         );
         if (request.signal.aborted) return;
+        if (!readAttempt.accept()) {
+          setEarlierLoad("error");
+          return;
+        }
         if (heldNow.current.replaced === replaced && heldNow.current.earlier === earlier) {
           beforePrepend();
           hold((previous) => withEarlier(previous, page));
         }
         setEarlierLoad("idle");
-      } catch {
-        if (!request.signal.aborted) setEarlierLoad("error");
+      } catch (error) {
+        if (!request.signal.aborted) {
+          if (agentHistoryRefused(error)) readAttempt.refuse(error);
+          setEarlierLoad("error");
+        }
       } finally {
         if (earlierRequest.current === request) earlierRequest.current = null;
       }
     },
-    [hold, sessionId]
+    [client, historyKey, hold, sessionId]
   );
 
   const conversation = useMemo(() => conversationOf(held), [held]);
-  const { earlier } = held;
+  const earlier = refused ? undefined : held.earlier;
   const earlierTurns = useMemo<EarlierTurns | undefined>(
     () =>
       typeof earlier === "string"
@@ -240,10 +267,11 @@ export function useSubagentTranscript(
     setAttempt((count) => count + 1);
   }, []);
   return {
-    conversation,
+    conversation: refused ? EMPTY_CONVERSATION : conversation,
     earlierTurns,
-    pages: held.prepended,
-    read,
+    pages: refused ? 0 : held.prepended,
+    read: refused ? "failed" : read,
+    refused,
     replaced: held.replaced,
     retry,
     retrying: read === "loading" && attempt > 0,

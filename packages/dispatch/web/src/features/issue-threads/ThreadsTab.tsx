@@ -18,6 +18,7 @@ import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { useRefusedReads } from "../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import {
@@ -39,10 +40,15 @@ import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
 import { InboxAskWrites } from "../inbox/Inbox";
-import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
+import { type InboxListRow, type RefusedReads, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { type PhoneMore, PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
+import {
+  InboxRefusedReads,
+  redactedApprovalQuestion,
+  redactedHistoryQuestion,
+} from "../inbox/readable-approval";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { AskThreadPane, ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
@@ -380,10 +386,15 @@ function heldNear(list: HTMLElement, screen: DOMRect): string[] {
   return shown;
 }
 
-function heldText(row: ThreadsRow): string {
+function heldText(row: ThreadsRow, refused: RefusedReads | undefined): string {
   if (row.kind === "handoff") return handoffTitle(row.handoff);
-  if (row.kind === "ask") return row.ask.question;
-  return row.kind === "thread" ? row.thread.subject : "";
+  if (row.kind === "ask") {
+    const redacted = refused === undefined ? undefined : redactedApprovalQuestion(row.ask, refused);
+    return redacted ?? row.ask.question;
+  }
+  if (row.kind !== "thread") return "";
+  const { subject, approval_documents } = row.thread;
+  return redactedHistoryQuestion(subject, approval_documents, refused) ?? subject;
 }
 
 function drawnRow(list: HTMLElement | null, id: string): Element | null | undefined {
@@ -423,6 +434,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   readonly viewer: string;
   readonly watch: DwellRef | undefined;
 }): ReactNode {
+  const refused = use(InboxRefusedReads);
   const id = threadsRowId(row);
   const near = useCardNear(cards, id, first, undefined, () => {
     const drawn = drawnRow(list, id);
@@ -442,7 +454,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
     return watch === undefined || drawn == null ? undefined : watch(drawn);
   }, [id, list, watch]);
   const content = held ? (
-    <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
+    <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row, refused)}</p>
   ) : row.kind === "handoff" ? (
     <HandoffShortRow handoff={row.handoff} onSelect={onSelect} phone={phone} selected={selected} />
   ) : row.kind === "ask" ? (
@@ -547,6 +559,15 @@ function ShowMoreThreads({
 }
 
 const NEW_THREAD = "new-thread";
+
+function ThreadsAskWrites({ children }: { children: ReactNode }): ReactNode {
+  const refused = useRefusedReads();
+  return (
+    <InboxRefusedReads value={refused}>
+      <InboxAskWrites>{children}</InboxAskWrites>
+    </InboxRefusedReads>
+  );
+}
 
 export default function ThreadsTab({
   issueKey,
@@ -971,7 +992,7 @@ export default function ThreadsTab({
         ? undefined
         : threadRow(openedRow);
   return (
-    <InboxAskWrites>
+    <ThreadsAskWrites>
       <PaintMark value="issue-panel-content">
         <div
           className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && (record !== undefined || composing) ? "" : "pt-3"}`}
@@ -1035,6 +1056,6 @@ export default function ThreadsTab({
           )}
         </div>
       </PaintMark>
-    </InboxAskWrites>
+    </ThreadsAskWrites>
   );
 }

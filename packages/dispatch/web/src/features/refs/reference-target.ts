@@ -24,9 +24,10 @@ import {
   isArtifactDeleted,
   isNoRoute,
   isNotOfferedYet,
-  isRefusal,
+  isReadRefusal,
 } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { knownReadRefusal, useReadState, useRefusedReads } from "../../api/page-error";
 import { routeUrl } from "../../api/paths";
 import {
   issueCollaboratorsQuery,
@@ -34,6 +35,7 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
+import { deferReadStart, failedRead, readRefusalRevision } from "../../api/query-client";
 import { owesRefresh } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
@@ -77,7 +79,13 @@ import {
   referencedArtifact,
   referenceHref,
 } from "./routes";
-import { referenceTargetKind } from "./target-id";
+import {
+  agentArtifactReadKey,
+  referenceNodeReadKey,
+  referenceOwnerReadKeys,
+  referenceReadKeys,
+  referenceTargetKind,
+} from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
@@ -208,6 +216,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     ...options,
     ...freshness,
     queryFn: (context: QueryFunctionContext) => {
+      const whenSent = deferReadStart(context.client, context.queryKey);
       const own = context.client.getQueryState(context.queryKey);
       const refresh = own?.data !== undefined;
       const firstFetch =
@@ -217,7 +226,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
         own.errorUpdateCount === 0 &&
         own.fetchFailureCount === 0 &&
         !own.isInvalidated;
-      if (firstFetch) {
+      if (firstFetch && failedRead(context.client, context.queryKey)?.refused !== true) {
         const sibling = context.client
           .getQueryCache()
           .getAll()
@@ -229,11 +238,12 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
               query.state.fetchStatus === "idle" &&
               !query.state.isInvalidated &&
               !owesRefresh(context.client, query) &&
+              failedRead(context.client, query.queryKey)?.refused !== true &&
               query.state.data !== undefined
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      return together.read(read, enables, refresh);
+      return together.read(read, enables, refresh, whenSent);
     },
   } as TOptions;
 }
@@ -265,6 +275,17 @@ export function useReferenceQuery<
           ),
         ];
   const [result] = useQueries({ queries, subscribed: !held });
+  const read = useReadState(options?.queryKey);
+  if (result !== undefined && read.kind === "refused" && !isNotOfferedYet(read.error)) {
+    return {
+      ...result,
+      data: undefined,
+      error: read.error instanceof Error ? read.error : result.error,
+    } as UseQueryResult<TData, Error>;
+  }
+  if (result !== undefined && read.kind !== "refused" && isReadRefusal(result.error)) {
+    return { ...result, error: null } as UseQueryResult<TData, Error>;
+  }
   return result as UseQueryResult<TData, Error> | undefined;
 }
 
@@ -310,7 +331,7 @@ export const messageQuery = (key: string | undefined, id: string | undefined) =>
 
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
-    queryKey: ["agent-artifacts", session, slug],
+    queryKey: [...agentArtifactReadKey(session, slug)],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
     ...singleRead(
       "/api/v1/agents/{session_id}/artifacts/{slug}",
@@ -374,7 +395,7 @@ export const referencesQuery = (reference: string | undefined) =>
 
 export const referenceNodeQuery = (reference: string | undefined) =>
   queryOptions({
-    queryKey: ["references", "to", reference, "node"] as const,
+    queryKey: referenceNodeReadKey(reference),
     queryFn: () => api.getReferences(reference ?? "", { view: "node" }),
     ...singleRead("/api/v1/references", {}, { to: reference, view: "node" }),
   });
@@ -681,6 +702,7 @@ export function useWholeRouteRead(
     enabled: prefix !== undefined,
     subscribed: !held,
   });
+  const prefixRead = useReadState(referenceNodeQuery(prefix).queryKey);
   useHoldReadsTogether(!held && answerStillOut(resolution));
   return {
     prefix,
@@ -688,7 +710,10 @@ export function useWholeRouteRead(
     route:
       route === undefined || prefix === undefined
         ? route
-        : routeWithWholeIds(route, resolvedPrefixItems(resolution.data)),
+        : routeWithWholeIds(
+            route,
+            resolvedPrefixItems(prefixRead.kind === "refused" ? undefined : resolution.data)
+          ),
   };
 }
 
@@ -702,6 +727,7 @@ export function useReferenceData(
 ): ReferenceData {
   const whole = useWholeRouteRead(given, REFERENCE_READ);
   const route = whole.route;
+  const refusedReads = useRefusedReads();
   const blockReference = blockReferenceOf(route);
   const blockItem = route === undefined ? undefined : itemOfBlock(route);
   const record = blockItem !== undefined ? undefined : route;
@@ -789,7 +815,7 @@ export function useReferenceData(
   const messageQueryResult = selected?.slot === "messageQueryResult" ? selected.result : undefined;
   const projectDocument = selected?.slot === "projectDocument" ? selected.result : undefined;
   const sessionArtifact = selected?.slot === "sessionArtifact" ? selected.result : undefined;
-  const artifact: ReferenceArtifact | undefined =
+  const foundArtifact: ReferenceArtifact | undefined =
     document !== undefined
       ? projectDocument?.data
       : agentArtifact !== undefined
@@ -797,6 +823,11 @@ export function useReferenceData(
         : route?.kind === "artifact"
           ? artifactAtAddress(issue?.data?.documents, route.slug)
           : undefined;
+  const ownerRefused = refusedReads([
+    ...referenceOwnerReadKeys(route),
+    ...(foundArtifact === undefined ? [] : [["artifact", foundArtifact.id]]),
+  ]);
+  const artifact = ownerRefused ? undefined : foundArtifact;
   const absentDocument =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
@@ -877,7 +908,11 @@ export function useReferenceData(
   const personKnown =
     personRoute !== undefined &&
     (people?.data ?? []).some((person) => person.login === personRoute.login);
-  const textRead = text?.data;
+  const versionRefused =
+    artifact !== undefined &&
+    version !== undefined &&
+    refusedReads(artifactVersionReadKeys(artifact.id, version));
+  const textRead = versionRefused ? undefined : text?.data;
   const post =
     goneBlockPost === undefined
       ? undefined
@@ -901,22 +936,22 @@ export function useReferenceData(
     architecture,
   ];
   return {
-    issue: issue?.data,
+    issue: ownerRefused ? undefined : issue?.data,
     artifact,
     markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
     markdownTree:
       textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
-    ask: ask?.data,
-    comment: comment?.data,
-    message: messageQueryResult?.data,
-    component,
+    ask: ownerRefused ? undefined : ask?.data,
+    comment: ownerRefused ? undefined : comment?.data,
+    message: ownerRefused ? undefined : messageQueryResult?.data,
+    component: ownerRefused ? undefined : component,
     sessionTitle: listedTitle ?? recorded?.data?.title,
     sessionKnown: listed !== undefined || recorded?.data?.known === true,
     personKnown,
     roleKnown,
-    answered: [...recordReads, block, collaborators, people].some(
-      (read) => read?.data !== undefined
-    ),
+    answered:
+      !ownerRefused &&
+      [...recordReads, block, collaborators, people].some((read) => read?.data !== undefined),
     missing:
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
@@ -929,12 +964,15 @@ export function useReferenceData(
         issue?.data !== undefined &&
         artifact === undefined &&
         documentDeletion === null),
-    block: blockData,
-    blockDeletion,
-    documentDeletion,
+    block: ownerRefused ? undefined : blockData,
+    blockDeletion: ownerRefused ? null : blockDeletion,
+    documentDeletion: ownerRefused ? null : documentDeletion,
     refused:
-      (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
-      [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
+      (ownerRefused && !answeredNotFound(projectDocument?.error)) ||
+      [
+        ...(whole.prefix === undefined ? [] : [whole.resolution.error]),
+        ...[block, ask, comment, messageQueryResult].map((read) => read?.error),
+      ].some((error) => isReadRefusal(error) && !isNotOfferedYet(error)),
   };
 }
 
@@ -958,16 +996,21 @@ export function useBlockDocument(
     ...REFERENCE_READ,
     enabled: project !== undefined,
   });
-  switch (named?.kind) {
-    case "document":
-      return projectDocument.data;
-    case "spec":
-      return summarySpec(issue.data);
-    case "artifact":
-      return artifactAtAddress(issue.data?.documents, named.slug);
-    default:
-      return undefined;
-  }
+  const refused = useRefusedReads();
+  const artifact =
+    named?.kind === "document"
+      ? projectDocument.data
+      : named?.kind === "spec"
+        ? summarySpec(issue.data)
+        : named?.kind === "artifact"
+          ? artifactAtAddress(issue.data?.documents, named.slug)
+          : undefined;
+  return refused([
+    ...referenceOwnerReadKeys(named),
+    ...(artifact === undefined ? [] : [["artifact", artifact.id]]),
+  ])
+    ? undefined
+    : artifact;
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
@@ -1208,6 +1251,48 @@ export function useReferenceLabel(
   };
 }
 
+function artifactVersionReadKeys(id: string, version: number): readonly QueryKey[] {
+  return [
+    ["artifact", id, version],
+    ["artifact", id, "version", version],
+    ["artifact", id, "version", version, "bytes"],
+  ];
+}
+
+export function pictureReadKeys(
+  client: QueryClient,
+  route: DispatchReferenceRoute
+): readonly QueryKey[] {
+  const keys = referenceReadKeys(route);
+  const read = referencedArtifact(route);
+  if (read === undefined) return keys;
+  let artifact: ReferenceArtifact | undefined;
+  if (route.kind === "artifact") {
+    const saved = client.getQueryData<Artifact>(["artifacts", route.key, route.slug]);
+    artifact =
+      saved === undefined
+        ? artifactAtAddress(
+            client.getQueryData(issueSummaryQuery(route.key).queryKey)?.documents,
+            route.slug
+          )
+        : agentReferenceArtifact(saved);
+  } else if (route.kind === "document") {
+    const saved = client.getQueryData<Artifact>(["artifact-ref", `${route.project}/${route.slug}`]);
+    artifact =
+      saved === undefined
+        ? client.getQueryData(documentSummaryQuery(route.project, route.slug).queryKey)
+        : agentReferenceArtifact(saved);
+  } else if (route.kind === "agent-artifact") {
+    const saved = client.getQueryData(agentArtifactQuery(route.session, route.slug).queryKey);
+    if (saved !== undefined) artifact = agentReferenceArtifact(saved);
+  }
+  if (artifact === undefined) return keys;
+  keys.push(["artifact", artifact.id]);
+  const version = read.version ?? artifact.latest_version;
+  if (version != null) keys.push(...artifactVersionReadKeys(artifact.id, version));
+  return keys;
+}
+
 function picturePath(
   named: ReferencedArtifact,
   artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
@@ -1222,15 +1307,39 @@ function observePicturePath<TData, TKey extends QueryKey>(
   queryClient: QueryClient,
   options: QueryObserverOptions<TData, Error, TData, TData, TKey>,
   artifactOf: (data: TData) => ReferenceArtifact | undefined,
+  route: DispatchReferenceRoute,
   named: ReferencedArtifact,
   onPicture: (path: string | undefined) => void
 ): () => void {
-  const observer = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
-  const report = (result: QueryObserverResult<TData, Error>) =>
-    onPicture(result.data === undefined ? undefined : picturePath(named, artifactOf(result.data)));
+  const observer = new QueryObserver(queryClient, {
+    ...options,
+    ...REFERENCE_READ,
+    enabled: named.version === undefined,
+  });
+  const report = (result: QueryObserverResult<TData, Error>) => {
+    if (pictureReadKeys(queryClient, route).some((key) => knownReadRefusal(queryClient, key))) {
+      onPicture(undefined);
+    } else if (named.version !== undefined) {
+      onPicture(artifactVersionPath(named.owner, named.slug, named.version));
+    } else {
+      onPicture(
+        result.data === undefined ? undefined : picturePath(named, artifactOf(result.data))
+      );
+    }
+  };
   const unsubscribe = observer.subscribe(report);
+  let revision = readRefusalRevision(queryClient);
+  const unwatch = queryClient.getQueryCache().subscribe(() => {
+    const current = readRefusalRevision(queryClient);
+    if (current === revision) return;
+    revision = current;
+    report(observer.getCurrentResult());
+  });
   report(observer.getCurrentResult());
-  return unsubscribe;
+  return () => {
+    unwatch();
+    unsubscribe();
+  };
 }
 
 export function watchPicturePath(
@@ -1244,6 +1353,7 @@ export function watchPicturePath(
       queryClient,
       documentSummaryQuery(route.project, route.slug),
       (summary) => summary,
+      route,
       named,
       onPicture
     );
@@ -1253,6 +1363,7 @@ export function watchPicturePath(
       queryClient,
       agentArtifactQuery(route.session, route.slug),
       agentReferenceArtifact,
+      route,
       named,
       onPicture
     );
@@ -1262,6 +1373,7 @@ export function watchPicturePath(
       queryClient,
       issueSummaryQuery(route.key),
       (summary) => artifactAtAddress(summary.documents, route.slug),
+      route,
       named,
       onPicture
     );

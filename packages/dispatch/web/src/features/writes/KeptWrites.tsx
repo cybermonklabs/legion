@@ -1,13 +1,14 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback } from "react";
 
+import { useRefusedReads } from "../../api/page-error";
 import { focusableIn, isIdle, ownStopOf } from "../../components/focus-place";
 import { useHandOn } from "../../hooks/useFocusHandOff";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
-import { useWriteSelection, useWrites, type Write } from "./write-store";
+import { useWriteSelection, useWrites, type Write, writeLabel } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 function keptWrites(rows: readonly Write[]): readonly Write[] {
@@ -84,6 +85,7 @@ function WriteList({
   readonly wordsId?: string;
 }): ReactNode {
   const writes = useWrites();
+  const refused = useRefusedReads();
   const [first] = rows;
   if (first === undefined) return null;
   return (
@@ -92,34 +94,37 @@ function WriteList({
         {words(first.login)}
       </p>
       <ul className="mt-2 space-y-1">
-        {rows.map((row) => (
-          <li
-            className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-            data-kept-write={row.id}
-            key={row.id}
-            ref={rowRef}
-          >
-            {row.status === "refused" ? (
-              <>
-                <span className={`min-w-0 flex-1 ${dangerText}`}>
-                  {endedWithoutVerdict(row.refusal) &&
-                  !(row.refusal instanceof SendInterruptedError)
-                    ? notConfirmedRowText(row.label, row.made)
-                    : `${row.label} — Not saved`}
-                </span>
-                <Button
-                  data-acts-at-once=""
-                  onClick={() => discardWrite(writes, row)}
-                  variant="secondary-compact"
-                >
-                  {DISCARD_LABEL}
-                </Button>
-              </>
-            ) : (
-              <span className="min-w-0 flex-1">{row.label}</span>
-            )}
-          </li>
-        ))}
+        {rows.map((row) => {
+          const label = writeLabel(row, refused);
+          return (
+            <li
+              className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+              data-kept-write={row.id}
+              key={row.id}
+              ref={rowRef}
+            >
+              {row.status === "refused" ? (
+                <>
+                  <span className={`min-w-0 flex-1 ${dangerText}`}>
+                    {endedWithoutVerdict(row.refusal) &&
+                    !(row.refusal instanceof SendInterruptedError)
+                      ? notConfirmedRowText(label, row.made)
+                      : `${label} — Not saved`}
+                  </span>
+                  <Button
+                    data-acts-at-once=""
+                    onClick={() => discardWrite(writes, row)}
+                    variant="secondary-compact"
+                  >
+                    {DISCARD_LABEL}
+                  </Button>
+                </>
+              ) : (
+                <span className="min-w-0 flex-1">{label}</span>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -8,7 +8,13 @@ import {
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { type PageRead, usePageReads } from "../../api/page-error";
+import {
+  knownReadRefusal,
+  type PageRead,
+  readState,
+  usePageReads,
+  useRefusedReads,
+} from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -44,6 +50,7 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
+import { askDocumentReadKeys } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -60,11 +67,10 @@ interface RequestDocument {
   readonly state: "pending" | "failed" | "approved" | "awaiting";
 }
 
-export function useRequestDocuments(
-  approval: AskApproval | undefined,
-  enabled: boolean
-): readonly RequestDocument[] {
-  const documents = approvalDocuments(approval);
+export function useRequestDocuments(ask: InboxRow, enabled: boolean): readonly RequestDocument[] {
+  const queryClient = useQueryClient();
+  const refused = useRefusedReads();
+  const documents = approvalDocuments(ask.kind === "approval" ? ask.approval : undefined);
   const queries = documents.map((document) => ({
     ...artifactQueryOptions(document.artifact_id),
     enabled,
@@ -75,9 +81,22 @@ export function useRequestDocuments(
     results
   );
   return documents.map((document, index): RequestDocument => {
+    const keys = askDocumentReadKeys(ask, document.artifact_id);
     const read = reads[index] as PageRead;
     const result = results[index];
-    if (result?.isError) return { document, read, state: "failed" };
+    const stateNow = () => {
+      const refusedKey = keys.find((key) => knownReadRefusal(queryClient, key));
+      return refusedKey === undefined ? read.stateNow() : readState(queryClient, refusedKey);
+    };
+    if (refused(keys)) {
+      const { ended, fetchStatus, hash, refetch } = read;
+      return {
+        document,
+        read: { ...stateNow(), ended, fetchStatus, hash, refetch, stateNow },
+        state: "failed",
+      };
+    }
+    if (read.replaced) return { document, read, state: "failed" };
     if (result?.data === undefined) return { document, read, state: "pending" };
     const approval = result.data.approval;
     return {
@@ -338,17 +357,19 @@ export function ApprovalRequestReview({
         aria-label={APPROVAL_REQUEST_WORDS.documents}
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
       >
-        {documents.map(({ state, document }) => (
-          <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
-            <span className={textMutedOnCanvas}>v{document.version}</span>
-            {state === "pending" || state === "failed" ? null : (
-              <span className={state === "approved" ? successText : textMutedOnCanvas}>
-                {` · ${APPROVAL_REQUEST_WORDS[state]}`}
-              </span>
-            )}
-          </li>
-        ))}
+        {documents
+          .filter(({ read }) => read.kind !== "refused")
+          .map(({ state, document }) => (
+            <li data-request-document={document.artifact_id} key={document.artifact_id}>
+              <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
+              <span className={textMutedOnCanvas}>v{document.version}</span>
+              {state === "pending" || state === "failed" ? null : (
+                <span className={state === "approved" ? successText : textMutedOnCanvas}>
+                  {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+                </span>
+              )}
+            </li>
+          ))}
       </ul>
       {awaitsReview(documents) ? (
         <button

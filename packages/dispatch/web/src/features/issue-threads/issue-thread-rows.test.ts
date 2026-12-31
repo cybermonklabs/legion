@@ -29,13 +29,15 @@ function commentSources(page: CommentThreadPage): IssueThreadSource[] {
 
 function streams(comments: readonly CommentThreadPage[], more: boolean): IssueThreadStream[] {
   return [
-    { more, sources: comments.flatMap(commentSources) },
+    { more, queryKey: ["comments"], sources: comments.flatMap(commentSources) },
     {
       more: false,
+      queryKey: ["messages"],
       sources: (MESSAGES.threads ?? []).map((row) => ({ kind: "message", row })),
     },
     {
       more: false,
+      queryKey: ["asks"],
       sources: (ASKS.threads ?? []).map((row) => ({ kind: "ask", row: row as AskSource })),
     },
   ];
@@ -106,9 +108,9 @@ test("the three reads, all read to their end, make one list of every thread, the
   ];
   expect(merged.rows).toHaveLength(all.length);
   expect(merged.next).toEqual([]);
-  const kinds = new Set(merged.rows.map((row) => row.kind));
+  const kinds = new Set(merged.rows.map(({ thread }) => thread.kind));
   expect([...kinds].sort()).toEqual(["ask", "comment", "message"]);
-  const at = merged.rows.map((row) => row.reply.created_at);
+  const at = merged.rows.map(({ thread }) => thread.reply.created_at);
   expect(at).toEqual([...at].sort((one, two) => compareTimestamps(two, one)));
 });
 
@@ -118,8 +120,8 @@ test("while a read has more, no thread older than its oldest read one is drawn, 
   if (oldest === undefined) throw new Error("the recorded page holds no thread");
   expect(merged.next).toEqual([0]);
   expect(merged.rows.length).toBeGreaterThan(0);
-  for (const row of merged.rows) {
-    expect(compareTimestamps(row.reply.created_at, oldest)).toBeGreaterThanOrEqual(0);
+  for (const { thread } of merged.rows) {
+    expect(compareTimestamps(thread.reply.created_at, oldest)).toBeGreaterThanOrEqual(0);
   }
   const held = [...(MESSAGES.threads ?? []), ...(ASKS.threads ?? [])].filter(
     (thread) => compareTimestamps(thread.last_activity_at, oldest) < 0
@@ -141,8 +143,9 @@ test("the reader's own row of a thread, with its read state, stands in for the b
     streams([COMMENTS], true),
     new Map([[built.thread_id, mark]])
   );
-  expect(merged.rows[0]).toBe(mark);
-  expect(merged.rows.filter((row) => row.unread)).toEqual([mark]);
+  const rows = merged.rows.map(({ thread }) => thread);
+  expect(rows[0]).toBe(mark);
+  expect(rows.filter((row) => row.unread)).toEqual([mark]);
 });
 
 test("a thread read twice is drawn once", () => {

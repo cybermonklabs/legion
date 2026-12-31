@@ -144,6 +144,7 @@ export interface AskBodyProps {
   onAnswered?: (id: string) => void;
   owner?: DocumentOwner;
   palette?: AskPalette;
+  questionOverride?: string | undefined;
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   renderText: AskTextRenderer;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
@@ -168,6 +169,7 @@ export function AskBody({
   onAnswered,
   owner,
   palette = "main",
+  questionOverride,
   quote,
   renderText,
   rewrite,
@@ -555,6 +557,7 @@ export function AskBody({
             onChangeAnswer={canChangeAnswer ? startChanging : undefined}
             owner={askOwner}
             palette={palette}
+            questionOverride={questionOverride}
             quoteRef={quote?.record}
             renderText={renderText}
           />
@@ -778,12 +781,13 @@ export function AskBody({
       {inBlock ? (
         ownWording === undefined ? null : (
           <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
-            {renderText({
-              markdown: ownWording,
-              source,
-              surface: "ask-card-question",
-              tree: undefined,
-            })}
+            {questionOverride ??
+              renderText({
+                markdown: ownWording,
+                source,
+                surface: "ask-card-question",
+                tree: undefined,
+              })}
           </div>
         )
       ) : (
@@ -797,15 +801,16 @@ export function AskBody({
           ref={questionBox}
         >
           <div className={onCard ? "flow-root" : undefined}>
-            {renderText({
-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree:
-                ownWording === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
+            {questionOverride ??
+              renderText({
+                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+                source,
+                surface: "ask-card-question",
+                tree:
+                  ownWording === undefined && blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : undefined,
+              })}
           </div>
         </div>
       )}

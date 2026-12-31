@@ -214,7 +214,7 @@ import {
   type AnsweredAsk,
   answeredReferenceRoute,
   type InboxListRow,
-  rowApprovalGate,
+  inboxRowReadKeys,
   rowId,
   rowIssueKey,
   rowLastActivityAt,
@@ -257,6 +257,11 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import {
+  InboxRefusedReads,
+  useRedactedApprovalQuestion,
+  useRedactedHistoryQuestion,
+} from "./readable-approval";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -503,6 +508,7 @@ function AnsweredShortRow({
   selected,
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
+  const redacted = useRedactedHistoryQuestion(newest.question, newest.approval_documents);
   const reference = answeredReferenceRoute(answered);
   const question = (
     <MarkdownPreview
@@ -510,10 +516,14 @@ function AnsweredShortRow({
       className={phone ? "" : "inline"}
       fullTitle
       lines={phone ? 2 : 1}
-      markdown={newest.question}
-      source={textSourceOf("ask", answered.id, newest.owner.issue?.key, newest.question_document)}
+      markdown={redacted ?? newest.question}
+      source={
+        redacted === undefined
+          ? textSourceOf("ask", answered.id, newest.owner.issue?.key, newest.question_document)
+          : undefined
+      }
       surface="answers-subject"
-      tree={newest.question_tree}
+      tree={redacted === undefined ? newest.question_tree : undefined}
       wholeText
     />
   );
@@ -660,7 +670,8 @@ const InboxCardRow = memo(function InboxCardRow({
     ordinalIndex === undefined || ordinalTotal === undefined
       ? undefined
       : { index: ordinalIndex, total: ordinalTotal };
-  const { name, reads } = useControlName(ask, ordinal);
+  const redacted = useRedactedApprovalQuestion(ask);
+  const { name, reads } = useControlName(ask, ordinal, redacted);
   // The optimistic assignee takes the issue out of `isUnassigned` at the press, so the row draws
   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
   // Retry.
@@ -681,7 +692,7 @@ const InboxCardRow = memo(function InboxCardRow({
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
           <RowKindIcon type={rowType(row)} />
           <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
-            <RowApprovalMark gate={rowApprovalGate(row)} />
+            <RowApprovalMark row={row} />
             <InboxOwnerLink ask={ask} rowOwner sizedByKey />
             <InboxRowChip ask={ask} />
           </div>
@@ -1697,14 +1708,22 @@ function InboxBody({
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
   const asksOnly = listsAsksOnly(filter);
+  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const refusedReads = threads.refusedReads;
+  const askReadable = useCallback(
+    (ask: InboxRow) => !refusedReads(inboxRowReadKeys({ ask, kind: "ask" })),
+    [refusedReads]
+  );
+  const readableAsks = useMemo(
+    () => adoptedInbox?.filter(askReadable) ?? [],
+    [adoptedInbox, askReadable]
+  );
   const fromAgent = useMemo(
     () =>
       agent === undefined
-        ? (adoptedInbox ?? [])
-        : (adoptedInbox ?? []).filter(
-            (ask) => ask.author.kind === "session" && ask.author.id === agent
-          ),
-    [adoptedInbox, agent]
+        ? readableAsks
+        : readableAsks.filter((ask) => ask.author.kind === "session" && ask.author.id === agent),
+    [readableAsks, agent]
   );
   const askRows = useMemo(
     (): InboxListRow[] =>
@@ -1720,8 +1739,6 @@ function InboxBody({
           }),
     [done, filter.section, fromAgent]
   );
-  // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   const listReads = [inboxRead, ...threads.reads];
   const inboxErrorControl = useErrorControl(done ? [] : listReads);
   const pressOfChoice = usePressOfRead(done ? [inboxRead] : listReads);
@@ -1747,8 +1764,7 @@ function InboxBody({
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
    *  section or agent narrow it to: the Inbox read itself, and the thread side of it. */
   const inInbox = (id: string): boolean =>
-    (adoptedInbox ?? []).some((ask) => ask.id === id) ||
-    threads.rows.some((row) => rowId(row) === id);
+    readableAsks.some((ask) => ask.id === id) || threads.rows.some((row) => rowId(row) === id);
   // The filters and the typed text both decide what is listed. A row a write of the reader's
   // takes out of them while it is out - Assign to me under the Unassigned filter, whose
   // optimistic assignee stops the row matching at the press, or a hand-on the filters drop - is
@@ -1756,7 +1772,7 @@ function InboxBody({
   const narrowed = candidates.filter(
     (row) =>
       inAssigneeFilter(row, selection, viewer ?? "") &&
-      matchesInboxSearch(row, words) &&
+      matchesInboxSearch(row, words, threads.refusedReads) &&
       INBOX_FILTER_FIELDS.every((field) =>
         inFieldFilter(row, field, filters[field], viewer ?? "")
       ) &&
@@ -3840,7 +3856,7 @@ function InboxBody({
       : presented.current.find(
           (placed) =>
             rowId(placed.row) === handId &&
-            (heldUnderWords || matchesInboxSearch(placed.row, words))
+            (heldUnderWords || matchesInboxSearch(placed.row, words, threads.refusedReads))
         );
   // A snooze out, from the row or the bar, keeps its listed row in its band until the write
   // lands (`heldRow`), under the same grouping and view. A refused or stopped write holds
@@ -4236,8 +4252,8 @@ function InboxBody({
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
     credentials,
-    list: choosing ? undefined : adoptedInbox,
-    ownAsks: ownAsks ?? [],
+    list: choosing || adoptedInbox === undefined ? undefined : readableAsks,
+    ownAsks: ownAsks?.filter(askReadable) ?? [],
     viewer,
     waitingOn,
   });
@@ -4878,7 +4894,9 @@ function InboxBody({
               : { askId: subject === undefined ? undefined : rowId(subject), kind: "drawn" }
           }
         >
-          <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
+          <InboxRefusedReads value={threads.refusedReads}>
+            <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
+          </InboxRefusedReads>
         </OptionDigitsContext>
       </InboxOwnSendContext>
     );

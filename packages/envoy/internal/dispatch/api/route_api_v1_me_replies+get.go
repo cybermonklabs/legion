@@ -7,6 +7,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
+type myRepliesWithApprovalQuery struct {
+	Kind              string `query:"kind"`
+	State             string `query:"state" enum:"unread,inbox,dismissed"`
+	Limit             int    `query:"limit"`
+	Offset            int    `query:"offset"`
+	Cursor            string `query:"cursor"`
+	Issue             string `query:"issue"`
+	Artifact          string `query:"artifact"`
+	ApprovalDocuments bool   `query:"approval_documents" description:"When true, include approval document identities with addresses the caller can read."`
+}
+
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
@@ -24,11 +35,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"configured, artifact_id and approval, the latter two null for a missing document. state=unread, " +
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
-		"Inbox Type filter draws the thread by that type.",
+		"Inbox Type filter draws the thread by that type. approval_documents=true includes approval " +
+		"document identities with addresses the caller can read.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listMyReplies(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/threads"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesWithApprovalQuery{}},
 })

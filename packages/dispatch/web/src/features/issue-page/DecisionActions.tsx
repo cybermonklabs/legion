@@ -49,6 +49,7 @@ import {
   useChangeSend,
   writeKeptWords,
 } from "../decision-card/useChangeSend";
+import { decisionLabelReads } from "../decision-card/useDecisionWrites";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -166,10 +167,12 @@ function DecisionControls({
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const source = useMemo(() => documentSourceOf(documentId, issueKey), [documentId, issueKey]);
   const { reads, words: name } = useDecisionHeadingWords(decision, source);
+  const labelReads = decisionLabelReads(documentId, issueKey);
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
+    labelSource: () => ({ fallback: CONTROL_LABELS.keep_decision, reads: labelReads }),
     method: "POST",
     write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
     onSuccess: (kept) => {
@@ -183,6 +186,7 @@ function DecisionControls({
     inline: true,
     issue: issueKey,
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
+    labelSource: () => ({ fallback: CONTROL_LABELS.change_decision, reads: labelReads }),
     ...changeWrite(issueKey, documentId, decision.ref),
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });

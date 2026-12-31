@@ -11,6 +11,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
+import { useRedactedHistoryQuestion } from "./readable-approval";
 
 export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
   return textSourceOf(
@@ -30,7 +31,10 @@ export function ThreadLine({
 }): ReactNode {
   const text = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
-  return deleted === null ? (
+  const redacted = useRedactedHistoryQuestion(thread.subject, thread.approval_documents);
+  if (deleted !== null) return children(deletedLineText(deleted, text));
+  if (redacted !== undefined) return children(redacted);
+  return (
     <PlainText
       taskComments={EMPTY_CUT}
       markdown={thread.subject}
@@ -40,8 +44,6 @@ export function ThreadLine({
     >
       {children}
     </PlainText>
-  ) : (
-    children(deletedLineText(deleted, text))
   );
 }
 
@@ -67,6 +69,7 @@ export function ThreadTitle({
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
+  const redacted = useRedactedHistoryQuestion(thread.subject, thread.approval_documents);
   const openInPlace =
     onOpen === undefined
       ? undefined
@@ -87,10 +90,10 @@ export function ThreadTitle({
         className="inline min-w-0 truncate"
         fullTitle
         lines={1}
-        markdown={thread.subject}
-        source={threadSubjectSource(thread)}
+        markdown={redacted ?? thread.subject}
+        source={redacted === undefined ? threadSubjectSource(thread) : undefined}
         surface="inbox-thread-title"
-        tree={thread.subject_tree}
+        tree={redacted === undefined ? thread.subject_tree : undefined}
         wholeText={!thread.subject_piece}
       />
     ) : (

@@ -404,9 +404,10 @@ export function ProofDocument({
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
       : undefined;
+  const artifactKey = ["artifact", artifact.id] as const;
   const artifactQuery = useQuery({
     enabled: versionCount === undefined,
-    queryKey: ["artifact", artifact.id],
+    queryKey: artifactKey,
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
@@ -551,6 +552,8 @@ export function ProofDocument({
     method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
+    labelSource: () => ({ fallback: "Create version", reads: [artifactKey] }),
+    subject: () => `artifact:${artifact.id}`,
     onSettled: nameSubmitGuard.release,
     onSuccess: (created) => {
       setIsNameDialogOpen(false);
@@ -571,6 +574,8 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
+    labelSource: () => ({ fallback: "Rebuild", reads: [artifactKey] }),
+    subject: () => `artifact:${artifact.id}`,
     onMutate: tooltips ? pressOfWrite : undefined,
     onSuccess: (_result, _variables, press) =>
       tooltips

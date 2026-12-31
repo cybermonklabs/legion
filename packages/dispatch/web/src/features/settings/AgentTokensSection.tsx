@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { ApiError, api } from "../../api/client";
 import { readFailed, usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { replaceQueryData, subscribeReadAccess } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
@@ -63,11 +63,8 @@ interface LostMint {
 /** The live tokens labelled `label` that were not listed at the press, newest first: the tokens
  *  the lost mint can be. Read by id rather than by time, since the browser's clock and the
  *  database's need not agree. */
-function lostTokens(
-  tokens: readonly AgentToken[] | undefined,
-  { before, label }: LostMint
-): AgentToken[] {
-  return (tokens ?? [])
+function lostTokens(tokens: readonly AgentToken[], { before, label }: LostMint): AgentToken[] {
+  return tokens
     .filter(
       (token) => token.name === label && token.revoked_at === null && !before.includes(token.id)
     )
@@ -119,7 +116,7 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const [replacement, setReplacement] = useState<{
     lost: LostMint;
-    candidates: readonly AgentToken[];
+    candidateIds: readonly string[];
   } | null>(null);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -135,6 +132,17 @@ export function AgentTokensSection(): ReactNode {
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
   const tokensRead = usePageRead(agentTokensQueryKey, tokens);
+  const readableTokens = tokensRead.replaced ? undefined : tokens.data;
+  const tokenListRefusals = useRef(0);
+  useLayoutEffect(
+    () =>
+      subscribeReadAccess(queryClient, ({ keys, refused }) => {
+        if (refused && keys.some(([name]) => name === agentTokensQueryKey[0])) {
+          tokenListRefusals.current += 1;
+        }
+      }),
+    [queryClient]
+  );
   const me = useQuery(meQuery());
   const rights = usePageRead(meQuery().queryKey, me);
   const caller = rights.replaced ? undefined : me.data;
@@ -255,7 +263,13 @@ export function AgentTokensSection(): ReactNode {
           listed: rereadAt !== undefined && rereadAt >= unanswered.at,
         });
   const candidates =
-    replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
+    lost === null || readableTokens === undefined
+      ? []
+      : replacement === null
+        ? lostTokens(readableTokens, lost)
+        : replacement.candidateIds.flatMap(
+            (id) => readableTokens.find((token) => token.id === id) ?? []
+          );
   const needsProjectRead = candidates.some((token) => (token.projects?.length ?? 0) > 0);
   const checkingReplacement = needsProjectRead && !projects.isSuccess;
   const replaceable = candidates.filter((token) => {
@@ -268,7 +282,20 @@ export function AgentTokensSection(): ReactNode {
    *  mints another under its label, holding the scopes the lost one held, to the same expiry. */
   const replaceLost = async (token: AgentToken) => {
     const login = signedInLogin(queryClient);
-    if (login === undefined || unanswered === undefined || lost === null) return;
+    const refusalsAtPress = tokenListRefusals.current;
+    const tokenListRefused = () =>
+      tokenListRefusals.current !== refusalsAtPress || tokensRead.stateNow().replaced;
+    const candidateIsReadable = () =>
+      !tokenListRefused() &&
+      queryClient.getQueryData<AgentToken[]>(agentTokensQueryKey)?.includes(token) === true;
+    if (
+      login === undefined ||
+      unanswered === undefined ||
+      lost === null ||
+      !candidateIsReadable()
+    ) {
+      return;
+    }
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -288,11 +315,17 @@ export function AgentTokensSection(): ReactNode {
         return;
       }
     }
-    if (activeRecovery.current !== unanswered || signedInLogin(queryClient) !== login) return;
-    setReplacement({ candidates, lost });
+    if (
+      activeRecovery.current !== unanswered ||
+      signedInLogin(queryClient) !== login ||
+      !candidateIsReadable()
+    ) {
+      return;
+    }
+    setReplacement({ candidateIds: candidates.map(({ id }) => id), lost });
     try {
       await revokeToken.mutateAsync(token.id);
-      if (!mounted.current || signedInLogin(queryClient) !== login) return;
+      if (!mounted.current || signedInLogin(queryClient) !== login || tokenListRefused()) return;
       await createToken.mutateAsync({
         before: listedIds(),
         expiresAt: token.expires_at,
@@ -338,7 +371,7 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   if (tokensRead.replaced && editing !== undefined) setEditing(undefined);
-  const edited = tokens.data?.find((token) => token.id === editing);
+  const edited = readableTokens?.find((token) => token.id === editing);
   const callerRefusal = rights.replaced
     ? {
         message: CALLER_UNREAD,
@@ -458,10 +491,10 @@ export function AgentTokensSection(): ReactNode {
           <PageError message="Couldn't load agent tokens." reads={[tokensRead]} />
         </div>
       ) : null}
-      {tokensRead.replaced || tokens.data === undefined ? null : (
+      {readableTokens === undefined ? null : (
         <>
           <RefreshFailed className="mt-6" reads={[tokensRead]} what="the agent tokens" />
-          <TokenList actions={actions} now={now} tokens={tokens.data} />
+          <TokenList actions={actions} now={now} tokens={readableTokens} />
         </>
       )}
 
@@ -502,7 +535,7 @@ export function AgentTokensSection(): ReactNode {
           <LandedWithoutAnswer what={`Token “${lost.label}”`}>
             Its value is shown only once and was lost with the answer.
           </LandedWithoutAnswer>
-          {!lost.listed ? (
+          {tokensRead.replaced ? null : !lost.listed ? (
             <p className={`text-sm ${textMutedOnCanvas}`} role="status">
               Looking for it…
             </p>

@@ -82,9 +82,7 @@ func (f *senderTest) config() Config {
 			rows, err := api.WaitingPairs(ctx, q, logins, now)
 			out := make([]WaitingPair, len(rows))
 			for i, pair := range rows {
-				out[i] = WaitingPair{AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
-					IssueKey: pair.IssueKey, IssueTitle: pair.IssueTitle, DocumentSlug: pair.DocumentSlug,
-					DocumentName: pair.DocumentName, Question: pair.Question, AsOf: pair.AsOf}
+				out[i] = WaitingPair(pair)
 			}
 			return out, err
 		},
@@ -347,9 +345,9 @@ func TestSenderRetriesAGoneResponseForAFreshSubscription(t *testing.T) {
 			f.requests(1)
 			f.clock.Advance(time.Second)
 			f.send()
-			got := readNotification(t, f.requests(2)[1]).Notification.Tag
-			if got != "ask-"+id {
-				t.Fatalf("retried notification tag = %q, want ask-%s", got, id)
+			got := readNotification(t, f.requests(2)[1]).Notification.Data.AskID
+			if got != id {
+				t.Fatalf("retried notification ask ID = %q, want %q", got, id)
 			}
 			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, id); n != 1 {
 				t.Fatalf("accepted deliveries for the ask = %d, want 1", n)
@@ -486,8 +484,9 @@ func TestARepeatedPushKeepsItsTagAndTopic(t *testing.T) {
 	wantTopic := uuid.MustParse(id)
 	for _, r := range f.requests(2) {
 		m := readNotification(t, r)
-		if m.Notification.Tag != "ask-"+id || r.Header.Get("Topic") != base64.RawURLEncoding.EncodeToString(wantTopic[:]) || r.Header.Get("TTL") != "86400" || r.Header.Get("Urgency") != "high" {
-			t.Fatal("retry did not preserve the tag and topic or carry the Web Push headers")
+		if m.Notification.Tag != "dispatch-push" || m.Notification.Data.AskID != id ||
+			r.Header.Get("Topic") != base64.RawURLEncoding.EncodeToString(wantTopic[:]) || r.Header.Get("TTL") != "86400" || r.Header.Get("Urgency") != "high" {
+			t.Fatal("retry did not preserve the fallback tag, ask ID, topic, and Web Push headers")
 		}
 	}
 }
@@ -755,19 +754,24 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 }
 
 type receivedMessage struct {
-	Mutable      bool `json:"mutable"`
-	WebPush      int  `json:"web_push"`
-	AppBadge     *int `json:"app_badge"`
+	Mutable      bool            `json:"mutable"`
+	WebPush      int             `json:"web_push"`
+	AppBadge     json.RawMessage `json:"app_badge"`
 	Notification struct {
 		Title, Body, Navigate, Tag string
 		Mutable                    bool
 		Data                       struct {
-			AskID    string `json:"ask_id"`
-			Waiting  []string
-			Complete bool
-			AsOf     string `json:"as_of"`
-			FoundAt  string `json:"found_at"`
-			Navigate string
+			AskID               string   `json:"ask_id"`
+			RecipientLogin      string   `json:"recipient_login"`
+			ArtifactID          *string  `json:"artifact_id"`
+			ApprovalArtifactIDs []string `json:"approval_artifact_ids"`
+			Waiting             []string
+			Complete            bool
+			AsOf                string `json:"as_of"`
+			FoundAt             string `json:"found_at"`
+			Navigate            string
+			Title               string `json:"title,omitempty"`
+			Body                string `json:"body,omitempty"`
 		}
 	}
 }
@@ -780,6 +784,61 @@ func readNotification(t *testing.T, r webpushtest.Request) receivedMessage {
 	return m
 }
 
+func TestSenderKeepsDeclarativeFallbackGeneric(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.exec(`update projects set visibility = 'private', owner = $1 where key = 'PUSH'`, subscriberLogin)
+	f.device(served, 0)
+	f.pass()
+	id := f.ask("Read **the plan** at <new-name>?")
+	f.pass()
+
+	push := f.requests(1)[0]
+	m := readNotification(t, push)
+	notification := m.Notification
+	if got, want := notification.Title, "Dispatch"; got != want {
+		t.Errorf("declarative fallback title = %q, want %q", got, want)
+	}
+	if got, want := notification.Body, "Open Dispatch to see what needs your attention."; got != want {
+		t.Errorf("declarative fallback body = %q, want %q", got, want)
+	}
+	if notification.Navigate != served {
+		t.Errorf("declarative fallback navigate = %q, want %q", notification.Navigate, served)
+	}
+	if notification.Tag != "dispatch-push" {
+		t.Errorf("declarative fallback tag = %q, want dispatch-push", notification.Tag)
+	}
+	if m.WebPush != 8030 || !m.Mutable || !notification.Mutable {
+		t.Error("push must remain declarative and replaceable by the worker")
+	}
+
+	var envelope map[string]json.RawMessage
+	checkTest(t, json.Unmarshal(push.Plaintext, &envelope))
+	var display map[string]json.RawMessage
+	checkTest(t, json.Unmarshal(envelope["notification"], &display))
+	if badge := envelope["app_badge"]; badge != nil {
+		t.Errorf("declarative envelope app_badge = %s, want omitted", badge)
+	}
+	if badge := display["app_badge"]; badge != nil {
+		t.Errorf("declarative notification app_badge = %s, want omitted", badge)
+	}
+
+	data := notification.Data
+	if got, want := data.Title, "PUSH-1: Release plan"; got != want {
+		t.Errorf("notification.data.title = %q, want %q", got, want)
+	}
+	if got, want := data.Body, "Read the plan at <new-name>?"; got != want {
+		t.Errorf("notification.data.body = %q, want %q", got, want)
+	}
+	if got, want := data.Navigate, served+"/issues/PUSH-1/asks/"+id; got != want {
+		t.Errorf("notification.data.navigate = %q, want %q", got, want)
+	}
+	if data.AskID != id || data.RecipientLogin != subscriberLogin {
+		t.Errorf("notification.data ask and recipient = %q, %q, want %q, %q",
+			data.AskID, data.RecipientLogin, id, subscriberLogin)
+	}
+}
+
 func TestThePushShowsTheIssueAndTheQuestion(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
@@ -790,14 +849,19 @@ func TestThePushShowsTheIssueAndTheQuestion(t *testing.T) {
 	firstPush := f.requests(1)[0]
 	var envelope map[string]json.RawMessage
 	checkTest(t, json.Unmarshal(firstPush.Plaintext, &envelope))
-	if len(envelope) != 4 || envelope["web_push"] == nil || envelope["mutable"] == nil ||
-		envelope["notification"] == nil || envelope["app_badge"] == nil {
-		t.Fatal("push must contain only the declarative envelope fields")
+	if badge := envelope["app_badge"]; badge != nil {
+		t.Fatalf("issue push app_badge = %s, want omitted", badge)
+	}
+	if len(envelope) != 3 || envelope["web_push"] == nil || envelope["mutable"] == nil ||
+		envelope["notification"] == nil {
+		t.Fatal("push must contain only web_push, mutable, and notification")
 	}
 	m := readNotification(t, firstPush)
 	data := m.Notification.Data
-	if m.Notification.Title != "PUSH-1: Release plan" || m.Notification.Body != "Read the plan at <new-name>?" || m.Notification.Navigate != canonical+"/issues/PUSH-1/asks/"+id || m.WebPush != 8030 || !m.Mutable || !m.Notification.Mutable || m.AppBadge == nil || *m.AppBadge != 1 ||
-		data.AskID != id || data.Navigate != m.Notification.Navigate || !data.Complete || !slices.Equal(data.Waiting, []string{id}) {
+	if data.Title != "PUSH-1: Release plan" || data.Body != "Read the plan at <new-name>?" || data.Navigate != canonical+"/issues/PUSH-1/asks/"+id ||
+		m.Notification.Navigate != canonical || m.WebPush != 8030 || !m.Mutable || !m.Notification.Mutable ||
+		data.AskID != id || data.RecipientLogin != subscriberLogin || data.ArtifactID != nil ||
+		!data.Complete || !slices.Equal(data.Waiting, []string{id}) {
 		t.Fatalf("unexpected issue push: %+v", m)
 	}
 	if _, err := time.Parse(time.RFC3339Nano, data.FoundAt); err != nil {
@@ -813,42 +877,57 @@ func TestThePushShowsTheIssueAndTheQuestion(t *testing.T) {
 	f.exec(`insert into asks (id, artifact_id, author, question) values ($1, $2, '{"kind":"user","id":"author"}', 'Run the check?')`, docAsk, doc)
 	f.pass()
 	m = readNotification(t, f.requests(2)[1])
-	if m.Notification.Title != "PUSH: Runbook" || m.Notification.Body != "Run the check?" || m.Notification.Navigate != canonical+"/projects/PUSH/documents/runbook?ask="+docAsk {
+	data = m.Notification.Data
+	if data.Title != "PUSH: Runbook" || data.Body != "Run the check?" || data.Navigate != canonical+"/projects/PUSH/documents/runbook?ask="+docAsk ||
+		data.ArtifactID == nil || *data.ArtifactID != doc {
 		t.Fatalf("unexpected project document push: %+v", m)
 	}
 
 	f.exec(`update issues set title = $1 where key = $2`, strings.Repeat("🌳", 1000), issueKey)
+	waitingIDs := []string{id, docAsk}
 	for range 47 {
-		f.ask("Waiting?")
+		waitingIDs = append(waitingIDs, f.ask("Waiting?"))
 	}
 	longAsk := f.ask("**" + strings.Repeat("🌳", 300) + "**")
+	waitingIDs = append(waitingIDs, longAsk)
+	slices.Sort(waitingIDs)
 	f.pass()
 	for _, r := range f.requests(50)[2:] {
 		m = readNotification(t, r)
-		if len(r.Plaintext) > 3993 || utf8.RuneCountInString(m.Notification.Title) != 200 || m.AppBadge == nil || *m.AppBadge != 50 || !m.Notification.Data.Complete || len(m.Notification.Data.Waiting) != 50 {
-			t.Fatalf("50 asks: got %d bytes, title %d runes, badge %v, %d ids", len(r.Plaintext), utf8.RuneCountInString(m.Notification.Title), m.AppBadge, len(m.Notification.Data.Waiting))
+		data = m.Notification.Data
+		if m.AppBadge != nil || len(r.Plaintext) > 3993 || utf8.RuneCountInString(data.Title) != 200 ||
+			!data.Complete || !slices.Equal(data.Waiting, waitingIDs) {
+			t.Fatalf("50 asks: got %d bytes, title %d runes, app_badge %q, complete %t, waiting IDs %v",
+				len(r.Plaintext), utf8.RuneCountInString(data.Title), m.AppBadge, data.Complete, data.Waiting)
 		}
-		if m.Notification.Data.AskID == longAsk {
-			if m.Notification.Body != strings.Repeat("🌳", 120) {
-				t.Fatalf("long question gave body %q", m.Notification.Body)
+		if data.AskID == longAsk {
+			if data.Body != strings.Repeat("🌳", 120) {
+				t.Fatalf("long question gave body %q", data.Body)
 			}
-		} else if m.Notification.Body != "Waiting?" {
-			t.Fatalf("short question body = %q", m.Notification.Body)
+		} else if data.Body != "Waiting?" {
+			t.Fatalf("short question body = %q", data.Body)
 		}
 	}
 	f.exec(`update issues set title = 'Release plan' where key = $1`, issueKey)
-	f.ask("Fifty-one short waits?")
+	waitingIDs = append(waitingIDs, f.ask("Fifty-one short waits?"))
+	slices.Sort(waitingIDs)
 	f.pass()
 	m = readNotification(t, f.requests(51)[50])
-	if m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 51 || len(m.Notification.Data.Waiting) != 50 {
-		t.Fatalf("unexpected capped list: %+v", m.Notification.Data)
+	data = m.Notification.Data
+	if m.AppBadge != nil || data.Complete || !slices.Equal(data.Waiting, waitingIDs[:50]) {
+		t.Fatalf("unexpected capped list: data %+v, app_badge %q", data, m.AppBadge)
 	}
 	f.exec(`update issues set title = $1 where key = $2`, strings.Repeat("&", 1000), issueKey)
-	f.ask(strings.Repeat("&", 300))
+	waitingIDs = append(waitingIDs, f.ask(strings.Repeat("&", 300)))
+	slices.Sort(waitingIDs)
 	f.pass()
-	m = readNotification(t, f.requests(52)[51])
-	if m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 52 || len(m.Notification.Data.Waiting) >= 50 || len(f.requests(52)[51].Plaintext) > 3993 {
-		t.Fatalf("unexpected truncated list: %+v", m.Notification.Data)
+	truncatedPush := f.requests(52)[51]
+	m = readNotification(t, truncatedPush)
+	data = m.Notification.Data
+	count := len(data.Waiting)
+	if m.AppBadge != nil || data.Complete || count == 0 || count >= 50 ||
+		!slices.Equal(data.Waiting, waitingIDs[:count]) || len(truncatedPush.Plaintext) > 3993 {
+		t.Fatalf("unexpected truncated list: data %+v, app_badge %q, %d bytes", data, m.AppBadge, len(truncatedPush.Plaintext))
 	}
 
 	const session = "ses_push_conversation"
@@ -857,8 +936,39 @@ func TestThePushShowsTheIssueAndTheQuestion(t *testing.T) {
 	f.exec(`insert into asks (id, artifact_id, author, question, asked_of) values ($1, $2, jsonb_build_object('kind', 'session', 'id', $3::text), 'Review the notes?', $4)`, conversationAsk, file, session, subscriberLogin)
 	f.pass()
 	m = readNotification(t, f.requests(53)[52])
-	if m.Notification.Title != "Agent: notes.png" || m.Notification.Body != "Review the notes?" || m.Notification.Navigate != canonical+"/?item="+conversationAsk {
+	data = m.Notification.Data
+	if data.Title != "Agent: notes.png" || data.Body != "Review the notes?" || data.Navigate != canonical+"/?item="+conversationAsk ||
+		data.ArtifactID == nil || *data.ArtifactID != file {
 		t.Fatalf("unexpected conversation file push: %+v", m)
+	}
+}
+
+func TestAnApprovalPushTracksAllQuotedDocuments(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	lead, secondary, ask := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	const question = "Approve Runbook (version 1) and Harbor notes (version 1)?"
+	f.exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, $3, 'PUSH', 'runbook', 'Runbook', 'doc', '{"kind":"user","id":"author"}'),
+		       ($2, $3, 'PUSH', 'harbor', 'Harbor notes', 'doc', '{"kind":"user","id":"author"}')`,
+		lead, secondary, issueKey)
+	f.exec(`with documents as (
+			select jsonb_build_object('artifact_id', $4::uuid, 'name', 'Runbook', 'version', 1, 'requested_version', 1) lead,
+			       jsonb_build_object('artifact_id', $5::uuid, 'name', 'Harbor notes', 'version', 1, 'requested_version', 1) secondary
+		)
+		insert into asks (id, issue_key, author, kind, question, approval)
+		select $1, $2, '{"kind":"user","id":"author"}', 'approval', $3,
+		       lead || jsonb_build_object('documents', jsonb_build_array(lead, secondary))
+		from documents`, ask, issueKey, question, lead, secondary)
+	f.pass()
+	got := readNotification(t, f.requests(1)[0]).Notification.Data
+	if got.AskID != ask || got.Body != question {
+		t.Fatalf("wrong approval notification: %+v", got)
+	}
+	if !slices.Equal(got.ApprovalArtifactIDs, []string{lead, secondary}) {
+		t.Fatalf("approval documents in the payload = %v, want [%s %s]", got.ApprovalArtifactIDs, lead, secondary)
 	}
 }
 
@@ -870,8 +980,11 @@ func TestSenderKeepsADeviceAtItsServedOrigin(t *testing.T) {
 	id := f.ask("Open this on the address where the device subscribed?")
 	f.pass()
 	m := readNotification(t, f.requests(1)[0])
-	if want := served + "/issues/PUSH-1/asks/" + id; m.Notification.Navigate != want {
-		t.Fatalf("notification address = %q, want %q", m.Notification.Navigate, want)
+	if m.Notification.Navigate != served {
+		t.Fatalf("fallback notification address = %q, want %q", m.Notification.Navigate, served)
+	}
+	if got, want := m.Notification.Data.Navigate, served+"/issues/PUSH-1/asks/"+id; got != want {
+		t.Fatalf("guarded notification address = %q, want %q", got, want)
 	}
 }
 

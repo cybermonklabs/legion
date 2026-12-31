@@ -60,11 +60,7 @@ func pushWaitingPairs(ctx context.Context, q store.Queryer, logins []string, now
 	}
 	waiting := make([]push.WaitingPair, len(pairs))
 	for i, pair := range pairs {
-		waiting[i] = push.WaitingPair{
-			AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
-			IssueKey: pair.IssueKey, IssueTitle: pair.IssueTitle, DocumentSlug: pair.DocumentSlug,
-			DocumentName: pair.DocumentName, Question: pair.Question, AsOf: pair.AsOf,
-		}
+		waiting[i] = push.WaitingPair(pair)
 	}
 	return waiting, nil
 }

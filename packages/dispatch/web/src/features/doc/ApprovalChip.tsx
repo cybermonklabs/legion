@@ -54,6 +54,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -79,6 +80,7 @@ import {
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
 import {
+  DOCUMENT_UNREADABLE,
   REQUEST_IS_NEWER,
   REVIEW_TEXT_HELD,
   type ReviewScope,
@@ -247,6 +249,7 @@ function ReviewsDialog({
 
 function RequestChangesDialog({
   documentRefusal,
+  draftKey,
   error,
   initialReason = "",
   issueKey,
@@ -258,6 +261,7 @@ function RequestChangesDialog({
   saving,
 }: {
   documentRefusal: string | null;
+  draftKey: string;
   error: Error | null;
   initialReason?: string;
   issueKey?: string;
@@ -268,7 +272,8 @@ function RequestChangesDialog({
   project: string;
   saving: boolean;
 }): ReactNode {
-  const [reason, setReason] = useState(initialReason);
+  const drafts = useUnsentDrafts();
+  const reason = drafts.useUnsent(draftKey)?.body ?? initialReason;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: textareaRef, onClose, open: true });
   const page = usePageWords();
@@ -307,7 +312,7 @@ function RequestChangesDialog({
             held={saving}
             issueKey={issueKey}
             label="Reason"
-            onChange={(change) => setReason(change.body)}
+            onChange={(change) => drafts.write(draftKey, { body: change.body, replacement: "" })}
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
@@ -395,6 +400,7 @@ export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
   alsoReads?: readonly QueryKey[] | undefined;
   approve?: boolean;
+  documentRefused?: () => boolean;
   heldText?: keyof typeof REVIEW_TEXT_HELD;
   requestedVersion?: number;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -419,6 +425,7 @@ export function ApprovalChip({
   alsoReads = [],
   approve = true,
   artifact,
+  documentRefused,
   heldText,
   keepActionsTogether = false,
   layout = "inline",
@@ -432,6 +439,8 @@ export function ApprovalChip({
   showActions = variant === "header",
 }: ApprovalChipProps): ReactNode {
   const { approval } = artifact;
+  const drafts = useUnsentDrafts();
+  const draftKey = `approval-reason:${artifact.id}`;
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
   const [keptRefusal, setKeptRefusal] = useState<{
@@ -456,8 +465,11 @@ export function ApprovalChip({
   };
   const textRefusal = heldText === undefined ? null : REVIEW_TEXT_HELD[heldText];
   const subject = drawsActions ? reviewSubject(artifact.id) : undefined;
+  const documentIsRefused = documentRefused?.() === true;
   const refusalNow = () =>
-    reviewRefusal(queryClient, withOpenTexts(queryClient, subject, scope)) ?? textRefusal;
+    documentRefused?.() === true
+      ? DOCUMENT_UNREADABLE
+      : (reviewRefusal(queryClient, withOpenTexts(queryClient, subject, scope)) ?? textRefusal);
   const refusal = useReadsRefusal(refusalNow);
   useDrawnReview(subject, scope);
   const refusalId = useId();
@@ -505,7 +517,13 @@ export function ApprovalChip({
         void queryClient.invalidateQueries({ queryKey });
       }
     },
-    onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
+    onSuccess: (_result, { artifact: reviewed, at, input, refusalKey }) => {
+      if (
+        input.state === "changes_requested" &&
+        drafts.read(draftKey)?.body.trim() === input.reason
+      ) {
+        drafts.write(draftKey, undefined);
+      }
       setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
       settlePress(at);
@@ -591,6 +609,7 @@ export function ApprovalChip({
       approveButton.current?.focus();
     }
   }, [formRefusal, formRefusalKey, refusalSurface]);
+  if (documentIsRefused && reviewsOpen) setReviewsOpen(false);
   if (approval === undefined || approval.state === "draft") {
     return null;
   }
@@ -605,7 +624,7 @@ export function ApprovalChip({
   const submittingChanges = page === null && review.isPending && isChangeRequest;
   const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   const actionNames =
-    page === null || actionsDocument === undefined
+    documentIsRefused || page === null || actionsDocument === undefined
       ? undefined
       : {
           approve:
@@ -616,6 +635,7 @@ export function ApprovalChip({
         };
   const refused = pending || refusal !== null;
   const requestChangesPress = heldPress(refused, () => {
+    if (refusalNow() !== null) return;
     settledAction.current = null;
     sentWatch.take();
     if (page === null) clearChangeRequestRefusal();
@@ -703,27 +723,30 @@ export function ApprovalChip({
       className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
       ref={chipRef}
     >
-      <button
-        aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
-        data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setReviewsOpen(true);
-        }}
-        ref={chipButton}
-        title={
-          tooltips && approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
-        }
-        type="button"
-      >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
-      </button>
+      {documentIsRefused ? null : (
+        <button
+          aria-haspopup="dialog"
+          className={approvalPillClassName(approval.state, size, page !== null)}
+          data-approval-artifact={page === null ? undefined : artifact.id}
+          onClick={(event) => {
+            if (documentRefused?.() === true) return;
+            event.currentTarget.focus();
+            setReviewsOpen(true);
+          }}
+          ref={chipButton}
+          title={
+            tooltips && approval.state === "stale"
+              ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+              : undefined
+          }
+          type="button"
+        >
+          {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        </button>
+      )}
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
-          {!approve || approval.state === "approved" ? null : (
+          {documentIsRefused || !approve || approval.state === "approved" ? null : (
             <button
               aria-label={actionNames?.approve}
               className={
@@ -801,8 +824,8 @@ export function ApprovalChip({
           tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
         />
       ) : null}
-      {drawsActions ? reviewNotice() : null}
-      {reviewsOpen ? (
+      {drawsActions && !documentIsRefused ? reviewNotice() : null}
+      {reviewsOpen && !documentIsRefused ? (
         <ReviewsDialog
           artifactId={artifact.id}
           issueKey={artifact.issue_key}
@@ -812,11 +835,13 @@ export function ApprovalChip({
       {requestChangesOpen ? (
         <RequestChangesDialog
           documentRefusal={refusal}
-          error={changeRequestRefused ? review.error : null}
-          initialReason={formRefusal?.changesReason}
+          draftKey={draftKey}
+          error={!documentIsRefused && changeRequestRefused ? review.error : null}
+          initialReason={documentIsRefused ? undefined : formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
+            drafts.write(draftKey, undefined);
             clearChangeRequestRefusal();
             if (page === null) {
               setSentReview(null);

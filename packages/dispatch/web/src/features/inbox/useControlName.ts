@@ -9,16 +9,23 @@ export function useControlName(
     readonly question_document?: string | null;
     readonly question_tree?: DisplayTree;
   },
-  ordinal: AskOrdinal | undefined
+  ordinal: AskOrdinal | undefined,
+  redacted?: string
 ) {
-  const { reads, text } = usePlainHeadline(ask.question_tree, ask.question, {
-    taskComments: WHOLE_TEXT,
-    source: textSourceOf("ask", ask.id, askIssueKey(ask), ask.question_document),
-    surface: "inbox-control-name",
-  });
+  const { reads, text } = usePlainHeadline(
+    redacted === undefined ? ask.question_tree : undefined,
+    redacted === undefined ? ask.question : undefined,
+    {
+      taskComments: WHOLE_TEXT,
+      ...(redacted === undefined
+        ? { source: textSourceOf("ask", ask.id, askIssueKey(ask), ask.question_document) }
+        : {}),
+      surface: "inbox-control-name",
+    }
+  );
   return {
-    name: controlName(ask, ordinal, text?.text ?? ask.question),
-    reads,
-    questionTitle: text?.text,
+    name: controlName(ask, ordinal, redacted ?? text?.text ?? ask.question),
+    reads: redacted === undefined ? reads : null,
+    questionTitle: redacted ?? text?.text,
   };
 }

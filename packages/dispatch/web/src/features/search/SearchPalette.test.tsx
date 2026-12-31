@@ -18,6 +18,7 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
@@ -27,11 +28,13 @@ import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { answerRequests } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
+import { boardPageQuery } from "../../api/board-reads";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   DisplayTree,
@@ -1980,10 +1983,12 @@ test("a date typed in Updated since narrows the search only once its year is who
     const box = screen.getByLabelText("Updated since");
     // reports is set as it would report it.
     fireEvent.change(box, { target: { value: "0002-11-22" } });
+    await tick(0);
     expect(screen.getByLabelText("Updated since")).toBe(box);
     expect(screen.queryByRole("button", { name: /^Remove Updated since/ })).toBeNull();
     // The same box once the year's last digit is typed.
     fireEvent.change(box, { target: { value: "2026-11-22" } });
+    await tick(KEYSTROKE_DEBOUNCE_MS);
     await waitFor(() =>
       expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
@@ -2028,6 +2033,144 @@ test("a project picked in the panel narrows the search and reads back as its chi
     ).not.toBeNull();
   } finally {
     listProjects.mockRestore();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a project refusal hides cached project shortcuts and filter options until a read succeeds", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const projects: Project[] = [
+    { key: "CORE", name: "Core Systems" },
+    { key: "TOOLS", name: "Tool Systems" },
+  ].map((project) => ({
+    created_at: "2026-09-01T00:00:00Z",
+    gated_steps: [],
+    open_asks: 0,
+    proven_sessions: false,
+    ...project,
+  }));
+  let status = 200;
+  answerRequests(
+    http.get("/api/v1/projects", () => Response.json(projects)),
+    http.get("/api/v2/projects/CORE/issues", () => {
+      if (status === 200) return Response.json({ items: [], limit: 50, offset: 0, total: 0 });
+      const code = status === 404 ? "PROJECT_NOT_FOUND" : "DATABASE_BUSY";
+      return Response.json({ code, error: "Could not read the project" }, { status });
+    })
+  );
+  const view = renderPalette({ queryClient: appQueryClient() });
+  const readProject = () =>
+    view.queryClient.fetchInfiniteQuery({
+      ...boardPageQuery("CORE", {}, { status: "todo" }),
+      retry: false,
+      staleTime: 0,
+    });
+
+  try {
+    await typeAndWait(user, "systems", 150);
+    await screen.findByRole("option", { name: /Core Systems/ });
+    await openFilters(user);
+    await user.click(await screen.findByRole("button", { name: "Project" }));
+    const shortcuts = within(screen.getByRole("listbox", { name: "Search results" }));
+    const options = within(await screen.findByRole("listbox", { name: "Project options" }));
+    const shown = () => ({
+      coreOption: options.queryByRole("option", { name: "CORE" }) !== null,
+      coreShortcut: shortcuts.queryByRole("option", { name: /Core Systems/ }) !== null,
+      toolsOption: options.queryByRole("option", { name: "TOOLS" }) !== null,
+      toolsShortcut: shortcuts.queryByRole("option", { name: /Tool Systems/ }) !== null,
+    });
+    const both = { coreOption: true, coreShortcut: true, toolsOption: true, toolsShortcut: true };
+    expect(shown()).toEqual(both);
+
+    status = 503;
+    await act(async () => {
+      await expect(readProject()).rejects.toMatchObject({ status: 503 });
+    });
+    await tick(0);
+    expect(shown()).toEqual(both);
+
+    status = 404;
+    await act(async () => {
+      await expect(readProject()).rejects.toMatchObject({ status: 404 });
+    });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        coreOption: false,
+        coreShortcut: false,
+        toolsOption: true,
+        toolsShortcut: true,
+      })
+    );
+
+    status = 200;
+    await act(async () => {
+      await readProject();
+    });
+    await waitFor(() => expect(shown()).toEqual(both));
+
+    await user.click(options.getByRole("option", { name: "CORE" }));
+    const coreFilter = { name: "Remove Project CORE filter" };
+    expect(within(bar()).getByRole("button", coreFilter)).toBeInTheDocument();
+    status = 404;
+    await act(async () => {
+      await expect(readProject()).rejects.toMatchObject({ status: 404 });
+    });
+    await waitFor(() => expect(screen.queryAllByRole("button", coreFilter)).toHaveLength(0));
+    expect(within(bar()).getByRole("button", { name: /^Remove Project/ })).toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a refreshed search waits for a refused hit's own issue read to answer", async () => {
+  const user = userOnFakeClock();
+  const hit = issueHit("CORE-1");
+  const other = issueHit("CORE-2");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit, other]));
+  const view = renderPalette({ queryClient: appQueryClient() });
+  const held = Promise.withResolvers<void>();
+  let detailReads = 0;
+  answerRequests(
+    http.get("/api/v1/issues/CORE-1", async () => {
+      detailReads += 1;
+      if (detailReads === 1) {
+        return Response.json(
+          { code: "ISSUE_NOT_FOUND", error: "Issue not found" },
+          { status: 404 }
+        );
+      }
+      await held.promise;
+      return Response.json({ issue: issueFixture });
+    })
+  );
+  const shown = () => document.getElementById(optionId(hit)) !== null;
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    await waitFor(() => expect(shown()).toBe(true));
+    await act(async () => {
+      const denied = await view.queryClient
+        .fetchQuery({ ...issueQuery(hit.id), retry: false })
+        .catch((error) => error);
+      expect(denied).toMatchObject({ status: 404 });
+    });
+    await waitFor(() => expect(shown()).toBe(false));
+    const initialReads = search.mock.calls.length;
+    await act(async () => {
+      await view.queryClient.refetchQueries({ queryKey: ["search", "astrolabe"], type: "active" });
+    });
+    expect(search.mock.calls.length).toBeGreaterThan(initialReads);
+    await waitFor(() => expect(detailReads).toBe(2));
+    expect(shown()).toBe(false);
+    expect(document.getElementById(optionId(other))).not.toBeNull();
+    await act(async () => held.resolve());
+    await waitFor(() => expect(shown()).toBe(true));
+  } finally {
+    held.resolve();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();

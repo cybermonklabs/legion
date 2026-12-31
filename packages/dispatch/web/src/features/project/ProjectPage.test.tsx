@@ -24,6 +24,7 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
+  issueQuery,
   membersQuery,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
@@ -1335,6 +1336,32 @@ test("the Architecture tab keeps the focus, and itself, when a later read of its
   }
 });
 
+test("the Architecture tab leaves the Documents page when Dispatch refuses only the sources", async () => {
+  const page = renderPage("/projects/CORE/documents", undefined, "alice", 0, [coreSource]);
+  const queryKey = projectArchitectureSourcesQuery("CORE").queryKey;
+  try {
+    const tab = await screen.findByRole("tab", { name: "Architecture" });
+    const documents = await screen.findByRole("region", { name: "Project documents" });
+
+    page.listProjectArchitectureSources.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.invalidateQueries({ queryKey }));
+    expect(
+      await screen.findByText("Could not refresh this project. Showing what was last loaded.")
+    ).toBeInTheDocument();
+    expect(tab).toBeInTheDocument();
+
+    page.listProjectArchitectureSources.mockRejectedValue(refusal());
+    await act(() => page.queryClient.invalidateQueries({ queryKey }));
+    await afterFrameAndTasks();
+    expect(tab).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Core" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Documents", selected: true })).toBeInTheDocument();
+    expect(documents).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
   try {
@@ -1565,6 +1592,58 @@ test("List table and Board control row share the URL's status, labels and search
     page.restore();
     window.localStorage.removeItem(viewKey);
     window.localStorage.removeItem("dispatch.project.issue-filters:alice");
+  }
+});
+
+test("a refreshed Board waits for a refused card's own issue read to answer", async () => {
+  const restoreViewport = installBoardViewport().restore;
+  const viewKey = "dispatch.project.issue-view:alice";
+  window.localStorage.setItem(viewKey, "board");
+  const page = renderPage("/projects/CORE", undefined, "alice");
+  const card = todo("CORE-1", "A rehearsal on the Board");
+  page.boardIssues.mockResolvedValue([card]);
+  const held = Promise.withResolvers<void>();
+  let localReads = 0;
+  answerRequests(
+    http.get("/api/v1/issues/CORE-1", async () => {
+      localReads += 1;
+      if (localReads === 1) {
+        return Response.json(
+          { code: "ISSUE_NOT_FOUND", error: "Issue not found" },
+          { status: 404 }
+        );
+      }
+      await held.promise;
+      return Response.json({ issue: card });
+    })
+  );
+  const name = "CORE-1 A rehearsal on the Board";
+  try {
+    await screen.findByRole("article", { name });
+    await act(async () => {
+      const denied = await page.queryClient
+        .fetchQuery({ ...issueQuery(card.key), retry: false })
+        .catch((error) => error);
+      expect(denied).toMatchObject({ status: 404 });
+    });
+    await waitFor(() => expect(screen.queryByRole("article", { name })).toBeNull());
+    const initialReads = page.boardIssues.mock.calls.length;
+    await act(async () => {
+      await page.queryClient.refetchQueries({
+        predicate: ({ queryKey }) => queryKey.at(-1) === "page",
+        type: "active",
+      });
+    });
+    expect(page.boardIssues.mock.calls.length).toBeGreaterThan(initialReads);
+    await waitFor(() => expect(localReads).toBe(2));
+    expect(screen.queryByRole("article", { name })).toBeNull();
+    await act(async () => held.resolve());
+    await screen.findByRole("article", { name });
+  } finally {
+    held.resolve();
+    page.restore();
+    restoreViewport();
+    window.localStorage.removeItem(viewKey);
   }
 });
 

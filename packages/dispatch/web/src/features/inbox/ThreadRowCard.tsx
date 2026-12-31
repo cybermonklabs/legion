@@ -16,7 +16,7 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowPriority, rowType } from "./list-row";
+import { rowPriority, rowType } from "./list-row";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
@@ -100,7 +100,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         </span>
       </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
-        <RowApprovalMark gate={rowApprovalGate(row)} />
+        <RowApprovalMark row={row} />
         <PriorityTag priority={rowPriority(row)} />
         <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
       </div>

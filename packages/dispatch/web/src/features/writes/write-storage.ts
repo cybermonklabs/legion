@@ -1,4 +1,5 @@
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import type { QueryKey } from "@tanstack/react-query";
 
 import {
   ApiError,
@@ -62,11 +63,23 @@ export type KeptRequest = Pick<
 > &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
+export interface WriteLabelSource {
+  readonly fallback: string;
+  readonly reads: readonly QueryKey[];
+}
+
+export interface WriteLabelRefusal {
+  readonly hash: string;
+  readonly at: number;
+}
+
 export interface KeptWrite {
   readonly key: string;
   readonly kind: string;
   readonly login: string;
   readonly label: string;
+  readonly labelRefusals?: readonly WriteLabelRefusal[];
+  readonly labelSource?: WriteLabelSource;
   readonly presentation: Presentation;
   readonly target: string | null;
   readonly pressedAt: number;
@@ -118,12 +131,23 @@ const keptRequestShape = shape.either(
   shape.record({ ...keptRequestFields, body: shape.unknown })
 ) satisfies Shape<KeptRequest>;
 
-type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
+type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "labelRefusals" | "labelSource" | "made"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
+  readonly labelRefusals?: unknown;
+  readonly labelSource?: unknown;
   readonly made?: string;
   readonly version: typeof FORMAT_VERSION;
 };
+
+const labelSourceShape = shape.record({
+  fallback: shape.string,
+  reads: shape.array(shape.array(shape.unknown)),
+}) satisfies Shape<WriteLabelSource>;
+
+const labelRefusalsShape = shape.array(
+  shape.record({ at: shape.number, hash: shape.string })
+) satisfies Shape<readonly WriteLabelRefusal[]>;
 
 const keptEntryShape = shape.record({
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
@@ -133,6 +157,8 @@ const keptEntryShape = shape.record({
   keyed: shape.optional(shape.boolean),
   kind: shape.string,
   label: shape.string,
+  labelRefusals: shape.unknown,
+  labelSource: shape.unknown,
   login: shape.string,
   made: shape.optional(shape.string),
   presentation: shape.oneOf(...PRESENTATIONS),
@@ -270,7 +296,16 @@ export class WriteStorage {
         removeEntry(storage, name);
         continue;
       }
-      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
+      const {
+        carried: keptCarried,
+        keyed,
+        labelRefusals,
+        labelSource,
+        made,
+        subject,
+        version: _version,
+        ...write
+      } = entry;
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
       const request = write.request ?? (carried === null ? null : { method: carried });
@@ -278,6 +313,8 @@ export class WriteStorage {
         ...write,
         carried,
         keyed: keyed ?? (request === null || goesUnderKey(request)),
+        ...(labelRefusalsShape(labelRefusals) ? { labelRefusals } : {}),
+        ...(labelSourceShape(labelSource) ? { labelSource } : {}),
         made: made ?? DEFAULT_MADE,
         ...(subject === undefined ? {} : { subject }),
       });

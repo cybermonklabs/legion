@@ -35,10 +35,11 @@ type Said struct {
 	AskID, Ref, Question, AskKind, State string
 	EditedAt                             *time.Time
 	// Person is whom the ask waits on, or "".
-	Person   string
-	Scope    model.TextScope
-	Issue    *SaidIssue
-	Document *model.OpenAskDocument
+	Person            string
+	Scope             model.TextScope
+	ApprovalDocuments []model.AskApprovalDocument
+	Issue             *SaidIssue
+	Document          *model.OpenAskDocument
 	// Root is the topmost issue above the ask's, or "".
 	Root string
 }
@@ -65,7 +66,43 @@ var saidItem = rows.OwnRoute + ` as ref,
 // where the page is past the last. It checks nobody against the asks: a person reads their own words.
 // A token has the scopes that its act recorded, and ScopeTokens reads the others.
 func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	return r.saidByUnchecked(ctx, who, filters, page, false)
+}
+
+// SaidWithApprovalDocuments adds the identities of the documents an ask's saved approval names.
+func (r *Reads) SaidWithApprovalDocuments(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	return r.saidByUnchecked(ctx, who, filters, page, true)
+}
+
+func (r *Reads) saidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, withApproval bool) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
+	fields := []rows.Column{
+		rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt, rows.RowState, rows.RowAnswer,
+		rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle, rows.DocumentProject,
+		rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue,
+	}
+	visibility := ""
+	approvalDocuments := `null::jsonb`
+	if withApproval {
+		fields = append(fields, rows.Approval)
+		viewer := `$5::jsonb`
+		if who.Credential != nil {
+			credential, err := access.CredentialArgument(who)
+			if err != nil {
+				return nil, 0, err
+			}
+			args = append(args, string(credential))
+			viewer = access.ResolveArgumentSQL(viewer)
+		} else {
+			var resolved model.Viewer
+			if who.Viewer != nil {
+				resolved = *who.Viewer
+			}
+			args = append(args, string(access.VisibilityArgument(resolved)))
+		}
+		visibility = `approval_visibility as materialized (select ` + viewer + ` as arg), `
+		approvalDocuments = rows.ApprovalDocumentsFor("a", `(select arg from approval_visibility)`)
+	}
 	mine := `
 			from person_answers mine
 			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
@@ -81,7 +118,7 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			from matched mine`
 	}
 	found, err := r.db.Query(ctx, `
-		with `+matched+`counted as (
+		with `+visibility+matched+`counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
@@ -96,13 +133,11 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem+`
+			       `+saidItem+`, `+approvalDocuments+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
-			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
-		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
-		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
+			join `+rows.Unchecked(fields...)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
 			limit $2
 		) item on true
 		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
@@ -124,16 +159,21 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 		}
 		var said Said
 		var reply SaidReply
-		var answer, act, deletedBy, askAnswer, nodeAnswer []byte
+		var answer, act, deletedBy, askAnswer, nodeAnswer, approval []byte
 		var askState string
 		var replyID, body, issueKey, issueTitle, issueProject, project, slug, name, person, root, scope, replyScope *string
 		var deletedAt *time.Time
 		if err := found.Scan(
 			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
-			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
+			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope, &approval,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
+		}
+		if approval != nil {
+			if err := json.Unmarshal(approval, &said.ApprovalDocuments); err != nil {
+				return nil, 0, fmt.Errorf("decode approval documents of %s: %w", said.AskID, err)
+			}
 		}
 		said.Person, said.Root, said.Scope = nonNil(person), nonNil(root), model.ScopeNamed(scope)
 		if issueKey != nil {

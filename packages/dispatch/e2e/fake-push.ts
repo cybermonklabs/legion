@@ -7,19 +7,21 @@ export interface PushPlaintext {
   readonly web_push: 8030;
   readonly mutable: boolean;
   readonly notification: {
-    readonly title: string;
-    readonly body: string;
-    readonly tag: string;
+    readonly title: "Dispatch";
+    readonly body: "Open Dispatch to see what needs your attention.";
+    readonly tag: "dispatch-push";
     readonly navigate: string;
     readonly data: {
+      readonly title: string;
+      readonly body: string;
       readonly ask_id: string;
+      readonly recipient_login: string;
       readonly waiting: string[];
       readonly complete: boolean;
       readonly as_of: string;
       readonly navigate: string;
     };
   };
-  readonly app_badge: number;
 }
 
 export interface FakePush {

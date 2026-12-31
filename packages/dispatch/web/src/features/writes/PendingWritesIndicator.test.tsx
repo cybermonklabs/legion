@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { details } from "../../__tests__/issue-picks";
 import {
   keptLongAgo,
   keptTab,
@@ -14,14 +15,18 @@ import {
   sameKeyRetryWords,
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { askThreadQuery, issueQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { KeptWrites } from "./KeptWrites";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
@@ -59,6 +64,110 @@ async function settle(): Promise<void> {
     for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
   });
 }
+
+async function savedLabelRefusal(hasAskKey: boolean): Promise<void> {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const rows = [
+    {
+      label: "Reply on “The earlier question”",
+      request: {
+        body: { ask_id: "old-question", body: "My reply" },
+        method: "POST",
+        path: "/api/v1/issues/CORE-1/comments",
+      },
+      ...(hasAskKey
+        ? { labelSource: { fallback: "Reply", reads: [["ask-thread", "old-question"]] } }
+        : {}),
+    },
+    {
+      label: "Rewrite of “A different question”",
+      request: {
+        body: { instructions: "Ask for a date." },
+        method: "POST",
+        path: "/api/v1/asks/other-question/instructed-rewrites",
+      },
+    },
+  ];
+  const now = Date.now();
+  const rewriteKey = keyMinted(now - 1);
+  for (const [index, row] of rows.entries()) {
+    const key = keyMinted(now - index);
+    sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        carried: "POST",
+        detail: null,
+        key,
+        kind: "write",
+        login: "alice",
+        presentation: "indicator",
+        pressedAt: Date.now(),
+        sent: true,
+        state: { refusal: { kind: "stopped" }, status: "refused" },
+        target: null,
+        version: 1,
+        ...row,
+      })
+    );
+  }
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  const issueDenied = new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "Issue not found" });
+  const askDenied = new ApiError(403, { error: "Forbidden" });
+  const readIssue = spyOn(api, "getIssue")
+    .mockRejectedValueOnce(issueDenied)
+    .mockResolvedValue(details);
+  const readAsk = spyOn(api, "getAsk").mockRejectedValue(askDenied);
+  try {
+    expect(view.getAllByText(/Reply on “The earlier question”/)).toHaveLength(2);
+    expect(view.getAllByText(/Rewrite of “A different question”/)).toHaveLength(2);
+    await act(async () => {
+      await expect(client.fetchQuery(issueQuery(details.key))).rejects.toBe(issueDenied);
+    });
+    expect(view.getAllByText(/^Not confirmed: Reply —/)).toHaveLength(2);
+    expect(view.queryByText(/The earlier question/)).toBeNull();
+    expect(keptWriteOf(keyMinted(now)).request).toEqual(rows[0]?.request);
+    expect(view.getAllByText(/Rewrite of “A different question”/)).toHaveLength(2);
+
+    await act(async () => {
+      await expect(client.fetchQuery(askThreadQuery("other-question"))).rejects.toBe(askDenied);
+    });
+    expect(view.getAllByText(/^Not confirmed: Rewrite —/)).toHaveLength(2);
+    expect(view.queryByText(/A different question/)).toBeNull();
+    expect(keptWriteOf(rewriteKey).request).toEqual(rows[1]?.request);
+
+    await act(async () => {
+      await client.fetchQuery(issueQuery(details.key, true));
+    });
+    expect(view.getAllByText(/Reply on “The earlier question”/)).toHaveLength(2);
+    expect(view.getAllByText(/^Not confirmed: Rewrite —/)).toHaveLength(2);
+
+    await act(async () => {
+      await expect(client.fetchQuery(askThreadQuery("old-question"))).rejects.toBe(askDenied);
+    });
+    expect(view.getAllByText(/^Not confirmed: Reply —/)).toHaveLength(2);
+    expect(view.queryByText(/The earlier question/)).toBeNull();
+  } finally {
+    view.unmount();
+    readAsk.mockRestore();
+    readIssue.mockRestore();
+    writes.clear();
+    client.clear();
+  }
+}
+
+test("both lists redact a legacy reply and rewrite at their own refusals", () =>
+  savedLabelRefusal(false));
+
+test("both lists redact a saved reply whose previous label source tracked only the ask", () =>
+  savedLabelRefusal(true));
 
 for (const left of ["stopped", "pressed long ago"] as const) {
   test(`a legacy kept edit ${left} in Pending changes reads automatically and offers only a read-specific retry`, async () => {
@@ -1289,8 +1398,9 @@ test("nothing went out: a write a reload interrupted before its request went out
     resumedInterrupted(client, "Answer to “Ship it?”", "saved", null);
     const indicator = await screen.findByTestId("pending-writes");
     const line = within(indicator).getByText(
-      `Not saved: Answer to “Ship it?” — this page was closed before it went out. ${sameKeyRetryWords("saved")}`
+      `Not saved: Answer — this page was closed before it went out. ${sameKeyRetryWords("saved")}`
     );
+    expect(within(indicator).queryByText(/Ship it/)).toBeNull();
     const row = within(line.closest("li") as HTMLElement);
     expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(row.getByRole("button", { name: "Discard" })).toBeTruthy();

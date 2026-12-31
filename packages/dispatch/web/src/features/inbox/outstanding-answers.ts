@@ -34,6 +34,7 @@ import {
   useAskWrites,
   useInboxSubject,
 } from "./ask-writes";
+import { askLabelReadKeys } from "./question-label";
 import { requestApprovalWrite } from "./request-approval-write";
 
 const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
@@ -52,6 +53,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly scope?: string;
   readonly covers?: (variables: TVariables) => ReviewScope;
   readonly label: (variables: TVariables) => string;
+  readonly fallbackLabel?: string;
   readonly made?: string;
   readonly request: (variables: TVariables) => WriteRequest<TData>;
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
@@ -105,6 +107,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
         : requestApprovalWrite) as WriteKind<ReviewScope | null>,
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
+    labelSource: (press) => {
+      const fallback = surfaceOf(press).fallbackLabel;
+      return fallback === undefined ? undefined : { fallback, reads: askLabelReadKeys(press.ask) };
+    },
     made: (press) => surfaceOf(press).made,
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
     request: (press) => surfaceOf(press).request(press),

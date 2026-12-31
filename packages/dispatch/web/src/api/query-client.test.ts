@@ -2,12 +2,17 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { focusManager, onlineManager, QueryObserver, skipToken } from "@tanstack/react-query";
 
+import { details } from "../__tests__/issue-picks";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { readState } from "./page-error";
+import { issueQuery } from "./queries";
 import {
   askSignInAgain,
+  beginReadAttempt,
   DispatchQueryClient,
   failedRead,
+  forgetReadAccess,
   hearLiveEvent,
   holdBackReads,
   invalidateWaitingForPaused,
@@ -15,7 +20,9 @@ import {
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
+  type ReadAccessChange,
   replaceQueryData,
+  subscribeReadAccess,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
@@ -237,6 +244,181 @@ test("an invalidation whose read a bare cancel gives up answers at the cancel, a
     }).toEqual({ data: "before", requests: 2 });
   } finally {
     unsubscribe();
+  }
+});
+
+test("an answered refusal survives canceling its pending retry", async () => {
+  const client = new DispatchQueryClient();
+  const { queryKey } = issueQuery("CORE-1");
+  const refusal = new ApiError(403, { error: "access removed" });
+  const retryStarted = Promise.withResolvers<void>();
+  const retryAnswer = Promise.withResolvers<string>();
+  try {
+    await client.fetchQuery({ queryFn: async () => "Previously readable issue", queryKey });
+    expect(readState(client, queryKey).kind).toBe("current");
+
+    let attempts = 0;
+    const reading = client
+      .fetchQuery({
+        queryFn: async () => {
+          if (++attempts === 1) throw refusal;
+          retryStarted.resolve();
+          return retryAnswer.promise;
+        },
+        queryKey,
+        retry: 1,
+        retryDelay: 0,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    await retryStarted.promise;
+    await client.cancelQueries({ exact: true, queryKey });
+    await reading;
+
+    expect(readState(client, queryKey)).toMatchObject({ error: refusal, kind: "refused" });
+  } finally {
+    retryAnswer.resolve("An answer after cancellation");
+    client.clear();
+  }
+});
+
+test("an older answer from the short issue read leaves the full read's refusal in force", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const short = issueQuery("CORE-1").queryKey;
+  const full = issueQuery("CORE-1", true).queryKey;
+  const refusal = new ApiError(403, { error: "access removed" });
+  const started = Promise.withResolvers<void>();
+  const oldAnswer = Promise.withResolvers<string>();
+  try {
+    await client.fetchQuery({ queryFn: async () => "Previously readable issue", queryKey: short });
+    const olderRead = client
+      .fetchQuery({
+        queryFn: () => {
+          started.resolve();
+          return oldAnswer.promise;
+        },
+        queryKey: short,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    await started.promise;
+    await expect(
+      client.fetchQuery({
+        queryFn: async () => {
+          throw refusal;
+        },
+        queryKey: full,
+      })
+    ).rejects.toBe(refusal);
+    expect(readState(client, short)).toMatchObject({ error: refusal, kind: "refused" });
+
+    oldAnswer.resolve("Late older issue text");
+    await olderRead;
+
+    expect(readState(client, short)).toMatchObject({ error: refusal, kind: "refused" });
+  } finally {
+    oldAnswer.resolve("Late older issue text");
+    client.clear();
+  }
+});
+
+test("a successful issue read begun after the refusal makes the page current again", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { queryKey } = issueQuery("CORE-1", true);
+  const refusal = new ApiError(403, { error: "access removed" });
+  try {
+    await expect(
+      client.fetchQuery({
+        queryFn: async () => {
+          throw refusal;
+        },
+        queryKey,
+      })
+    ).rejects.toBe(refusal);
+    expect(readState(client, queryKey).kind).toBe("refused");
+
+    const restored = { ...details, title: "Restored issue text" };
+    await client.fetchQuery({ queryFn: async () => restored, queryKey });
+
+    expect(readState(client, queryKey).kind).toBe("current");
+    expect(client.getQueryData(queryKey)?.title).toBe("Restored issue text");
+  } finally {
+    client.clear();
+  }
+});
+
+test("a restored history read cannot make a pre-refusal history attempt usable", () => {
+  const client = new DispatchQueryClient();
+  const key = ["agents", "one-session", "stream", "history"];
+  const earlier = beginReadAttempt(client, key);
+  const refused = beginReadAttempt(client, key);
+  const error = new ApiError(403, { error: "access removed" });
+  try {
+    refused.refuse(error);
+    expect(readState(client, key)).toMatchObject({ kind: "refused", error });
+    expect(client.getQueryState(key)).toBeUndefined();
+    expect(beginReadAttempt(client, key).accept()).toBe(true);
+    expect(readState(client, key).kind).toBe("loading");
+    expect(earlier.accept()).toBe(false);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a read from a signed-out account cannot record a later history refusal", () => {
+  const client = new DispatchQueryClient();
+  const key = ["agents", "previous-session", "stream", "history"];
+  try {
+    const earlier = beginReadAttempt(client, key);
+    forgetReadAccess(client);
+    earlier.refuse(new ApiError(403, { error: "access removed" }));
+    expect(readState(client, key).kind).toBe("loading");
+    expect(earlier.accept()).toBe(false);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a late notification reader receives a refusal and an older answer in their observed order", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const short = issueQuery(details.key).queryKey;
+  const full = issueQuery(details.key, true).queryKey;
+  const answer = Promise.withResolvers<typeof details>();
+  const received: ReadAccessChange[] = [];
+  let stop = () => {};
+  try {
+    const earlier = client.fetchQuery({ queryFn: () => answer.promise, queryKey: short });
+    const denial = new ApiError(403, { error: "access removed" });
+    await expect(
+      client.fetchQuery({ queryFn: () => Promise.reject(denial), queryKey: full })
+    ).rejects.toBe(denial);
+    stop = subscribeReadAccess(client, (change) => received.push(change));
+    const mark = received.find(
+      ({ keys, refused }) =>
+        refused && keys.some((key) => key.length === 2 && key[1] === details.key)
+    );
+    expect(mark).toBeDefined();
+
+    client.setQueryData(full, details);
+    expect(received.every(({ refused }) => refused)).toBe(true);
+    answer.resolve(details);
+    await earlier;
+    const settled = received.find(({ refused }) => !refused);
+    expect(settled?.keys).toContainEqual(short);
+    expect(settled?.at ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(mark?.at ?? 0);
+
+    await client.fetchQuery({
+      queryFn: async () => ({ ...details, title: "A new server answer" }),
+      queryKey: full,
+    });
+    const restored = received.at(-1);
+    expect(restored).toMatchObject({ refused: false });
+    expect(restored?.keys).toContainEqual(short);
+    expect(restored?.at ?? 0).toBeGreaterThanOrEqual(mark?.at ?? Number.POSITIVE_INFINITY);
+  } finally {
+    answer.resolve(details);
+    stop();
+    client.clear();
   }
 });
 

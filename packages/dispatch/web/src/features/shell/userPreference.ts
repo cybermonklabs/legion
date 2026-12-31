@@ -18,6 +18,7 @@ export type UserPreference =
   | "project.issue-filters"
   | "project.issue-view"
   | "search.answer-card"
+  | "search.recent-access"
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"

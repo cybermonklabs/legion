@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import { useRefusedReads } from "../../api/page-error";
 import {
   ARM_ON_PRESS,
   causedByReader,
@@ -49,6 +50,7 @@ import {
   useWrites,
   type Write,
   writeDraft,
+  writeLabel,
 } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
@@ -255,6 +257,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
+  const refused = useRefusedReads();
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
   const out = rows.filter(
@@ -306,6 +309,7 @@ export function PendingWritesIndicator(): ReactNode {
                 row.status === "refused" &&
                 row.refusal instanceof KeptEditNotHeldError;
               const draft = checking?.draft.draft.body ?? writeDraft(row);
+              const label = writeLabel(row, refused);
               return (
                 <li
                   className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -320,8 +324,8 @@ export function PendingWritesIndicator(): ReactNode {
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
                           : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                            ? refusedLine({ ...row, label }, row.refusal)
+                            : `${conflict}: ${label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
                       <RefusedActions
@@ -348,7 +352,7 @@ export function PendingWritesIndicator(): ReactNode {
                   ) : heldForSignOut(row) ? (
                     <>
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting for a sign-out in another tab
+                        {label} — Waiting for a sign-out in another tab
                       </span>
                       {waitingToSend(row) ? (
                         <Button
@@ -363,7 +367,7 @@ export function PendingWritesIndicator(): ReactNode {
                   ) : waitingToSend(row) ? (
                     <>
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting to send
+                        {label} — Waiting to send
                       </span>
                       <Button
                         data-acts-at-once=""
@@ -377,11 +381,7 @@ export function PendingWritesIndicator(): ReactNode {
                     <OutLine
                       onStop={() => writes.stop(row.id)}
                       row={row}
-                      text={
-                        uploaded === undefined
-                          ? row.label
-                          : `${row.label} — Uploading… ${uploaded}%`
-                      }
+                      text={uploaded === undefined ? label : `${label} — Uploading… ${uploaded}%`}
                     />
                   )}
                 </li>

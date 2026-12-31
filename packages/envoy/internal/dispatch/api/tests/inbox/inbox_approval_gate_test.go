@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -477,6 +478,228 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 	if gate := apitest.DecodeBody[apitest.GateReadRow](t, response).Gate; gate != nil {
 		t.Errorf("v2 issue detail answered approval_gate %s, want the key absent", gate)
 	}
+}
+
+func TestApprovalAddressesFollowEachDocumentsSignedVisibility(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateReferenceAPIProject(t, handler, "LEAD")
+	apitest.CreateReferenceAPIProject(t, handler, "OTHER")
+	leadIssue := apitest.AsOfIssue(t, handler, map[string]any{
+		"project": "LEAD", "title": "Lead issue", "assignee": "bob", "spec": "# Lead\n\nReady.\n",
+	})
+	otherIssue := apitest.AsOfIssue(t, handler, map[string]any{
+		"project": "OTHER", "title": "Secondary issue",
+	})
+	secondary := testserver.UploadIssueDocument(t, handler, otherIssue.Key, "check.md", "# Check\n\nReady.\n")
+	requested := apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+leadIssue.PrimaryArtifactID+"/approval-requests", map[string]any{
+			"actor": apitest.SessionActor(),
+		})
+	apitest.RequireGateStatus(t, requested, http.StatusCreated)
+
+	type approvalAsk struct {
+		ID       string `json:"id"`
+		Approval struct {
+			Documents []struct {
+				ArtifactID string            `json:"artifact_id"`
+				Address    map[string]string `json:"address"`
+			} `json:"documents"`
+		} `json:"approval"`
+	}
+	type askResult struct {
+		Ask approvalAsk `json:"ask"`
+	}
+	askID := apitest.DecodeBody[askResult](t, requested).Ask.ID
+	if askID == "" {
+		t.Fatalf("request returned no ask: %s", requested.Body.String())
+	}
+	apitest.SeedExec(t, database, "name a secondary artifact on another issue", `
+		update asks set approval = jsonb_set(approval, '{documents}',
+			(approval->'documents') || jsonb_build_array(jsonb_build_object(
+				'artifact_id', $2::text, 'name', 'check.md', 'version', 1, 'requested_version', 1)))
+		where id = $1::uuid
+	`, askID, secondary.ID)
+
+	get := func(path string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		apitest.RequireGateStatus(t, response, status)
+		return response
+	}
+	check := func(ask approvalAsk, target string, visible bool) {
+		t.Helper()
+		documents := ask.Approval.Documents
+		if ask.ID != askID || len(documents) != 2 ||
+			documents[0].ArtifactID != leadIssue.PrimaryArtifactID || documents[1].ArtifactID != secondary.ID {
+			t.Fatalf("%s: ask and documents = %+v, want %s and its two documents", target, ask, askID)
+		}
+		if address := documents[0].Address; address["issue_key"] != leadIssue.Key || address["slug"] != "spec" {
+			t.Errorf("%s: lead address = %v, want %s/spec", target, address, leadIssue.Key)
+		}
+		address := documents[1].Address
+		if visible {
+			if address["issue_key"] != otherIssue.Key || address["slug"] != secondary.Slug {
+				t.Errorf("%s: secondary address = %v, want %s/%s", target, address, otherIssue.Key, secondary.Slug)
+			}
+		} else if address != nil {
+			t.Errorf("%s: hidden secondary address = %v, want it absent", target, address)
+		}
+	}
+	read := func(visible bool) {
+		t.Helper()
+		const inbox = "/api/v1/inbox"
+		const newer = "/api/v2/me/inbox?waiting_on=anyone"
+		detail := "/api/v1/asks/" + askID
+		rows := apitest.DecodeBody[[]approvalAsk](t, get(inbox, http.StatusOK))
+		index := slices.IndexFunc(rows, func(ask approvalAsk) bool { return ask.ID == askID })
+		if index < 0 {
+			t.Fatalf("%s lost the approval request %s", inbox, askID)
+		}
+		check(rows[index], inbox, visible)
+		page := apitest.DecodeBody[struct {
+			Items []askResult `json:"items"`
+		}](t, get(newer, http.StatusOK))
+		index = slices.IndexFunc(page.Items, func(item askResult) bool { return item.Ask.ID == askID })
+		if index < 0 {
+			t.Fatalf("%s lost the approval request %s", newer, askID)
+		}
+		check(page.Items[index].Ask, newer, visible)
+		check(apitest.DecodeBody[askResult](t, get(detail, http.StatusOK)).Ask, detail, visible)
+	}
+	artifact := "/api/v1/artifacts/" + secondary.ID
+	address := "/api/v1/issues/" + otherIssue.Key + "/artifacts/" + secondary.Slug
+	get(artifact, http.StatusOK)
+	get(address, http.StatusOK)
+	read(true)
+	apitest.SeedExec(t, database, "make the secondary project private to alice",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'OTHER'`)
+	get(artifact, http.StatusNotFound)
+	get(address, http.StatusNotFound)
+	read(false)
+
+	const authored = "I rehearsed the rollback."
+	apitest.CreateThreadComment(t, handler, leadIssue.Key, map[string]any{
+		"ask_id": askID,
+		"body":   authored,
+	}, "bob")
+
+	type historyEntry struct {
+		AskID     string                      `json:"ask_id"`
+		Documents []model.AskApprovalDocument `json:"approval_documents"`
+		Reply     *struct {
+			Body string `json:"body"`
+		} `json:"reply"`
+	}
+	const legacyHistory = "/api/v1/me/answers"
+	readHistory := func(path string) historyEntry {
+		t.Helper()
+		history := apitest.DecodeBody[struct {
+			Rows  []historyEntry `json:"rows"`
+			Items []historyEntry `json:"items"`
+		}](t, get(path, http.StatusOK))
+		rows := append(history.Rows, history.Items...)
+		index := slices.IndexFunc(rows, func(row historyEntry) bool { return row.AskID == askID })
+		if index == -1 || rows[index].Reply == nil || rows[index].Reply.Body != authored {
+			t.Fatalf("%s lost the reader's reply about %s: %+v", path, askID, rows)
+		}
+		return rows[index]
+	}
+	if row := readHistory(legacyHistory); row.Documents != nil {
+		t.Fatalf("the legacy history response acquired approval_documents: %+v", row.Documents)
+	}
+	checkDocuments := func(path string, documents []model.AskApprovalDocument, visible bool) {
+		t.Helper()
+		if len(documents) != 2 || documents[0].ArtifactID != leadIssue.PrimaryArtifactID || documents[1].ArtifactID != secondary.ID {
+			t.Errorf("%s: approval_documents = %+v, want the stored lead and secondary IDs", path, documents)
+			return
+		}
+		lead := documents[0].Address
+		if lead == nil || lead.IssueKey != leadIssue.Key || lead.Slug != "spec" {
+			t.Errorf("%s: lead address = %+v", path, lead)
+		}
+		other := documents[1].Address
+		if visible {
+			if other == nil || other.IssueKey != otherIssue.Key || other.Slug != secondary.Slug {
+				t.Errorf("%s: secondary address = %+v, want %s/%s", path, other, otherIssue.Key, secondary.Slug)
+			}
+		} else if other != nil {
+			t.Errorf("%s: hidden secondary address = %+v, want it absent", path, other)
+		}
+	}
+	readDocuments := func(path string, visible bool) {
+		t.Helper()
+		checkDocuments(path, readHistory(path).Documents, visible)
+	}
+	for _, path := range []string{legacyHistory + "?approval_documents=true", "/api/v2/me/answers"} {
+		readDocuments(path, false)
+	}
+	apitest.SeedExec(t, database, "restore the secondary issue's visibility",
+		`update projects set visibility = 'public' where key = 'OTHER'`)
+	get(artifact, http.StatusOK)
+	for _, path := range []string{legacyHistory + "?approval_documents=true", "/api/v2/me/answers"} {
+		readDocuments(path, true)
+	}
+
+	apitest.CreateThreadComment(t, handler, leadIssue.Key, map[string]any{
+		"ask_id": askID, "body": "I checked the lead document.",
+	}, "alice")
+	lastReply := apitest.CreateThreadComment(t, handler, leadIssue.Key, map[string]any{
+		"ask_id": askID, "body": "The rehearsal passed.",
+	}, "bob")
+	type approvalThread struct {
+		ThreadID  string                      `json:"thread_id"`
+		AskType   string                      `json:"ask_type"`
+		Documents []model.AskApprovalDocument `json:"approval_documents"`
+		Reply     struct {
+			ID string `json:"id"`
+		} `json:"reply"`
+	}
+	readThread := func(path string) approvalThread {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireGateStatus(t, response, http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Rows  []approvalThread `json:"rows"`
+			Items []struct {
+				Kind   string         `json:"kind"`
+				Thread approvalThread `json:"thread"`
+			} `json:"items"`
+		}](t, response)
+		for _, item := range page.Items {
+			if item.Kind == "thread" {
+				page.Rows = append(page.Rows, item.Thread)
+			}
+		}
+		index := slices.IndexFunc(page.Rows, func(row approvalThread) bool { return row.ThreadID == askID })
+		if index < 0 || page.Rows[index].AskType != "approval" || page.Rows[index].Reply.ID != lastReply.ID {
+			t.Fatalf("%s did not return the approval thread %s with reply %s: %+v", path, askID, lastReply.ID, page.Rows)
+		}
+		return page.Rows[index]
+	}
+	setSecondaryVisibility := func(visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, database, "change visibility of the secondary document's project",
+			`update projects set owner = 'bob', visibility = $1 where key = 'OTHER'`, visibility)
+	}
+	const signedInbox = "/api/v2/me/inbox"
+	setSecondaryVisibility("private")
+	checkDocuments(signedInbox, readThread(signedInbox).Documents, false)
+	setSecondaryVisibility("public")
+	checkDocuments(signedInbox, readThread(signedInbox).Documents, true)
+
+	if n := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+askID); n != 1 {
+		t.Fatalf("dismissed %d rows, want the approval thread", n)
+	}
+	const dismissed = "/api/v1/me/replies?state=dismissed"
+	if row := readThread(dismissed); row.Documents != nil {
+		t.Errorf("the legacy dismissed response acquired approval_documents: %+v", row.Documents)
+	}
+	const signedDismissed = dismissed + "&approval_documents=true"
+	setSecondaryVisibility("private")
+	checkDocuments(signedDismissed, readThread(signedDismissed).Documents, false)
+	setSecondaryVisibility("public")
+	checkDocuments(signedDismissed, readThread(signedDismissed).Documents, true)
 }
 
 func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {

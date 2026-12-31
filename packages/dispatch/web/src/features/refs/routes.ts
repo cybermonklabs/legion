@@ -37,8 +37,10 @@ import {
   projectDocumentRoute,
   projectKeyPattern,
 } from "./page-routes";
-import { partyReference, roleTokenOnlyPattern } from "./party-mention";
+import { roleTokenOnlyPattern } from "./party-mention";
 import { pageInBound, routeInBound } from "./target-id";
+
+export { buildDispatchReference } from "./target-id";
 
 export type DocumentItem = { kind: "ask" | "comment"; id: string };
 
@@ -360,59 +362,6 @@ function pageRoutes(
   }
   const id = url.hash.startsWith("#b-") ? decodeBlockId(url.hash.slice(3)) : undefined;
   return { block: id === undefined ? undefined : withBlock(route, id), page: route };
-}
-
-export function buildDispatchReference(route: DispatchReferenceRoute): string {
-  switch (route.kind) {
-    case "requirement":
-    case "check":
-      return `dispatch://${route.kind}/${route.id}`;
-    case "agent-artifact":
-      return `dispatch://agent/${route.session}/artifact/${encodeURIComponent(route.slug)}${
-        route.version === undefined ? "" : `@v${route.version}`
-      }`;
-    case "agent-session":
-    case "role":
-    case "person":
-      return partyReference(route);
-    case "component":
-      return `dispatch://${route.project}/component/${route.id}`;
-  }
-  const target = "block" in route ? route.block : undefined;
-  const block =
-    target === undefined
-      ? ""
-      : `${blockFragment(target.id)}${target.pin === undefined ? "" : `@v${target.pin}`}`;
-  if ("project" in route) {
-    return `dispatch://${route.project}/artifact/${encodeURIComponent(route.slug)}${
-      route.version === undefined ? "" : `@v${route.version}`
-    }${route.item === undefined ? "" : `/${route.item.kind}/${encodeURIComponent(route.item.id)}`}${block}`;
-  }
-  const issue = `dispatch://${route.key}`;
-  if (route.kind === "issue") {
-    return issue;
-  }
-  if (route.kind === "spec") {
-    return `${issue}/spec${block}`;
-  }
-  if (isPlainIssueRoute(route) || route.kind === "conversation") {
-    return issue;
-  }
-  if (route.kind === "handoff") {
-    return issue;
-  }
-  if (route.kind === "dashboard") {
-    return issue;
-  }
-  if (route.kind === "threads") {
-    return issue;
-  }
-  if (route.kind === "artifact") {
-    return `${issue}/artifact/${encodeURIComponent(route.slug)}${
-      route.version === undefined ? "" : `@v${route.version}`
-    }${block}`;
-  }
-  return `${issue}/${route.kind}/${encodeURIComponent(route.id)}${block}`;
 }
 
 export function isAgentArtifact<T extends Pick<Artifact, "session_id">>(

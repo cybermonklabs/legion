@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { pressHeld } from "../../__tests__/held-press";
+import { details } from "../../__tests__/issue-picks";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
@@ -17,7 +18,8 @@ import {
 } from "../../__tests__/stopped-role-picker";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Ask,
   AskRead,
@@ -27,7 +29,9 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askQuery } from "../refs/reference-target";
 import * as routes from "../refs/routes";
+import { KeptWrites } from "../writes/KeptWrites";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
@@ -387,13 +391,14 @@ const S3_REPLY =
 const S4_REPLY =
   "Not sent: this page was closed before your reply went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be posted twice.";
 
-function replyPage(client: QueryClient): ReactNode {
+function replyPage(client: QueryClient, extra?: ReactNode): ReactNode {
   const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
   return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <PendingWritesIndicator />
         <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+        {extra}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -539,6 +544,152 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
   } finally {
     second.unmount();
     writes.clear();
+  }
+});
+
+test("a kept reply hides its question after refusal and restores it after a fresh read", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  const text = "Reader's separate reply.";
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, text);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, state: { refusal: { kind: "stopped" }, status: "refused" } })
+  );
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const readAsk = spyOn(api, "getAsk").mockResolvedValue(read);
+  const query = { ...askThreadQuery("ask-1"), staleTime: 0 };
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    await act(async () => {
+      await client.fetchQuery(query);
+    });
+    expect(view.getByText(/^Not confirmed: Reply on “Should this ship\?”/)).toBeInTheDocument();
+    const retry = view.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+
+    const outage = new ApiError(503, { error: "Unavailable" });
+    readAsk.mockRejectedValueOnce(outage);
+    await act(async () => {
+      await expect(client.fetchQuery(query)).rejects.toBe(outage);
+    });
+    expect(view.getByText(/^Not confirmed: Reply on “Should this ship\?”/)).toBeInTheDocument();
+
+    const denied = new ApiError(403, { error: "Forbidden" });
+    readAsk.mockRejectedValueOnce(denied);
+    await act(async () => {
+      await expect(client.fetchQuery(query)).rejects.toBe(denied);
+    });
+    expect(await view.findByText(/^Not confirmed: Reply —/)).toBeInTheDocument();
+    expect(view.queryByText(/Should this ship/)).toBeNull();
+    expect(retry).toHaveFocus();
+    const saved = keptWriteOf(key);
+    expect(saved.request).toMatchObject({ body: { ask_id: "ask-1", body: text } });
+    const reopened = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    reopened.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+    act(() => writes.clear());
+    sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(saved));
+    const resumed = writesOf(reopened);
+    resumed.resume("alice");
+    try {
+      view.rerender(
+        <QueryClientProvider client={reopened}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      expect(view.getByText(/^Not confirmed: Reply —/)).toBeInTheDocument();
+      expect(view.queryByText(/Should this ship/)).toBeNull();
+      const resumedRetry = view.getByRole("button", { name: "Retry" });
+      act(() => resumedRetry.focus());
+
+      act(() => reopened.setQueryData(query.queryKey, read));
+      readAsk.mockResolvedValueOnce({ ...read, ask: { ...read.ask, id: "other-ask" } });
+      await act(async () => {
+        await reopened.fetchQuery(askThreadQuery("other-ask"));
+      });
+      expect(view.getByText(/^Not confirmed: Reply —/)).toBeInTheDocument();
+
+      await act(async () => {
+        await reopened.fetchQuery({ ...askQuery("ask-1"), staleTime: 0 });
+      });
+      expect(
+        await view.findByText(/^Not confirmed: Reply on “Should this ship\?”/)
+      ).toBeInTheDocument();
+      expect(resumedRetry).toHaveFocus();
+      expect(keptWriteOf(key).request).toEqual(saved.request);
+    } finally {
+      act(() => resumed.clear());
+      reopened.clear();
+    }
+  } finally {
+    view.unmount();
+    readAsk.mockRestore();
+    writes.clear();
+    client.clear();
+  }
+});
+
+test("a kept reply hides its question when the owning issue refuses before the ask thread is read", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const denied = new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "Issue not found" });
+  const readIssue = spyOn(api, "getIssue").mockResolvedValue(details);
+  const readAsk = spyOn(api, "getAsk").mockResolvedValue(read);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(replyPage(client, <KeptWrites />));
+  try {
+    await pressReply(view, "My own reply.");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    const list = within(view.getByRole("region", { name: "Kept changes" }));
+    expect(list.getByText("Reply on “Should this ship?”")).toBeInTheDocument();
+
+    readIssue.mockRejectedValueOnce(denied);
+    await act(async () => {
+      await expect(client.fetchQuery({ ...issueQuery(details.key), staleTime: 0 })).rejects.toBe(
+        denied
+      );
+    });
+    expect(readAsk).not.toHaveBeenCalled();
+    expect(list.getByText("Reply")).toBeInTheDocument();
+    expect(list.queryByText(/Should this ship/)).toBeNull();
+
+    await act(async () => {
+      await client.fetchQuery(askThreadQuery(answeredAsk.id));
+    });
+    expect(list.getByText("Reply")).toBeInTheDocument();
+    await act(async () => {
+      await client.fetchQuery(issueQuery(details.key, true));
+    });
+    expect(list.getByText("Reply on “Should this ship?”")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    readAsk.mockRestore();
+    readIssue.mockRestore();
+    writesOf(client).clear();
+    client.clear();
   }
 });
 

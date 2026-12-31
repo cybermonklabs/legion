@@ -309,6 +309,7 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
 		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: texttrees.Wanted(r),
+		approvalDocuments: r.URL.Query().Get("approval_documents") == "true",
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -347,16 +348,17 @@ func noteInboxRead(ctx context.Context, state string, past bool, rows []displaym
 }
 
 type myRepliesRead struct {
-	reply, agent bool
-	state        string
-	limit        *int
-	offset       int
-	from         *myRepliesCursor
-	after        *myRepliesCursor
-	afterRaw     string
-	issue        string
-	artifact     *string
-	trees        bool
+	reply, agent      bool
+	state             string
+	limit             *int
+	offset            int
+	from              *myRepliesCursor
+	after             *myRepliesCursor
+	afterRaw          string
+	issue             string
+	artifact          *string
+	trees             bool
+	approvalDocuments bool
 }
 
 func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
@@ -479,6 +481,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
 	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins)
+	if read.approvalDocuments {
+		queueMyReplyApprovalDocuments(&second, rows, string(visibility))
+	}
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}
@@ -566,7 +571,7 @@ func (s *server) scanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaym
 	read := []displaymodel.MyReplyRow{}
 	var answered map[string]struct{}
 	for rows.Next() {
-		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.Deps.Origins)
+		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.Deps.Origins, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -584,7 +589,7 @@ func (s *server) scanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaym
 	return read, answered, nil
 }
 
-func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
+func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins, withApproval bool) (displaymodel.MyReplyRow, bool, error) {
 	var row displaymodel.MyReplyRow
 	var issueKey, issueTitle, project, slug, name, replyID, askType *string
 	var subject, body string
@@ -595,15 +600,25 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	var projectKey string
 	var version int64
 	var rootScope, replyScope *string
-	if err := scanned.Scan(
+	var approval []byte
+	fields := []any{
 		&row.ThreadID, &row.Kind, &row.Ref,
 		&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
 		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
-	); err != nil {
+	}
+	if withApproval {
+		fields = append(fields, &approval)
+	}
+	if err := scanned.Scan(fields...); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
+	}
+	if approval != nil {
+		if err := json.Unmarshal(approval, &row.ApprovalDocuments); err != nil {
+			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode approval documents of %s: %w", row.ThreadID, err)
+		}
 	}
 	if askType != nil {
 		row.AskType = *askType
@@ -672,6 +687,36 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 		gates = core.QueueApprovalGates(ctx, b, issueKeys)
 	}
 	return gates, delivery.QueueSessionTitles(b, sessions)
+}
+
+func queueMyReplyApprovalDocuments(batch *pgx.Batch, page []displaymodel.MyReplyRow, visibility string) {
+	var ids []string
+	rows := make(map[string]*displaymodel.MyReplyRow)
+	for index := range page {
+		row := &page[index]
+		if row.Kind == "ask" && row.AskType == "approval" {
+			ids = append(ids, row.ThreadID)
+			rows[row.ThreadID] = row
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	batch.Queue(inboxsql.MyReplyApprovalDocuments, ids, visibility).Query(func(found pgx.Rows) error {
+		for found.Next() {
+			var id string
+			var documents []byte
+			if err := found.Scan(&id, &documents); err != nil {
+				return fmt.Errorf("scan reply approval documents: %w", err)
+			}
+			if documents != nil {
+				if err := json.Unmarshal(documents, &rows[id].ApprovalDocuments); err != nil {
+					return fmt.Errorf("decode approval documents of %s: %w", id, err)
+				}
+			}
+		}
+		return found.Err()
+	})
 }
 
 func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, origins text.Origins) {

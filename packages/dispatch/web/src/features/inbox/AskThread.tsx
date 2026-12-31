@@ -71,7 +71,7 @@ import {
   useInboxSendHold,
   useSendFormRef,
 } from "./own-send-landing";
-import { useQuestionLabel } from "./question-label";
+import { askLabelReadKeys, useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
   setReplyDraft,
@@ -280,9 +280,10 @@ export function AskReplyComposer({
     }
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
-  const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
+  const options = {
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
+    fallbackLabel: "Reply",
     made: REPLY_WORDS.made,
     onKeptSuccess: (comment) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
@@ -312,12 +313,16 @@ export function AskReplyComposer({
       );
       inboxHost?.onAskSendLanded(press, readBack);
     },
-  };
+  } satisfies OutstandingAnswerWriteOptions<Comment, ReplyPress>;
   const inboxWrites = useContext(AskReplyWritesContext);
   const own = useKeyedWrite({
     drawnFor: inboxWrites === undefined ? options.drawnFor : undefined,
     inline: true,
     label: options.label,
+    labelSource: (press) => ({
+      fallback: options.fallbackLabel,
+      reads: askLabelReadKeys(press.ask),
+    }),
     made: options.made,
     mutationKey,
     onKeptSuccess: options.onKeptSuccess,

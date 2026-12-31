@@ -1,8 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { useSubagentTranscript } from "./useSubagentTranscript";
 
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -81,8 +84,11 @@ function shown(view: { current: ReturnType<typeof useSubagentTranscript> }): str
 }
 
 function watch(entry = "0", front = true) {
+  const client = new DispatchQueryClient();
   return renderHook(({ entry, front }) => useSubagentTranscript(SESSION, CURSOR, entry, front), {
     initialProps: { entry, front },
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
   });
 }
 

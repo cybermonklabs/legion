@@ -10,6 +10,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { ownerReadKeys } from "../inbox/owner-reads";
+import { askLabelReadKeys } from "../inbox/question-label";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useDraftReveal } from "./useDraftReveal";
@@ -90,6 +91,10 @@ export function useAskRewrite({
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
+    labelSource: (press) => ({
+      fallback: "Rewrite",
+      reads: askLabelReadKeys(press.ask),
+    }),
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSuccess: (answer, press) => {

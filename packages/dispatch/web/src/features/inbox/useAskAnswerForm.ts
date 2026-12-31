@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -45,6 +46,7 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import {
   type FormRefusalPress,
   pressOfKeptRetry,
@@ -98,6 +100,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
   documentRefusal?: string | null;
+  documentRefusalOf?: (ask: AskWithTrees) => string | null;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -208,16 +211,24 @@ function useWordsFact<T extends boolean | string | null>(
   return useSyncExternalStore(words.subscribe, () => select(words.read()));
 }
 
-function changeAnswerWords(): AnswerWords {
+function changeAnswerWords(keep: (text: string) => void): AnswerWords & {
+  restore(text: string): void;
+} {
   let text = "";
   const listeners = new Set<() => void>();
+  const restore = (value: string) => {
+    if (value === text) return;
+    text = value;
+    for (const listener of [...listeners]) listener();
+  };
   return {
     read: () => text,
+    restore,
     set: (next) => {
       const value = typeof next === "function" ? next(text) : next;
       if (value === text) return;
-      text = value;
-      for (const listener of [...listeners]) listener();
+      keep(value);
+      restore(value);
     },
     subscribe: (listener) => {
       listeners.add(listener);
@@ -230,7 +241,8 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
-  documentRefusal = null,
+  documentRefusal: suppliedDocumentRefusal = null,
+  documentRefusalOf,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -274,7 +286,12 @@ export function useAskAnswerForm({
   const choiceFocus = useFocusGrant();
   const draftWords = useAnswerDraft(ask.id);
   const draftQuestionBack = useAnswerQuestionBack(ask.id);
-  const [changeWords] = useState(changeAnswerWords);
+  const drafts = useUnsentDrafts();
+  const changeKey = `change-answer:${ask.id}`;
+  const changeWords = useMemo(
+    () => changeAnswerWords((body) => drafts.write(changeKey, { body, replacement: "" })),
+    [changeKey, drafts]
+  );
   const words = changing ? changeWords : draftWords;
   const setAnswerText = words.set;
   const [draftPick, setDraftPick] = useAnswerPick(ask.id);
@@ -331,7 +348,6 @@ export function useAskAnswerForm({
         : sharedDraftKey({ askId, store: "answer" }),
       ""
     );
-  const question = useQuestionLabel(ask);
   const changeMark = useRef<symbol | null>(null);
   const endChange = (press: WritePress) => {
     const mark = changeMark.current;
@@ -397,6 +413,7 @@ export function useAskAnswerForm({
   const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
+    fallbackLabel: "Answer",
     made: ASK_FORM_WORDS.stopped.answer_done,
     onKeptError: (error, write) => {
       const at = keptPressOf(write.id);
@@ -420,6 +437,9 @@ export function useAskAnswerForm({
       setChanging(false);
       setJustAnswered(updatedAsk);
       const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
+      if (sentText !== undefined && drafts.read(changeKey)?.body.trim() === sentText.trim()) {
+        drafts.write(changeKey, undefined);
+      }
       if (sentText !== undefined && dropAnswerDraft(ask.id, sentText)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
       }
@@ -474,7 +494,15 @@ export function useAskAnswerForm({
         if (!changed) setLandedOn(press.ask.id);
       }
       resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
+      if (changed) {
+        const key = `change-answer:${press.ask.id}`;
+        if (drafts.read(key)?.body.trim() === (press.input.text ?? "").trim()) {
+          drafts.write(key, undefined);
+        }
+        if (drawnFor(press)) changeWords.restore("");
+      } else {
+        setAnswerTextOf(press.ask.id, "");
+      }
       if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
@@ -529,6 +557,7 @@ export function useAskAnswerForm({
   const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
     drawnFor: clarificationSubject(ask.id),
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    fallbackLabel: "Question back",
     made: ASK_FORM_WORDS.stopped.clarification_done,
     onKeptSuccess: (comment, _write, body) => {
       const sentText = comment?.body ?? keptClarificationText(body);
@@ -568,6 +597,8 @@ export function useAskAnswerForm({
   const threadAsk = threadQuery.data?.ask;
   const displayedAsk =
     threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+  const labelledAsk = displayedAsk.kind === "approval" ? displayedAsk : ask;
+  const question = useQuestionLabel(labelledAsk);
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {
@@ -628,11 +659,12 @@ export function useAskAnswerForm({
       other: realSelected.length === 0 && current.text !== null && current.text !== "",
       selected: realSelected,
     });
-    changeWords.set(current.text ?? "");
+    changeWords.restore(drafts.read(changeKey)?.body ?? current.text ?? "");
     setQuestionChoice(false);
     setChanging(true);
   };
   const cancelChanging = () => {
+    drafts.write(changeKey, undefined);
     replacing.current = undefined;
     endChange(pressOfWrite());
     mutation.reset();
@@ -730,6 +762,8 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack && !questionBackOut
       ? ASK_FORM_WORDS.refused.question_back_no_retry
       : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+  const documentRefusalNow = () => documentRefusalOf?.(displayedAsk) ?? suppliedDocumentRefusal;
+  const documentRefusal = documentRefusalNow();
   const answerRefusal = documentRefusal ?? wordsRefusal;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
@@ -739,13 +773,13 @@ export function useAskAnswerForm({
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string, event?: Event) => {
-    if (answerRefusal !== null) return;
+    if (answerRefusal !== null || documentRefusalNow() !== null) return;
     submitGuard.guard(() => {
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
-        ask,
+        ask: labelledAsk,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
@@ -798,7 +832,7 @@ export function useAskAnswerForm({
     const text = words.read();
     submitGuard.guard(() => {
       markAnswerQuestionBack(ask.id, text);
-      clarification.mutate({ ask, questionWords: question.line(), text });
+      clarification.mutate({ ask: labelledAsk, questionWords: question.line(), text });
     });
   };
   const discardClarification = () => {
@@ -873,14 +907,19 @@ export function useAskAnswerForm({
       ? answerFailure({ error: keptRefusal.error, method: undefined })
       : null;
   const keptAnswer = mutation.kept;
-  const answerMutation =
-    keptAnswer === undefined
-      ? mutation
-      : {
-          ...mutation,
-          kept: {
+  const answerMutation = {
+    ...mutation,
+    retry: () => {
+      if (documentRefusalNow() === null) mutation.retry();
+      else submitGuard.release();
+    },
+    kept:
+      keptAnswer === undefined
+        ? undefined
+        : {
             ...keptAnswer,
             retry: () => {
+              if (documentRefusalNow() !== null) return;
               keptRetryPress.current =
                 pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
                   id: keptAnswer.id,
@@ -889,7 +928,7 @@ export function useAskAnswerForm({
               keptAnswer.retry();
             },
           },
-        };
+  };
 
   return {
     answerFailure:
@@ -901,7 +940,7 @@ export function useAskAnswerForm({
     answerFieldRef,
     answerOut,
     answerPlaceholder,
-    answerRefusal: shown.answerRefusal,
+    answerRefusal: documentRefusal ?? shown.answerRefusal,
     answers,
     askChanged,
     askedBack,

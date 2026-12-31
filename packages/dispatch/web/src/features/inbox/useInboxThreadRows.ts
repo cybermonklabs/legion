@@ -1,12 +1,22 @@
-import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  type InfiniteData,
+  type QueryKey,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
+import { approvalDocumentReadKeys } from "../../api/other-reads";
 import {
   hasAnswer,
   type PageRead,
   useLastError,
   usePageRead,
   usePageReads,
+  useRefusedReads,
 } from "../../api/page-error";
 import {
   dismissedThreadsQuery,
@@ -15,12 +25,15 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyAgreementRow, MyReplyRow } from "../../api/types";
+import { watchListItemRecovery } from "../../api/query-client";
+import type { MyAgreementRow, MyAnswerRow, MyReplyRow } from "../../api/types";
 import { type ButtonRead, nextPageRead } from "../../components/read-button";
 import { isHuman } from "../../hooks/useIsHuman";
-import type { InboxShow } from "../refs/routes";
+import { readRefusedItem } from "../refs/refused-item-read";
+import { type InboxShow, nodeRouteFromHref } from "../refs/routes";
+import { referenceReadKeys } from "../refs/target-id";
 import { doneRows } from "./done";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, inboxRowReadKeys, type RefusedReads } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
 const NO_THREADS: readonly MyReplyRow[] = [];
@@ -36,12 +49,12 @@ const NO_MARKS = { byEvent: new Map<number, MyAgreementRow>(), known: true, read
 
 function marksByAnswer(
   results: readonly {
-    readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
+    readonly data: { readonly rows?: readonly MyAgreementRow[] | null } | undefined;
     readonly error: Error | null;
     readonly fetchStatus: ButtonRead["fetchStatus"];
     readonly refetch: PageRead["refetch"];
   }[]
-): Omit<DoneMarks, "error"> & { readonly reads: Parameters<typeof usePageReads>[1] } {
+) {
   if (results.length === 0) return NO_MARKS;
   const byEvent = new Map<number, MyAgreementRow>();
   let known = true;
@@ -53,16 +66,7 @@ function marksByAnswer(
       known = false;
     }
   }
-  return {
-    byEvent,
-    known,
-    reads: results.map(({ data, error, fetchStatus, refetch }) => ({
-      data,
-      error,
-      fetchStatus,
-      refetch,
-    })),
-  };
+  return { byEvent, known, reads: results };
 }
 
 export interface ReadRetry {
@@ -83,6 +87,7 @@ export interface InboxThreadRows {
   readonly answered: boolean;
   readonly ready: boolean;
   readonly refused: boolean;
+  readonly refusedReads: RefusedReads;
   readonly reads: readonly PageRead[];
   readonly readableRow: (row: InboxListRow) => InboxListRow | undefined;
   readonly rows: readonly InboxListRow[];
@@ -104,6 +109,33 @@ interface ThreadOutcome {
   readonly refused: boolean;
 }
 
+type ReplyPage = { readonly rows?: readonly MyReplyRow[] | null };
+type AnswerPage = { readonly rows?: readonly MyAnswerRow[] | null };
+
+function* threadReadKeys(data: ReplyPage | InfiniteData<ReplyPage>): Iterable<QueryKey> {
+  for (const page of "pages" in data ? data.pages : [data]) {
+    for (const thread of page.rows ?? []) {
+      yield* inboxRowReadKeys({ kind: "thread", thread });
+      for (const document of thread.approval_documents ?? []) {
+        if (document.address !== undefined) yield* approvalDocumentReadKeys(document);
+      }
+    }
+  }
+}
+
+function* answerReadKeys(data: InfiniteData<AnswerPage>): Iterable<QueryKey> {
+  for (const page of data.pages) {
+    for (const row of page.rows ?? []) {
+      yield ["ask", row.ask_id];
+      yield* referenceReadKeys(nodeRouteFromHref(row.ref));
+      if (row.question_document != null) yield ["artifact", row.question_document];
+      for (const document of row.approval_documents ?? []) {
+        if (document.address !== undefined) yield* approvalDocumentReadKeys(document);
+      }
+    }
+  }
+}
+
 export function useInboxThreadRows({
   asksOnly,
   keptAt,
@@ -117,12 +149,36 @@ export function useInboxThreadRows({
 }): InboxThreadRows {
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
+  const refused = useRefusedReads();
   const threads = useQuery({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
   });
   const threadsRead = usePageRead(inboxThreadsQuery().queryKey, threads);
   const done = show === "done";
+  const client = useQueryClient();
+  useLayoutEffect(() => {
+    if (!human || asksOnly || (!done && show !== "inbox")) return;
+    const threadList = done ? dismissedThreadsQuery() : inboxThreadsQuery();
+    const read = (key: QueryKey) => readRefusedItem(client, key);
+    const stopThreads = watchListItemRecovery(
+      client,
+      hashKey(threadList.queryKey),
+      threadReadKeys,
+      read
+    );
+    if (!done) return stopThreads;
+    const stopAnswers = watchListItemRecovery(
+      client,
+      hashKey(myAnswersQuery().queryKey),
+      answerReadKeys,
+      read
+    );
+    return () => {
+      stopThreads();
+      stopAnswers();
+    };
+  }, [asksOnly, client, done, human, show]);
   const dismissed = useInfiniteQuery({
     ...dismissedThreadsQuery(),
     enabled: human && !asksOnly && done,
@@ -160,14 +216,15 @@ export function useInboxThreadRows({
   );
   const failedMarks = markReads.filter((read) => read.error != null);
   const marksError = failedMarks.find((read) => read.error instanceof Error)?.error;
-  const marks = useMemo<DoneMarks>(
-    () => ({
-      byEvent: marked.byEvent,
-      error: marksError instanceof Error ? marksError : undefined,
-      known: marked.known,
-    }),
-    [marked.byEvent, marked.known, marksError]
-  );
+  const marksRefused = markReads.some((read) => read.kind === "refused");
+  const marks: DoneMarks = {
+    byEvent: marksRefused
+      ? marksByAnswer(marked.reads.filter((_, index) => markReads[index]?.kind !== "refused"))
+          .byEvent
+      : marked.byEvent,
+    error: marksError instanceof Error ? marksError : undefined,
+    known: marked.known && !marksRefused,
+  };
   const marksRetry: ReadRetry = {
     onRetry: () => {
       for (const read of failedMarks) void read.refetch();
@@ -236,17 +293,17 @@ export function useInboxThreadRows({
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
   const readableRow = (row: InboxListRow): InboxListRow | undefined => {
-    if (row.kind === "ask") return row;
+    if (row.kind === "ask") return refused(inboxRowReadKeys(row)) ? undefined : row;
     if (row.kind === "thread") {
       const source = row.thread.dismissed_at === undefined ? threadsRead : dismissedRead;
-      return source.kind === "refused" ? undefined : row;
+      return source.kind === "refused" || refused(inboxRowReadKeys(row)) ? undefined : row;
     }
-    if (answersRead.kind === "refused") {
-      return dismissedRead.kind === "refused" || row.answered.thread === undefined
+    const thread =
+      row.answered.thread === undefined
         ? undefined
-        : { kind: "thread", thread: row.answered.thread };
-    }
-    if (dismissedRead.kind !== "refused" || row.answered.thread === undefined) return row;
+        : readableRow({ kind: "thread", thread: row.answered.thread });
+    if (answersRead.kind === "refused" || refused(inboxRowReadKeys(row))) return thread;
+    if (thread !== undefined || row.answered.thread === undefined) return row;
     return {
       answered: {
         ...row.answered,
@@ -288,6 +345,7 @@ export function useInboxThreadRows({
     reads: reads ? (done ? [answersRead, dismissedRead] : [threadsRead]) : [],
     readableRow,
     refused: reads && shownOutcome?.refused === true,
+    refusedReads: refused,
     rows: listed,
     rowsRead,
     nextCursor:

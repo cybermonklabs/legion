@@ -127,7 +127,8 @@ export function useSendRows(
   stored: readonly AgentConversationMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   sessionId: string,
-  viewer: string | undefined
+  viewer: string | undefined,
+  refusedMessages: ReadonlySet<string> | undefined
 ) {
   const [landings] = useState(landingStore);
   useSessionSendLandings(sessionId, landings.record);
@@ -144,8 +145,8 @@ export function useSendRows(
     return { byId, byKey };
   }, [stored, viewer]);
   const rows = useMemo(
-    () => reconcile(previous.current?.rows ?? null, pending, recent, index, turns),
-    [index, pending, previous, recent, turns]
+    () => reconcile(previous.current?.rows ?? null, pending, recent, index, turns, refusedMessages),
+    [index, pending, previous, recent, refusedMessages, turns]
   );
   useLayoutEffect(() => {
     landings.forget(rows.readLandings, recent);
@@ -158,7 +159,8 @@ function reconcile(
   pending: readonly HeldSend[],
   landings: ReadonlyMap<string, Landing>,
   stored: StoredIndex,
-  turns: ReadonlyMap<string, DispatchTurn>
+  turns: ReadonlyMap<string, DispatchTurn>,
+  refusedMessages: ReadonlySet<string> | undefined
 ): ReconciledRows {
   const slots = new Map<string, SendSlot>();
   const byMessage = new Map<string, BoundSlot | PostedSlot>();
@@ -217,6 +219,7 @@ function reconcile(
     occupy(send.status === "refused" ? held : (binding(held) ?? held));
   }
   for (const { slot } of landings.values()) {
+    if (slot.kind === "posted" && refusedMessages?.has(slot.message.id)) continue;
     if (slot.kind === "posted" && byMessage.has(slot.message.id)) {
       readLandings.add(slot.rowKey);
       continue;

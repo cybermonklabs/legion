@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -21,6 +21,10 @@ import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { useChangeSend } from "./useChangeSend";
 
+export function decisionLabelReads(documentId: string, issueKey: string): readonly QueryKey[] {
+  return [["artifact", documentId], issueDecisionsQuery(issueKey, true).queryKey];
+}
+
 export function useDecisionWrites({
   decision,
   documentId,
@@ -37,10 +41,12 @@ export function useDecisionWrites({
   const [, holdThroughRead] = useReadBound(decisionsKey);
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
+  const labelReads = decisionLabelReads(documentId, issueKey);
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
+    labelSource: () => ({ fallback: DECISION_ACT_WORDS.keep, reads: labelReads }),
     method: "POST",
     write: (input: { block: string; document: string }, bounds) =>
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
@@ -63,6 +69,7 @@ export function useDecisionWrites({
         : undefined,
     inline: true,
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
+    labelSource: () => ({ fallback: DECISION_ACT_WORDS.change, reads: labelReads }),
     ...changeWrite(issueKey, documentId, decision.ref),
   });
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });

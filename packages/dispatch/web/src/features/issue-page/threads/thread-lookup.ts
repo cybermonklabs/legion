@@ -2,16 +2,17 @@ import {
   hashKey,
   type QueryKey,
   type QueryStatus,
-  queryOptions,
   type UseQueryResult,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { api, isRefusal } from "../../../api/client";
-import { queryRetry } from "../../../api/query-client";
+import { isRefusal } from "../../../api/client";
+import { useRefusedReads } from "../../../api/page-error";
+import { queryRetry, readAnswerOrder } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
+import { messageThreadQuery } from "./thread-reads";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 export type ThreadLookup =
@@ -38,6 +39,7 @@ function lookupRetry(failureCount: number, error: unknown): boolean {
 }
 
 interface LookupQuery {
+  readonly queryKey: QueryKey;
   readonly state: {
     readonly data: unknown;
     readonly error: unknown;
@@ -50,23 +52,23 @@ function settledRead(query: LookupQuery): boolean {
   return status === "error" && (isRefusal(error) || data === undefined);
 }
 
-const messageThreadQuery = (key: string, id: string | undefined) =>
-  queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
-    queryKey: ["issue-message", key, "thread", id],
-  });
-
 export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
-  held: boolean | undefined
+  held: boolean | undefined,
+  refusalOrder?: number
 ): ThreadLookup {
+  const refused = useRefusedReads();
+  const queryClient = useQueryClient();
+  const freshEnough = (queryKey: QueryKey) =>
+    refusalOrder === undefined || (readAnswerOrder(queryClient, queryKey) ?? 0) > refusalOrder;
   const named = id !== undefined && RECORD_ID.test(id) ? id.toLowerCase() : undefined;
   const asked = named !== undefined && held === false;
   const lookup = {
     ...EVENT_FRESH,
     enabled: (query: LookupQuery) => asked && !settledRead(query),
     retry: lookupRetry,
+    staleTime: (query: LookupQuery) => (freshEnough(query.queryKey) ? EVENT_FRESH.staleTime : 0),
   };
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
@@ -74,7 +76,10 @@ export function useThreadLookup(
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
-  const reply = comment.data?.comment;
+  const reply =
+    refused([commentRead.queryKey]) || !freshEnough(commentRead.queryKey)
+      ? undefined
+      : comment.data?.comment;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
   const head =
@@ -93,6 +98,25 @@ export function useThreadLookup(
     ...lookup,
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
+  function answerOf(
+    read: UseQueryResult<ThreadSource>,
+    queryKey: QueryKey,
+    issue: string | null | undefined
+  ): Answer {
+    const blocked = refused([queryKey]);
+    const fresh = freshEnough(queryKey);
+    return {
+      error: read.error,
+      failed: !blocked && read.isError && !isRefusal(read.error),
+      failures: read.errorUpdateCount,
+      issue,
+      out: !blocked && (read.isPending || (!fresh && read.fetchStatus !== "idle")),
+      queryKey,
+      retry: () => void read.refetch(),
+      source: blocked || !fresh ? undefined : read.data,
+    };
+  }
+
   const answers: readonly Answer[] = [
     answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
     answerOf(
@@ -108,7 +132,6 @@ export function useThreadLookup(
       ? []
       : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
   ];
-  const queryClient = useQueryClient();
   const forgotten =
     held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];
   const resetKeys = useRef(new Set<string>());
@@ -162,21 +185,4 @@ interface Answer {
   readonly failed: boolean;
   readonly failures: number;
   readonly retry: () => void;
-}
-
-function answerOf(
-  read: UseQueryResult<ThreadSource>,
-  queryKey: QueryKey,
-  issue: string | null | undefined
-): Answer {
-  return {
-    error: read.error,
-    failed: read.isError && !isRefusal(read.error),
-    failures: read.errorUpdateCount,
-    issue,
-    out: read.isPending,
-    queryKey,
-    retry: () => void read.refetch(),
-    source: read.data,
-  };
 }

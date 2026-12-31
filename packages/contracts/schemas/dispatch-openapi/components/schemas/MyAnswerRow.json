@@ -3,6 +3,12 @@
     "answer": {
       "$ref": "#/components/schemas/AskAnswerWithTrees"
     },
+    "approval_documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": "array"
+    },
     "ask_id": {
       "type": "string"
     },

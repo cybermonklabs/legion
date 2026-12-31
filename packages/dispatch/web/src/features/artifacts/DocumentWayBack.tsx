@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import {
@@ -17,6 +17,7 @@ import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
+import { agentArtifactReadKey } from "../refs/target-id";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
@@ -53,6 +54,19 @@ function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<
   return list;
 }
 
+function artifactLabelReads({
+  id,
+  issue_key,
+  project,
+  session_id,
+  slug,
+}: Artifact): readonly QueryKey[] {
+  const key = ["artifact", id];
+  if (session_id !== null) return [key, agentArtifactReadKey(session_id, slug)];
+  if (issue_key !== null) return [key, ["artifacts", issue_key, slug]];
+  return [key, ["artifact-ref", `${project}/${slug}`], ["doc-summary", project, slug]];
+}
+
 function stoppedCorrection(title: string): string {
   return stoppedWriteNote(`the title “${title}”`, "saved", {
     anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
@@ -74,6 +88,10 @@ export function CorrectTitle({
     inline: true,
     label: ({ artifact: corrected, name }: { artifact: Artifact; name: string }) =>
       `Rename ${corrected.name} to ${name}`,
+    labelSource: ({ artifact: corrected }) => ({
+      fallback: "Rename",
+      reads: artifactLabelReads(corrected),
+    }),
     method: "PATCH",
     write: ({ artifact: corrected, name }, bounds) =>
       api.renameArtifact(corrected.id, { name }, bounds),
@@ -165,6 +183,7 @@ export function RemoveDocument({
   const remove = useKeyedWrite({
     inline: true,
     label: ({ name }: Artifact) => `Delete ${name}`,
+    labelSource: (removed) => ({ fallback: "Delete", reads: artifactLabelReads(removed) }),
     method: "DELETE",
     write: ({ id }, bounds) =>
       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),

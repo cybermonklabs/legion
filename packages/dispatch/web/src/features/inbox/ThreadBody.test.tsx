@@ -4,17 +4,22 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerIssueComments } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  Artifact,
+  Ask,
   Comment,
   IssueDetails,
   Message,
@@ -26,6 +31,7 @@ import type {
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { specArtifact } from "../margin/margin-fixture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -42,8 +48,12 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
-import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { answeredAsk, thread as askRead, openAsk } from "./ask-card-fixture";
+import { threadsAnswer } from "./inbox-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -1115,6 +1125,140 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
     "/issues/CORE-1",
     "Fix the thing",
   ]);
+});
+
+test("a reply approval cannot answer or quote a refused secondary document", async () => {
+  const user = userEvent.setup();
+  const other: Artifact = {
+    ...specArtifact,
+    id: "artifact-v",
+    issue_key: "CORE-2",
+    name: "verification.md",
+    primary: false,
+    ref_key: "CORE-2/verification-md",
+    slug: "verification-md",
+  };
+  const lead = { artifact_id: specArtifact.id, name: "spec.md", requested_version: 4, version: 4 };
+  const secondary = {
+    address: { issue_key: "CORE-2", slug: other.slug },
+    artifact_id: other.id,
+    name: other.name,
+    requested_version: 2,
+    version: 2,
+  };
+  const question = "Approve spec.md (version 4) and verification.md (version 2)?";
+  const draft = "I checked the figures.";
+  const ask = openAsk({
+    approval: { ...lead, documents: [lead, secondary] },
+    approval_artifact: { name: lead.name, primary: true, project: "CORE", slug: "spec" },
+    issue_key: "CORE-1",
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question,
+  });
+  const reply = comment("reply-approval", "The figures are ready.", {
+    ask_id: ask.id,
+    author: { id: "bob", kind: "user" },
+  });
+  const row = commentRow({
+    kind: "ask",
+    ref: `/issues/CORE-1?ask=${ask.id}`,
+    reply: { ...commentRow().reply, first_line: reply.body, id: reply.id },
+    subject: "Please review",
+    thread_id: ask.id,
+    unread: false,
+    unread_count: 0,
+  });
+  spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
+  spy("getCredentialPending", { pending: [] });
+  spy("getInbox", []);
+  spy("getAsk", { ...askRead(ask), replies: [reply] });
+  spy("getIssueSubscribers", []);
+  restores.push(
+    spyOn(api, "listMyReplies").mockImplementation(async (input) =>
+      threadsAnswer(input?.state === "inbox" ? [row] : [])
+    ),
+    spyOn(api, "getArtifact").mockImplementation(async (id) =>
+      id === other.id ? other : specArtifact
+    )
+  );
+  const decision = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockReturnValue(decision.promise);
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const readSecondary = (queryFn: () => Promise<Artifact>) =>
+    client.fetchQuery({
+      queryFn,
+      queryKey: ["artifacts", "CORE-2", "verification-md"],
+      staleTime: 0,
+    });
+  await readSecondary(async () => other);
+  const { unmount } = renderInbox("/", { beside: <PendingWritesIndicator />, client });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(`reply:${ask.id}`));
+    await user.click(shortRow(`reply:${ask.id}`));
+    const card = await screen.findByTestId(`ask-${ask.id}`);
+    const inCard = within(card);
+    expect(card).toHaveTextContent(question);
+    await user.click(inCard.getByRole("radio", { name: "Approve" }));
+    const box = inCard.getByRole("textbox");
+    await user.click(box);
+    await user.paste(draft);
+    const answer = inCard.getByRole("button", { name: "Answer" });
+
+    await act(() => readSecondary(() => Promise.reject(noAnswer())).catch(() => undefined));
+    expect(card).toHaveTextContent(question);
+    expect(box).toHaveValue(draft);
+    expect(answer).not.toHaveAttribute("aria-disabled", "true");
+
+    await act(() => readSecondary(() => Promise.reject(refusal())).catch(() => undefined));
+    await waitFor(() =>
+      expect(card).toHaveTextContent("Approve spec.md (version 4) and a document?")
+    );
+    await user.click(answer);
+    act(() => answer.focus());
+    await user.keyboard("{Enter}");
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(answer).toHaveAccessibleDescription(/a document of this request can no longer be read/i);
+    expect(answer).toHaveFocus();
+    expect(card).not.toHaveTextContent(other.name);
+    expect(box).toHaveValue(draft);
+
+    await act(() => readSecondary(async () => other));
+    await waitFor(() => expect(card).toHaveTextContent(question));
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(answer);
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.slice(0, 2)).toEqual([
+        ask.id,
+        { expected_edited_at: null, selected: ["Approve"], text: draft },
+      ]);
+      await jump(SEND_DEADLINE_MS);
+      const pending = within(screen.getByTestId("pending-writes"));
+      expect(pending.getByText(`Answer to “${question}”`)).toBeInTheDocument();
+
+      await act(() => readSecondary(() => Promise.reject(refusal())).catch(() => undefined));
+      await tick(1);
+      expect(pending.getByText("Answer")).toBeInTheDocument();
+      expect(pending.queryByText(/verification\.md/)).toBeNull();
+      expect(box).toHaveValue(draft);
+
+      await act(async () => {
+        decision.reject(new ApiError(403, { code: "FORBIDDEN" }));
+        await decision.promise.catch(() => undefined);
+      });
+      await tick(1);
+      expect(inCard.getByText("Could not save your answer.")).toBeInTheDocument();
+      expect(box).toHaveValue(draft);
+    });
+  } finally {
+    act(() => writesOf(client).clear());
+    unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
 });
 
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {

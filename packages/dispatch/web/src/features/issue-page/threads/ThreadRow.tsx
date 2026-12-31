@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useRefusedReads } from "../../../api/page-error";
 import { Timestamp } from "../../../components/list/age";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
@@ -8,6 +9,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { redactedApprovalQuestion } from "../../inbox/readable-approval";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -24,12 +26,17 @@ function FirstLine({
 }): ReactNode {
   const ask = record.kind === "ask" ? record.root : undefined;
   const post = record.kind === "ask" ? undefined : record.root;
+  const refused = useRefusedReads();
+  const redacted = ask === undefined ? undefined : redactedApprovalQuestion(ask, refused);
   const { line, reads } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document),
-      text: ask?.question ?? post?.body ?? "",
-      tree: ask?.question_tree ?? post?.body_tree,
+      source:
+        redacted === undefined
+          ? textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document)
+          : undefined,
+      text: redacted ?? ask?.question ?? post?.body ?? "",
+      tree: redacted === undefined ? (ask?.question_tree ?? post?.body_tree) : undefined,
       type: record.kind,
     },
     { surface: "node-row-first-line" }

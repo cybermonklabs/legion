@@ -1,10 +1,12 @@
 import { PUSH_DEVICE_LABEL_MAX_RUNES } from "@legion/contracts/dispatch-api-limits";
 import { stepCharacters } from "@legion/contracts/text-cut";
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../api/client";
-import { readWhoAmI } from "../../api/queries";
-import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
+import { readWhoAmI, whoAmIQuery } from "../../api/queries";
+import type { AuthenticatedUser } from "../../api/types";
+import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
+import { readEntry, shape } from "../writes/tab-storage";
 
 const labelModule = "/push-label.js";
 export const permissionRefused = "Notification permission was refused.";
@@ -89,12 +91,19 @@ interface PushEnrollment {
   readonly label: string;
 }
 
-async function enrollmentStorage() {
+interface PushReadAccess {
+  readonly keys: readonly (readonly string[])[];
+  readonly refused: boolean;
+  readonly at: number;
+}
+
+export async function enrollmentStorage() {
   await import(/* @vite-ignore */ labelModule);
   const browser: typeof globalThis & {
     dispatchPushLabel?: {
       read(): Promise<PushEnrollment | null>;
       write(enrollment: PushEnrollment | null): Promise<void>;
+      recordReadAccess(login: string, access: PushReadAccess): Promise<void>;
     };
   } = globalThis;
   if (!browser.dispatchPushLabel) throw new Error("Could not load push device storage.");
@@ -114,8 +123,105 @@ async function storeSubscription({ label, login }: PushEnrollment, subscription:
   );
 }
 
-async function withPushLock<T>(work: () => Promise<T>): Promise<T> {
-  return navigator.locks ? navigator.locks.request("dispatch-push", work) : work();
+let pushWork: Promise<unknown> = Promise.resolve();
+
+export async function withPushLock<T>(work: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request("dispatch-push", work);
+  const turn = pushWork.then(work);
+  pushWork = turn.catch(() => undefined);
+  return turn;
+}
+
+const badgeReaderKey = "dispatch.app-badge-reader";
+const badgeReaderShape = shape.record({ login: shape.string, confirmedAt: shape.number });
+const unconfirmedBadgeTime = 0;
+
+async function prepareAppBadge(
+  client: QueryClient,
+  login: string,
+  {
+    removesEnrollment,
+    replaces,
+    writesBadge,
+  }: {
+    readonly removesEnrollment?: boolean;
+    readonly replaces?: string;
+    readonly writesBadge?: boolean;
+  } = {}
+): Promise<boolean> {
+  if (!navigator.setAppBadge || !navigator.clearAppBadge) return true;
+  const identityKey = whoAmIQuery().queryKey;
+  let identity = client.getQueryState<AuthenticatedUser>(identityKey);
+  if (identity?.data?.login !== login || identity.data.former) return false;
+
+  const storage = window.localStorage;
+  const saved = readEntry(storage, badgeReaderKey);
+  const previous = badgeReaderShape(saved) ? saved : undefined;
+  let owner = previous?.login;
+  if (previous === undefined) {
+    owner = replaces === login ? undefined : replaces;
+    if (owner === undefined) {
+      const enrollment = await enrollmentStorage()
+        .then((store) => store.read())
+        .catch(() => null);
+      owner = enrollment?.login;
+      identity = client.getQueryState<AuthenticatedUser>(identityKey);
+      if (identity?.data?.login !== login || identity.data.former) return false;
+    }
+    if (owner === undefined && !writesBadge) return true;
+  }
+  const confirmedAt = identity.dataUpdatedAt;
+  if (previous?.login === login && previous.confirmedAt >= confirmedAt) return true;
+  if (owner !== undefined && owner !== login) {
+    if (previous === undefined) {
+      storage.setItem(
+        badgeReaderKey,
+        JSON.stringify({ login: owner, confirmedAt: unconfirmedBadgeTime })
+      );
+    } else if (previous.confirmedAt !== unconfirmedBadgeTime) {
+      if (previous.confirmedAt > confirmedAt) return false;
+      if (previous.confirmedAt === confirmedAt && previous.login !== replaces) return false;
+    }
+    try {
+      await navigator.clearAppBadge();
+    } catch (error) {
+      if (removesEnrollment) return true;
+      throw error;
+    }
+  }
+  storage.setItem(badgeReaderKey, JSON.stringify({ login, confirmedAt }));
+  return true;
+}
+
+export function reconcileAppBadge(
+  client: QueryClient,
+  login: string,
+  replaces?: string
+): Promise<void> {
+  if (!navigator.setAppBadge || !navigator.clearAppBadge) return Promise.resolve();
+  return withPushLock(async () => {
+    await prepareAppBadge(client, login, { replaces });
+  });
+}
+
+export function updateAppBadge(
+  client: QueryClient,
+  login: string,
+  count: number | null,
+  signal: AbortSignal
+): Promise<void> {
+  if (!navigator.setAppBadge || !navigator.clearAppBadge) return Promise.resolve();
+  return withPushLock(async () => {
+    if (
+      signal.aborted ||
+      !(await prepareAppBadge(client, login, { writesBadge: true })) ||
+      signal.aborted
+    ) {
+      return;
+    }
+    if (count === null) await navigator.clearAppBadge();
+    else await navigator.setAppBadge(count);
+  });
 }
 
 async function registerPushWorker(): Promise<ServiceWorkerRegistration> {
@@ -149,6 +255,7 @@ export const pushDeviceQuery = (login: string) =>
           const enrollment = await (await enrollmentStorage()).read();
           if (!enrollment && !registration) return off;
           if (enrollment?.login !== login) return ofAnother(enrollment);
+          if (!(await prepareAppBadge(client, login))) return { ...off, registration };
           const { public_key: key } = await client.fetchQuery(pushConfigQuery());
           if (key === null) return { ...off, registration };
           registration = await registerPushWorker();
@@ -171,8 +278,18 @@ export const pushDeviceQuery = (login: string) =>
           const unchanged =
             enrollment?.login === asked?.login && enrollment?.label === asked?.label;
           if (unchanged && identity.value?.login === login && !identity.value.former) {
-            await (await registration?.pushManager.getSubscription())?.unsubscribe();
+            if (
+              enrollment !== null &&
+              !(await prepareAppBadge(client, login, {
+                removesEnrollment: true,
+                replaces: enrollment.login,
+              }))
+            ) {
+              return { ...off, registration };
+            }
             await (await enrollmentStorage()).write(null);
+            for (const notice of (await registration?.getNotifications?.()) ?? []) notice.close();
+            await (await registration?.pushManager.getSubscription())?.unsubscribe();
           }
           return { ...off, registration };
         });
@@ -182,9 +299,16 @@ export const pushDeviceQuery = (login: string) =>
     },
   });
 
-export async function enablePush(publicKey: string, login: string): Promise<PushDevice> {
+export async function enablePush(
+  publicKey: string,
+  login: string,
+  client: QueryClient
+): Promise<PushDevice> {
   if ((await Notification.requestPermission()) !== "granted") throw new Error(permissionRefused);
   return withPushLock(async () => {
+    if (!(await prepareAppBadge(client, login))) {
+      throw new SendStoppedError("Confirm your sign-in before turning on phone notifications.");
+    }
     const registration = await registerPushWorker();
     const existing = await registration.pushManager.getSubscription();
     const storage = await enrollmentStorage();

@@ -227,7 +227,11 @@ func (h *Routes) ListOfOwner(w http.ResponseWriter, r *http.Request, owner Owner
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
+	read := asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil)
+	if owner.IssueKey == nil {
+		read = read.WithoutApprovalAddresses()
+	}
+	rows, err := h.rows(r.Context(), read, rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

@@ -20,6 +20,7 @@ import {
   AskClarificationWritesContext,
   AskDeclineWritesContext,
 } from "./outstanding-answers";
+import { useRedactedApprovalQuestion } from "./readable-approval";
 import { SnoozeControl } from "./SnoozeControl";
 import { isSnoozed } from "./snooze";
 import {
@@ -60,7 +61,8 @@ export function AskShortRow({
     withinIssue?: string;
   }): ReactNode {
   const inIssue = withinIssue !== undefined && ask.issue_key === withinIssue;
-  const { name, reads, questionTitle } = useControlName(ask, ordinal);
+  const redacted = useRedactedApprovalQuestion(ask);
+  const { name, reads, questionTitle } = useControlName(ask, ordinal, redacted);
   const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
   const assign = useAskAssign(ask.id);
@@ -77,7 +79,7 @@ export function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  const question = (
+  const question = redacted ?? (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
       className={phone ? "" : "inline"}

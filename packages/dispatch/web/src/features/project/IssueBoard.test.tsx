@@ -2531,18 +2531,32 @@ test("Priority of CORE-1, picked into a lane whose read got no answer, has the f
   }
 });
 
-test("once both lanes have refused their reads after a Priority pick, another person's move of the card leaves the focus on the page's body", async () => {
+test.each([
+  { answer: "go unanswered", fail: noAnswer, keepsCard: true },
+  { answer: "are refused", fail: refusal, keepsCard: false },
+])("a Board card's words and focus after both lane reads $answer", async ({ fail, keepsCard }) => {
   const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
   try {
     await userEvent.setup().keyboard("{Escape}");
-    for (const level of ["0", "3"] as const) await board.laneReadFails(level, refusal());
     const card = board.cardInP3();
-    expect(document.activeElement === card, `Focus was ${boardFocus()}`).toBe(true);
+    expect(card).toHaveFocus();
+    for (const level of ["0", "3"] as const) await board.laneReadFails(level, fail());
+    if (keepsCard) {
+      expect(card).toHaveFocus();
+    } else {
+      expect(card).not.toBeInTheDocument();
+      expect(board.todoInP3()).toHaveFocus();
+    }
     await board.lanesAreReadAgain({ status: "in_progress" });
     for (const level of ["0", "3"] as const) await board.laneAnswers(level);
     expect(card).not.toBeInTheDocument();
     expect(board.triggerInP3()).not.toBeNull();
-    expect(boardFocus()).toBe("the body");
+    const restored = board.cardInP3();
+    expect(restored.closest("[data-board-column]")).toHaveAttribute(
+      "data-board-column",
+      "in_progress"
+    );
+    expect(keepsCard ? restored : board.todoInP3()).toHaveFocus();
   } finally {
     board.cleanup();
   }

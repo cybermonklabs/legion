@@ -15,6 +15,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
+import { useRedactedHistoryQuestion } from "./readable-approval";
 import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { threadSubjectSource } from "./ThreadTitle";
 import { WithinIssueContext } from "./within-issue";
@@ -22,6 +23,7 @@ import { WithinIssueContext } from "./within-issue";
 function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(thread);
   const mark = usePaintMark();
+  const redacted = useRedactedHistoryQuestion(thread.subject, thread.approval_documents);
   return (
     <h2
       className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
@@ -33,10 +35,10 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         deleted={deleted}
         elementTiming={mark}
         lines={1}
-        markdown={thread.subject}
-        source={threadSubjectSource(thread)}
+        markdown={redacted ?? thread.subject}
+        source={redacted === undefined ? threadSubjectSource(thread) : undefined}
         surface="my-reply-subject"
-        tree={thread.subject_tree}
+        tree={redacted === undefined ? thread.subject_tree : undefined}
         wholeText={!thread.subject_piece}
       />
       <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />

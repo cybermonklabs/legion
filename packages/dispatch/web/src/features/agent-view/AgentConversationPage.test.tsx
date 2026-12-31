@@ -7154,6 +7154,34 @@ test("a refused switch shows the session's reason and the header keeps its value
   expect(picker("Thinking level").textContent).toBe("auto");
 });
 
+test("a refused stored exchange hides the cached switch reply and keeps the reader's draft", async () => {
+  spyOnSwitchSends();
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  const draft = "A message still being written";
+  const reply = "The requested model is now active.";
+  const input = composerInput();
+  const user = userEvent.setup();
+  await user.type(input, draft);
+  await pickIn(user, () => picker("Model"), "anthropic/model-b");
+  await screen.findByTestId("agent-switch-status");
+  await view.storeThread([
+    {
+      message: message("switch-1", "/model anthropic/model-b"),
+      replies: [sessionReply("switch-1", reply)],
+    },
+  ]);
+  await waitFor(() => expect(screen.getByTestId("agent-switch-status")).toHaveTextContent(reply));
+
+  const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+  read.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN" }));
+  await view.storeThread([]);
+  await screen.findByText("Could not load your messages with this session.");
+  expect(screen.queryByTestId("agent-switch-status")).toBeNull();
+  expect(screen.queryByText(reply)).toBeNull();
+  expect(input).toHaveValue(draft);
+  expect(picker("Model")).toHaveTextContent("anthropic/model-a");
+});
+
 test("a pending switch shows a failed delivery even after the reply deadline", async () => {
   const at = new Date().toISOString();
   const attempt = {

@@ -38,6 +38,7 @@ export interface SwitchStatus {
 interface SwitchState {
   readonly id: number;
   readonly sessionId: string;
+  readonly fromStored?: true;
   readonly messageId?: string;
   readonly phase: SwitchPhase;
   readonly status: SwitchStatus;
@@ -111,7 +112,8 @@ function storedAnswer(
 
 export function useSessionSwitch(
   sessionId: string,
-  stored: readonly MessageRead[] | undefined
+  stored: readonly MessageRead[] | undefined,
+  storedRefused: boolean
 ): SessionSwitch {
   const [current, setCurrent] = useState<SwitchState | null>(null);
   const latest = useRef(0);
@@ -134,7 +136,7 @@ export function useSessionSwitch(
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>
       previous?.id === active.id
-        ? { ...previous, phase: answer.phase, status: answer.status }
+        ? { ...previous, fromStored: true, phase: answer.phase, status: answer.status }
         : previous
     );
   }, [active, sessionId, stored]);
@@ -219,6 +221,6 @@ export function useSessionSwitch(
   return {
     pending: active?.phase === "posting" || active?.phase === "waiting",
     run,
-    status: active?.status,
+    status: storedRefused && active?.fromStored ? undefined : active?.status,
   };
 }

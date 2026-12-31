@@ -34,6 +34,7 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
+import { useRedactedApprovalEditQuestion } from "../inbox/readable-approval";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -92,6 +93,7 @@ export function AskEditHistory({
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
+  const redactQuestion = useRedactedApprovalEditQuestion(ask);
   if (ask.edited_at === null) {
     return null;
   }
@@ -111,30 +113,34 @@ export function AskEditHistory({
               : `${ASK_RECORD_WORDS.previous_versions.before} ${edits.length} ${ASK_RECORD_WORDS.previous_versions.after}`}
           </summary>
           <div className="mt-2 space-y-3">
-            {edits.map((edit) => (
-              <div key={edit.at}>
-                <div className={`font-medium ${tones.ink}`}>
-                  {renderText({
-                    markdown: edit.previous.question,
-                    source,
-                    surface: "ask-edit-history",
-                    tree: edit.previous.question_tree,
-                  })}
+            {edits.map((edit) => {
+              const redacted = redactQuestion(edit.previous.question);
+              return (
+                <div key={edit.at}>
+                  <div className={`font-medium ${tones.ink}`}>
+                    {redacted ??
+                      renderText({
+                        markdown: edit.previous.question,
+                        source,
+                        surface: "ask-edit-history",
+                        tree: edit.previous.question_tree,
+                      })}
+                  </div>
+                  <AskOptionList
+                    options={edit.previous.options ?? []}
+                    palette={palette}
+                    renderText={renderText}
+                    selected={[]}
+                    source={source}
+                  />
+                  <p className="mt-1">
+                    {`${ASK_RECORD_WORDS.reworded_by} `}
+                    <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
+                    <Timestamp at={edit.at} />
+                  </p>
                 </div>
-                <AskOptionList
-                  options={edit.previous.options ?? []}
-                  palette={palette}
-                  renderText={renderText}
-                  selected={[]}
-                  source={source}
-                />
-                <p className="mt-1">
-                  {`${ASK_RECORD_WORDS.reworded_by} `}
-                  <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
-                  <Timestamp at={edit.at} />
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
       )}
@@ -258,6 +264,7 @@ function AnsweredAsk({
   onChangeAnswer,
   owner,
   palette,
+  questionOverride,
   quoteRef,
   renderText,
 }: {
@@ -272,6 +279,7 @@ function AnsweredAsk({
   onChangeAnswer?: () => void;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
+  questionOverride?: string | undefined;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -335,12 +343,13 @@ function AnsweredAsk({
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           {inBlock ? null : (
             <div className={`font-medium ${tones.answeredInk}`}>
-              {renderText({
-                markdown: ask.question,
-                source,
-                surface: "answered-ask",
-                tree: ask.question_tree,
-              })}
+              {questionOverride ??
+                renderText({
+                  markdown: ask.question,
+                  source,
+                  surface: "answered-ask",
+                  tree: ask.question_tree,
+                })}
             </div>
           )}
           {ask.kind === "approval" && documentLink ? (
@@ -409,6 +418,7 @@ function ResolvedAsk({
   frame,
   owner,
   palette,
+  questionOverride,
   quoteRef,
   renderText,
 }: {
@@ -419,6 +429,7 @@ function ResolvedAsk({
   frame: AskFrame;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
+  questionOverride?: string | undefined;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -469,12 +480,13 @@ function ResolvedAsk({
         >
           {inBlock ? null : (
             <div className={`font-medium ${tones.ink}`}>
-              {renderText({
-                markdown: ask.question,
-                source,
-                surface: "resolved-ask",
-                tree: ask.question_tree,
-              })}
+              {questionOverride ??
+                renderText({
+                  markdown: ask.question,
+                  source,
+                  surface: "resolved-ask",
+                  tree: ask.question_tree,
+                })}
             </div>
           )}
           {ask.kind === "approval" && documentLink ? (
@@ -516,6 +528,7 @@ interface AskCompletionCardProps {
   onChangeAnswer?: () => void;
   owner?: DocumentOwner;
   palette?: AskPalette;
+  questionOverride?: string | undefined;
   quoteRef?: QuoteRef;
   renderText?: AskTextRenderer;
 }
@@ -532,6 +545,7 @@ export function AskCompletionCard({
   onChangeAnswer,
   owner,
   palette = "main",
+  questionOverride,
   quoteRef,
   renderText = markdownText,
 }: AskCompletionCardProps): ReactNode {
@@ -548,6 +562,7 @@ export function AskCompletionCard({
         frame={frame}
         owner={owner}
         palette={palette}
+        questionOverride={questionOverride}
         quoteRef={quoteRef}
         renderText={renderText}
       />
@@ -566,6 +581,7 @@ export function AskCompletionCard({
       onChangeAnswer={onChangeAnswer}
       owner={owner}
       palette={palette}
+      questionOverride={questionOverride}
       quoteRef={quoteRef}
       renderText={renderText}
     />

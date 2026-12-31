@@ -3,6 +3,12 @@
     "anchor": {
       "$ref": "#/components/schemas/Anchor"
     },
+    "approval_documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": "array"
+    },
     "approval_gate": {
       "items": {
         "$ref": "#/components/schemas/ApprovalGateLine"

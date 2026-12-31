@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { projectVisibilityKey } from "../../api/other-reads";
 import { usePageRead } from "../../api/page-error";
 
 import {
@@ -98,7 +99,9 @@ export function ProjectPage(): ReactNode {
   const sourcesQuery = projectArchitectureSourcesQuery(projectKey ?? "");
   const sources = useQuery({ ...sourcesQuery, enabled: projectKey !== undefined });
   const sourcesRead = usePageRead(sourcesQuery.queryKey, sources);
-  const hasSource = (sources.data?.length ?? 0) > 0;
+  const projectRead = usePageRead(projectVisibilityKey(projectKey), sources);
+  const projectRefused = projectRead.kind === "refused";
+  const hasSource = !sourcesRead.replaced && (sources.data?.length ?? 0) > 0;
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -119,11 +122,12 @@ export function ProjectPage(): ReactNode {
     },
   ]);
   const standaloneAccess =
-    route?.kind === "access" && project === undefined && projectsRead.kind !== "loading";
+    route?.kind === "access" &&
+    (projectRefused || (project === undefined && projectsRead.kind !== "loading"));
   useDocumentTitle(
     route === undefined
       ? "Not found · Dispatch"
-      : projects.data === undefined || projectsRead.replaced
+      : projects.data === undefined || projectsRead.replaced || projectRefused
         ? "Dispatch"
         : project === undefined
           ? "Not found · Dispatch"
@@ -154,6 +158,9 @@ export function ProjectPage(): ReactNode {
   }
   if (projectsRead.replaced) {
     return <PageError message="Could not load this project." reads={[projectsRead]} />;
+  }
+  if (projectRefused) {
+    return <PageError message="Could not load this project." reads={[projectRead]} />;
   }
   if (projects.data === undefined) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
@@ -231,7 +238,7 @@ export function ProjectPage(): ReactNode {
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
-          ) : sources.data === undefined ? (
+          ) : sourcesRead.replaced ? (
             <QueryError
               error={sourcesRead.error}
               message="Could not check for an architecture."

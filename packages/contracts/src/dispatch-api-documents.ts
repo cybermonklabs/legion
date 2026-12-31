@@ -42,6 +42,14 @@ export const AskApprovalDocumentSchema = /* @__PURE__ */ lazySchema(
         name: z.string(),
         version: z.number().int(),
         requested_version: z.number().int(),
+        address: z
+          .strictObject({
+            issue_key: z.string().optional(),
+            project: z.string().optional(),
+            slug: z.string(),
+          })
+          .readonly()
+          .optional(),
       })
       .readonly()
 );

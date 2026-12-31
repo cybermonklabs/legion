@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch hides cached item text after the server refuses access. A successful read sent after the refusal restores access. Refreshes that receive no answer leave visible content and unsent edits in place.
+time: 2026-12-30T07:00:17Z
+custom:
+  Issue: INFRA-10189

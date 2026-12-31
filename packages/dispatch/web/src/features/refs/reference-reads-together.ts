@@ -28,6 +28,7 @@ export type ReadMember = NonNullable<ReadSeveralPage["items"]>[number];
 type ReadSeveral = (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
 
 interface Waiting {
+  readonly whenSent: (() => void) | undefined;
   readonly resolve: (answer: unknown) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -111,8 +112,9 @@ export class ReadsTogether {
     this.#readSeveral = readSeveral;
   }
 
-  read(path: string, enables = false, refresh = false): Promise<unknown> {
+  read(path: string, enables = false, refresh = false, whenSent?: () => void): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+    const waiting = { reject, resolve, whenSent };
     const pending = this.#pending.get(path);
     if (pending === undefined) {
       this.#pending.set(path, {
@@ -120,11 +122,11 @@ export class ReadsTogether {
         length: readLength(path),
         path,
         refresh,
-        waiting: [{ reject, resolve }],
+        waiting: [waiting],
       });
     } else {
       pending.refresh ||= refresh;
-      pending.waiting.push({ reject, resolve });
+      pending.waiting.push(waiting);
     }
     if (refresh) {
       this.#scheduleRefresh();
@@ -246,7 +248,10 @@ export class ReadsTogether {
   }
 
   #send(batch: readonly Pending[]): void {
-    for (const read of batch) this.#pending.delete(read.path);
+    for (const read of batch) {
+      this.#pending.delete(read.path);
+      for (const waiting of read.waiting) waiting.whenSent?.();
+    }
     void this.#answer(batch);
   }
 

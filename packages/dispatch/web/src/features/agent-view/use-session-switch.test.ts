@@ -72,7 +72,7 @@ function reply(id: string, inReplyTo: string, body: string, author = SESSION): M
 type SwitchHook = RenderHookResult<SessionSwitch, { thread: readonly MessageRead[] }>;
 
 function renderSwitch(stored: readonly MessageRead[] = []): SwitchHook {
-  return renderHook(({ thread }) => useSessionSwitch(SESSION, thread), {
+  return renderHook(({ thread }) => useSessionSwitch(SESSION, thread, false), {
     initialProps: { thread: stored },
   });
 }

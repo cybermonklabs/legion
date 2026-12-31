@@ -70,6 +70,22 @@ var (
 // ask's type (askrows.Type). The subject and newest write resolve against documents for
 // the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
+	return myRepliesPageRestFor(param, "")
+}
+
+// MyRepliesPageWithApprovalFor adds approval document identities from the thread's snapshot.
+func MyRepliesPageWithApprovalFor(param, viewer string) string {
+	return myRepliesPageRestFor(param, viewer)
+}
+
+func myRepliesPageRestFor(param, viewer string) string {
+	askColumns := []askrows.Column{askrows.ID, askrows.Question, askrows.Anchor, askrows.CreatedAt, askrows.Author, askrows.Type}
+	var approvalSelect, approvalColumn string
+	if viewer != "" {
+		askColumns = append(askColumns, askrows.Approval)
+		approvalSelect = `, ` + askrows.ApprovalDocumentsFor("a", viewer) + ` as approval_documents`
+		approvalColumn = `, a.approval_documents`
+	}
 	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
@@ -108,7 +124,7 @@ func MyRepliesPageRestFor(param string) string {
 	         when p.kind = 'message' then 'message'
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
-	       end`, `p.last_reply_id`, param) + `
+	       end`, `p.last_reply_id`, param) + approvalColumn + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -121,8 +137,8 @@ func MyRepliesPageRestFor(param string) string {
 	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
 	-- version GET of that mark answers), and a row's reply time is never null.
 	left join lateral (
-		select a.id, a.question, a.anchor, a.created_at, a.author, a.type as ask_type
-		from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Anchor, askrows.CreatedAt, askrows.Author, askrows.Type) + ` a where p.kind = 'ask' and a.id = p.thread_id
+		select a.id, a.question, a.anchor, a.created_at, a.author, a.type as ask_type` + approvalSelect + `
+		from ` + askrows.Judged(askColumns...) + ` a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
 	left join lateral (
@@ -176,6 +192,12 @@ func MyRepliesPageRestFor(param string) string {
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
 }
+
+// MyReplyApprovalDocuments reads the returned approval threads' document identities under their signed visibility.
+var MyReplyApprovalDocuments = `select a.id::text, ` +
+	askrows.ApprovalDocumentsFor("a", "$2") + `
+	from ` + askrows.Judged(askrows.ID, askrows.Approval) + ` a
+	where a.id = any($1::uuid[])`
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
 // thread itself for reads and for read or dismissal selectors.

@@ -516,6 +516,7 @@ export function AgentRuntimeThread({
   ownSendCount,
   sends,
   placeholder,
+  refusedMessages,
   replayCount,
   replayedIds,
   resetKey,
@@ -546,6 +547,7 @@ export function AgentRuntimeThread({
   ownSendCount: number;
   sends: SessionSends;
   placeholder: string;
+  refusedMessages: ReadonlySet<string> | undefined;
   replayCount: number;
   replayedIds: ReadonlySet<string>;
   resetKey: string;
@@ -568,7 +570,15 @@ export function AgentRuntimeThread({
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
   const previous = useRef<SendRowsCommit | null>(null);
-  const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
+  const rows = useSendRows(
+    previous,
+    sends.pending,
+    storedRows,
+    turns,
+    sessionId,
+    viewer,
+    refusedMessages
+  );
   const shellReports = useMemo(
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]

@@ -184,7 +184,8 @@ type MyAnswersV2Query struct {
 
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
+	withApproval := r.URL.Query().Get("approval_documents") == "true"
+	person, ok := h.personWithCredential(w, r)
 	if !ok {
 		return
 	}
@@ -199,7 +200,13 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
+	read := h.Asks.Reads.SaidByUnchecked
+	if withApproval {
+		read = h.Asks.Reads.SaidWithApprovalDocuments
+	} else {
+		person.Credential = nil
+	}
+	said, total, err := read(r.Context(), person, filters, page)
 	if err == nil {
 		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
 	}
@@ -216,12 +223,12 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 
 // ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
 func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, ok := h.person(w, r)
+	person, ok := h.personWithCredential(w, r)
 	if !ok {
 		return
 	}
 	page := asks.Page(query.PageQuery)
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, ownhistory.Filters{}, page)
+	said, total, err := h.Asks.Reads.SaidWithApprovalDocuments(r.Context(), person, ownhistory.Filters{}, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -253,6 +260,7 @@ func fillMyAnswer(row *displaymodel.MyAnswerRow, said asks.Said, reader *texttre
 		row.Owner.Issue, row.Project = &model.OpenAskIssue{Key: issue.Key, Title: issue.Title}, issue.Project
 	}
 	row.Owner.Document = said.Document
+	row.ApprovalDocuments = said.ApprovalDocuments
 	reader.Text(&row.QuestionTree, row.Question)
 	row.Answer = texttrees.NewAskAnswer(said.Answer, reader)
 	if reply := said.Reply; reply != nil {

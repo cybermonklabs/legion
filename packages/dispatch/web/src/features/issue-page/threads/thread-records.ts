@@ -5,6 +5,7 @@ import type {
   MessageRead,
   MessageThreadRow,
 } from "@legion/contracts";
+import type { QueryKey } from "@tanstack/react-query";
 
 import type {
   Actor,
@@ -64,6 +65,8 @@ export type ThreadRecord =
       readonly root: MessageWithTrees;
       readonly replies: readonly MessageWithTrees[];
     });
+
+export type ListedThreadRecord = ThreadRecord & { readonly queryKey: QueryKey };
 
 interface Post {
   readonly id: string;

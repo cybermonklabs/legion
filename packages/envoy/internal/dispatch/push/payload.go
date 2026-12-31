@@ -54,19 +54,23 @@ type notification struct {
 }
 
 type notificationData struct {
-	AskID    string   `json:"ask_id"`
-	Waiting  []string `json:"waiting"`
-	Complete bool     `json:"complete"`
-	AsOf     string   `json:"as_of"`
-	FoundAt  string   `json:"found_at"`
-	Navigate string   `json:"navigate"`
+	Title               string   `json:"title"`
+	Body                string   `json:"body"`
+	AskID               string   `json:"ask_id"`
+	RecipientLogin      string   `json:"recipient_login"`
+	ArtifactID          *string  `json:"artifact_id,omitempty"`
+	ApprovalArtifactIDs []string `json:"approval_artifact_ids,omitempty"`
+	Waiting             []string `json:"waiting"`
+	Complete            bool     `json:"complete"`
+	AsOf                string   `json:"as_of"`
+	FoundAt             string   `json:"found_at"`
+	Navigate            string   `json:"navigate"`
 }
 
 type message struct {
 	WebPush      int          `json:"web_push"`
 	Mutable      bool         `json:"mutable"`
 	Notification notification `json:"notification"`
-	AppBadge     int          `json:"app_badge"`
 }
 
 func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin string, found time.Time) ([]byte, error) {
@@ -75,6 +79,7 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	}
 	origin = strings.TrimRight(origin, "/")
 	var title, navigate string
+	var artifactID *string
 	switch {
 	case pair.IssueKey != nil && pair.IssueTitle != nil:
 		title = *pair.IssueKey + ": " + *pair.IssueTitle
@@ -82,18 +87,39 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	case pair.DocumentName != nil && pair.ProjectKey == "":
 		title = "Agent: " + *pair.DocumentName
 		navigate = origin + "/?item=" + url.QueryEscape(pair.AskID)
+		artifactID = pair.ArtifactID
 	case pair.DocumentName != nil && pair.DocumentSlug != nil:
 		title = pair.ProjectKey + ": " + *pair.DocumentName
 		navigate = origin + "/projects/" + url.PathEscape(pair.ProjectKey) + "/documents/" + url.PathEscape(*pair.DocumentSlug) + "?ask=" + url.QueryEscape(pair.AskID)
+		artifactID = pair.ArtifactID
 	default:
 		return nil, errors.New("push ask has no notification address")
 	}
-	m := message{WebPush: 8030, Mutable: true, AppBadge: len(person.pairs),
+	m := message{
+		WebPush: 8030,
+		Mutable: true,
 		Notification: notification{
-			Title: firstRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
-			Data: notificationData{AskID: pair.AskID, Waiting: person.ids, Complete: len(person.ids) == len(person.pairs),
-				AsOf: pair.AsOf.UTC().Format("2006-01-02T15:04:05.000Z07:00"), FoundAt: found.UTC().Format(time.RFC3339Nano), Navigate: navigate},
-		}}
+			Title:    "Dispatch",
+			Body:     "Open Dispatch to see what needs your attention.",
+			Navigate: origin,
+			Tag:      "dispatch-push",
+			Lang:     "en",
+			Mutable:  true,
+			Data: notificationData{
+				Title:               firstRunes(title, 200),
+				Body:                plainQuestion(pair.Question),
+				AskID:               pair.AskID,
+				RecipientLogin:      pair.Login,
+				ArtifactID:          artifactID,
+				ApprovalArtifactIDs: pair.ApprovalArtifactIDs,
+				Waiting:             person.ids,
+				Complete:            len(person.ids) == len(person.pairs),
+				AsOf:                pair.AsOf.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+				FoundAt:             found.UTC().Format(time.RFC3339Nano),
+				Navigate:            navigate,
+			},
+		},
+	}
 	payload, err := json.Marshal(m)
 	if err != nil || len(payload) <= webpush.MaxPlaintextSize {
 		return payload, err

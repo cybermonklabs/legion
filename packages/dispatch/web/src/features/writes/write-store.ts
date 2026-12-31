@@ -14,7 +14,10 @@ import {
 import {
   askAfterSignInNews,
   askSignInAgain,
+  failedRead,
   invalidateWaitingForPaused,
+  type ReadAccessChange,
+  subscribeReadAccess,
 } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { AuthenticatedUser } from "../../api/types";
@@ -33,6 +36,7 @@ import { newSendKey } from "../../lib/send-key";
 import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
+import { keptWriteLabel } from "./kept-write-label";
 import {
   endedWithoutVerdict,
   endingOf,
@@ -61,6 +65,8 @@ import {
   refusalFrom,
   requestFrom,
   resumesOnItsOwn,
+  type WriteLabelRefusal,
+  type WriteLabelSource,
   type WriteStorage,
   writeStorage,
 } from "./write-storage";
@@ -81,6 +87,8 @@ export interface WriteBase<D = unknown> {
   readonly login: string | undefined;
   readonly keyed: boolean;
   readonly label: string;
+  readonly labelRefusals?: readonly WriteLabelRefusal[];
+  readonly labelSource?: WriteLabelSource;
   readonly made: string;
   readonly presentation: Presentation;
   readonly subject: string | undefined;
@@ -105,8 +113,18 @@ export function isLive(write: Write): boolean {
 }
 
 function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
+  const { detail, id, issue, joined, key, keyed, kind, label, labelSource, login, presentation } =
+    write;
+  const {
+    labelRefusals,
+    made,
+    pressedAt,
+    pressedKey,
+    resumed,
+    retried,
+    sent,
+    signingOutElsewhere,
+  } = write;
   const { stored, subject, target, unseen, uploaded } = write;
   return {
     detail,
@@ -117,6 +135,8 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     keyed,
     kind,
     label,
+    labelRefusals,
+    labelSource,
     login,
     made,
     presentation,
@@ -144,6 +164,7 @@ export interface WriteKind<D, K = D> {
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
   readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
   readonly storedAs?: (kept: KeptWrite) => KeptWrite;
+  readonly labelSource?: (detail: D) => WriteLabelSource;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
   readonly named?: (detail: D) => readonly string[];
@@ -203,6 +224,41 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
 
+export function writeLabelSource(write: Write): WriteLabelSource | undefined {
+  return write.labelSource;
+}
+
+export function writeLabel(write: Write, refused: (reads: readonly QueryKey[]) => boolean): string {
+  const source = writeLabelSource(write);
+  return source !== undefined &&
+    (source.reads.length === 0 || (write.labelRefusals?.length ?? 0) > 0 || refused(source.reads))
+    ? source.fallback
+    : write.label;
+}
+
+function labelAccess(write: Write, { at, keys, refused }: ReadAccessChange): Write {
+  const source = write.labelSource;
+  if (source === undefined || source.reads.length === 0) return write;
+  const marked = new Map<string, number>(write.labelRefusals?.map(({ hash, at }) => [hash, at]));
+  const reads = new Set(source.reads.map((key) => hashKey(key)));
+  let changed = false;
+  for (const key of keys) {
+    const hash = hashKey(key);
+    if (!reads.has(hash)) continue;
+    const since = marked.get(hash);
+    if (refused && (since === undefined || at > since)) {
+      marked.set(hash, at);
+      changed = true;
+    } else if (!refused && since !== undefined && at > since) {
+      marked.delete(hash);
+      changed = true;
+    }
+  }
+  if (!changed) return write;
+  const labelRefusals = [...marked].map(([hash, at]) => ({ hash, at }));
+  return { ...write, labelRefusals: labelRefusals.length === 0 ? undefined : labelRefusals };
+}
+
 export function writeDraft(write: Write): string | undefined {
   if (write.status !== "refused") return undefined;
   const kind = kinds.get(write.kind);
@@ -253,6 +309,7 @@ interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
   readonly detail: D;
   readonly label: string;
+  readonly labelSource?: WriteLabelSource;
   readonly made?: string;
   readonly inline?: InlineRefusal;
   readonly subject?: string;
@@ -471,6 +528,15 @@ export class Writes {
     watchClarificationLandings(this);
     watcher?.(this);
     for (const kind of kinds.values()) kind.opened?.(client, this);
+    subscribeReadAccess(client, (change) => {
+      const login = signedInLogin(client);
+      if (login === undefined) return;
+      for (const entry of this.#entries.values()) {
+        if (entry.write.login !== login) continue;
+        const write = labelAccess(entry.write, change);
+        if (write !== entry.write) this.#update(entry, write);
+      }
+    });
   }
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
@@ -573,6 +639,7 @@ export class Writes {
         keyed: spec.keyed ?? goesUnderKey(request ?? { method: spec.method }),
         kind: spec.kind.name,
         label: spec.label,
+        labelSource: spec.labelSource ?? spec.kind.labelSource?.(spec.detail),
         login,
         made: spec.made ?? DEFAULT_MADE,
         presentation: spec.presentation,
@@ -1023,6 +1090,11 @@ export class Writes {
         keyed: kept.keyed,
         kind: kept.kind,
         label: kept.label,
+        labelRefusals: kept.labelRefusals,
+        labelSource:
+          kind === plainWrite
+            ? keptWriteLabel(kept)
+            : (kept.labelSource ?? kind.labelSource?.(detail)),
         login: kept.login,
         made: kept.made,
         presentation:
@@ -1057,12 +1129,36 @@ export class Writes {
       now,
       entry.write.unseen
     );
-    const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
+    const write: Write = {
+      ...this.#labelAccessOnEntry(entry.write),
+      claimed: false,
+      refusal,
+      status: "refused",
+    };
     this.#entries.set(entry.write.id, entry);
     this.#update(entry, { ...write, claimed: this.#claimed(write, refusal) });
   }
 
+  #labelAccessOnEntry(write: Write): Write {
+    const source = write.labelSource;
+    if (
+      source === undefined ||
+      write.login !== signedInLogin(this.#client) ||
+      (write.labelRefusals === undefined &&
+        !source.reads.some((key) => failedRead(this.#client, key)?.refused === true))
+    ) {
+      return write;
+    }
+    let current = write;
+    const unsubscribe = subscribeReadAccess(this.#client, (change) => {
+      current = labelAccess(current, change);
+    });
+    unsubscribe();
+    return current;
+  }
+
   #join(entry: Entry, from: From): void {
+    entry.write = this.#labelAccessOnEntry(entry.write);
     this.#entries.set(entry.write.id, entry);
     this.#goOut(entry);
     const settled = Promise.withResolvers<unknown>();
@@ -1483,6 +1579,8 @@ export class Writes {
       keyed: write.keyed,
       kind: write.kind,
       label: write.label,
+      ...(write.labelRefusals === undefined ? {} : { labelRefusals: write.labelRefusals }),
+      ...(write.labelSource === undefined ? {} : { labelSource: write.labelSource }),
       login: write.login,
       made: write.made,
       presentation:
@@ -1490,7 +1588,11 @@ export class Writes {
           ? "indicator"
           : write.presentation,
       pressedAt: write.pressedAt,
-      request: entry.request === null ? null : keptRequest(entry.request),
+      request:
+        entry.request === null ||
+        (write.labelSource !== undefined && entry.request.path === undefined)
+          ? null
+          : keptRequest(entry.request),
       sent: write.sent,
       state,
       ...(write.subject === undefined ? {} : { subject: write.subject }),

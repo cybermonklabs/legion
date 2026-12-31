@@ -49,7 +49,7 @@ export function PhoneNotifications(): ReactNode {
     mutationFn: (press: PushTurnPress) =>
       press.turn === "off"
         ? disablePush(press.registration, press.subscription, press.login)
-        : enablePush(press.key, press.login),
+        : enablePush(press.key, press.login, queries),
     onError: (error, press) => {
       queries.setQueryData(pushDeviceQuery(press.login).queryKey, { ...press.current, error });
     },

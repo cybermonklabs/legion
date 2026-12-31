@@ -10,13 +10,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRefusedReads } from "../../api/page-error";
 import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
-import { referenceTargetKind } from "./target-id";
+import { referenceReadKeys, referenceTargetKind } from "./target-id";
 import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
 import { firstWordedBlock } from "./tree-fragment";
 
@@ -376,8 +377,26 @@ interface Projected {
   readonly pointers: ReadonlyMap<string, string>;
 }
 
+function readableReferenceMap<T>(
+  entries: ReadonlyMap<string, T>,
+  readable: (reference: string) => boolean
+): ReadonlyMap<string, T> {
+  let visible: Map<string, T> | undefined;
+  for (const reference of entries.keys()) {
+    if (readable(reference)) continue;
+    visible ??= new Map(entries);
+    visible.delete(reference);
+  }
+  return visible ?? entries;
+}
+
 export function ReferenceNamesProvider({ children }: { children: ReactNode }): ReactNode {
   const [{ cited, value }, publish] = useReducer(withPublication, NO_PUBLICATIONS);
+  const refused = useRefusedReads();
+  const readable = useCallback(
+    (reference: string) => !refused(referenceReadKeys(parseNodeReference(reference))),
+    [refused]
+  );
   const reported = useRef(new Map<string, Named>());
   const [version, setVersion] = useState(0);
   const onName = useCallback<NameReport>((reference, named) => {
@@ -397,6 +416,7 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     const pointers = new Map<string, string>();
     const blank = new Set<string>();
     for (const [reference, { line, name, pointer }] of reported.current) {
+      if (!readable(reference)) continue;
       if (name === "") blank.add(reference);
       else if (name !== undefined) names.set(reference, name);
       if (line !== undefined && line !== "") lines.set(reference, line);
@@ -408,36 +428,38 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       names: names.size === 0 ? NO_NAMES : names,
       pointers: pointers.size === 0 ? NO_NAMES : pointers,
     };
-  }, [version]);
+  }, [readable, version]);
   const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,
       asked,
-      cited,
-      deleted,
+      cited: readableReferenceMap(cited, readable),
+      deleted: readableReferenceMap(deleted, readable),
       edited,
       gone,
       lines: projected.lines,
       names: projected.names,
       pointers: projected.pointers,
-      statuses,
+      statuses: readableReferenceMap(statuses, readable),
       unnamed: including(unnamed, projected.blank),
     }),
-    [ambiguous, asked, cited, deleted, edited, gone, projected, statuses, unnamed]
+    [ambiguous, asked, cited, deleted, edited, gone, projected, readable, statuses, unnamed]
   );
   const projections = useMemo(
     () =>
-      [...readings].map(([reference, reading]) => (
-        <NameProjection
-          deletion={deleted.get(reference)}
-          key={reference}
-          onName={onName}
-          reading={reading}
-          reference={reference}
-        />
-      )),
-    [deleted, onName, readings]
+      [...readings]
+        .filter(([reference]) => readable(reference))
+        .map(([reference, reading]) => (
+          <NameProjection
+            deletion={deleted.get(reference)}
+            key={reference}
+            onName={onName}
+            reading={reading}
+            reference={reference}
+          />
+        )),
+    [deleted, onName, readable, readings]
   );
   return (
     <ReferenceNamesRegistry.Provider value={publish}>

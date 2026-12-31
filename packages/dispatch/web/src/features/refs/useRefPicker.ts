@@ -1,13 +1,14 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { useRefusedReads } from "../../api/page-error";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
-import { readRecents } from "../search/recents";
+import { recentReadKeys, useReadableRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
@@ -49,6 +50,7 @@ import {
   parseNodeReference,
   shortForm,
 } from "./routes";
+import { referenceReadKeys } from "./target-id";
 import { cutScope, EMPTY_CUT } from "./task-comments";
 import { excerptSource, textSourceKind, textSourceOf } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
@@ -87,6 +89,11 @@ export interface RefPicker {
   readonly openParts: (id: string) => void;
 }
 
+interface PickerRow extends RefPickerRow {
+  readonly hit?: SearchResult;
+  readonly readKeys?: readonly QueryKey[];
+}
+
 function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
 }
@@ -117,7 +124,7 @@ function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   return named === undefined ? matchedWords(hit) : { label: named };
 }
 
-function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
+function searchRows(hits: readonly SearchResult[], sourceKey: QueryKey): PickerRow[] {
   return hits.flatMap((hit) => {
     const route = nodeRouteFromHref(hit.href);
     const kind = searchResultKind(hit.kind);
@@ -140,11 +147,13 @@ function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
         partsHolder = { ...holder, block: undefined, item: { id: hit.id, kind: "ask" } };
       }
     }
-    const node: RefPickerRow = {
+    const node: PickerRow = {
       detail: shortForm(holder),
+      hit,
       id: `ref-picker-${kind}-${reference}`,
       kind,
       ...hitLabel(hit),
+      readKeys: [sourceKey, ...referenceReadKeys(holder)],
       reference,
       ...(kind === "issue" || partsHolder === undefined
         ? {}
@@ -158,9 +167,11 @@ function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
       node,
       {
         detail: blockDetail(node, block),
+        hit,
         id: `ref-picker-${blockKind}-${blockReference}`,
         kind: blockKind,
         ...matchedWords(hit),
+        readKeys: [sourceKey, ...referenceReadKeys(block)],
         reference: blockReference,
       },
     ];
@@ -203,7 +214,7 @@ function partyRow(
   };
 }
 
-function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
+function documentRows(artifacts: readonly ArtifactWithTrees[], listKey: QueryKey): PickerRow[] {
   return artifacts.map((artifact) => {
     const route = documentRoute(artifact);
     return {
@@ -211,6 +222,7 @@ function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
       id: `ref-picker-agent-document-${artifact.id}`,
       kind: "document",
       label: artifact.name,
+      readKeys: [listKey, ...referenceReadKeys(route), ["artifact", artifact.id]],
       reference: buildDispatchReference(route),
     };
   });
@@ -231,10 +243,11 @@ function blockDetail(
 }
 
 function blockRows(
-  holder: Pick<RefPickerRow, "kind" | "label">,
+  holder: PickerRow,
   address: string,
-  references: GraphReferences
-): RefPickerRow[] {
+  references: GraphReferences,
+  listKey: QueryKey
+): PickerRow[] {
   const route = parseNodeReference(address);
   if (route === undefined) return [];
   return (references.edges ?? []).flatMap((edge) => {
@@ -248,9 +261,11 @@ function blockRows(
     return [
       {
         detail: blockDetail(holder, blockRoute),
+        hit: holder.hit,
         id: `ref-picker-block-${blockId}`,
         kind: blockKindOf(holder.kind),
         label: oneLine(markdown),
+        readKeys: [listKey, ...referenceReadKeys(blockRoute), ...(holder.readKeys ?? [])],
         reference: buildDispatchReference(blockRoute),
         ...(tree === undefined
           ? {}
@@ -285,6 +300,7 @@ export function useRefPicker({
   text,
   words = REF_PICKER_DEFAULT_WORDS,
 }: RefPickerOptions): RefPicker {
+  const client = useQueryClient();
   const trigger = enabled ? readTrigger(text, caret, links, doors) : undefined;
   const [dismissed, setDismissed] = useState<RefPickerTrigger | undefined>(undefined);
   const dismissedHere =
@@ -320,7 +336,10 @@ export function useRefPicker({
     wordsToFind.length >= minimumLength &&
     wordsToFind.length <= SEARCH_QUERY_MAX;
   const {
+    canShow,
     search,
+    sourceKey,
+    visibleResults,
     waiting: typing,
     wholeError,
   } = useTieredSearch({
@@ -334,6 +353,10 @@ export function useRefPicker({
     },
     words: wordsToFind,
   });
+  const refused = useRefusedReads();
+  const canUseRow = (row: PickerRow) =>
+    !refused(row.readKeys ?? referenceReadKeys(parseNodeReference(row.reference))) &&
+    (row.hit === undefined || canShow(row.hit));
   const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
   const live = useAgentRows(readsParties);
   const { refetch: refreshAgents } = live;
@@ -350,17 +373,28 @@ export function useRefPicker({
   const users = useQuery({ ...usersQuery(), enabled: readsUsers });
   const showsRecents = open && door !== "parties" && query === "";
   const viewer = useQuery({ ...whoAmIQuery(), enabled: false });
+  const recents = useReadableRecents(viewer.data?.login, showsRecents);
   const readsComponents = open && door === "all" && query !== "" && componentProject !== undefined;
   const architecture = useQuery({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  const collaboratorData = refused([
+    issueCollaboratorsQuery(issueKey).queryKey,
+    ["issue", issueKey],
+  ])
+    ? undefined
+    : collaborators.data;
+  const userData = refused([usersQuery().queryKey]) ? undefined : users.data;
+  const architectureData = refused([architectureQuery(componentProject).queryKey])
+    ? undefined
+    : architecture.data;
   const listed = useMemo(() => {
     if (!open) return [];
     const stopped = live.current
       ? stoppedRoleOptions(
           live.agents,
-          collaborators.data?.agents ?? [],
+          collaboratorData?.agents ?? [],
           agentText,
           words.stoppedRole
         )
@@ -378,8 +412,8 @@ export function useRefPicker({
       if (row !== undefined) (row.kind === "agent" ? agents : roles).push(row);
     }
     const logins = new Set([
-      ...(collaborators.data?.people ?? []).map((person) => person.login),
-      ...(users.data ?? []).map((user) => user.login),
+      ...(collaboratorData?.people ?? []).map((person) => person.login),
+      ...(userData ?? []).map((user) => user.login),
     ]);
     const people = [...logins].map(
       (login): RefPickerRow => ({
@@ -390,7 +424,7 @@ export function useRefPicker({
         reference: buildDispatchReference({ kind: "person", login }),
       })
     );
-    const components = (architecture.data?.components ?? []).map(
+    const components = (architectureData?.components ?? []).map(
       (component): RefPickerRow => ({
         detail: component.id,
         id: `ref-picker-component-${component.id}`,
@@ -406,23 +440,23 @@ export function useRefPicker({
     return [...agents, ...roles, ...people, ...components];
   }, [
     agentText,
-    architecture.data,
-    collaborators.data,
+    architectureData,
+    collaboratorData,
     componentProject,
     delivers,
     live.agents,
     live.current,
     open,
-    users.data,
+    userData,
     words.sessionNames,
     words.stoppedRole,
   ]);
 
   const holdingSearchRows = searching && (typing || search.isPlaceholderData);
-  const drawn = useMemo(() => {
+  const candidates = useMemo<readonly PickerRow[]>(() => {
     if (!open || door === undefined) return [];
     if (showsRecents) {
-      return readRecents(viewer.data?.login).flatMap((item): RefPickerRow[] => {
+      return recents.flatMap((item): PickerRow[] => {
         const route = nodeRouteFromHref(item.path);
         if (route === undefined) return [];
         const kind = route.kind === "issue" ? "issue" : "document";
@@ -434,6 +468,7 @@ export function useRefPicker({
             id: `ref-picker-recent-${reference}`,
             kind,
             label: item.label,
+            readKeys: recentReadKeys(client, item),
             reference,
           },
         ];
@@ -449,7 +484,7 @@ export function useRefPicker({
       ...rankPickerRows(
         [
           ...(searching
-            ? searchRows(search.data?.results ?? []).map((row) =>
+            ? searchRows(visibleResults, sourceKey).map((row) =>
                 holdingSearchRows ? { ...row, held: true } : row
               )
             : []),
@@ -460,6 +495,7 @@ export function useRefPicker({
       ),
     ];
   }, [
+    client,
     componentProject,
     door,
     extraRows,
@@ -467,45 +503,43 @@ export function useRefPicker({
     listed,
     open,
     query,
-    search.data,
+    recents,
     searching,
     showsRecents,
-    viewer.data?.login,
+    sourceKey,
+    visibleResults,
   ]);
+  const drawn = candidates.filter(canUseRow);
   const opened =
     openedId === undefined ? undefined : drawn.find((row) => row.id === openedId && !row.held);
   const openedParts = opened?.parts;
   const openedNode = openedParts?.kind === "blocks" ? openedParts.address : undefined;
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
+  const partsKey = ["references", "to", openedNode, "part_of"] as const;
   const parts = useQuery({
     enabled: openedNode !== undefined,
     queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
-    queryKey: ["references", "to", openedNode, "part_of"],
+    queryKey: partsKey,
   });
+  const documentsRead = agentArtifactsQuery(openedSession);
   const documents = useQuery({
-    ...agentArtifactsQuery(openedSession),
+    ...documentsRead,
     enabled: openedSession !== undefined,
   });
-
-  const { partsNote, rows } = useMemo((): {
-    readonly partsNote: string | undefined;
-    readonly rows: readonly RefPickerRow[];
-  } => {
-    if (opened === undefined || openedParts === undefined)
-      return { partsNote: undefined, rows: drawn };
-    const held =
-      openedParts.kind === "documents"
-        ? documents.data === undefined
-          ? undefined
-          : documentRows(documents.data)
-        : parts.data === undefined
-          ? undefined
-          : blockRows(opened, openedParts.address, parts.data);
-    return {
-      partsNote: held?.length === 0 ? words.parts[openedParts.kind].none : undefined,
-      rows: held === undefined ? drawn : [...drawn, ...held],
-    };
-  }, [documents.data, drawn, opened, openedParts, parts.data, words.parts]);
+  const documentData = refused([documentsRead.queryKey]) ? undefined : documents.data;
+  const partsData = refused([partsKey]) ? undefined : parts.data;
+  const children =
+    openedParts?.kind === "documents" && documentData !== undefined
+      ? documentRows(documentData, documentsRead.queryKey)
+      : opened !== undefined && openedParts?.kind === "blocks" && partsData !== undefined
+        ? blockRows(opened, openedParts.address, partsData, partsKey)
+        : undefined;
+  const shownChildren = children?.filter(canUseRow);
+  const partsNote =
+    openedParts !== undefined && shownChildren?.length === 0
+      ? words.parts[openedParts.kind].none
+      : undefined;
+  const rows = shownChildren === undefined ? drawn : [...drawn, ...shownChildren];
 
   const ordered = rows.filter((row) => !row.held);
   const active = (sameQuery ? ordered.find((row) => row.id === activeId) : undefined) ?? ordered[0];
@@ -556,8 +590,10 @@ export function useRefPicker({
   const visible = open && !closeEmptyQuery;
   const selectionPending = holdingSearchRows && ordered.length === 0;
 
-  const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
+  const insertion = (row: PickerRow | undefined): RefPickerInsertion | undefined =>
+    row === undefined || trigger === undefined || !canUseRow(row)
+      ? undefined
+      : insertionFor(row, trigger, caret);
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };
@@ -573,7 +609,7 @@ export function useRefPicker({
       );
       return { action: "moved" };
     }
-    if (key === "ArrowRight" && active?.parts !== undefined) {
+    if (key === "ArrowRight" && active?.parts !== undefined && canUseRow(active)) {
       setOpenedId(active.id);
       return { action: "opened-parts" };
     }
@@ -601,7 +637,7 @@ export function useRefPicker({
     selectionPending,
     openParts: (id: string) => {
       const row = ordered.find((candidate) => candidate.id === id);
-      if (row?.parts !== undefined) setOpenedId(row.id);
+      if (row?.parts !== undefined && canUseRow(row)) setOpenedId(row.id);
     },
     rows,
     parties,

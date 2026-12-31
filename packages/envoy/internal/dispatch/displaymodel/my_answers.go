@@ -17,19 +17,20 @@ type MyAnswerReply struct {
 }
 
 type MyAnswerItem struct {
-	Kind         string             `json:"kind"`
-	At           time.Time          `json:"at"`
-	AskID        string             `json:"ask_id"`
-	Ref          string             `json:"ref"`
-	Question     string             `json:"question"`
-	QuestionTree DisplayTree        `json:"question_tree,omitempty"`
-	AskKind      string             `json:"ask_kind"`
-	AskState     string             `json:"ask_state" closedset:"ask_state"`
-	EditedAt     *string            `json:"edited_at"`
-	Owner        model.OpenAskOwner `json:"owner"`
-	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
-	Current      bool               `json:"current"`
-	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	Kind              string                      `json:"kind"`
+	At                time.Time                   `json:"at"`
+	AskID             string                      `json:"ask_id"`
+	Ref               string                      `json:"ref"`
+	Question          string                      `json:"question"`
+	QuestionTree      DisplayTree                 `json:"question_tree,omitempty"`
+	AskKind           string                      `json:"ask_kind"`
+	AskState          string                      `json:"ask_state" closedset:"ask_state"`
+	EditedAt          *string                     `json:"edited_at"`
+	Owner             model.OpenAskOwner          `json:"owner"`
+	Answer            *AskAnswerWithTree          `json:"answer,omitempty"`
+	Current           bool                        `json:"current"`
+	Reply             *MyAnswerReply              `json:"reply,omitempty"`
+	ApprovalDocuments []model.AskApprovalDocument `json:"approval_documents,omitempty"`
 	model.NamedDocument
 }
 

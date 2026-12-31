@@ -53,6 +53,24 @@ test("captured artifact reads and approvals parse", () => {
   }
 });
 
+const approvalDocument = {
+  artifact_id: "00000000-0000-4000-8000-000000000004",
+  name: "Member ledger",
+  version: 1,
+  requested_version: 1,
+};
+
+test("approval document parsing preserves the server-provided address", () => {
+  const address = { project: "V1MEM", slug: "member-ledger" };
+  const parsed = contract.AskApprovalDocumentSchema.safeParse({ ...approvalDocument, address });
+  expect(parsed).toMatchObject({ success: true, data: { address } });
+});
+
+test("approval document parsing accepts a legacy payload without an address", () => {
+  const parsed = contract.AskApprovalDocumentSchema.parse(approvalDocument);
+  expect(parsed).toStrictEqual(approvalDocument);
+});
+
 test("the artifact approval reader refuses an undeclared member", () => {
   const approval = captured("v1-artifact.json").own?.approval as Json;
   expect(contract.ArtifactApprovalSchema.safeParse(approval).success).toBeTrue();

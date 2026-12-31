@@ -44,6 +44,7 @@ import {
 } from "./keyed-write";
 import { useStableMutationOptions } from "./stable-mutation-options";
 import type { WritePick } from "./write-groups";
+import type { WriteLabelSource } from "./write-storage";
 import {
   endingLeftOpen,
   isLive,
@@ -59,6 +60,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   "mutationFn" | "networkMode" | "onSuccess"
 > & {
   readonly label: (variables: TVariables) => string;
+  readonly labelSource?: (variables: TVariables) => WriteLabelSource | undefined;
   readonly made?: string | ((variables: TVariables) => string | undefined);
   readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   readonly file?: (variables: TVariables) => File | undefined;
@@ -325,6 +327,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   keyed,
   kind,
   label,
+  labelSource,
   made,
   method,
   onError,
@@ -384,6 +387,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         keyed,
         kind: kindOf(variables),
         label: label(variables),
+        labelSource: labelSource?.(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
         press: madeUnder.get(press)?.press,

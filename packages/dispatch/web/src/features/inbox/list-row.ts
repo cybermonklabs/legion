@@ -1,6 +1,8 @@
 import type { InboxThreadKind } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import type { QueryKey } from "@tanstack/react-query";
 
+import { approvalDocumentReadKeys } from "../../api/other-reads";
 import type {
   ApprovalGateLine,
   Ask,
@@ -13,10 +15,14 @@ import type {
 } from "../../api/types";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
+import { approvalDocuments } from "../doc/form-refusals";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
+import { referenceReadKeys } from "../refs/target-id";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
+
+export type RefusedReads = (keys: readonly QueryKey[]) => boolean;
 
 export interface AnsweredAsk {
   readonly entries: readonly [MyAnswerRow, ...MyAnswerRow[]];
@@ -189,4 +195,105 @@ export function answeredReferenceRoute(answered: AnsweredAsk): DispatchReference
     project: document.project,
     slug: document.slug,
   };
+}
+
+type AskWithDocument = Ask & Partial<Pick<InboxRow, "document">>;
+
+function askDocumentAddresses(
+  ask: AskWithDocument,
+  includeApprovalDocument = true
+): { id: string | null | undefined; key: QueryKey }[] {
+  const addresses: { id: string | null | undefined; key: QueryKey }[] = [];
+  const issue = ask.issue_key;
+  if (ask.document !== undefined) {
+    addresses.push({
+      id: ask.artifact_id,
+      key: ["doc-summary", ask.document.project, ask.document.slug],
+    });
+  }
+  if (issue !== null && ask.block_artifact !== undefined) {
+    const { id, slug } = ask.block_artifact;
+    addresses.push({ id, key: ["artifacts", issue, slug] });
+  }
+  for (const { document, id } of [
+    { document: ask.anchor_artifact, id: ask.anchor?.artifact_id },
+    ...(includeApprovalDocument
+      ? [{ document: ask.approval_artifact, id: ask.approval?.artifact_id }]
+      : []),
+  ]) {
+    if (document === undefined || id === undefined) continue;
+    if (issue !== null) addresses.push({ id, key: ["artifacts", issue, document.slug] });
+    else if (document.project !== "") {
+      addresses.push({ id, key: ["doc-summary", document.project, document.slug] });
+    }
+  }
+  return addresses;
+}
+
+export function askDocumentReadKeys(ask: AskWithDocument, id: string): QueryKey[] {
+  const document = approvalDocuments(ask.approval).find(({ artifact_id }) => artifact_id === id);
+  const reads: QueryKey[] =
+    document === undefined ? [["artifact", id]] : approvalDocumentReadKeys(document);
+  if (reads.length > 1) return reads;
+  for (const candidate of askDocumentAddresses(ask)) {
+    if (candidate.id === id) reads.push(candidate.key);
+  }
+  return reads;
+}
+
+export function readableApprovalGate(
+  row: InboxListRow,
+  refused: RefusedReads
+): readonly ApprovalGateLine[] | undefined {
+  return rowApprovalGate(row)?.filter(
+    ({ artifact_id: id }) =>
+      id === null ||
+      !refused(row.kind === "ask" ? askDocumentReadKeys(row.ask, id) : [["artifact", id]])
+  );
+}
+
+export function inboxRowReadKeys(
+  row: InboxListRow,
+  { includeApprovalDocument = true }: { readonly includeApprovalDocument?: boolean } = {}
+): readonly QueryKey[] {
+  switch (row.kind) {
+    case "ask": {
+      const { ask } = row;
+      const issue = askIssueKey(ask);
+      const reads: QueryKey[] = [["ask", ask.id]];
+      if (issue !== null) reads.push(["issue", issue]);
+      const approvalId = includeApprovalDocument ? ask.approval?.artifact_id : undefined;
+      for (const { id, key } of askDocumentAddresses(ask, includeApprovalDocument)) {
+        if (approvalId === undefined || id !== approvalId) reads.push(key);
+      }
+      if (approvalId !== undefined) reads.push(...askDocumentReadKeys(ask, approvalId));
+      for (const id of [
+        ask.artifact_id,
+        ask.anchor?.artifact_id,
+        ask.block_artifact?.id,
+        ask.question_document,
+      ]) {
+        if (id != null) reads.push(["artifact", id]);
+      }
+      return reads;
+    }
+    case "thread": {
+      const thread = inboxThreadRow(row.thread);
+      if (thread.kind === "agent") {
+        const keys = ["agents", thread.session.id, "messages"];
+        return [keys, [...keys, "message", thread.thread_id]];
+      }
+      const reads = referenceReadKeys(threadReferenceRoute(thread));
+      for (const id of [thread.anchor?.artifact_id, thread.question_document]) {
+        if (id != null) reads.push(["artifact", id]);
+      }
+      return reads;
+    }
+    case "answered": {
+      const reads = referenceReadKeys(answeredReferenceRoute(row.answered));
+      const document = row.answered.entries[0].question_document;
+      if (document != null) reads.push(["artifact", document]);
+      return reads;
+    }
+  }
 }

@@ -14,7 +14,6 @@ import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
 import {
   type InboxListRow,
-  rowApprovalGate,
   rowId,
   rowLastActivityAt,
   rowPriority,
@@ -99,7 +98,7 @@ export function shortRowMarks(
 }
 
 export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
-  if (part === "approval") return <RowApprovalMark gate={rowApprovalGate(row)} />;
+  if (part === "approval") return <RowApprovalMark row={row} />;
   return part === "kind" ? <RowKindIcon type={rowType(row)} /> : null;
 }
 

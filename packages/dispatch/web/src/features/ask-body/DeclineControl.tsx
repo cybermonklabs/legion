@@ -273,6 +273,7 @@ export function DeclineControl({
   const setOpen = onOpenChange;
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
+    fallbackLabel: "Decline",
     keepsRefusal: true,
     request: (press) => declineAskRequest(press.ask.id, press.input),
     subject: (press) => declineSubject(press.ask.id),

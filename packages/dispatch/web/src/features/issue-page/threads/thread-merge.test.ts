@@ -7,7 +7,7 @@ import commentsInAuthorBody from "./fixtures/comments-in-author.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesInAuthorBody from "./fixtures/messages-in-author.json";
-import { mergeThreads, type ThreadPage } from "./thread-merge";
+import { mergeThreads as merge, type ThreadPage } from "./thread-merge";
 
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
@@ -21,6 +21,22 @@ const MINE = [
 
 function ids(rows: readonly { readonly id: string }[]): string[] {
   return rows.map((row) => row.id.slice(0, 8));
+}
+
+function mergeThreads({
+  mine,
+  routes,
+  shown,
+}: {
+  readonly mine?: string;
+  readonly routes: readonly (readonly ThreadPage[] | undefined)[];
+  readonly shown: number;
+}) {
+  return merge({
+    mine,
+    routes: routes.map((pages, route) => ({ pages, queryKey: [route] })),
+    shown,
+  });
 }
 
 function movedTo<P extends ThreadPage>(page: P, from: string, to: string): P {
@@ -213,7 +229,14 @@ test("a thread that stands on two pages of its route is drawn once, at its newes
 });
 
 test("All draws no row while one of its three first pages has not answered", () => {
-  const merged = mergeThreads({ routes: [[COMMENTS], [], [ASKS]], shown: 20 });
+  const merged = mergeThreads({ routes: [[COMMENTS], undefined, [ASKS]], shown: 20 });
   expect(merged.rows).toEqual([]);
   expect(merged.refill).toEqual([]);
+});
+
+test("an answered route with no pages leaves the other routes' rows available", () => {
+  const merged = mergeThreads({ routes: [[COMMENTS], [], [ASKS]], shown: 20 });
+  expect(ids(merged.rows)).toContain("b5979723");
+  expect(ids(merged.rows)).toContain("267776fd");
+  expect(ids(merged.rows)).not.toContain("1d7c4317");
 });

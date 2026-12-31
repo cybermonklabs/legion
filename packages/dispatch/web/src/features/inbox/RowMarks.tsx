@@ -1,13 +1,15 @@
 import { KindGlyph } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
-import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "../../api/types";
+import type { ArtifactApproval, InboxThreadType } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { badgeMed } from "../../theme/classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
+import { type InboxListRow, readableApprovalGate, rowApprovalGate } from "./list-row";
+import { InboxRefusedReads } from "./readable-approval";
 
 export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
@@ -34,11 +36,9 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
   return state === "draft" ? "not_requested" : state;
 }
 
-export function RowApprovalMark({
-  gate,
-}: {
-  gate: readonly ApprovalGateLine[] | undefined;
-}): ReactNode {
+export function RowApprovalMark({ row }: { row: InboxListRow }): ReactNode {
+  const refused = useContext(InboxRefusedReads);
+  const gate = refused === undefined ? rowApprovalGate(row) : readableApprovalGate(row, refused);
   if (gate === undefined) return null;
   const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
   if (line === undefined) return null;

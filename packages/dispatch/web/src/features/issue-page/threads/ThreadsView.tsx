@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
+import { failedRead, threadListRefusalOrder } from "../../../api/query-client";
 import type { Message } from "../../../api/types";
 import { firstFocusableIn } from "../../../components/focus-place";
 import { focusGoesTo } from "../../../components/press-focus";
@@ -23,12 +24,12 @@ import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import { type ListedThreadRecord, type ThreadRecord, threadRecords } from "./thread-records";
 
 const SIDE_BY_SIDE_QUERY = "(min-width: 64rem)";
 
 interface DrawnRecord {
-  readonly record: ThreadRecord;
+  readonly record: ListedThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }
 
@@ -52,32 +53,62 @@ export function ThreadsView({
   }
   const [sent, setSent] = useState<Message>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
+  const listed = record === undefined ? undefined : lists.records.get(record);
+  const client = useQueryClient();
+  const listedRefusalOrder = threadListRefusalOrder(client, issue.key, record?.toLowerCase());
+  const listedSource = useRef<{
+    readonly id: string;
+    readonly issueKey: string;
+    readonly queryKey: QueryKey;
+  }>(undefined);
+  const source = listedSource.current;
+  const previousSource =
+    source?.id === record && source?.issueKey === issue.key ? source : undefined;
+  const previousRefusalOrder =
+    previousSource === undefined
+      ? 0
+      : (failedRead(client, previousSource.queryKey)?.refusalOrder ?? 0);
+  const refusalOrder =
+    listed === undefined
+      ? Math.max(listedRefusalOrder, previousRefusalOrder) || undefined
+      : undefined;
+  const justSent =
+    sent !== undefined && sent.id === record
+      ? threadRecords({ message: sent, replies: null })[0]
+      : undefined;
   const held =
-    record === undefined
-      ? undefined
-      : (lists.records.get(record) ??
-        (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
+    listed ?? (justSent !== undefined && lists.readable(justSent) ? justSent : undefined);
   const lookup = useThreadLookup(
     issue.key,
     record,
-    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined
+    held !== undefined ? true : lists.settled && !lists.reading ? false : undefined,
+    refusalOrder
   );
   const found = held ?? (lookup.kind === "found" ? lookup.record : undefined);
   const lastDrawn = useRef<DrawnRecord | undefined>(undefined);
   const kept =
-    found === undefined && lookup.kind === "reading" && lastDrawn.current?.record.id === record
+    found === undefined &&
+    lookup.kind === "reading" &&
+    lastDrawn.current?.record.id === record &&
+    lastDrawn.current !== undefined &&
+    lists.readable(lastDrawn.current.record)
       ? lastDrawn.current
       : undefined;
   const opened = found ?? kept?.record;
-  const thread: readonly ThreadRecord[] =
+  const thread = (
     kept?.thread ??
     (opened === undefined
       ? []
       : held === undefined && lookup.kind === "found"
         ? lookup.thread
-        : [...lists.records.values()].filter((one) => one.thread === opened.thread));
+        : [...lists.records.values()].filter((one) => one.thread === opened.thread))
+  ).filter((one) => one.id === opened?.id || lists.readable(one));
   useLayoutEffect(() => {
-    lastDrawn.current = opened === undefined ? undefined : { record: opened, thread };
+    lastDrawn.current = listed === undefined ? kept : { record: listed, thread };
+    listedSource.current =
+      listed === undefined
+        ? previousSource
+        : { id: listed.id, issueKey: issue.key, queryKey: listed.queryKey };
   });
   if (placing !== undefined && opened !== undefined) {
     setPlacing(undefined);

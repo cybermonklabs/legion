@@ -3,7 +3,8 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { projectVisibilityKey } from "../../api/other-reads";
+import { usePageRead, useRefusedReads } from "../../api/page-error";
 import {
   prioritySummaryQuery,
   projectsQuery,
@@ -187,11 +188,11 @@ export function Sidebar({
     queryKey: PINNED_ISSUES_KEY,
     queryFn: () => api.listIssues({ pinned: true }),
   });
-  const pinnedIssues = usePageRead(PINNED_ISSUES_KEY, pinned).replaced ? undefined : pinned.data;
-  const projects = useQuery(projectsQuery());
-  const listedProjects = usePageRead(projectsQuery().queryKey, projects).replaced
-    ? undefined
-    : projects.data;
+  const pinnedRead = usePageRead(PINNED_ISSUES_KEY, pinned);
+  const projectOptions = projectsQuery();
+  const projects = useQuery(projectOptions);
+  const projectsRead = usePageRead(projectOptions.queryKey, projects);
+  const refused = useRefusedReads();
   const prioritySummary = useQuery(prioritySummaryQuery()).data;
   const priorityFaults =
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
@@ -225,7 +226,7 @@ export function Sidebar({
       </button>
     );
 
-  if (pinned.isPending || projects.isPending) {
+  if (pinnedRead.kind === "loading" || projectsRead.kind === "loading") {
     return (
       <>
         {hideControl}
@@ -236,20 +237,21 @@ export function Sidebar({
       </>
     );
   }
-  if (pinnedIssues === undefined || listedProjects === undefined) {
-    return (
-      <>
-        {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
-      </>
-    );
-  }
+  const pinnedRows = pinnedRead.replaced
+    ? []
+    : (pinned.data ?? []).filter((issue) => !refused([["issue", issue.key]]));
+  const projectRows = projectsRead.replaced
+    ? []
+    : (projects.data ?? []).filter(({ key }) => !refused([projectVisibilityKey(key)]));
 
   return (
     <>
       {hideControl}
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <nav aria-label="Navigation" className="mt-8 space-y-5">
+        {pinnedRead.replaced || projectsRead.replaced ? (
+          <p className={`text-sm ${railDangerText}`}>Could not load navigation.</p>
+        ) : null}
         <section className="flex items-center gap-1">
           <RailInboxLink onNavigate={onNavigate} />
           {}
@@ -348,12 +350,12 @@ export function Sidebar({
             />
           </ul>
         </section>
-        {pinnedIssues.length === 0 ? null : (
+        {pinnedRows.length === 0 ? null : (
           <section>
             <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Pinned</h2>
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <ul className="mt-1 space-y-0.5">
-              {pinnedIssues.map((issue) => (
+              {pinnedRows.map((issue) => (
                 <RailRow
                   badge={issue.open_asks === 0 ? undefined : issue.open_asks}
                   detail={issue.title}
@@ -371,7 +373,7 @@ export function Sidebar({
           <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Projects</h2>
           {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
           <ul className="mt-1 space-y-0.5">
-            {listedProjects.map((project) => (
+            {projectRows.map((project) => (
               <RailRow
                 badge={
                   project.open_asks === undefined || project.open_asks === 0

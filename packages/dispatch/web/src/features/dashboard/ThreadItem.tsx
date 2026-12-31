@@ -1,22 +1,12 @@
-import {
-  type MutationKey,
-  type QueryKey,
-  type QueryKeyWithDataTag,
-  type UseQueryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { type MutationKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
-  AskRead,
-  CommentRead,
   CommentWithTrees,
   DisplayTree,
-  MessageRead,
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
@@ -45,41 +35,7 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
 import { DashboardAskBody } from "./DashboardAskBody";
 
-function threadTexts(
-  root: string,
-  replies: readonly { readonly body: string }[] | null | undefined
-): readonly string[] {
-  return [root, ...(replies ?? []).map((reply) => reply.body)];
-}
-
-const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies);
-const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
-const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
-
-type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
-  Read,
-  Error,
-  readonly string[],
-  Key
-> &
-  QueryKeyWithDataTag<Key, Read, Error>;
-
-export function threadQuery(
-  issueKey: string,
-  row: Pick<MyReplyRow, "kind" | "thread_id">
-):
-  | ThreadTextsRead<AskRead, string[]>
-  | ThreadTextsRead<MessageRead, (string | undefined)[]>
-  | ThreadTextsRead<CommentRead, (string | undefined)[]> {
-  switch (row.kind) {
-    case "ask":
-      return { ...askThreadQuery(row.thread_id), select: askTexts };
-    case "message":
-      return { ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH, select: messageTexts };
-    default:
-      return { ...commentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
-  }
-}
+export { threadQuery } from "./unread-replies";
 
 interface Entry {
   readonly author: Actor;

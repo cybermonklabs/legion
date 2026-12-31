@@ -162,6 +162,8 @@ type Case struct {
 	planned  bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
+
+	omitApprovalAddresses bool
 }
 
 // IsOne says that the case is of One.
@@ -191,6 +193,12 @@ func One(id string) Case {
 // Planned reads what hangs on the asks of a case by the plan that suits any of them.
 func (c Case) Planned() Case {
 	c.planned = true
+	return c
+}
+
+// WithoutApprovalAddresses keeps the approval document shape used by the v1 artifact list.
+func (c Case) WithoutApprovalAddresses() Case {
+	c.omitApprovalAddresses = true
 	return c
 }
 
@@ -466,14 +474,14 @@ func (s *statement) count(b *pgx.Batch, answer *Answer) {
 }
 
 var (
-	wholeSelect   = `select ` + rows.WholeOf(`a`) + `, `
 	scopeDocument = refs.AskScopeColumn(`a`, `sp`) + `::text`
 	scopeJoin     = `
 	` + refs.AskScopeJoin(`a`, `sp`)
 )
 
-func (s *statement) list(reader Reader, c Case, atCut bool) string {
-	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
+func (s *statement) list(reader Reader, c Case, atCut bool) (string, error) {
+	priority, snoozed, scope := `null::int, null::text`, `null::timestamptz`, `null::text`
+	chosenBy := cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
@@ -484,12 +492,26 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if !c.unscoped {
 		scope = readerScope(s.arg(refs.VisibilityArg(reader.Who)))
 	}
+	viewer := ""
+	if !atCut && !c.unscoped && !c.omitApprovalAddresses {
+		viewer = s.viewer
+		if viewer == "" && reader.Who.Credential != nil {
+			credential, err := access.CredentialArgument(reader.Who)
+			if err != nil {
+				return "", err
+			}
+			s.with = `with approval_visibility as materialized (select ` +
+				access.ResolveArgumentSQL(s.arg(string(credential))) + ` as arg)
+	`
+			viewer = `(select arg from approval_visibility)`
+		}
+	}
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
+	return s.with + `select ` + rows.WholeForViewer(`a`, viewer) + `, ` + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + chosenBy +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
-	order by ` + s.order
+	order by ` + s.order, nil
 }
 
 // pick narrows the statement to the asks of a page. PostgreSQL looks up all that a select names
@@ -568,7 +590,10 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		s.count(b, answer)
 	}
 	_, atCut := asof.CutFrom(ctx)
-	statement := s.list(reader, c, atCut)
+	statement, err := s.list(reader, c, atCut)
+	if err != nil {
+		return nil, err
+	}
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string

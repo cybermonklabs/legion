@@ -20,6 +20,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import { type AgentStreamState, useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -468,6 +469,30 @@ test("a session nobody answers reads not-answering until it speaks, under a lost
   );
   expect(result.current).toMatchObject({ responding: false, status: "unavailable" });
 });
+
+test.each([
+  { code: "STREAM_UNAVAILABLE", refused: false },
+  { code: "BUILD_RETIRED", refused: false },
+  { code: "OAUTH_SCOPE_REQUIRED", refused: true },
+])(
+  "a socket $code leaves the transcript unavailable (refusal $refused)",
+  async ({ code, refused }) => {
+    queryClient = new DispatchQueryClient();
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: null, frames: [turn("held turn", 1, 1)] });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["held turn"]);
+
+    await act(async () =>
+      socket.receive(errorFrame(subscription(socket, PLANNER), code, "Unavailable"))
+    );
+    expect(result.current.status).toBe("unavailable");
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+      refused ? [] : ["held turn"]
+    );
+  }
+);
 
 test("a settled replay can probe history without treating a relay failure as an old plugin", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(

@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { useVersionText } from "../../api/artifact-version";
-import { usePageRead } from "../../api/page-error";
+import { usePageRead, useRefusedReads } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -55,6 +55,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
+import { InboxRefusedReads, useRedactedApprovalQuestion } from "./readable-approval";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { ThreadPane } from "./ThreadPane";
@@ -243,15 +244,18 @@ function ApprovalBody({
   const hold = useRef<SectionHold | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
   const approvedVersion = approval.approved?.version;
+  const redacted = useRedactedApprovalQuestion(ask);
 
   const user = useQuery(whoAmIQuery()).data;
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
-  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const byIdRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
   const baselineRead = useVersionText(artifactId, approvedVersion, { enabled: settled });
 
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
+  const artifactRead =
+    documents.find(({ document }) => document.artifact_id === artifactId)?.read ?? byIdRead;
   const refused = documents.filter(({ read }) => read.kind === "refused");
   const others = documents.filter(({ document }) => document.artifact_id !== artifactId);
   const unread = documents.filter(
@@ -349,14 +353,18 @@ function ApprovalBody({
         data-inbox-approval-question={ask.id}
         data-testid="pane-approval-question"
       >
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
-          surface="approval-ask-question"
-          tree={ask.question_tree}
-          wholeText
-        />
+        {redacted === undefined ? (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={ask.question}
+            source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
+            surface="approval-ask-question"
+            tree={ask.question_tree}
+            wholeText
+          />
+        ) : (
+          <p>{redacted}</p>
+        )}
       </div>
     );
     const opening =
@@ -446,13 +454,22 @@ function ApprovalBody({
       {unread.length > 0 ? (
         <div className="mb-3">
           <PageError
-            message={`Could not load ${unread.map(({ document }) => document.name).join(" and ")}.`}
+            message={`Could not load ${unread
+              .map(({ document, read }) => (read.kind === "refused" ? "a document" : document.name))
+              .join(" and ")}.`}
             reads={unread.map(({ read }) => read)}
           />
         </div>
       ) : artifactRead.replaced ? (
         <div className="mb-3">
-          <PageError message={`Could not load ${approval.name}.`} reads={[artifactRead]} />
+          <PageError
+            message={
+              artifactRead.kind === "refused"
+                ? "Could not load this document."
+                : `Could not load ${approval.name}.`
+            }
+            reads={[artifactRead]}
+          />
         </div>
       ) : null}
       {body()}
@@ -500,6 +517,22 @@ export const ReadingPane = memo(function ReadingPane({
   viewer,
 }: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
+  const refused = useContext(InboxRefusedReads);
+  const pane = paneOf(row, onAnswered, viewer, openTiming);
+  return refused === undefined ? <PaneReadAccess>{pane}</PaneReadAccess> : pane;
+});
+
+function PaneReadAccess({ children }: { children: ReactNode }): ReactNode {
+  const refused = useRefusedReads();
+  return <InboxRefusedReads value={refused}>{children}</InboxRefusedReads>;
+}
+
+function paneOf(
+  row: InboxListRow,
+  onAnswered: AskAnswered,
+  viewer: string | undefined,
+  openTiming: InboxOpenTiming | undefined
+): ReactNode {
   if (row.kind === "thread") {
     return (
       <InboxOpenContext value={openTiming}>
@@ -520,4 +553,4 @@ export const ReadingPane = memo(function ReadingPane({
     return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
   }
   return <CardBody {...flow} />;
-});
+}

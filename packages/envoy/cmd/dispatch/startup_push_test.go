@@ -96,9 +96,10 @@ func TestPushWaitingPairsCarriesTheAskAddressAndQuestion(t *testing.T) {
 		}
 	}
 	issue, title, slug, name := "PUSH-1", "Release plan", "runbook", "Runbook"
+	artifactID := "70000000-0000-0000-0000-000000000003"
 	want := map[string]push.WaitingPair{
-		"70000000-0000-0000-0000-000000000001": {AskID: "70000000-0000-0000-0000-000000000001", Login: login, ProjectKey: "PUSH", IssueKey: &issue, IssueTitle: &title, Question: "Ship it?"},
-		"70000000-0000-0000-0000-000000000002": {AskID: "70000000-0000-0000-0000-000000000002", Login: login, ProjectKey: "PUSH", DocumentSlug: &slug, DocumentName: &name, Question: "Run the check?"},
+		"70000000-0000-0000-0000-000000000001": {AskID: "70000000-0000-0000-0000-000000000001", Login: login, ProjectKey: "PUSH", IssueKey: &issue, IssueTitle: &title, ApprovalArtifactIDs: []string{}, Question: "Ship it?"},
+		"70000000-0000-0000-0000-000000000002": {AskID: "70000000-0000-0000-0000-000000000002", Login: login, ProjectKey: "PUSH", ArtifactID: &artifactID, ApprovalArtifactIDs: []string{}, DocumentSlug: &slug, DocumentName: &name, Question: "Run the check?"},
 	}
 	var before, after time.Time
 	if err := db.QueryRow(ctx, `select clock_timestamp()`).Scan(&before); err != nil {

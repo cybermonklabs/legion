@@ -1,7 +1,8 @@
-import { type FocusEvent, type ReactNode, useId, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useId, useLayoutEffect, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
+import { useRefusedReads } from "../../api/page-error";
+import { askThreadQuery, issueOpenAsksQuery, issueQuery } from "../../api/queries";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { focusGoesTo } from "../../components/press-focus";
 import { pageHairBorder } from "../../theme/classes";
@@ -22,9 +23,16 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import type { RefusedReads } from "../inbox/list-row";
+import { redactedApprovalQuestion } from "../inbox/readable-approval";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
+import {
+  type FocusedNode,
+  isBlurringKeptSlot,
+  useFocusedNode,
+  useSetFocusedNode,
+} from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -48,30 +56,40 @@ const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", to
 
 export const WAITING_STEP = 5;
 
+function focusedAsk(ask: IssueAskRow, issueKey: string, refused: RefusedReads): FocusedNode {
+  const redacted = redactedApprovalQuestion(ask, refused);
+  return {
+    author: ask.author,
+    id: ask.id,
+    item: { id: ask.id, kind: "ask" },
+    reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
+    ...(redacted === undefined
+      ? {
+          source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
+          ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
+        }
+      : {}),
+    state: NODE_STATE_WORDS.ask.open,
+    text: redacted ?? ask.question,
+    type: "ask",
+  };
+}
+
 function AskItem({
   ask,
   issueKey,
   page,
+  setFocusedNode,
 }: {
   ask: IssueAskRow;
   issueKey: string;
   page: DashboardPage;
+  setFocusedNode: (node: FocusedNode | undefined) => void;
 }): ReactNode {
-  const setFocusedNode = useSetFocusedNode();
+  const refused = useRefusedReads();
   const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
   if (page === "today") return body;
-  const focus = () =>
-    setFocusedNode({
-      author: ask.author,
-      id: ask.id,
-      item: { id: ask.id, kind: "ask" },
-      reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
-      state: NODE_STATE_WORDS.ask.open,
-      text: ask.question,
-      ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
-      type: "ask",
-    });
+  const focus = () => setFocusedNode(focusedAsk(ask, issueKey, refused));
   const release = (event: FocusEvent<HTMLDivElement>) => {
     if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
@@ -196,18 +214,22 @@ function ItemBody({
   item,
   names,
   page,
+  setFocusedNode,
   viewer,
 }: {
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
   page: DashboardPage;
+  setFocusedNode: (node: FocusedNode | undefined) => void;
   viewer: string | undefined;
 }): ReactNode {
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
+      return (
+        <AskItem ask={item.ask} issueKey={issue.key} page={page} setFocusedNode={setFocusedNode} />
+      );
     case "stale":
       return <StaleItem document={item.document} issue={issue} page={page} />;
     case "decision":
@@ -250,6 +272,28 @@ export function WaitingList({
   viewer: string | undefined;
 }): ReactNode {
   const listId = useId();
+  const focused = useFocusedNode();
+  const setFocusedNode = useSetFocusedNode();
+  const publishedAsk = useRef<FocusedNode | undefined>(undefined);
+  const refused = useRefusedReads();
+  const setFocusedAsk = (node: FocusedNode | undefined) => {
+    publishedAsk.current = node;
+    setFocusedNode(node);
+  };
+  useLayoutEffect(() => {
+    if (issue === undefined || focused === undefined || focused !== publishedAsk.current) return;
+    if (refused([issueOpenAsksQuery(issue.key).queryKey, askThreadQuery(focused.id).queryKey])) {
+      publishedAsk.current = undefined;
+      setFocusedNode(undefined);
+      return;
+    }
+    const approval = items?.find((item) => item.kind === "approval" && item.id === focused.id);
+    if (approval?.kind !== "approval") return;
+    const next = focusedAsk(approval.ask, issue.key, refused);
+    if (next.text === focused.text && next.tree === focused.tree) return;
+    publishedAsk.current = next;
+    setFocusedNode(next);
+  }, [focused, issue, items, refused, setFocusedNode]);
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
   return (
@@ -281,7 +325,14 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
-              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
+              <ItemBody
+                issue={issue}
+                item={item}
+                names={names}
+                page={page}
+                setFocusedNode={setFocusedAsk}
+                viewer={viewer}
+              />
             </li>
           ))}
         </ol>

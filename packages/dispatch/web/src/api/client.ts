@@ -1800,7 +1800,8 @@ export class DispatchApiClient {
   }
 
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
+    const query = { ...page, approval_documents: true };
+    return this.read("/api/v1/me/answers", {}, query);
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -1816,7 +1817,12 @@ export class DispatchApiClient {
       kind?: readonly InboxThreadKind[];
     }
   ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+    const query = {
+      ...page,
+      kind: page.kind?.join(","),
+      ...(page.state === "dismissed" ? { approval_documents: true } : {}),
+    };
+    return this.read("/api/v1/me/replies", {}, query);
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

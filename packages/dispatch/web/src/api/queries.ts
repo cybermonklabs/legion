@@ -502,7 +502,7 @@ export const myRepliesOwnerQuery = (
 ) =>
   queryOptions({
     queryKey: [...myRepliesKey, owner],
-    queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
+    queryFn: () => api.listMyReplies({ ...owner, approval_documents: true, limit: 200 }),
   });
 
 export const agentMessagesQuery = (sessionId: string) =>

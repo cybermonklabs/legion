@@ -2592,6 +2592,148 @@ test("a lost mint with several tokens made since the press lists them and revoke
   }
 });
 
+test("a token list refusal hides lost-token choices until a later successful read", async () => {
+  const first = madeAt("first", "reviewer", 60_000);
+  const second = madeAt("second", "reviewer", 120_000);
+  const third = madeAt("third", "reviewer", 180_000);
+  const dateOf = (candidate: AgentToken) => new Date(candidate.created_at).toLocaleString();
+  const choice = (candidate: AgentToken) => `Revoke the one created ${dateOf(candidate)}`;
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = await mintLostWith(userEvent.setup(), [first, second, token], [], [], client);
+  const readTokens = () => act(() => client.invalidateQueries({ queryKey: ["agent-tokens"] }));
+  const choices = /^Revoke (the one created|it and mint another)/;
+  try {
+    await screen.findByRole("button", { name: choice(first) });
+    expect(screen.getByText(dateOf(first))).toBeVisible();
+    expect(screen.getByText(/2 live tokens .* Pick the one to revoke:/)).toBeVisible();
+
+    page.listAgentTokens.mockRejectedValue(noAnswer());
+    await readTokens();
+    await screen.findByText("Could not refresh the agent tokens. Showing what was last loaded.");
+    expect(screen.getByRole("button", { name: choice(first) })).toBeVisible();
+    expect(screen.getByText(dateOf(first))).toBeVisible();
+
+    page.listAgentTokens.mockRejectedValue(refusal());
+    await readTokens();
+    await screen.findByText("Couldn't load agent tokens.");
+    expect(screen.queryByRole("cell", { name: "architect" })).not.toBeInTheDocument();
+    expect(screen.queryByText(dateOf(first))).not.toBeInTheDocument();
+    expect(screen.queryByText(dateOf(second))).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pick the one to revoke:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No live token/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: choices })).not.toBeInTheDocument();
+    expect(screen.getByTestId("landed-without-answer")).toHaveTextContent("Token “reviewer”");
+
+    act(() => client.setQueryData(["agent-tokens"], [second, token]));
+    page.listAgentTokens.mockRejectedValue(noAnswer());
+    await readTokens();
+    expect(screen.getByText("Couldn't load agent tokens.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: choices })).not.toBeInTheDocument();
+
+    page.listAgentTokens.mockResolvedValue([second, third, token]);
+    await page.user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: choice(third) })).toBeVisible();
+    expect(screen.getByRole("button", { name: choice(second) })).toBeVisible();
+    expect(screen.queryByRole("button", { name: choice(first) })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a token list refusal during the project recheck stops a confirmed replacement", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([coreProject]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = await mintLostWith(userEvent.setup(), [original, token], [true], [], client);
+  const fetchQuery = spyOn(client, "fetchQuery");
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled", "true"));
+    listProjects.mockImplementationOnce(async () => {
+      requested.resolve();
+      await release.promise;
+      return [coreProject];
+    });
+    await page.user.click(replace);
+    await requested.promise;
+    expect(page.asked).toEqual([confirmFor(original)]);
+    expect(fetchQuery).toHaveBeenCalledTimes(1);
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+
+    page.listAgentTokens.mockRejectedValue(refusal());
+    await act(() => client.invalidateQueries({ queryKey: ["agent-tokens"] }));
+    await screen.findByText("Couldn't load agent tokens.");
+    await act(async () => {
+      release.resolve();
+      expect(await fetchQuery.mock.results[0]?.value).toEqual([coreProject]);
+      await settle();
+    });
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    fetchQuery.mockRestore();
+    page.restore();
+    listProjects.mockRestore();
+  }
+});
+
+test("a token list refusal during replacement stops the mint after revoke answers", async () => {
+  const first = madeAt("first", "reviewer", 60_000);
+  const second = madeAt("second", "reviewer", 120_000);
+  const revoked = Promise.withResolvers<void>();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = await mintLostWith(userEvent.setup(), [first, second, token], [true], [], client);
+  page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
+  try {
+    const made = new Date(first.created_at).toLocaleString();
+    const choice = await screen.findByRole("button", { name: `Revoke the one created ${made}` });
+    await page.user.click(choice);
+    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(first.id, keyedAttempt));
+
+    page.listAgentTokens.mockRejectedValue(refusal());
+    await act(() => client.invalidateQueries({ queryKey: ["agent-tokens"] }));
+    await screen.findByText("Couldn't load agent tokens.");
+    const visibleDuringRevoke = screen.queryByText(made);
+    await act(async () => {
+      revoked.resolve();
+      await settle();
+    });
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+    expect(visibleDuringRevoke).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Revoke the one created/ })).toBeNull();
+  } finally {
+    revoked.resolve();
+    page.restore();
+  }
+});
+
+test("a token list refusal preserves the unsent New token label", async () => {
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <AgentTokensSection />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("cell", { name: "architect" });
+    const user = userEvent.setup();
+    await openNewToken(user);
+    await writeLabel(user, "unsent reviewer");
+    listAgentTokens.mockRejectedValue(refusal());
+    await act(() => client.invalidateQueries({ queryKey: ["agent-tokens"] }));
+    await screen.findByText("Couldn't load agent tokens.");
+    expect(screen.getByLabelText("Label")).toHaveValue("unsent reviewer");
+  } finally {
+    cleanup();
+    client.clear();
+    listAgentTokens.mockRestore();
+  }
+});
+
 const revokedChoiceTime = new Date("2099-01-01T00:01:00Z").toLocaleString();
 for (const count of [2, 3]) {
   for (const notifyListFirst of [true, false]) {

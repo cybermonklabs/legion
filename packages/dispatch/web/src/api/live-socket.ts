@@ -14,7 +14,7 @@ import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
-import { askSignInAgain } from "./query-client";
+import { askAfterSignInNews, askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import type {
   DeliveryLiveBody,
@@ -449,11 +449,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     for (const sub of subs.values()) if (sub.kind === "events") sub.gap = true;
   };
 
-  const checkSignIn = () => {
+  const checkSignIn = (callerGone: boolean) => {
     const now = Date.now();
-    if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
+    if (!callerGone && now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
     signInCheckedAt = now;
-    void askSignInAgain(queryClient);
+    const ask = callerGone ? askAfterSignInNews : askSignInAgain;
+    void ask(queryClient);
   };
 
   const reconnecting = () => {
@@ -556,7 +557,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
     unreachable();
     markGap();
-    if (!wasOpen || code === CALLER_GONE) checkSignIn();
+    const callerGone = code === CALLER_GONE;
+    if (!wasOpen || callerGone) checkSignIn(callerGone);
     reconnecting();
     if (wasOpen && code === SERVICE_RESTART) attempt = 0;
     retryLater();

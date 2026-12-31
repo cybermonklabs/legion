@@ -490,7 +490,7 @@ func (s *server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow)
 	threads := make([]displaymodel.MyReplyRow, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
-		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins)
+		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins, true)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -3,13 +3,20 @@ import {
   notifyManager,
   type Query,
   type QueryClient,
+  QueryClientContext,
   type QueryKey,
   type UseQueryResult,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from "react";
 
-import { type FailedRead, failedRead } from "./query-client";
+import { isNotOfferedYet, isReadRefusal } from "./client";
+import {
+  type FailedRead,
+  failedRead,
+  readRefusalRevision,
+  subscribeManualReadAccess,
+} from "./query-client";
 import { isGitHubQuery, isLiveQuery, refreshQueries } from "./query-refresh";
 
 export type ReadState = {
@@ -46,6 +53,44 @@ export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
 
+export function knownReadRefusal(client: QueryClient, queryKey: QueryKey): boolean {
+  const failure = failedRead(client, queryKey);
+  return failure?.refused === true && !isNotOfferedYet(failure.error);
+}
+
+export function useRefusedReads(): (keys: readonly QueryKey[]) => boolean {
+  const client = useContext(QueryClientContext);
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (client === undefined) return () => {};
+      const redraw = notifyManager.batchCalls(changed);
+      let seen = readRefusalRevision(client);
+      const accessChanged = () => {
+        const current = readRefusalRevision(client);
+        if (current === seen) return;
+        seen = current;
+        redraw();
+      };
+      const stopCache = client.getQueryCache().subscribe(accessChanged);
+      const stopManual = subscribeManualReadAccess(client, accessChanged);
+      return () => {
+        stopCache();
+        stopManual();
+      };
+    },
+    [client]
+  );
+  const revision = useSyncExternalStore(subscribe, () =>
+    client === undefined ? 0 : readRefusalRevision(client)
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Consumers use the callback identity to recompute their projections when the read access revision changes.
+  return useMemo(
+    () => (keys: readonly QueryKey[]) =>
+      client !== undefined && keys.some((key) => knownReadRefusal(client, key)),
+    [client, revision]
+  );
+}
+
 export function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
   return <T>(before: T | undefined): T | undefined =>
     (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
@@ -74,7 +119,7 @@ export function useStateNow(queryKey: QueryKey): () => ReadState {
 }
 
 export function useReadState(queryKey: QueryKey | undefined): ReadState {
-  const [state] = useStates([queryKey]);
+  const [state] = useReadStates([queryKey]);
   return state as ReadState;
 }
 
@@ -100,7 +145,7 @@ export function usePageReads(
   queries: readonly PageQuery[]
 ): readonly PageRead[] {
   const client = useQueryClient();
-  useStates(queryKeys);
+  useReadStates(queryKeys);
   return queries.map(({ data, error, fetchStatus, refetch }, at) => ({
     ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
     ended: { error },
@@ -111,15 +156,26 @@ export function usePageReads(
   }));
 }
 
-function useStates(queryKeys: readonly (QueryKey | undefined)[]): readonly ReadState[] {
+export function useReadStates(queryKeys: readonly (QueryKey | undefined)[]): readonly ReadState[] {
   const client = useQueryClient();
   const subscribe = useCallback(
     (changed: () => void) => {
       const redraw = notifyManager.batchCalls(changed);
-      return client.getQueryCache().subscribe((event) => {
+      const stopManual = subscribeManualReadAccess(client, redraw);
+      const stopCache = client.getQueryCache().subscribe((event) => {
         if (event.type !== "updated") return;
-        if (event.action.type === "error" || event.action.type === "success") redraw();
+        if (
+          event.action.type === "error" ||
+          (event.action.type === "failed" && isReadRefusal(event.action.error)) ||
+          event.action.type === "success"
+        ) {
+          redraw();
+        }
       });
+      return () => {
+        stopCache();
+        stopManual();
+      };
     },
     [client]
   );
@@ -128,7 +184,8 @@ function useStates(queryKeys: readonly (QueryKey | undefined)[]): readonly ReadS
     queryKeys
       .map((key) => {
         const failures = key && client.getQueryState(key)?.errorUpdateCount;
-        return `${readState(client, key ?? []).kind} ${failures}`;
+        const refusal = key && failedRead(client, key)?.refusalOrder;
+        return `${readState(client, key ?? []).kind} ${failures} ${refusal}`;
       })
       .join()
   );

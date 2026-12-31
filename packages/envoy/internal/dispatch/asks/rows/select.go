@@ -136,15 +136,44 @@ var Whole = append(slices.Clone(Placed),
 )
 
 // BareOf lists Bare from the select aliased ask, and WholeOf lists Whole.
-func BareOf(ask string) string  { return listOf(ask, Bare) }
-func WholeOf(ask string) string { return listOf(ask, Whole) }
+func BareOf(ask string) string  { return listOf(ask, Bare, "") }
+func WholeOf(ask string) string { return listOf(ask, Whole, "") }
 
-func listOf(ask string, columns []Column) string {
+// WholeForViewer includes the addresses of approval documents the viewer may read.
+func WholeForViewer(ask, viewer string) string { return listOf(ask, Whole, viewer) }
+
+func listOf(ask string, columns []Column, viewer string) string {
 	listed := make([]string, len(columns))
 	for index, column := range columns {
 		listed[index] = ask + `.` + string(column) + castOf(column)
+		if column == Approval && viewer != "" {
+			listed[index] = approvalForViewer(ask, viewer) + ` as approval`
+		}
 	}
 	return strings.Join(listed, `, `)
+}
+
+// ApprovalDocumentsFor reads the request's stored document identities with addresses the viewer may read.
+func ApprovalDocumentsFor(ask, viewer string) string {
+	return approvalForViewer(ask, viewer) + `->'documents'`
+}
+
+func approvalForViewer(ask, viewer string) string {
+	approval := ask + `.approval`
+	return `(case when jsonb_typeof(` + approval + `->'documents') = 'array' then
+		jsonb_set(` + approval + `, '{documents}', (
+			select coalesce(jsonb_agg((requested.document - 'address') ||
+				case
+					when ar.issue_key is not null then jsonb_build_object('address',
+						jsonb_build_object('issue_key', ar.issue_key, 'slug', ar.slug))
+					when ar.id is not null then jsonb_build_object('address',
+						jsonb_build_object('project', ar.project_key, 'slug', ar.slug))
+					else '{}'::jsonb
+				end order by requested.ordinal), '[]'::jsonb)
+			from jsonb_array_elements(` + approval + `->'documents') with ordinality requested(document, ordinal)
+			left join artifacts ar on ar.id = ` + store.CastableUUID(`requested.document->>'artifact_id'`) + `
+				and ar.project_key is not null and ar.session_id is null and ` + access.DocumentClause("ar", viewer) + `
+		)) else ` + approval + ` end)`
 }
 
 func castOf(column Column) string {

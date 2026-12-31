@@ -31,7 +31,7 @@ import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./ap
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
-import { readFailed, usePageRead } from "./api/page-error";
+import { knownReadRefusal, readFailed, usePageRead } from "./api/page-error";
 import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
@@ -152,7 +152,7 @@ import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
+import { type Write, writeLabel, writeLabelSource, writesOf } from "./features/writes/write-store";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
@@ -1009,10 +1009,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           const writes = writesOf(queryClient);
           if (writes.takenOver()) return;
           const unsent = new Map<string, string>();
-          for (const { key, label } of [
-            ...unsentChanges(writes.rows(), login),
-            ...elsewhere.unsent,
-          ]) {
+          const local = unsentChanges(writes.rows(), login, (row) =>
+            writeLabel(row, (keys) => keys.some((key) => knownReadRefusal(queryClient, key)))
+          );
+          for (const { key, label } of [...local, ...elsewhere.unsent]) {
             if (!unsent.has(key)) unsent.set(key, label);
           }
           const ask = unsent.size > 0 || elsewhere.unanswered;
@@ -1301,10 +1301,14 @@ const signIns = new SignInChannel(
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
 );
 
-export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
+function unsentChanges(
+  rows: readonly Write[],
+  login: string,
+  labelOf: (row: Write) => string
+): UnsentChange[] {
   return rows
     .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
-    .map((row) => ({ key: row.key, label: row.label }));
+    .map((row) => ({ key: row.key, label: labelOf(row) }));
 }
 
 export function signOutQuestion(unsent: readonly string[], unanswered = false): string {
@@ -1413,7 +1417,13 @@ export function AuthGate(): ReactNode {
     draftStoresSignedIn(queryClient, login);
     if (writes.takenOver()) {
       setReloading(true);
-      void reloadAfterSave();
+      const badgeReady =
+        login === undefined || !navigator.setAppBadge || !navigator.clearAppBadge
+          ? undefined
+          : import("./features/push/browser-push")
+              .then(({ reconcileAppBadge }) => reconcileAppBadge(queryClient, login))
+              .catch(() => undefined);
+      void reloadAfterSave(undefined, badgeReady);
       return;
     }
     signIns.signedIn(login ?? null);
@@ -1434,7 +1444,8 @@ export function AuthGate(): ReactNode {
       },
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),
-      unsent: (of) => unsentChanges(writes.rows(), of),
+      unsent: (of) =>
+        unsentChanges(writes.rows(), of, (row) => writeLabelSource(row)?.fallback ?? row.label),
     });
   }, [queryClient]);
 

@@ -1394,6 +1394,19 @@ test("Retry of an approval's document that never loaded brings its text and a li
   }
 });
 
+function twoDocumentApprovalWithGate(): InboxRow {
+  return {
+    ...twoDocumentApproval(),
+    approval_gate: [
+      {
+        approval: { carries_version: null, latest_version: 2, state: "awaiting" },
+        artifact_id: "artifact-v",
+        step: "criteria",
+      },
+    ],
+  };
+}
+
 test.each([
   {
     ask: approvalAsk(),
@@ -1405,7 +1418,7 @@ test.each([
     text: false,
   },
   {
-    ask: twoDocumentApproval(),
+    ask: twoDocumentApprovalWithGate(),
     lands: "Question body",
     name: "verification.md",
     reason:
@@ -1419,7 +1432,7 @@ test.each([
   },
 ])(
   "an approval whose $name Dispatch refuses draws an error with Retry, which brings back the document and a live Approve and keeps the focus in the pane",
-  async ({ ask, lands, name, reason, refused, seed, text }) => {
+  async ({ ask, lands, reason, refused, seed, text }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const stopFixup = emulateChromiumFocusFixup();
@@ -1431,11 +1444,33 @@ test.each([
     const drawn = () => screen.queryByRole("region", { name: "Document version 4" }) !== null;
     try {
       await screen.findByRole("region", { name: "Document version 4" });
+      const gate = screen.queryByRole("list", { name: "Approvals" });
+      if (text) {
+        expect(gate).toHaveTextContent("Verification");
+        expect(screen.getByTestId("pane-approval-question")).toHaveTextContent("verification.md");
+        getArtifact.mockRejectedValue(noAnswer());
+        await act(() =>
+          client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-v"] })
+        );
+        const documents = screen.getByRole("list", { name: "Documents of this request" });
+        expect(within(documents).getByText(/Awaiting approval/)).toBeInTheDocument();
+      }
       getArtifact.mockRejectedValue(refusal());
-      await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", refused.id] }));
+      if (text) {
+        await readFor(client, ["artifacts", "CORE-1", "verification-md"], () =>
+          Promise.reject(refusal())
+        );
+        await waitFor(() => expect(gate).not.toBeInTheDocument());
+        expect(screen.getByTestId("pane-approval-question")).toHaveTextContent(
+          "Approve spec.md (version 4) and a document?"
+        );
+        expect(screen.queryByText(/verification\.md/)).toBeNull();
+      } else {
+        await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", refused.id] }));
+      }
       expect(drawn()).toBe(text);
       const pane = screen.getByRole("region", { name: "Question body" });
-      const alert = within(pane).getByText(`Could not load ${name}.`).closest("[role=alert]");
+      const alert = within(pane).getByText("Could not load a document.").closest("[role=alert]");
       const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
       const approve = screen.getByRole("button", { name: "Approve" });
       expect(approve).toHaveAccessibleDescription(reason);
@@ -1468,6 +1503,85 @@ test.each([
     }
   }
 );
+
+test("an approval with a cold refusal on another issue's document keeps its readable lead and a held Approve", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const base = twoDocumentApprovalWithGate();
+  const secondary = {
+    address: { issue_key: "CORE-2", slug: "verification-md" },
+    artifact_id: "artifact-v",
+    name: "verification.md",
+    requested_version: 1,
+    version: 2,
+  };
+  const ask: InboxRow = {
+    ...base,
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        secondary,
+      ],
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+  };
+  await readFor(client, ["artifacts", "CORE-2", "verification-md"], () =>
+    Promise.reject(refusal())
+  );
+  expect(client.getQueryData(["artifact", "artifact-v"])).toBeUndefined();
+  const secondaryRead = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation((id) =>
+    id === "artifact-v" ? secondaryRead.promise : Promise.resolve(phoneSpec("awaiting"))
+  );
+  const { view } = renderPane({
+    ask,
+    client,
+    inMain: true,
+    seed: (cache) => seedPhoneSpec(cache, "awaiting"),
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    expect(screen.getByTestId("pane-approval-question")).toHaveTextContent(
+      "Approve spec.md (version 4) and a document?"
+    );
+    expect(screen.queryByRole("list", { name: "Approvals" })).toBeNull();
+    expect(screen.queryByText(/verification\.md/)).toBeNull();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAccessibleDescription(
+      "A document of this request can no longer be read. You can approve the request once it can be read again."
+    );
+    await user.click(approve);
+    expect(answerAsk).not.toHaveBeenCalled();
+
+    await act(async () =>
+      secondaryRead.resolve(
+        verificationDocument({
+          approval: { carries_version: null, latest_version: 2, state: "awaiting" },
+          issue_key: "CORE-2",
+          ref_key: "CORE-2/verification-md",
+          versions: [version(2)],
+        })
+      )
+    );
+    expect(await screen.findByRole("list", { name: "Approvals" })).toHaveTextContent(
+      "Verification"
+    );
+    expect(screen.getByTestId("pane-approval-question")).toHaveTextContent("verification.md");
+    await user.click(await approveOnceShown());
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
 
 const HELD = {
   loading:

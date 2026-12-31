@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -34,7 +35,8 @@ import {
 import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import { userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -112,13 +114,13 @@ function exchange(session: string, at: string): MessageRead {
   };
 }
 
-function assistantFrame(id: string): AgentStreamFrame {
+function assistantFrame(id: string, text = "Switching to it now."): AgentStreamFrame {
   return {
     kind: "message",
     message: {
       at: Date.parse("2026-09-27T21:16:16Z"),
       id,
-      parts: [{ text: "Switching to it now.", type: "text" }],
+      parts: [{ text, type: "text" }],
       role: "assistant",
       streaming: false,
     },
@@ -171,7 +173,10 @@ afterEach(() => {
   window.__dispatchLiveViews = undefined;
 });
 
-function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
+function mockDispatch(
+  agentState: UserAgentStates = {},
+  listMessages: typeof api.listAgentMessages = async (session) => threads[session] ?? []
+): Mock<typeof api.putAgentState> {
   const putAgentState = answerAgentStates().mockImplementation(async (_session, input) => ({
     cleared_before: input.cleared_before ?? undefined,
     read_through: input.read_through ?? undefined,
@@ -182,7 +187,7 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
+    spyOn(api, "listAgentMessages").mockImplementation(listMessages),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
   );
@@ -237,8 +242,8 @@ function Shell({ login }: { login: string }): ReactNode {
   );
 }
 
-function renderShell(at: string, prepare?: (client: QueryClient) => void) {
-  const queryClient = new QueryClient({
+function renderShell(at: string, prepare?: (client: QueryClient) => void, Client = QueryClient) {
+  const queryClient = new Client({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(queryClient);
@@ -965,7 +970,7 @@ function answerChild(): void {
   );
 }
 
-function tell(socket: FakeLiveSocket, session: string): void {
+function tell(socket: FakeLiveSocket, session: string, text?: string): void {
   const sub = subscriptionOf(socket, session);
   act(() => {
     socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
@@ -973,7 +978,12 @@ function tell(socket: FakeLiveSocket, session: string): void {
       type: "agent",
       sub,
       event: "replay",
-      data: { earlier: null, frames: [assistantFrame(`p-${session}`)], session_id: session, v: 1 },
+      data: {
+        earlier: null,
+        frames: [assistantFrame(`p-${session}`, text)],
+        session_id: session,
+        v: 1,
+      },
     });
     socket.receive({ type: "agent", sub, event: "frame", data: childList() });
   });
@@ -1005,6 +1015,120 @@ async function oneView(): Promise<HTMLElement> {
 describe("a subagent's transcript in the workspace", () => {
   afterEach(() => {
     failing = false;
+  });
+
+  test("a refused history read hides the session's native transcript across its views", async () => {
+    const parentText = "Planner's native turn";
+    const childText = "Scout's native turn";
+    const otherText = "Reviewer's independent turn";
+    areaWidth = 2_000;
+    wideColumns();
+    threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
+    mockDispatch();
+    let failure: ApiError | undefined;
+    const history = spyOn(api, "getAgentStreamHistory").mockImplementation(async (session) => {
+      if (failure !== undefined) throw failure;
+      return {
+        earlier: `${SCOUT_CURSOR}.older`,
+        frames: [assistantFrame("child", childText)],
+        kind: "history",
+        session_id: session,
+        v: 1,
+      };
+    });
+    spies.push(history);
+    renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`, undefined, DispatchQueryClient);
+    await waitFor(() => expect(screen.getAllByTestId("agent-conversation")).toHaveLength(2));
+    const socket = openSocket();
+    const left = within(viewOf(PLANNER));
+    const right = within(viewOf(REVIEWER));
+    tell(socket, PLANNER, parentText);
+    replay(socket, REVIEWER, [assistantFrame("reviewer", otherText)]);
+    await left.findByText(parentText);
+    await left.findByText("Done: it is at /dash.");
+    await right.findByText(otherText);
+    const draft = "These are the reader's unsent words";
+    const composer = left.getByRole("textbox");
+    await userEvent.type(composer, draft);
+    const child = within(await openChild(PLANNER));
+    await child.findByText(childText);
+    act(() => socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const reconnect = openSocket();
+
+    failure = new ApiError(403, { code: "OAUTH_SCOPE_REQUIRED" });
+    await userEvent.click(child.getByRole("button", { name: "Load earlier turns" }));
+    await child.findByText("Could not read this subagent's transcript.");
+    expect(child.queryByText(childText)).toBeNull();
+    expect(child.queryByText("Map the relay")).toBeNull();
+    expect(left.queryByText(parentText)).toBeNull();
+    expect(right.getByText(otherText)).toBeVisible();
+    expect(left.getByText("Done: it is at /dash.")).toBeInTheDocument();
+    expect(composer).toHaveValue(draft);
+
+    const lateText = "A replay that started before the refusal";
+    replay(reconnect, PLANNER, [assistantFrame("late", lateText)]);
+    await settleAll();
+    expect(left.queryByText(lateText)).toBeNull();
+
+    failure = new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    const reads = history.mock.calls.length;
+    await userEvent.click(child.getByRole("button", { name: "Try again" }));
+    await settleAll();
+    expect(history.mock.calls).toHaveLength(reads + 1);
+    expect(child.queryByText(childText)).toBeNull();
+    expect(left.queryByText(parentText)).toBeNull();
+
+    failure = undefined;
+    await userEvent.click(child.getByRole("button", { name: "Try again" }));
+    await child.findByText(childText);
+    await left.findByText(parentText);
+    expect(left.queryByText(lateText)).toBeNull();
+
+    await userEvent.click(child.getByRole("button", { name: /^Back to/u }));
+    expect(await left.findByText("Done: it is at /dash.")).toBeVisible();
+    expect(left.getByRole("textbox")).toHaveValue(draft);
+  });
+
+  test("a refused stored exchange removes its native echo and keeps independent turns", async () => {
+    const otherText = "The agent's local turn";
+    const exchangeRow = exchange(PLANNER, "2026-09-27T21:20:28Z");
+    threads[PLANNER] = [exchangeRow];
+    let refused = false;
+    mockDispatch({}, async (session) => {
+      if (refused) throw new ApiError(403, { code: "FORBIDDEN" });
+      return threads[session] ?? [];
+    });
+    const { queryClient } = renderShell(`/agents/${PLANNER}/live`, undefined, DispatchQueryClient);
+    await screen.findByTestId("agent-conversation");
+    const socket = openSocket();
+    replay(socket, PLANNER, [
+      {
+        kind: "message",
+        message: {
+          at: Date.parse(exchangeRow.message.created_at),
+          dispatchMessageId: exchangeRow.message.id,
+          id: "echo",
+          parts: [{ text: exchangeRow.message.body, type: "text" }],
+          role: "user",
+          streaming: false,
+        },
+        seq: 1,
+        v: 1,
+      },
+      assistantFrame("local", otherText),
+    ]);
+    await screen.findByText(exchangeRow.message.body);
+    await screen.findByText("Done: it is at /dash.");
+    await screen.findByText(otherText);
+
+    refused = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: agentMessagesQuery(PLANNER).queryKey });
+    });
+    await screen.findByText("Could not load your messages with this session.");
+    expect(screen.queryByText(exchangeRow.message.body)).toBeNull();
+    expect(screen.queryByText("Done: it is at /dash.")).toBeNull();
+    expect(screen.getByText(otherText)).toBeVisible();
   });
 
   test("Escape goes back after a click on the session's name in the header", async () => {

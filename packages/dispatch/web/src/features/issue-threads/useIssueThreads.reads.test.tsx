@@ -1,6 +1,11 @@
 import { afterEach, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -67,6 +72,7 @@ import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
 import {
   entryRecord,
+  type IssueHandoffEntry,
   issueAskThreadsQuery,
   issueCommentThreadsQuery,
   issueMessageThreadsQuery,
@@ -506,6 +512,7 @@ type ThreadsRead =
 const NO_THREADS = { before: null, remaining: 0, threads: [] };
 
 const refused = () => new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" });
+const readOutage = () => new ApiError(503, { error: "unavailable" }, 0);
 
 function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyReplyRow[] = []) {
   const asked: Partial<Record<ThreadsRead, number>> = {};
@@ -564,13 +571,17 @@ function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyR
   };
 }
 
-async function drawThreadsWith(control: string, search = "") {
-  const client = appQueryClient();
-  clients.push(client);
+function stubThreadFeed() {
   restores.push(
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getIssueEvents").mockResolvedValue([])
   );
+}
+
+async function drawThreadsWith(control: string, search = "") {
+  const client = appQueryClient();
+  clients.push(client);
+  stubThreadFeed();
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
@@ -644,9 +655,9 @@ const RETRIES: ThreadsRetry[] = [
   },
   {
     after: WAITING_ROWS,
-    during: WAITING_ROWS,
+    during: ["reply:healthy-message"],
     failing: ["ask root", "comment root"],
-    half: WAITING_ROWS,
+    half: ["reply:detail-ask", "reply:healthy-message"],
     message: "Couldn't load the state of some threads.",
     name: "Partial root state",
     replies: [...UNREAD, unread("comment", "detail-comment")],
@@ -789,11 +800,14 @@ test("a failed refresh of the list beside failed roots stands in one line, and i
   );
   const { client, control: retry } = await drawThreadsWith("Retry", "&section=waiting");
   expect(screen.getByText("Couldn't load the state of some threads.")).toBeInTheDocument();
-  const inbox = spyOn(api, "getInbox").mockRejectedValue(refused());
+  const outage = readOutage();
+  const inbox = spyOn(api, "getInbox").mockRejectedValue(outage);
   restores.push(inbox);
   const before = inbox.mock.calls.length;
   await act(async () => {
-    await client.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey });
+    await expect(client.fetchQuery({ ...inboxQuery(), retry: false, staleTime: 0 })).rejects.toBe(
+      outage
+    );
   });
   expect(inbox).toHaveBeenCalledTimes(before + 1);
   expect(screen.getAllByRole("alert")).toHaveLength(1);
@@ -971,7 +985,7 @@ test("Retry of a refresh that failed is held from the press until the list answe
   const firstReads = () =>
     comments.mock.calls.filter(([, query]) => query?.before === undefined).length;
   answer = async () => {
-    throw refused();
+    throw readOutage();
   };
   await act(() =>
     client.refetchQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey })
@@ -1235,17 +1249,456 @@ test("a handoff's address opens it from the list, or from its own record when th
     const read: Handoff = { ...one, body: "{}", field_trees: {} };
     client.setQueryData(handoffQuery(one.id).queryKey, read);
   }
-  const open = (
-    id: string,
-    entry?: { readonly row: { handoff: HandoffSummary; kind: "handoff" } }
-  ) => renderHook(() => useIssueThread(ISSUE, id, entry), within(client)).result.current;
+  const open = (id: string, entry?: IssueHandoffEntry) =>
+    renderHook(() => useIssueThread(ISSUE, id, entry), within(client)).result.current;
 
-  expect(open(listed.id, { row: { handoff: listed, kind: "handoff" } })).toEqual({
+  const fromList: IssueHandoffEntry = {
+    queryKeys: [handoffsQuery(ISSUE.key).queryKey],
+    row: { handoff: listed, kind: "handoff" },
+  };
+  expect(open(listed.id, fromList)).toEqual({
     handoff: listed,
     kind: "handoff",
   });
   expect(open(own.id)).toMatchObject({ handoff: { id: own.id }, kind: "handoff" });
   expect(open(other.id)).toEqual({ issueKey: "CORE-2", kind: "elsewhere", thread: other.id });
+});
+
+test("a refused Agents list leaves an open All row in place while its own read is out", async () => {
+  const fixture = AGENT_MESSAGES[0];
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const item = {
+    message: {
+      ...fixture.message,
+      body: "The independently readable All message",
+      issue_key: ISSUE.key,
+    },
+    replies: null,
+  };
+  const id = item.message.id;
+  const allPage = { ...NO_THREADS, threads: [{ ...fixture, ...item }] };
+  const direct = Promise.withResolvers<typeof item>();
+  stubThreadsReads([]);
+  stubThreadFeed();
+  restores.push(
+    spyOn(api, "listMessageThreads").mockImplementation(async (_key, query) => {
+      if (query?.person === "none") throw absent();
+      return allPage;
+    }),
+    spyOn(api, "getAsk").mockRejectedValue(absent()),
+    spyOn(api, "getComment").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent()),
+    spyOn(api, "getMessage").mockImplementation(() => direct.promise)
+  );
+  const client = appQueryClient();
+  clients.push(client);
+  const view = renderHook(
+    ({ section }: { readonly section: "all" | "agents" }) => {
+      const list = useIssueThreads(ISSUE, section, "alice");
+      const listed = list.rows.find((entry) => entryRecord(entry) === id);
+      return { list, opened: useIssueThread(ISSUE, id, listed) };
+    },
+    { ...within(client), initialProps: { section: "all" } }
+  );
+  try {
+    await waitFor(() => expect(view.result.current.list.rows.map(entryRecord)).toContain(id));
+    expect(view.result.current.opened).toMatchObject({
+      kind: "row",
+      row: { subject: "The independently readable All message" },
+    });
+    view.rerender({ section: "agents" });
+    await waitFor(() => expect(view.result.current.list.partFailed).toBe(true));
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(id);
+    expect(view.result.current.opened).toMatchObject({
+      kind: "row",
+      row: { subject: "The independently readable All message" },
+    });
+    await act(async () => {
+      direct.resolve({ ...item, message: { ...item.message, body: "The direct message answer" } });
+    });
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The direct message answer" },
+      })
+    );
+    view.rerender({ section: "all" });
+    await act(async () => {
+      await client.refetchQueries({
+        exact: true,
+        queryKey: issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      });
+    });
+    expect(view.result.current.list.rows.map(entryRecord)).toContain(id);
+  } finally {
+    direct.resolve(item);
+  }
+});
+
+test("a refused source hides an open legacy row and cache writes cannot replace a refused item", async () => {
+  const fixture = AGENT_MESSAGES[0];
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const item = {
+    message: { ...fixture.message, body: "The former Agents message", issue_key: ISSUE.key },
+    replies: null,
+  };
+  const id = item.message.id;
+  const agentPage = { ...NO_THREADS, threads: [{ ...fixture, ...item }] };
+  const direct = Promise.withResolvers<typeof item>();
+  const getMessage = spyOn(api, "getMessage").mockImplementation(() => direct.promise);
+  stubThreadsReads([]);
+  stubThreadFeed();
+  const listMessages = spyOn(api, "listMessageThreads").mockImplementation(async (_key, query) =>
+    query?.person === "none" ? agentPage : NO_THREADS
+  );
+  restores.push(
+    getMessage,
+    listMessages,
+    spyOn(api, "getAsk").mockRejectedValue(absent()),
+    spyOn(api, "getComment").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent())
+  );
+  const client = appQueryClient();
+  clients.push(client);
+  const view = renderHook(
+    ({ record, section }: { readonly record?: string; readonly section: "agents" | "all" }) => {
+      const list = useIssueThreads(ISSUE, section, "alice");
+      const listed = list.rows.find((entry) => entryRecord(entry) === record);
+      return { list, opened: useIssueThread(ISSUE, record, listed) };
+    },
+    { ...within(client), initialProps: { section: "agents" } }
+  );
+  const source = issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey;
+  const itemKey = messageQuery(ISSUE.key, id).queryKey;
+  try {
+    await waitFor(() => expect(view.result.current.list.rows.map(entryRecord)).toContain(id));
+    view.rerender({ record: id, section: "agents" });
+    expect(view.result.current.opened).toMatchObject({
+      kind: "row",
+      row: { subject: "The former Agents message" },
+    });
+    expect(getMessage).not.toHaveBeenCalled();
+
+    const noAnswer = new ApiError(429, { error: "rate limited" }, 0);
+    listMessages.mockRejectedValue(noAnswer);
+    await act(async () => {
+      await client.refetchQueries({ exact: true, queryKey: source });
+    });
+    expect(client.getQueryState(source)?.error).toBe(noAnswer);
+    expect(view.result.current.list.rows.map(entryRecord)).toContain(id);
+    expect(view.result.current.opened).toMatchObject({
+      kind: "row",
+      row: { subject: "The former Agents message" },
+    });
+
+    listMessages.mockImplementation(async (_key, query) => {
+      if (query?.person === "none") throw absent();
+      return NO_THREADS;
+    });
+    await act(async () => {
+      await client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(view.result.current.list.partFailed).toBe(true));
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(id);
+    expect(view.result.current.opened?.kind).toBe("opening");
+    await waitFor(() => expect(getMessage).toHaveBeenCalledWith(ISSUE.key, id));
+    await act(async () => direct.reject(absent()));
+    await waitFor(() => expect(view.result.current.opened?.kind).toBe("missing"));
+
+    view.rerender({ section: "agents" });
+    act(() => {
+      client.setQueryData(source, page(agentPage.threads, false));
+      client.setQueryData(itemKey, item);
+    });
+    getMessage.mockRejectedValue(absent());
+    view.rerender({ record: id, section: "agents" });
+    expect(view.result.current.opened?.kind).toBe("missing");
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(id);
+    view.rerender({ record: id, section: "all" });
+    await waitFor(() =>
+      expect(view.result.current.list.rows.map(entryRecord)).toContain("only-comment")
+    );
+    expect(view.result.current.opened?.kind).toBe("missing");
+
+    const fresh = { ...item, message: { ...item.message, body: "The freshly authorized message" } };
+    getMessage.mockResolvedValue(fresh);
+    await act(async () => {
+      await client.fetchQuery({ ...messageQuery(ISSUE.key, id), staleTime: 0 });
+    });
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The freshly authorized message" },
+      })
+    );
+  } finally {
+    direct.resolve(item);
+  }
+});
+
+test("a refreshed Threads row waits for its own refused message to answer", async () => {
+  const fixture = AGENT_MESSAGES[0];
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const item = {
+    message: {
+      ...fixture.message,
+      body: "An agent can describe the rehearsal",
+      issue_key: ISSUE.key,
+    },
+    replies: null,
+  };
+  const id = item.message.id;
+  const held = Promise.withResolvers<typeof item>();
+  const denied = absent();
+  const getMessage = spyOn(api, "getMessage").mockRejectedValue(denied);
+  const list = spyOn(api, "listMessageThreads").mockImplementation(async (_key, query) =>
+    query?.person === "none" ? { ...NO_THREADS, threads: [{ ...fixture, ...item }] } : NO_THREADS
+  );
+  restores.push(getMessage, list);
+  stubThreadsReads([]);
+  stubThreadFeed();
+  const client = appQueryClient();
+  clients.push(client);
+  const view = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client));
+  const includesRow = () => view.result.current.rows.some((entry) => entryRecord(entry) === id);
+  await waitFor(() => expect(includesRow()).toBe(true));
+  const detail = messageQuery(ISSUE.key, id);
+  const source = issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey;
+  try {
+    await act(async () => {
+      const error = await client.fetchQuery({ ...detail, retry: false }).catch((error) => error);
+      expect(error).toBe(denied);
+    });
+    await waitFor(() => expect(includesRow()).toBe(false));
+    getMessage.mockImplementation(() => held.promise);
+    await act(async () => {
+      await client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(getMessage).toHaveBeenCalledTimes(2));
+    expect(includesRow()).toBe(false);
+    await act(async () => held.resolve(item));
+    await waitFor(() => expect(includesRow()).toBe(true));
+  } finally {
+    held.resolve(item);
+  }
+});
+
+test("a warm detail stays hidden after its Agents list refuses even if an earlier read lands", async () => {
+  const fixture = AGENT_MESSAGES[0];
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const detail = (body: string) => ({
+    message: { ...fixture.message, body, issue_key: ISSUE.key },
+    replies: null,
+  });
+  const warm = detail("The earlier direct answer");
+  const listed = detail("The answer from the Agents list");
+  const late = detail("The direct answer that started before the refusal");
+  const id = listed.message.id;
+  const direct = messageQuery(ISSUE.key, id);
+  const source = issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey;
+  const pending = Promise.withResolvers<typeof late>();
+  const started = Promise.withResolvers<void>();
+  stubThreadsReads([]);
+  stubThreadFeed();
+  const listMessages = spyOn(api, "listMessageThreads").mockImplementation(async (_key, query) =>
+    query?.person === "none" ? { ...NO_THREADS, threads: [{ ...fixture, ...listed }] } : NO_THREADS
+  );
+  const getMessage = spyOn(api, "getMessage").mockResolvedValue(warm);
+  restores.push(
+    getMessage,
+    listMessages,
+    spyOn(api, "getAsk").mockRejectedValue(absent()),
+    spyOn(api, "getComment").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent())
+  );
+  const client = appQueryClient();
+  clients.push(client);
+  const view = renderHook(
+    ({ record, section }: { readonly record?: string; readonly section: "agents" | "all" }) => {
+      const list = useIssueThreads(ISSUE, section, "alice");
+      const listed = list.rows.find((entry) => entryRecord(entry) === record);
+      return { list, opened: useIssueThread(ISSUE, record, listed) };
+    },
+    { ...within(client), initialProps: { record: id, section: "all" } }
+  );
+  try {
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The earlier direct answer" },
+      })
+    );
+    view.rerender({ section: "agents" });
+    await waitFor(() => expect(view.result.current.list.rows.map(entryRecord)).toContain(id));
+    view.rerender({ record: id, section: "agents" });
+    expect(view.result.current.opened).toMatchObject({
+      kind: "row",
+      row: { subject: "The answer from the Agents list" },
+    });
+
+    getMessage.mockImplementation(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    let earlier: Promise<unknown> | undefined;
+    await act(async () => {
+      earlier = client.fetchQuery({ ...direct, staleTime: 0 });
+      await started.promise;
+    });
+    listMessages.mockRejectedValue(refused());
+    await act(async () => {
+      await client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(view.result.current.list.partFailed).toBe(true));
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(id);
+    expect(view.result.current.opened?.kind).toBe("opening");
+
+    await act(async () => {
+      pending.resolve(late);
+      await earlier;
+    });
+    await afterFrameAndTasks();
+    expect(client.getQueryData<typeof late>(direct.queryKey)).toEqual(late);
+    expect(view.result.current.opened?.kind).toBe("opening");
+    getMessage.mockResolvedValue({ ...late });
+    await act(async () => {
+      await client.fetchQuery({ ...direct, staleTime: 0 });
+    });
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The direct answer that started before the refusal" },
+      })
+    );
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(id);
+  } finally {
+    pending.resolve(late);
+  }
+});
+
+test("an unselected Agents message stays hidden after its list refuses", async () => {
+  const fixture = AGENT_MESSAGES[0];
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const detail = (id: string, body: string) => ({
+    message: { ...fixture.message, body, id, in_reply_to: null, issue_key: ISSUE.key },
+    replies: null,
+  });
+  const warm = detail("00000000-0000-4000-8000-00000000000b", "The earlier answer for B");
+  const allowed = detail("00000000-0000-4000-8000-00000000000c", "The readable answer for C");
+  const fresh = detail(warm.message.id, "The freshly authorized answer for B");
+  const listed = {
+    ...NO_THREADS,
+    threads: [
+      { ...fixture, message: { ...fixture.message, issue_key: ISSUE.key } },
+      { ...fixture, ...warm },
+    ],
+  };
+  const pending = Promise.withResolvers<void>();
+  const source = issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey;
+  const target = messageQuery(ISSUE.key, warm.message.id);
+  const unavailable = new ApiError(503, { error: "unavailable" }, 0);
+  let denied = false;
+  let recovered = false;
+  stubThreadsReads([]);
+  stubThreadFeed();
+  restores.push(
+    spyOn(api, "listMessageThreads").mockImplementation(async (_key, query) => {
+      if (query?.person !== "none") return NO_THREADS;
+      if (denied) throw new ApiError(403, { error: "unreadable" });
+      return listed;
+    }),
+    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
+      if (id === allowed.message.id) {
+        if (denied) throw unavailable;
+        return allowed;
+      }
+      if (id !== warm.message.id) throw absent();
+      if (recovered) return fresh;
+      if (!denied) return warm;
+      await pending.promise;
+      throw unavailable;
+    }),
+    spyOn(api, "getAsk").mockRejectedValue(absent()),
+    spyOn(api, "getComment").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent())
+  );
+  const client = appQueryClient();
+  clients.push(client);
+  const view = renderHook(
+    ({ record }: { readonly record?: string }) => {
+      const list = useIssueThreads(ISSUE, "agents", "alice");
+      const listed = list.rows.find((entry) => entryRecord(entry) === record);
+      return { list, opened: useIssueThread(ISSUE, record, listed) };
+    },
+    { ...within(client), initialProps: {} }
+  );
+  try {
+    await act(async () => {
+      await client.fetchQuery(target);
+      await client.fetchQuery(messageQuery(ISSUE.key, allowed.message.id));
+    });
+    await waitFor(() =>
+      expect(view.result.current.list.rows.map(entryRecord)).toEqual(
+        expect.arrayContaining([fixture.message.id, warm.message.id])
+      )
+    );
+    view.rerender({ record: fixture.message.id });
+    expect(view.result.current.opened?.kind).toBe("row");
+    denied = true;
+    await act(async () => {
+      await client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(view.result.current.list.partFailed).toBe(true));
+    expect(view.result.current.list.rows.map(entryRecord)).not.toContain(warm.message.id);
+
+    let reread: Promise<unknown> | undefined;
+    await act(async () => {
+      reread = client
+        .fetchQuery({ ...target, retry: false, staleTime: 0 })
+        .catch((error: unknown) => error);
+    });
+    view.rerender({ record: warm.message.id });
+    await afterFrameAndTasks();
+    expect(view.result.current.opened?.kind).toBe("opening");
+
+    await act(async () => {
+      pending.resolve();
+      expect(await reread).toBe(unavailable);
+    });
+    await waitFor(() => expect(view.result.current.opened?.kind).toBe("failed"));
+    view.rerender({ record: allowed.message.id });
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The readable answer for C" },
+      })
+    );
+
+    act(() => {
+      client.removeQueries({ exact: true, queryKey: source });
+      client.setQueryData(source, page([], false));
+    });
+    expect(client.getQueryData<InfiniteData<MessageThreadPage, string | null>>(source)).toEqual(
+      page([], false)
+    );
+    expect(client.getQueryData(target.queryKey)).toMatchObject(warm);
+    view.rerender({ record: warm.message.id });
+    await afterFrameAndTasks();
+    expect(view.result.current.opened?.kind).not.toBe("row");
+    recovered = true;
+    await act(async () => {
+      await client.cancelQueries({ exact: true, queryKey: target.queryKey });
+      await client.fetchQuery({ ...target, staleTime: 0 });
+    });
+    await waitFor(() =>
+      expect(view.result.current.opened).toMatchObject({
+        kind: "row",
+        row: { subject: "The freshly authorized answer for B" },
+      })
+    );
+  } finally {
+    pending.resolve();
+  }
 });
 
 test("at column width, Escape from New thread's composer gives the focus back to New thread", async () => {
@@ -1533,7 +1986,7 @@ test("a list that held every thread loads the next page, with no press, when a r
 });
 
 test("a read with no press that fails, after a refetch pushed the last row onto the next page, keeps every row, tries no more by itself, and Show more loads the page", async () => {
-  const next = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const next = spyOn(api, "listCommentThreads").mockRejectedValue(readOutage());
   try {
     const client = seededClient({ comments: [commentThread("c-4", 4), commentThread("c-3", 3)] });
     readSeeds(client);
@@ -2741,7 +3194,7 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
     issueState(input.last_read_seq ?? 0)
   );
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
-  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(readOutage());
   try {
     const client = seededClient({ comments });
     readSeeds(client);
@@ -2783,7 +3236,7 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
 
 test("a refresh of the cached list that fails keeps every row, says so with Retry, and Retry reads the list again and clears the line", async () => {
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
-  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(readOutage());
   try {
     const client = seededClient({ comments });
     readSeeds(client);
@@ -2838,7 +3291,7 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
     });
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => refreshed.reject(absent()));
+    await act(async () => refreshed.reject(readOutage()));
     await rowDrawn("reply:c-2");
     const asked = reads.mock.calls.map(([, input]) => input?.before ?? "first");
     expect(asked.at(-1), "the waiting press read the older page").toBe(CURSOR);
@@ -2908,7 +3361,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     });
     await waitFor(() => expect(firstReads()).toHaveLength(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(readOutage()));
     await rowDrawn("reply:c-2");
     await screen.findByRole("alert");
     left.unmount();
@@ -2924,7 +3377,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     expect(watchers(viewport, newest), "the stale newest row is watched for the read mark").toBe(
       watchers(viewport, older)
     );
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(readOutage()));
     const line = await screen.findByRole("alert");
     expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
 
@@ -2948,7 +3401,7 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
     handoff("handoff-5", "2026-11-26T12:05:00Z"),
     handoff("handoff-4", "2026-11-26T12:04:00Z"),
   ];
-  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(readOutage());
   try {
     const client = seededClient({ handoffs });
     readSeeds(client);

@@ -2,14 +2,17 @@ import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   ArchitectureTree,
@@ -21,6 +24,7 @@ import type {
   SearchResult,
 } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
+import { artifactQueryOptions } from "../inbox/PaneDocument";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -42,9 +46,15 @@ import {
   settleRefPickerSearch,
   refPickerFakeClockTest as test,
 } from "./ref-picker-fixture";
+import {
+  agentArtifactQuery,
+  agentArtifactsQuery,
+  artifactTextQuery,
+  referenceNodeQuery,
+} from "./reference-target";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
-import { useRefPicker } from "./useRefPicker";
+import { type RefPicker, useRefPicker } from "./useRefPicker";
 
 const now = Date.now();
 
@@ -192,14 +202,17 @@ afterEach(() => {
 function Host({
   extraRows,
   issueKey,
+  onPicker,
   onRows,
 }: {
   extraRows?: readonly RefPickerRow[];
   issueKey?: string;
+  onPicker?: (picker: RefPicker) => void;
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
   const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
+  onPicker?.(picker);
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
     const next = applyInsertion(draft.text, insertion);
@@ -233,16 +246,20 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 
 function renderHost({
   agents = [planner, worker],
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   extraRows,
   noIssue = false,
   noTooltips = false,
+  onPicker,
   onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
+  client?: QueryClient;
   extraRows?: readonly RefPickerRow[];
   noIssue?: boolean;
   noTooltips?: boolean;
+  onPicker?: (picker: RefPicker) => void;
   onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
 } = {}): Pane {
@@ -255,9 +272,13 @@ function renderHost({
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(blocks);
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = (
-    <Host extraRows={extraRows} issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
+    <Host
+      extraRows={extraRows}
+      issueKey={noIssue ? undefined : "CORE-1"}
+      onPicker={onPicker}
+      onRows={onRows}
+    />
   );
   const view = render(
     <MemoryRouter>
@@ -403,6 +424,72 @@ test("the issue picker shows keyword results without waiting for whole search", 
     keywords_only: true,
     limit: 8,
   });
+});
+
+test("a held picker result disappears when the earlier keyword read refuses", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const later = Promise.withResolvers<SearchResponse>();
+  let earlierError: ApiError | undefined;
+  const user = userOnFakeClock();
+  const page = renderHost({
+    client,
+    searchAnswer: async (query, request) => {
+      if (query !== "rela" || !request?.keywords_only) return later.promise;
+      if (earlierError !== undefined) throw earlierError;
+      return searchResponse(hitRows);
+    },
+  });
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#rela");
+  const held = () => screen.queryByRole("option", { name: /Relay drops a reply/ });
+  await waitFor(() => expect(held()).toBeVisible());
+  const request = page.search.mock.calls.find(
+    ([query, options]) => query === "rela" && options?.keywords_only
+  )?.[1];
+  expect(request).toBeDefined();
+
+  const confirmEarlierRead = (error: ApiError) =>
+    act(async () => {
+      earlierError = error;
+      await expect(
+        client.fetchQuery({
+          queryFn: () => api.search("rela", request),
+          queryKey: ["search", "rela", request],
+          staleTime: 0,
+        })
+      ).rejects.toBe(error);
+    });
+
+  try {
+    await user.keyboard("y");
+    await waitFor(() =>
+      expect(page.search.mock.calls.some(([query]) => query === "relay")).toBe(true)
+    );
+    expect(held()).toBeVisible();
+
+    await confirmEarlierRead(new ApiError(503, { error: "no answer" }));
+    expect(held()).toBeVisible();
+    await confirmEarlierRead(new ApiError(403, { error: "refused" }));
+    await waitFor(() => expect(held()).toBeNull());
+
+    later.resolve(
+      searchResponse([
+        {
+          href: "/issues/CORE-3",
+          id: "CORE-3",
+          kind: "issue",
+          owner: { key: "CORE-3", kind: "issue", title: "An independent relay", status: "open" },
+          rank: 0.1,
+          snippet: "An independent relay",
+        },
+      ])
+    );
+    expect(await screen.findByRole("option", { name: /An independent relay/ })).toBeVisible();
+    expect(held()).toBeNull();
+  } finally {
+    later.resolve(searchResponse([]));
+  }
 });
 
 test("whole search keeps the keyword highlight on the same item when the order changes", async () => {
@@ -1133,6 +1220,71 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/comment/comment-1#b-block-1"));
 });
 
+test("a refused block node leaves its parent and readable sibling in the picker", async () => {
+  const user = userOnFakeClock();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  let picker: RefPicker | undefined;
+  const page = renderHost({ client, onPicker: (current) => (picker = current) });
+  const [first] = blocks.edges ?? [];
+  if (first === undefined) throw new Error("The block fixture needs an edge");
+  const node = graphNode({ block_id: "block-1", id: "comment-1", kind: "block" });
+  let refused = true;
+  page.getReferences.mockImplementation(async (reference, options) => {
+    if (reference === "dispatch://CORE-2/comment/comment-1#b-block-1" && options?.view === "node") {
+      if (refused) throw new ApiError(404, { code: "NOT_FOUND", error: "block not found" });
+      return { edges: [], node };
+    }
+    if (reference === "dispatch://CORE-2/comment/comment-1" && options?.kind === "part_of") {
+      return {
+        ...blocks,
+        edges: [
+          first,
+          {
+            ...first,
+            excerpt: { text: "The readable sibling block" },
+            node: graphNode({ block_id: "block-2", id: "comment-1", kind: "block" }),
+          },
+        ],
+      };
+    }
+    throw new Error(`Unexpected reference read of ${reference}`);
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop one"));
+  await user.click(screen.getByRole("button", { name: "Blocks" }));
+  await screen.findByRole("option", { name: /The first words/ });
+  const stalePicker = picker;
+  const block = stalePicker?.rows.find(({ label }) => label === "The first words of the block");
+  if (stalePicker === undefined || block === undefined) throw new Error("The block never drew");
+  expect(stalePicker.take(block.id)?.text).toBe("dispatch://CORE-2/comment/comment-1#b-block-1");
+
+  const read = referenceNodeQuery("dispatch://CORE-2/comment/comment-1#b-block-1");
+  await act(async () => {
+    await expect(client.fetchQuery(read)).rejects.toMatchObject({ status: 404 });
+    expect(stalePicker.take(block.id)).toBeUndefined();
+  });
+  expect(screen.queryByRole("option", { name: /The first words/ })).toBeNull();
+  expect(screen.getByRole("option", { name: /The readable sibling block/ })).toBeVisible();
+  expect(screen.getByRole("option", { name: /I saw the relay drop one/ })).toBeVisible();
+
+  await act(() =>
+    client.refetchQueries({
+      exact: true,
+      queryKey: ["references", "to", "dispatch://CORE-2/comment/comment-1", "part_of"],
+    })
+  );
+  expect(screen.queryByRole("option", { name: /The first words/ })).toBeNull();
+  expect(screen.queryByTestId("ref-picker-no-parts")).toBeNull();
+
+  refused = false;
+  await act(() => client.fetchQuery(read));
+  await user.click(await screen.findByRole("option", { name: /The first words/ }));
+  expect(comment.value).toBe("dispatch://CORE-2/comment/comment-1#b-block-1");
+});
+
 test("an agent's row lists its conversation's documents, and a document pick is its address", async () => {
   const user = userOnFakeClock();
   const page = renderHost();
@@ -1157,6 +1309,92 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   await waitFor(() =>
     expect(comment.value).toBe("dispatch://agent/planner-session/artifact/shot-png")
   );
+});
+
+test("the picker keeps both metadata identities for a listed agent file", async () => {
+  const user = userOnFakeClock();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  let picker: RefPicker | undefined;
+  const page = renderHost({ client, onPicker: (current) => (picker = current) });
+  page.listAgentArtifacts.mockResolvedValue([
+    shot,
+    {
+      ...shot,
+      id: "artifact-runbook",
+      name: "runbook.png",
+      ref_key: "agent/planner-session/runbook-png",
+      slug: "runbook-png",
+    },
+  ]);
+  let addressAllowed = false;
+  let idAllowed = true;
+  answerRequests(
+    http.get("/api/v1/agents/planner-session/artifacts/shot-png", () =>
+      addressAllowed
+        ? Response.json(shot)
+        : Response.json(
+            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+            { status: 404 }
+          )
+    ),
+    http.get("/api/v1/artifacts/artifact-shot", () =>
+      idAllowed
+        ? Response.json(shot)
+        : Response.json(
+            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+            { status: 404 }
+          )
+    ),
+    http.get("/api/v1/artifacts/artifact-shot/versions/2", () =>
+      Response.json({ error: "version not found" }, { status: 404 })
+    )
+  );
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("@plann");
+  await user.click(await screen.findByRole("button", { name: "Documents" }));
+  await screen.findByRole("option", { name: /^shot\.png/ });
+  const stalePicker = picker;
+  const row = stalePicker?.rows.find(({ label }) => label === "shot.png");
+  if (stalePicker === undefined || row === undefined) throw new Error("The file never drew");
+  expect(stalePicker.take(row.id)?.text).toBe("dispatch://agent/planner-session/artifact/shot-png");
+
+  await act(async () => {
+    await expect(client.fetchQuery(artifactTextQuery(shot.id, 2))).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+  expect(screen.getByRole("option", { name: /^shot\.png/ })).toBeVisible();
+
+  const byAddress = agentArtifactQuery("planner-session", "shot-png");
+  await act(async () => {
+    await expect(client.fetchQuery(byAddress)).rejects.toMatchObject({ status: 404 });
+    expect(stalePicker.take(row.id)).toBeUndefined();
+  });
+  expect(screen.queryByRole("option", { name: /^shot\.png/ })).toBeNull();
+  expect(screen.getByRole("option", { name: /^runbook\.png/ })).toBeVisible();
+
+  await act(() => client.fetchQuery(agentArtifactsQuery("planner-session")));
+  expect(screen.queryByRole("option", { name: /^shot\.png/ })).toBeNull();
+  expect(screen.queryByTestId("ref-picker-no-parts")).toBeNull();
+
+  const byId = artifactQueryOptions(shot.id);
+  await act(() => client.fetchQuery(byId));
+  expect(screen.queryByRole("option", { name: /^shot\.png/ })).toBeNull();
+
+  addressAllowed = true;
+  await act(() => client.fetchQuery(byAddress));
+  expect(await screen.findByRole("option", { name: /^shot\.png/ })).toBeVisible();
+
+  idAllowed = false;
+  await act(async () => {
+    await expect(client.fetchQuery(byId)).rejects.toMatchObject({ status: 404 });
+    expect(stalePicker.take(row.id)).toBeUndefined();
+  });
+  expect(screen.queryByRole("option", { name: /^shot\.png/ })).toBeNull();
+  await user.click(screen.getByRole("option", { name: /^runbook\.png/ }));
+  expect(comment.value).toBe("dispatch://agent/planner-session/artifact/runbook-png");
 });
 
 test("ArrowRight on an agent's row lists its documents, and Enter takes one", async () => {

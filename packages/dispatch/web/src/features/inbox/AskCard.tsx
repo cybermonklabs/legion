@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 
+import { useRefusedReads } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
@@ -37,6 +38,11 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import {
+  approvalAnswerRefusal,
+  approvalLeadRefused,
+  redactedApprovalQuestion,
+} from "./readable-approval";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -88,9 +94,11 @@ export const AskCard = memo(function AskCard({
   threadSaysItsRead = false,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const refused = useRefusedReads();
   const form = useAskAnswerForm({
     ask,
     documentRefusal,
+    documentRefusalOf: (current) => approvalAnswerRefusal(current, refused),
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
@@ -101,6 +109,9 @@ export const AskCard = memo(function AskCard({
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
+  const drawn = completed ?? displayedAsk;
+  const redacted = redactedApprovalQuestion(drawn, refused);
+  const leadRefused = approvalLeadRefused(drawn, refused);
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
   const outline = frame === "outline";
@@ -227,13 +238,14 @@ export const AskCard = memo(function AskCard({
       answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
-      documentLink={documentLink}
-      form={form}
+      documentLink={documentLink && !leadRefused}
+      form={redacted === undefined ? form : { ...form, edits: [], questionLabel: () => redacted }}
       frame={frame}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
+      questionOverride={redacted}
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
@@ -286,7 +298,7 @@ export const AskCard = memo(function AskCard({
         {body}
         {readNotice}
         {}
-        {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
+        {outline || redacted !== undefined || displayedAsk.rewrite?.state === "rewritten" ? null : (
           <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
         )}
         {outline ? null : referencedByNode}

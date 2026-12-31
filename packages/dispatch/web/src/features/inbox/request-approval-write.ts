@@ -131,6 +131,7 @@ export const requestApprovalWrite = defineWriteKind<ReviewScope>({
       : undefined;
   },
   kept: keptScope,
+  labelSource: (detail) => ({ fallback: "Approve", reads: [detail.read, ...detail.others] }),
   name: "request-approval",
   retryRefusal: (client, { detail, status, subject = "" }) => {
     const held = retryHeldBecause(client, detail, subject, status === "refused");

@@ -112,7 +112,7 @@ const waitingDocuments = [
 
 function ReviewFromReads({ version }: { version?: number }): ReactNode {
   const ask = approvalRow(version);
-  const documents = useRequestDocuments(ask.approval, false);
+  const documents = useRequestDocuments(ask, false);
   const lead = useQuery({ ...artifactQueryOptions("artifact-1"), enabled: false }).data;
   return lead === undefined ? null : (
     <ApprovalRequestReview

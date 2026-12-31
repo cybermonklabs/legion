@@ -7,7 +7,6 @@ import {
   TextSelection,
 } from "@legion/proof-editor";
 
-import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
@@ -87,6 +86,8 @@ export function pictureView(
   let lightbox: HTMLDialogElement | undefined;
   let shown: string | undefined;
   const showLink = () => {
+    lightbox?.close();
+    lightbox = undefined;
     shown = undefined;
     if (linked === undefined) {
       link = fallbackLink(route, document, placeCaretAfter);
@@ -115,19 +116,15 @@ export function pictureView(
     wrapper.replaceChildren(img);
     img.setAttribute("src", src);
   };
-  let stopWatching = () => {};
-  if (named === undefined) {
-    showLink();
-  } else if (named.version !== undefined) {
-    showPicture(artifactVersionPath(named.owner, named.slug, named.version));
-  } else {
-    showLink();
-    stopWatching = watchPicture(route, (src) => {
-      if (src === shown) return;
-      if (src === undefined) showLink();
-      else showPicture(src);
-    });
-  }
+  showLink();
+  const stopWatching =
+    named === undefined
+      ? undefined
+      : watchPicture(route, (src) => {
+          if (src === shown) return;
+          if (src === undefined) showLink();
+          else showPicture(src);
+        });
   return {
     dom: linked ?? wrapper,
     stopEvent: (event) =>
@@ -136,7 +133,7 @@ export function pictureView(
       event.target instanceof Node &&
       link.contains(event.target),
     destroy: () => {
-      stopWatching();
+      stopWatching?.();
       lightbox?.close();
     },
   };

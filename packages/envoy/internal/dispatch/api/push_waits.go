@@ -19,6 +19,8 @@ import (
 type WaitingPair struct {
 	AskID, Login, ProjectKey   string
 	IssueKey, IssueTitle       *string
+	ArtifactID                 *string
+	ApprovalArtifactIDs        []string
 	DocumentSlug, DocumentName *string
 	Question                   string
 	AsOf                       time.Time
@@ -27,9 +29,20 @@ type WaitingPair struct {
 var pushWaits = `
 	from viewers viewer
 	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ProjectKey, askrows.Question,
+	askrows.ArtifactID, askrows.Approval,
 	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person, askrows.IssueTitle, askrows.DocumentSlug, askrows.DocumentName) + ` a on a.person = viewer.login
 	left join ` + askrows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = viewer.login
 	where a.open and a.issue_open and ` + access.OpenClause("viewer.visibility")
+
+const pushApprovalArtifactIDs = `case
+	when jsonb_typeof(a.approval->'documents') = 'array' then array(
+		select requested.document->>'artifact_id'
+		from jsonb_array_elements(a.approval->'documents') with ordinality requested(document, ordinal)
+		where jsonb_typeof(requested.document->'artifact_id') = 'string'
+		order by requested.ordinal)
+	when jsonb_typeof(a.approval->'artifact_id') = 'string' then array[a.approval->>'artifact_id']
+	else '{}'::text[]
+end`
 
 var pushViewerScope = `viewers as materialized (
 	select arg->>'person' as login, ` + access.ResolveArgumentSQL("arg") + ` as visibility
@@ -62,7 +75,8 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `with `+pushViewerScope+`
-		select a.id::text, viewer.login, coalesce(a.project_key, ''), a.issue_key, a.issue_title, a.document_slug, a.document_name,
+		select a.id::text, viewer.login, coalesce(a.project_key, ''), a.issue_key, a.issue_title, a.artifact_id::text,
+		       `+pushApprovalArtifactIDs+`, a.document_slug, a.document_name,
 		       a.question, statement_timestamp(), a.turn, sn.snoozed_until`+pushWaits, credentials)
 	if err != nil {
 		return nil, err
@@ -73,7 +87,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		var pair WaitingPair
 		var count core.InboxCountRow
 		if err := rows.Scan(&pair.AskID, &pair.Login, &pair.ProjectKey, &pair.IssueKey, &pair.IssueTitle,
-			&pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.AsOf,
+			&pair.ArtifactID, &pair.ApprovalArtifactIDs, &pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.AsOf,
 			&count.WaitingOn, &count.SnoozedUntil); err != nil {
 			return nil, err
 		}

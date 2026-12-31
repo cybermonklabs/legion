@@ -18,7 +18,8 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-import { readFailed } from "../../api/page-error";
+import { projectVisibilityKey } from "../../api/other-reads";
+import { readFailed, useRefusedReads } from "../../api/page-error";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
@@ -71,7 +72,7 @@ import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
-import { type RecentItem, readRecents } from "./recents";
+import { type RecentItem, useReadableRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
 import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
 import {
@@ -95,8 +96,6 @@ import { useTieredSearch } from "./useTieredSearch";
 
 const GoingCard = lazy(() => import("./GoingCard"));
 
-const emptyResults: SearchResult[] = [];
-const emptyProjects: Project[] = [];
 const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
@@ -350,13 +349,14 @@ type FilterListName = "author" | "project" | "status";
 function useSearchNarrowing({
   filters,
   onFilters,
+  projectList,
   projects,
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
-  projects: UseQueryResult<Project[]>;
+  projectList: readonly Project[];
+  projects: Pick<UseQueryResult, "errorUpdateCount" | "isError" | "isPending">;
 }): FilterTriggerProps {
-  const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
@@ -475,7 +475,7 @@ function PaletteDialog({
   const [filters, setFilters] = useState<SearchBarFilters>({});
   const scope = useBarScope(query);
   const whoAmI = useQuery(whoAmIQuery());
-  const [recents] = useState(() => readRecents(whoAmI.data?.login));
+  const recents = useReadableRecents(whoAmI.data?.login);
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   useKeymap(DIALOG_SCOPE, [
@@ -497,14 +497,19 @@ function PaletteDialog({
   const narrowed = searchRequest(filters, scope.targets.project);
   const narrowings = searchFilterChips(filters);
   const {
+    canShow,
     asked,
     pausedAt,
     search,
+    visibleResults: results,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
-  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const refused = useRefusedReads();
+  const projectRefused = (key: string) => refused([projectVisibilityKey(key)]);
+  const projectFilterRefused = filters.project !== undefined && projectRefused(filters.project);
+  const projectList = projects.data?.filter(({ key }) => !projectRefused(key)) ?? [];
+  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projectList, projects });
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -540,7 +545,7 @@ function PaletteDialog({
   const projectRows: ProjectRow[] =
     needle === ""
       ? []
-      : (projects.data ?? emptyProjects)
+      : projectList
           .filter((project) => `${project.key} ${project.name}`.toLowerCase().includes(needle))
           .map((project) => ({
             id: `search-option-project-${project.key}`,
@@ -554,7 +559,7 @@ function PaletteDialog({
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const shown = showHits ? search.data : undefined;
   const placeOf = new Map<SearchResult, number>();
-  for (const [place, result] of results.entries()) {
+  for (const [place, result] of (search.data?.results ?? []).entries()) {
     if (!placeOf.has(result)) {
       placeOf.set(result, place);
     }
@@ -672,6 +677,8 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const selectRow = (row: PaletteRow) => {
+    if (row.kind === "result" && !canShow(row.result)) return;
+    if (row.kind === "project" && projectRefused(row.project.key)) return;
     if (row.kind === "offer") {
       row.select();
       return;
@@ -746,7 +753,7 @@ function PaletteDialog({
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
                 key: name,
-                label,
+                label: name === "project" && projectFilterRefused ? "Project unavailable" : label,
                 remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
               }))}
               search={{

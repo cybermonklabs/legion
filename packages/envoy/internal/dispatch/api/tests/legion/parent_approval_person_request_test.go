@@ -63,7 +63,7 @@ func TestParentApprovalDoesNotSatisfyAPersonsApprovalRequest(t *testing.T) {
 				if ask == nil || ask.ID == "" {
 					t.Fatalf("approval request opened no ask: %s", response.Body)
 				}
-				open := requireOpenChildApprovalRequest(t, handler, ask.ID, documents...)
+				open := requireOpenChildApprovalRequest(t, handler, ask.ID, child.Key, documents...)
 				if open.WaitingOn != "human" || open.WaitingOnPerson != "alice" {
 					t.Fatalf("approval request waits on %q (%q), want Alice", open.WaitingOn, open.WaitingOnPerson)
 				}
@@ -133,7 +133,7 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 	if reply.Ask == nil || reply.Ask.ID == "" {
 		t.Fatalf("approval request opened no ask: %s", requested.Body)
 	}
-	open := requireOpenChildApprovalRequest(t, handler, reply.Ask.ID, documents...)
+	open := requireOpenChildApprovalRequest(t, handler, reply.Ask.ID, child.Key, documents...)
 	if open.WaitingOn != "human" || open.WaitingOnPerson != "alice" {
 		t.Fatalf("approval request waits on %q (%q), want Alice", open.WaitingOn, open.WaitingOnPerson)
 	}
@@ -206,12 +206,12 @@ func TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval(t 
 			request := apitest.RequestApprovalWithVerification(t, handler, specID)
 			specDoc := model.AskApprovalDocument{ArtifactID: specID, Name: "spec.md", Version: 2, RequestedVersion: 2}
 			checkDoc := model.AskApprovalDocument{ArtifactID: checkID, Name: "verification.md", Version: 1, RequestedVersion: 1}
-			requireOpenChildApprovalRequest(t, handler, request.ID, specDoc, checkDoc)
+			requireOpenChildApprovalRequest(t, handler, request.ID, child.Key, specDoc, checkDoc)
 			if !tc.personApproved {
 				apitest.RequireTaken(t, "parent approves only Verification", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
 					map[string]any{"verification_version": 1}), http.StatusCreated)
 				f.RequireReview(t, checkID, 1)
-				requireOpenChildApprovalRequest(t, handler, request.ID, specDoc, checkDoc)
+				requireOpenChildApprovalRequest(t, handler, request.ID, child.Key, specDoc, checkDoc)
 			}
 
 			uploadSpec(3, approvedText)
@@ -228,7 +228,7 @@ func TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval(t 
 			}
 
 			specDoc.Version = 3
-			requireOpenChildApprovalRequest(t, handler, request.ID, specDoc, checkDoc)
+			requireOpenChildApprovalRequest(t, handler, request.ID, child.Key, specDoc, checkDoc)
 			f.RequireReview(t, checkID, 1)
 			apitest.ReviewDocument(t, handler, checkID, "alice", "approved", "")
 			requireAliceAnsweredChildApproval(t, testserver.ReadBlockAsk(t, handler, request.ID))
@@ -270,7 +270,7 @@ func TestParentApprovalDoesNotReplaceThePersonsApprovalCardBaseline(t *testing.T
 	}
 
 	request := apitest.RequestApproval(t, handler, specID)
-	open := requireOpenChildApprovalRequest(t, handler, request.ID,
+	open := requireOpenChildApprovalRequest(t, handler, request.ID, child.Key,
 		model.AskApprovalDocument{ArtifactID: specID, Name: "spec.md", Version: 2, RequestedVersion: 2})
 	if open.WaitingOn != "human" || open.WaitingOnPerson != "alice" {
 		t.Fatalf("approval request waits on %q (%q), want Alice", open.WaitingOn, open.WaitingOnPerson)
@@ -286,12 +286,24 @@ func TestParentApprovalDoesNotReplaceThePersonsApprovalCardBaseline(t *testing.T
 	}
 }
 
-func requireOpenChildApprovalRequest(t *testing.T, handler http.Handler, id string, documents ...model.AskApprovalDocument) model.Ask {
+func requireOpenChildApprovalRequest(t *testing.T, handler http.Handler, id, issueKey string, documents ...model.AskApprovalDocument) model.Ask {
 	t.Helper()
 	ask := testserver.ReadBlockAsk(t, handler, id)
 	if ask.ID != id || ask.Kind != "approval" || ask.State != "open" || ask.Answer != nil || ask.Resolution != nil ||
-		ask.Approval == nil || !slices.Equal(ask.Approval.Documents, documents) {
+		ask.Approval == nil || len(ask.Approval.Documents) != len(documents) {
 		t.Fatalf("approval request %s = %+v, approval = %+v, want it open and unanswered for %+v", id, ask, ask.Approval, documents)
+	}
+	for index, want := range documents {
+		got := ask.Approval.Documents[index]
+		address := got.Address
+		got.Address = nil
+		slug := "verification-md"
+		if want.Name == "spec.md" {
+			slug = "spec"
+		}
+		if got != want || address == nil || address.IssueKey != issueKey || address.Project != "" || address.Slug != slug {
+			t.Fatalf("request %s document %d = %+v at %+v, want %+v at %s/%s", id, index, got, address, want, issueKey, slug)
+		}
 	}
 	return ask
 }

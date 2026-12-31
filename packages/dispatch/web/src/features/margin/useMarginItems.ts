@@ -84,20 +84,35 @@ function useOwnerRefused(
   owner: MarginOwner | undefined,
   newPage: boolean,
   artifact: Artifact | undefined,
+  artifactSlug: string | undefined,
   version: number | undefined
 ): boolean {
+  const scopedDocument = owner?.kind === "document" || artifactSlug !== undefined;
+  const address = useReadState(
+    owner?.kind === "issue" && artifactSlug !== undefined
+      ? ["artifacts", owner.key, artifactSlug]
+      : undefined
+  );
+  const metadata = useReadState(
+    scopedDocument && artifact !== undefined ? ["artifact", artifact.id] : undefined
+  );
+  const text = useReadState(
+    scopedDocument && artifact !== undefined
+      ? version === undefined
+        ? ["artifact", artifact.id, "text"]
+        : ["artifact", artifact.id, "version", version]
+      : undefined
+  );
   const { kind } = useReadState(
     owner?.kind === "document"
       ? projectArtifactQuery({ kind: "document", project: owner.project, slug: owner.slug })
           .queryKey
       : issueQuery(owner?.key, newPage).queryKey
   );
-  const reads = useFilePageReads(
-    owner?.kind === "document" ? artifact : undefined,
-    version,
-    undefined
+  const reads = useFilePageReads(scopedDocument ? artifact : undefined, version, undefined);
+  return [kind, address.kind, metadata.kind, text.kind, ...reads.map((read) => read.kind)].includes(
+    "refused"
   );
-  return kind === "refused" || reads.some(({ kind }) => kind === "refused");
 }
 
 export type MarginItemAction = CommentAction;
@@ -373,6 +388,7 @@ export function useMarginItems(
   blockFilterId: string | undefined,
   {
     asksRead,
+    artifactSlug,
     documentShown = false,
     held = NO_THREADS,
     issue,
@@ -382,6 +398,7 @@ export function useMarginItems(
     version,
   }: {
     readonly asksRead?: MarginAsksRead;
+    readonly artifactSlug?: string | undefined;
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
@@ -393,7 +410,7 @@ export function useMarginItems(
   } = {}
 ) {
   const queryClient = useQueryClient();
-  const ownerRefused = useOwnerRefused(shownOwner, newPage, visibleArtifact, version);
+  const ownerRefused = useOwnerRefused(shownOwner, newPage, visibleArtifact, artifactSlug, version);
   const owner = ownerRefused ? undefined : shownOwner;
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;

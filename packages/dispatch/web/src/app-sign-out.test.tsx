@@ -910,6 +910,65 @@ for (const [news, who, becomes] of [
   });
 }
 
+for (const login of ["alice", "bob"] as const) {
+  test(`a socket refusal inside the handshake throttle confirms ${login} after reconnecting`, async () => {
+    const { answerCheck, app, end } = await issueReadByAlice();
+    const draft = "Alice's unsent socket reply";
+    const whoAmI = spyOn(api, "whoAmI");
+    const socket = () => {
+      const latest = app.sockets.filter(({ url }) => new URL(url).pathname === "/ws/live").at(-1);
+      if (latest === undefined) throw new Error("Dispatch opened no live socket");
+      return latest;
+    };
+    jest.useFakeTimers();
+    try {
+      act(() => setAnswerDraft("ask-1", draft));
+      const initial = socket();
+      const beforeHandshake = whoAmI.mock.calls.length;
+      act(() => initial.fail());
+      await tick(0);
+      expect(whoAmI.mock.calls.length).toBeGreaterThan(beforeHandshake);
+      await tick(2_000);
+      const connected = socket();
+      expect(connected).not.toBe(initial);
+      act(() => connected.open());
+
+      answerCheck(noAnswer());
+      const beforeRefusal = whoAmI.mock.calls.length;
+      act(() => connected.drop(1008));
+      await tick(0);
+      const asked = whoAmI.mock.calls.length;
+      expect(asked).toBeGreaterThan(beforeRefusal);
+      expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+      expect(answerDraft("ask-1")).toBe(draft);
+
+      await tick(2_000);
+      const reconnected = socket();
+      expect(reconnected).not.toBe(connected);
+      act(() => reconnected.open());
+      if (login === "bob") spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+      answerCheck(login);
+      await tick(10_000);
+      expect(whoAmI.mock.calls.length).toBeGreaterThan(asked);
+
+      if (login === "alice") {
+        expect(app.queryClient.getQueryState(["whoami"])?.status).toBe("success");
+        expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+        expect(answerDraft("ask-1")).toBe(draft);
+        expect(app.reload).not.toHaveBeenCalled();
+      } else {
+        realClock();
+        await expectBobSeesNothingOfAlices();
+        expect(answerDraft("ask-1")).toBe("");
+        expect(app.reload).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      jest.useRealTimers();
+      end();
+    }
+  });
+}
+
 test("a page whose session ended asks nothing by itself, also after a check with no answer", async () => {
   const { app, end, signIn } = await issueReadByAlice();
   try {

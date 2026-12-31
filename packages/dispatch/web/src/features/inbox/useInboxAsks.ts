@@ -1,8 +1,19 @@
-import { partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { hashKey, partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
-import { hasAnswer, keptUntilFailed, readState, usePageRead } from "../../api/page-error";
+import { approvalDocumentReadKeys } from "../../api/other-reads";
+import {
+  hasAnswer,
+  keptUntilFailed,
+  readState,
+  usePageRead,
+  useRefusedReads,
+} from "../../api/page-error";
 import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
+import { watchListItemRecovery } from "../../api/query-client";
+import type { InboxRow } from "../../api/types";
+import { readRefusedItem } from "../refs/refused-item-read";
+import { inboxRowReadKeys } from "./list-row";
 import { inboxWaitingOn } from "./one-read";
 
 export function useInboxReads(): number {
@@ -22,17 +33,38 @@ export function useInboxReads(): number {
   return useSyncExternalStore(subscribe, () => answered.current);
 }
 
+function* inboxAskReadKeys(asks: readonly InboxRow[]) {
+  for (const ask of asks) {
+    const keys = inboxRowReadKeys({ ask, kind: "ask" });
+    yield* keys.filter(([kind]) => kind !== "artifact");
+    yield* keys.filter(([kind]) => kind === "artifact");
+    for (const document of ask.approval?.documents ?? []) {
+      if (document.address !== undefined) yield* approvalDocumentReadKeys(document);
+    }
+  }
+}
+
 export function useInboxAsks(assignees: readonly string[] | undefined, login: string | undefined) {
   const queryClient = useQueryClient();
   const waitingOn = inboxWaitingOn(assignees, login);
   const query = inboxQuery(waitingOn);
+  const listHash = hashKey(query.queryKey);
+  useLayoutEffect(() => {
+    if (login === undefined) return;
+    return watchListItemRecovery(queryClient, listHash, inboxAskReadKeys, (key) =>
+      readRefusedItem(queryClient, key)
+    );
+  }, [listHash, login, queryClient]);
   const inbox = useQuery({
     ...query,
     enabled: login !== undefined,
     placeholderData: keptUntilFailed(queryClient, query.queryKey),
   });
-  const ownAsks = useQuery({ ...inboxQuery(), enabled: false }).data;
-  const askCounts = useQuery({ ...myInboxCountQuery(), enabled: false }).data;
+  const ownQuery = inboxQuery();
+  const countQuery = myInboxCountQuery();
+  const ownAsks = useQuery({ ...ownQuery, enabled: false }).data;
+  const askCounts = useQuery({ ...countQuery, enabled: false }).data;
+  const refused = useRefusedReads();
   const inboxRead = usePageRead(query.queryKey, inbox);
   const lists = queryClient
     .getQueryCache()
@@ -41,11 +73,11 @@ export function useInboxAsks(assignees: readonly string[] | undefined, login: st
   return {
     anyAnswered: lists.some(hasAnswer),
     anyListEnded: lists.some(({ kind }) => kind !== "loading"),
-    askCounts,
+    askCounts: refused([countQuery.queryKey]) ? undefined : askCounts,
     asks: inboxRead.replaced ? undefined : inbox.data,
     choosing: inboxRead.kind === "loading" || (inbox.isPlaceholderData && !inboxRead.replaced),
     inboxRead,
-    ownAsks,
+    ownAsks: refused([ownQuery.queryKey]) ? undefined : ownAsks,
     waitingOn,
   };
 }

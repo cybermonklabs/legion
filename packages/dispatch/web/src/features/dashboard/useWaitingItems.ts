@@ -1,8 +1,15 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import { useRefusedReads } from "../../api/page-error";
+import {
+  askThreadQuery,
+  issueCoverageQuery,
+  issueOpenAsksQuery,
+  issueQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -27,7 +34,7 @@ import {
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { dashboardRepliesQuery, isDaemon } from "./unread-replies";
+import { dashboardRepliesQuery, isDaemon, threadQuery } from "./unread-replies";
 
 export type WaitingIssue = Pick<
   IssueDetails,
@@ -207,7 +214,17 @@ function everyDocumentsChanges(
     : answers.flatMap((answer) => answer.data ?? []);
 }
 
+export function readableAsks<Row extends Pick<IssueAskRow, "id">>(
+  rows: readonly Row[] | undefined,
+  source: QueryKey,
+  refused: (keys: readonly QueryKey[]) => boolean
+): readonly Row[] | undefined {
+  if (refused([source])) return [];
+  return rows?.filter((ask) => !refused([askThreadQuery(ask.id).queryKey]));
+}
+
 export interface WaitingView {
+  readonly asks: readonly IssueAskRow[] | undefined;
   readonly items: readonly WaitingItem[];
   readonly loaded: boolean;
 }
@@ -222,9 +239,18 @@ export function useWaitingItems(
 ): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const reads = useMemo(
+    () => ({
+      asks: issueOpenAsksQuery(issueKey),
+      decisions: issueDecisionsQuery(issueKey, true),
+      issue: issueQuery(issueKey, trees),
+      replies: dashboardRepliesQuery(issueKey),
+    }),
+    [issueKey, trees]
+  );
+  const issue = useQuery({ ...reads.issue, ...EVENT_FRESH }).data;
+  const openAsks = useQuery({ ...reads.asks, ...EVENT_FRESH }).data;
+  const decisions = useQuery({ ...reads.decisions, ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(
     () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
     [decisions, issue]
@@ -237,32 +263,65 @@ export function useWaitingItems(
     })),
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH }).data;
-  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
-  const loaded =
-    whoAmI !== undefined &&
-    issue !== undefined &&
-    asks !== undefined &&
-    decisions !== undefined &&
-    coverage !== undefined &&
-    replies !== undefined;
-  return useMemo(
-    () => ({
-      items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),
-      loaded,
-    }),
-    [asks, changes, coverage, decisions, issue, loaded, replies, viewer]
-  );
+  const replies = useQuery({ ...reads.replies, ...EVENT_FRESH }).data;
+  const refused = useRefusedReads();
+  return useMemo(() => {
+    const asks = readableAsks(openAsks, reads.asks.queryKey, refused);
+    const askIds = new Set(asks?.map((ask) => ask.id));
+    const decisionsRefused = refused([reads.decisions.queryKey]);
+    const repliesRefused = refused([reads.replies.queryKey]);
+    const issueRefused = refused([reads.issue.queryKey]);
+    const items = waitingItems({
+      asks: openAsks,
+      changes,
+      coverage,
+      decisions: decisionsRefused ? undefined : decisions,
+      issue,
+      replies: repliesRefused ? undefined : replies,
+      viewer,
+    }).filter((item) => {
+      if (item.kind === "thread") return !refused([threadQuery(issueKey, item.row).queryKey]);
+      if (item.kind === "stale") return !issueRefused;
+      if (item.kind === "decision") return true;
+      return askIds.has(item.id);
+    });
+    return {
+      asks,
+      items,
+      loaded:
+        whoAmI !== undefined &&
+        issue !== undefined &&
+        asks !== undefined &&
+        (decisionsRefused || decisions !== undefined) &&
+        coverage !== undefined &&
+        (repliesRefused || replies !== undefined),
+    };
+  }, [
+    changes,
+    coverage,
+    decisions,
+    issue,
+    issueKey,
+    openAsks,
+    reads,
+    refused,
+    replies,
+    viewer,
+    whoAmI,
+  ]);
 }
 
 export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;
 
 export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const read = useMemo(() => issueOpenAsksQuery(issueKey), [issueKey]);
+  const openAsks = useQuery({ ...read, ...EVENT_FRESH }).data;
+  const refused = useRefusedReads();
   return useMemo(
     () =>
       waitingItems({
-        asks,
+        asks: readableAsks(openAsks, read.queryKey, refused),
         changes: undefined,
         coverage: undefined,
         decisions: undefined,
@@ -270,6 +329,6 @@ export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] 
         replies: undefined,
         viewer,
       }).filter((item): item is WaitingRequest => item.kind === "approval"),
-    [asks, viewer]
+    [openAsks, read, refused, viewer]
   );
 }

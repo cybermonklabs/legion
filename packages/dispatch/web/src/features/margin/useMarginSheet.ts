@@ -267,6 +267,12 @@ export function useMarginSheet(
     retryItem,
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
+    artifactSlug:
+      issueRoute?.kind === "artifact"
+        ? issueRoute.slug
+        : issueRoute?.kind === "spec" || placementsPublished
+          ? visibleArtifact?.slug
+          : undefined,
     asksRead,
     documentShown: placementsPublished,
     held: heldReplyKeys,
@@ -275,7 +281,8 @@ export function useMarginSheet(
     issueClosed: issue.data?.closed,
     newPage,
     pathname,
-    version: documentRoute?.version,
+    version:
+      documentRoute?.version ?? (issueRoute?.kind === "artifact" ? issueRoute.version : undefined),
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -497,6 +504,7 @@ export function useMarginSheet(
   const turnedAway =
     shownCompose?.turnedAway === true && shownCompose.artifact === visibleArtifactId;
   const shownComposer = useMemo<MarginComposer | undefined>(() => {
+    if (ownerRefused) return undefined;
     if (heldRequest?.anchor !== undefined) {
       return {
         anchor: heldRequest.anchor,
@@ -515,7 +523,7 @@ export function useMarginSheet(
       seq: documentCompose.seq,
       turnedAway: false,
     };
-  }, [documentCompose, heldRequest, owner, turnedAway]);
+  }, [documentCompose, heldRequest, owner, ownerRefused, turnedAway]);
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
@@ -689,7 +697,7 @@ export function useMarginSheet(
       commentsPending,
       decisions,
       historicalAsks,
-      keptDrafts,
+      keptDrafts: ownerRefused ? [] : keptDrafts,
       marginRef,
       isClosed,
       issueFailure: readFailed(issue) ? issue : undefined,

@@ -1,10 +1,12 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
+import { useRefusedReads } from "../../api/page-error";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceHref, useReferenceTarget } from "./reference-target";
+import { pictureReadKeys, useReferenceHref, useReferenceTarget } from "./reference-target";
 import {
   type DispatchReferenceRoute,
   parseNodeReference,
@@ -108,8 +110,9 @@ export function DispatchPicture({
     named !== undefined && pinned === undefined ? route : undefined,
     { text: false }
   ).picture;
+  const refused = useRefusedReads()(pictureReadKeys(useQueryClient(), route));
   const src =
-    named === undefined
+    named === undefined || refused
       ? undefined
       : pinned === undefined
         ? latest
@@ -118,7 +121,11 @@ export function DispatchPicture({
     if (opensLink) {
       return <span>{shortForm(route)}</span>;
     }
-    const name = <RefLink address reads="name" route={route} text={caption} />;
+    const name = refused ? (
+      shortForm(route)
+    ) : (
+      <RefLink address reads="name" route={route} text={caption} />
+    );
     return linked ? <a href={page}>{name}</a> : name;
   }
   return variant === "inline" ? (

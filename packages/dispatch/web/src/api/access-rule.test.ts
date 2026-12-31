@@ -1,173 +1,150 @@
 import { expect, test } from "bun:test";
-import { seeded } from "../__tests__/seeded";
-import { ApiError, NetworkError, notOfferedYetError } from "./client";
-import { readState } from "./page-error";
+import { details } from "../__tests__/issue-picks";
+import { ApiError, NetworkError, notOfferedYetError, RequestTimeoutError } from "./client";
+import { knownReadRefusal, readState } from "./page-error";
 import { issueQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
 
-const KEYS = {
-  other: issueQuery("CORE-1").queryKey as readonly unknown[],
-  own: issueQuery("CORE-1", true).queryKey as readonly unknown[],
-};
-type Read = keyof typeof KEYS;
+const short = issueQuery(details.key).queryKey;
+const full = issueQuery(details.key, true).queryKey;
+const issuePath = `/api/v1/issues/${details.key}`;
 
-const refused = () => new ApiError(404, { error: "gone" });
-const busy = () => new ApiError(503, { error: "busy" });
-const forbidden = () => new ApiError(403, { error: "no" });
-const ATTEMPTS = {
-  answers: [undefined],
-  "gets a 403": [forbidden],
-  "gets a 404": [refused],
-  "gets a 408": [() => new ApiError(408, { error: "too slow" })],
-  "gets a 429": [() => new ApiError(429, { error: "slow down" })],
-  "gets a 503": [busy],
-  "loses the network": [() => new NetworkError("/", new TypeError("Failed to fetch"))],
-  "breaks off": [() => new TypeError("the body broke off")],
-  "gets a page and not JSON": [() => new SyntaxError("Unexpected token <")],
-  "gets a 404, then a 503": [refused, busy],
-  "gets a 404, then answers": [refused, undefined],
-  "gets a rollout error": [notOfferedYetError],
-  "gets a rollout error, then a 403": [notOfferedYetError, forbidden],
-  "gets a rollout error, then a 404": [notOfferedYetError, refused],
-  "gets a 404, then a rollout error": [refused, notOfferedYetError],
-  "gets a 403, then a rollout error": [forbidden, notOfferedYetError],
-  "gets a rollout error, then a 403, then a 503": [notOfferedYetError, forbidden, busy],
-  "gets a rollout error, then a 403, then a rollout error": [
-    notOfferedYetError,
-    forbidden,
-    notOfferedYetError,
-  ],
-  "gets a rollout error, then answers": [notOfferedYetError, undefined],
-} as const satisfies Record<string, readonly ((() => Error) | undefined)[]>;
-
-const STEPS = [
-  ...(Object.keys(ATTEMPTS) as (keyof typeof ATTEMPTS)[]),
-  "gets a 404 and is cancelled",
-  "is written over",
-  "begins",
-  "answers late",
+const unanswered = [
+  ["a 408", new ApiError(408, { error: "too slow" })],
+  ["a 429", new ApiError(429, { error: "slow down" })],
+  ["a 503", new ApiError(503, { error: "busy" })],
+  ["the client deadline", new RequestTimeoutError(issuePath, 30_000)],
+  ["a lost connection", new NetworkError(issuePath, new TypeError("Failed to fetch"))],
+  ["a broken body", new TypeError("the body broke off")],
+  ["an unreadable answer", new SyntaxError("Unexpected token <")],
 ] as const;
 
-function isRefusal(error: Error): boolean {
-  return error instanceof ApiError && [403, 404].includes(error.status);
-}
+test.each(unanswered)(
+  "%s does not hide readable words or restore refused words",
+  async (_name, failure) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const denied = new ApiError(403, { error: "access removed" });
+    const failedRead = (error: Error) =>
+      client.fetchQuery({ queryKey: short, queryFn: () => Promise.reject(error) });
+    try {
+      await client.fetchQuery({ queryKey: full, queryFn: async () => details });
+      await client.fetchQuery({ queryKey: short, queryFn: async () => details });
+      await expect(failedRead(failure)).rejects.toBe(failure);
+      expect(readState(client, short)).toMatchObject({ kind: "old", error: failure });
+      expect(readState(client, full).kind).toBe("current");
+      expect(client.getQueryData(short)?.title).toBe(details.title);
 
-function isConfirmedRefusal(error: Error): boolean {
-  return isRefusal(error) && !(error instanceof ApiError && error.code === "NOT_FOUND");
-}
-
-class Rule {
-  readonly #refusal: Record<Read, Error | undefined> = { other: undefined, own: undefined };
-  readonly #failure: Record<Read, Error | undefined> = { other: undefined, own: undefined };
-  readonly drawn = { other: false, own: false };
-
-  succeeds(read: Read): void {
-    this.#refusal[read] = this.#failure[read] = undefined;
-    this.drawn[read] = true;
-  }
-
-  fails(read: Read, errors: readonly Error[]): void {
-    this.#failure[read] = errors.at(-1);
-    const refusal = errors.find(isConfirmedRefusal) ?? errors.find(isRefusal);
-    if (refusal === undefined) return;
-    for (const each of ["own", "other"] as const) {
-      const standing = this.#refusal[each];
-      if (standing === undefined || !isConfirmedRefusal(standing)) {
-        this.#refusal[each] = refusal;
-      }
+      await expect(failedRead(denied)).rejects.toBe(denied);
+      await expect(failedRead(failure)).rejects.toBe(failure);
+      expect(readState(client, short)).toMatchObject({ kind: "refused", error: denied });
+      expect(readState(client, full)).toMatchObject({ kind: "refused", error: denied });
+    } finally {
+      client.clear();
     }
   }
+);
 
-  state(read: Read): { error: Error | undefined; kind: string } {
-    const refusal = this.#refusal[read];
-    if (refusal !== undefined) return { error: refusal, kind: "refused" };
-    const error = this.#failure[read];
-    const drawn = this.drawn[read];
-    if (error === undefined) return { error, kind: drawn ? "current" : "loading" };
-    return { error, kind: drawn ? "old" : "failed" };
-  }
-}
-
-async function wrongAfter(seed: number): Promise<string | undefined> {
-  const { pick } = seeded(seed);
+test("a pending follow-up attempt cannot delay a refusal already answered by Dispatch", async () => {
   const client = new DispatchQueryClient();
-  const rule = new Rule();
-  const item = { id: "issue-1", key: "CORE-1", last_seq: 1 };
-  const begun = new Map<Read, { readonly answer: () => void; readonly read: Promise<unknown> }>();
-  const fetch = (read: Read, queryFn: () => Promise<unknown>, retry: number, retryDelay = 0) =>
-    client.fetchQuery({ queryFn, queryKey: KEYS[read], retry, retryDelay, staleTime: 0 }).then(
-      () => true,
-      () => false
-    );
-  const run = async (read: Read, attempts: readonly ((() => Error) | undefined)[]) => {
-    const errors: Error[] = [];
-    const answered = await fetch(
-      read,
-      async () => {
-        const error = attempts[errors.length]?.();
-        if (error === undefined) return { ...item };
-        errors.push(error);
-        throw error;
-      },
-      attempts.length - 1
-    );
-    if (answered) rule.succeeds(read);
-    else rule.fails(read, errors);
-  };
-  for (const read of ["own", "other"] as const) {
-    if (pick([true, true, false])) await run(read, [undefined]);
-    else client.getQueryCache().build(client, { queryKey: KEYS[read] });
-  }
-  const taken: string[] = [];
+  const denied = new ApiError(404, { error: "access removed" });
+  const started = Promise.withResolvers<void>();
+  const retry = Promise.withResolvers<typeof details>();
   try {
-    for (let count = 0; count < 9; count += 1) {
-      const read = pick(["own", "other"] as const);
-      const step = pick(STEPS);
-      const out = begun.get(read);
-      if (step === "answers late") {
-        if (out === undefined) continue;
-        begun.delete(read);
-        out.answer();
-        await out.read;
-        rule.succeeds(read);
-      } else if (step === "is written over") {
-        client.setQueryData(KEYS[read], { ...item, title: `${count}` });
-        rule.drawn[read] = true;
-      } else if (out !== undefined) {
-        continue;
-      } else if (step === "begins") {
-        const answer = Promise.withResolvers<unknown>();
-        begun.set(read, {
-          answer: () => answer.resolve({ ...item }),
-          read: fetch(read, () => answer.promise, 0),
-        });
-      } else if (step === "gets a 404 and is cancelled") {
-        const cut = fetch(read, () => Promise.reject(refused()), 1, 60_000);
-        await new Promise((heard) => setTimeout(heard));
-        await client.cancelQueries({ exact: true, queryKey: KEYS[read] });
-        await cut;
-      } else {
-        await run(read, ATTEMPTS[step]);
+    await client.fetchQuery({ queryKey: full, queryFn: async () => details });
+    await client.fetchQuery({ queryKey: short, queryFn: async () => details });
+    let first = true;
+    const read = client.fetchQuery({
+      queryKey: short,
+      queryFn: async () => {
+        if (first) {
+          first = false;
+          throw denied;
+        }
+        started.resolve();
+        return retry.promise;
+      },
+      retry: 1,
+      retryDelay: 0,
+      staleTime: 0,
+    });
+    await started.promise;
+    expect(readState(client, short)).toMatchObject({ kind: "refused", error: denied });
+    expect(readState(client, full)).toMatchObject({ kind: "refused", error: denied });
+
+    retry.resolve({ ...details, title: "Restored access" });
+    await read;
+    expect(readState(client, short).kind).toBe("current");
+    expect(readState(client, full).kind).toBe("current");
+  } finally {
+    retry.resolve(details);
+    client.clear();
+  }
+});
+
+test("an unsupported reference route cannot supply or overwrite a definite item refusal", async () => {
+  const client = new DispatchQueryClient();
+  const rollout = notOfferedYetError();
+  const denial = new ApiError(403, { error: "access removed" });
+  const unavailable = new ApiError(503, { error: "service busy" });
+  const checkingAccess = Promise.withResolvers<void>();
+  const checkingAgain = Promise.withResolvers<void>();
+  const denyAccess = Promise.withResolvers<Error>();
+  const noAnswer = Promise.withResolvers<Error>();
+  let attempts = 0;
+  const read = client.fetchQuery({
+    queryKey: full,
+    queryFn: async () => {
+      attempts += 1;
+      if (attempts === 1) throw rollout;
+      if (attempts === 2) {
+        checkingAccess.resolve();
+        throw await denyAccess.promise;
       }
-      taken.push(`${read} ${step}`);
-      for (const each of ["own", "other"] as const) {
-        const { error, kind } = readState(client, KEYS[each]);
-        const right = rule.state(each);
-        if (kind === right.kind && error === right.error) continue;
-        return `seed ${seed}: ${taken.join(", ")}: ${each} is ${kind} with ${error}, not ${right.kind} with ${right.error}`;
-      }
-    }
-    return undefined;
+      checkingAgain.resolve();
+      throw await noAnswer.promise;
+    },
+    retry: 2,
+    retryDelay: 0,
+  });
+  void read.catch(() => undefined);
+  try {
+    await checkingAccess.promise;
+    expect(knownReadRefusal(client, full)).toBe(false);
+    expect(knownReadRefusal(client, short)).toBe(false);
+
+    denyAccess.resolve(denial);
+    await checkingAgain.promise;
+    expect(readState(client, full)).toMatchObject({ kind: "refused", error: denial });
+    expect(readState(client, short)).toMatchObject({ kind: "refused", error: denial });
+
+    noAnswer.resolve(unavailable);
+    await expect(read).rejects.toBe(unavailable);
+    await expect(
+      client.fetchQuery({ queryKey: full, queryFn: () => Promise.reject(rollout), retry: false })
+    ).rejects.toBe(rollout);
+    expect(readState(client, full)).toMatchObject({ kind: "refused", error: denial });
+    expect(readState(client, short)).toMatchObject({ kind: "refused", error: denial });
+  } finally {
+    denyAccess.resolve(denial);
+    noAnswer.resolve(unavailable);
+    client.clear();
+  }
+});
+
+test("an issue refusal covers the short read before its cache entry exists", async () => {
+  const client = new DispatchQueryClient();
+  const denial = new ApiError(403, { error: "access removed" });
+  try {
+    await expect(
+      client.fetchQuery({ queryFn: () => Promise.reject(denial), queryKey: full, retry: false })
+    ).rejects.toBe(denial);
+    expect(client.getQueryState(short)).toBeUndefined();
+    expect(readState(client, short)).toMatchObject({ kind: "refused", error: denial });
+
+    await client.fetchQuery({ queryKey: short, queryFn: async () => details });
+    expect(readState(client, short).kind).toBe("current");
+    expect(readState(client, full).kind).toBe("loading");
   } finally {
     client.clear();
   }
-}
-
-test("the reads of an item alone say what a page draws of it and which error, in any order of their ends", async () => {
-  const wrong: string[] = [];
-  for (let seed = 1; seed <= 400; seed += 1) {
-    const found = await wrongAfter(seed);
-    if (found !== undefined) wrong.push(found);
-  }
-  expect(wrong).toEqual([]);
 });

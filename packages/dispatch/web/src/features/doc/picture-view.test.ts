@@ -1,9 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import { issueSummaryQuery, watchPicturePath } from "../refs/reference-target";
+import { type DispatchReferenceRoute, referencedArtifact } from "../refs/routes";
 import { pictureView, type WatchPicture } from "./picture-view";
 
 beforeAll(async () => {
@@ -30,8 +33,14 @@ function picture(src: string, alt = "") {
 }
 
 const noCaret = () => {};
-const noWatch = () => {
-  throw new Error("watchPicture called for a pinned source");
+const pinnedPicture = (
+  route: DispatchReferenceRoute,
+  onPicture: (src: string | undefined) => void
+) => {
+  if (referencedArtifact(route)?.version === undefined) {
+    throw new Error("expected a pinned picture");
+  }
+  return watchPicturePath(new DispatchQueryClient(), route, onPicture);
 };
 
 function fakeWatch(initial?: string) {
@@ -52,7 +61,7 @@ function fakeWatch(initial?: string) {
 }
 
 function wrapper(src: string, alt = ""): HTMLElement {
-  const { dom } = pictureView(picture(src, alt), document, noCaret, noWatch);
+  const { dom } = pictureView(picture(src, alt), document, noCaret, pinnedPicture);
   if (!(dom instanceof HTMLElement) || dom.tagName !== "SPAN") {
     throw new Error(`the view's dom is not a wrapper span: ${(dom as Element).outerHTML}`);
   }
@@ -133,7 +142,7 @@ test("a leaf view: no contentDOM, no update, events on the picture kept", () => 
     () => {
       caretPlaced += 1;
     },
-    noWatch
+    pinnedPicture
   );
 
   expect(view.contentDOM).toBeUndefined();
@@ -165,7 +174,7 @@ test("a version the browser cannot draw becomes a link to the artifact's page", 
     () => {
       caretPlaced += 1;
     },
-    noWatch
+    pinnedPicture
   );
   const dom = view.dom as HTMLElement;
 
@@ -262,7 +271,7 @@ test("destroying the view closes the full-size layer its picture opened", () => 
     picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
     document,
     noCaret,
-    noWatch
+    pinnedPicture
   );
   pictureOf(view.dom as HTMLElement).dispatchEvent(
     new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
@@ -274,7 +283,8 @@ test("destroying the view closes the full-size layer its picture opened", () => 
 });
 
 test("only the picture that opened the full-size layer closes it", () => {
-  const view = (src: string) => pictureView(picture(src, "shot.png"), document, noCaret, noWatch);
+  const view = (src: string) =>
+    pictureView(picture(src, "shot.png"), document, noCaret, pinnedPicture);
   const first = view("dispatch://CORE-1/artifact/shot-png@v1");
   const second = view("dispatch://CORE-1/artifact/shot-png@v2");
   const click = () => new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
@@ -286,6 +296,56 @@ test("only the picture that opened the full-size layer closes it", () => {
   expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
   first.destroy?.();
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+});
+
+test("a refused read of the pictured version closes the image and its lightbox", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const attempts: string[] = [];
+  const stop = client.onAttempt((key) => attempts.push(key));
+  client.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 2,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const view = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
+    document,
+    noCaret,
+    (route, onPicture) => watchPicturePath(client, route, onPicture)
+  );
+  const dom = view.dom as HTMLElement;
+  const readVersion = (version: number) =>
+    client.fetchQuery({
+      queryKey: ["artifact", "shot", "version", version, "bytes"],
+      queryFn: () => Promise.reject(new ApiError(403, { error: "no" })),
+    });
+  try {
+    const img = pictureOf(dom);
+    expect(attempts).toEqual([]);
+    await expect(readVersion(2)).rejects.toBeInstanceOf(ApiError);
+    expect(pictureOf(dom)).toBe(img);
+    img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
+    expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+    await expect(readVersion(1)).rejects.toBeInstanceOf(ApiError);
+    expect(dom.querySelector("img")).toBeNull();
+    expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+    expect(linkOf(dom).getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
+  } finally {
+    view.destroy?.();
+    stop();
+    client.clear();
+  }
 });
 
 test("a replaced version's late load error leaves the newer picture, and a failed load draws again on its next report", () => {
@@ -339,7 +399,7 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
     "logo.png",
     "dispatch://not a reference",
   ]) {
-    const view = pictureView(picture(source, "logo"), document, noCaret, noWatch);
+    const view = pictureView(picture(source, "logo"), document, noCaret, pinnedPicture);
     const dom = view.dom as HTMLElement;
 
     expect(dom.tagName).toBe("IMG");
@@ -356,7 +416,12 @@ function linkedPicture(src: string, alt: string, link: string, linkTitle = "") {
   return schema.node("image", { alt, link, linkTitle, src });
 }
 
-function linkedView(src: string, link: string, watch: WatchPicture = noWatch, caret = noCaret) {
+function linkedView(
+  src: string,
+  link: string,
+  watch: WatchPicture = pinnedPicture,
+  caret = noCaret
+) {
   const view = pictureView(linkedPicture(src, "shot.png", link, "lt"), document, caret, watch);
   const anchor = view.dom as HTMLElement;
   const wrapper = anchor.querySelector<HTMLElement>("[data-dispatch-doc-picture]");
@@ -371,7 +436,7 @@ test("a linked picture from another website is the schema's drawing: the picture
     linkedPicture("https://example.invalid/logo.png", "logo", "https://u.com", "lt"),
     document,
     noCaret,
-    noWatch
+    pinnedPicture
   );
   const anchor = view.dom as HTMLElement;
 
@@ -387,7 +452,7 @@ test("a linked Dispatch picture at a version is drawn inside its link, whose cli
   const { anchor, view, wrapper } = linkedView(
     "dispatch://CORE-1/artifact/shot-png@v1",
     "https://u.com",
-    noWatch,
+    pinnedPicture,
     () => {
       caretPlaced += 1;
     }
@@ -488,7 +553,7 @@ test("a link no text link would draw draws no anchor: the picture is drawn as an
     linkedPicture("https://example.invalid/logo.png", "logo", "javascript:alert(1)"),
     document,
     noCaret,
-    noWatch
+    pinnedPicture
   );
   expect((web.dom as HTMLElement).tagName).toBe("IMG");
 
@@ -496,7 +561,7 @@ test("a link no text link would draw draws no anchor: the picture is drawn as an
     linkedPicture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png", "javascript:alert(1)"),
     document,
     noCaret,
-    noWatch
+    pinnedPicture
   );
   const wrapper = dispatch.dom as HTMLElement;
   expect(wrapper.tagName).toBe("SPAN");
@@ -516,7 +581,7 @@ test("an unlinked Dispatch picture of the editor's own schema keeps its full-siz
     () => {
       caretPlaced += 1;
     },
-    noWatch
+    pinnedPicture
   );
   const wrapper = view.dom as HTMLElement;
   expect(wrapper.tagName).toBe("SPAN");

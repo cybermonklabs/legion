@@ -1,13 +1,16 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { InfiniteData } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { appQueryClient } from "../../../__tests__/app-query-client";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
@@ -17,6 +20,9 @@ import commentsInBody from "./fixtures/comments-in.json";
 import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
+import repliesLimitBody from "./fixtures/replies-limit-200.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
+import { messageThreadQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
@@ -93,6 +99,401 @@ async function pressRow(user: UserEvent, id: string): Promise<void> {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+test("Threads masks a separately refused approval document in the list and open record", async () => {
+  const root = (asksThreadBody as unknown as AskThreadPage).threads?.[0];
+  if (root === undefined) throw new Error("The Threads fixture has no ask.");
+  const question = "Approve Runbook (version 4) and Harbor Notes (version 7)? Check the rollback.";
+  const lead = { artifact_id: "runbook", name: "Runbook", requested_version: 4, version: 4 };
+  const secondary = {
+    artifact_id: "harbor-notes",
+    name: "Harbor Notes",
+    requested_version: 7,
+    version: 7,
+  };
+  const ask = {
+    ...root,
+    approval: { ...lead, documents: [lead, secondary] },
+    kind: "approval",
+    question,
+    question_tree: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: question }] }],
+    },
+  };
+  const viewport = stubWindow(1440);
+  const repliesReads: Partial<Record<"dashboard" | "owner", string | null>> = {};
+  answerThreads({ asks: () => ({ ...asksThreadBody, threads: [ask], before: null }) });
+  answerRequests(
+    http.get("/api/v1/me/replies", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const limited = params.has("limit");
+      const includesDocuments = params.get("approval_documents");
+      repliesReads[limited ? "owner" : "dashboard"] = includesDocuments;
+      if (limited) return Response.json(repliesLimitBody);
+      const row = {
+        ...repliesUnreadBody.rows[0],
+        ask_type: "approval",
+        kind: "ask",
+        ref: `/issues/${KEY}/asks/${root.id}`,
+        subject: question,
+        thread_id: root.id,
+        ...(includesDocuments !== "true"
+          ? {}
+          : {
+              approval_documents: [
+                lead,
+                { ...secondary, address: { issue_key: KEY, slug: "harbor-notes" } },
+              ],
+            }),
+      };
+      return Response.json({ ...repliesUnreadBody, rows: [row], total: 1 });
+    })
+  );
+  const drawn = drawThreads(threadsAt(), { client: appQueryClient() });
+  try {
+    const user = userEvent.setup();
+    await waitFor(() => expect(rowIds()).toContain(root.id));
+    const firstLine = () =>
+      rows()
+        .find((row) => row.getAttribute("data-thread-row") === root.id)
+        ?.querySelector("[data-thread-first-line]");
+    expect(firstLine()).toHaveTextContent(`${question.split("?")[0]}?`);
+    await pressRow(user, root.id);
+    await waitFor(() => expect(record()).toHaveTextContent(question));
+
+    const refusal = new ApiError(403, { code: "FORBIDDEN" });
+    await act(async () => {
+      await expect(
+        drawn.client.fetchQuery({
+          queryKey: ["artifacts", KEY, "harbor-notes"],
+          queryFn: () => Promise.reject(refusal),
+          retry: false,
+        })
+      ).rejects.toBe(refusal);
+    });
+    const redacted = "Approve Runbook (version 4) and a document? Check the rollback.";
+    await waitFor(() => {
+      expect(firstLine()).toHaveTextContent(`${redacted.split("?")[0]}?`);
+      expect(record()).toHaveTextContent(redacted);
+    });
+    expect(firstLine()).not.toHaveTextContent(/Harbor Notes|version 7/);
+    expect(record()).not.toHaveTextContent(/Harbor Notes|version 7/);
+    await waitFor(() => expect(repliesReads).toEqual({ dashboard: "true", owner: "true" }));
+  } finally {
+    drawn.done();
+    drawn.client.clear();
+    viewport.restore();
+  }
+});
+
+test("a refused Agents list leaves All's message rows and their open record visible", async () => {
+  const window = stubWindow(1440);
+  const user = userEvent.setup();
+  const sent = answerThreads();
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none"
+        ? Response.json(message404Body, { status: 403 })
+        : undefined
+    )
+  );
+  const drawn = drawThreads(threadsAt(), { client: appQueryClient() });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(FIRST));
+    const message = rowIds().find((id) => id !== null && MESSAGE_ROOTS.has(id)) ?? "";
+    expect(message).not.toBe("");
+    await pressRow(user, message);
+    await user.click(choice(THREADS_WORDS.choices.agents));
+    await screen.findByText(ANSWER_LINES.threads_unreadable);
+    expect(record()).toHaveAttribute("data-thread-record", message);
+    await user.click(choice(THREADS_WORDS.choices.all));
+    const before = sent.messages;
+    await act(async () => {
+      await drawn.client.refetchQueries({
+        exact: true,
+        queryKey: messageThreadsQuery(KEY, "in").queryKey,
+      });
+    });
+    expect(sent.messages).toBe(before + 1);
+    expect(rowIds()).toContain(message);
+    expect(rowIds()).toContain(FIRST);
+    expect(record()).toHaveAttribute("data-thread-record", message);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("a direct message answer remains visible when the Agents list refuses its own read", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const sent = answerLookups();
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none"
+        ? Response.json(message404Body, { status: 403 })
+        : undefined
+    )
+  );
+  const drawn = drawThreads(threadsAt(AGENTS), { client: appQueryClient() });
+  try {
+    await screen.findByText(ANSWER_LINES.threads_unreadable);
+    expect(sent.messages).toBe(1);
+    expect(rowIds()).not.toContain(AGENTS);
+    expect(record()).toHaveAttribute("data-thread-record", AGENTS);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("a refused source and a refused item keep a previously visible Agents record out of the pane", async () => {
+  if (AGENTS_ROW === undefined) throw new Error("the recorded page holds no agent thread");
+  const stale = { message: AGENTS_ROW.message, replies: AGENTS_ROW.replies };
+  const window = stubWindow(1440);
+  const user = userEvent.setup();
+  const item = Promise.withResolvers<Response>();
+  answerThreads();
+  answerLookups();
+  answerRequests(http.get("/api/v1/messages/:id", () => item.promise));
+  const drawn = drawThreads(threadsAt(), { client: appQueryClient() });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(FIRST));
+    await user.click(choice(THREADS_WORDS.choices.agents));
+    await waitFor(() => expect(rowIds()).toContain(AGENTS));
+    await pressRow(user, AGENTS);
+
+    const source = messageThreadsQuery(KEY, "none");
+    let status = 429;
+    answerRequests(
+      http.get("/api/v1/issues/:key/messages", ({ request }) =>
+        new URL(request.url).searchParams.get("person") === "none"
+          ? Response.json(message404Body, { headers: { "Retry-After": "0" }, status })
+          : undefined
+      )
+    );
+    await act(async () => {
+      await drawn.client.refetchQueries({ exact: true, queryKey: source.queryKey });
+    });
+    await screen.findByText(ANSWER_LINES.threads_unreadable);
+    expect(rowIds()).toContain(AGENTS);
+    expect(record()).toHaveAttribute("data-thread-record", AGENTS);
+
+    status = 403;
+    await act(async () => {
+      await drawn.client.refetchQueries({ exact: true, queryKey: source.queryKey });
+    });
+    await waitFor(() => expect(record()).toBeNull());
+    expect(rowIds()).not.toContain(AGENTS);
+    await user.click(choice(THREADS_WORDS.choices.all));
+    expect(rowIds()).toContain(FIRST);
+    expect(record()).toBeNull();
+
+    item.resolve(Response.json(message404Body, { status: 403 }));
+    await screen.findByText(ANSWER_LINES.threads_not_found);
+    drawn.go(threadsAt());
+    act(() => {
+      drawn.client.setQueryData(source.queryKey, {
+        pageParams: [null],
+        pages: [messagesNoneBody as unknown as MessageThreadPage],
+      });
+      drawn.client.setQueryData(messageThreadQuery(KEY, AGENTS).queryKey, stale);
+    });
+    drawn.go(threadsAt(AGENTS));
+    expect(record()).toBeNull();
+    await afterFrameAndTasks();
+    expect(screen.getByText(ANSWER_LINES.threads_not_found)).toBeInTheDocument();
+    expect(record()).toBeNull();
+    expect(rowIds()).toContain(FIRST);
+
+    const fresh = {
+      ...stale,
+      message: { ...stale.message, body: "The freshly authorized message" },
+    };
+    answerRequests(http.get("/api/v1/messages/:id", () => Response.json(fresh)));
+    await act(async () => {
+      await drawn.client.fetchQuery({ ...messageThreadQuery(KEY, AGENTS), staleTime: 0 });
+    });
+    expect(await screen.findByText("The freshly authorized message")).toBeInTheDocument();
+    expect(record()).toHaveAttribute("data-thread-record", AGENTS);
+  } finally {
+    item.resolve(Response.json(message404Body, { status: 403 }));
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("a warm detail stays hidden after its Agents list refuses until a fresh detail answer", async () => {
+  const agentRow = AGENTS_ROW;
+  if (agentRow === undefined) throw new Error("the recorded page holds no agent thread");
+  const detail = (body: string) => ({
+    message: { ...agentRow.message, body },
+    replies: null,
+  });
+  const warm = detail("The earlier direct answer");
+  const listed = detail("The answer from the Agents list");
+  const fresh = detail("The freshly authorized detail");
+  const window = stubWindow(1440);
+  const user = userEvent.setup();
+  const pending = Promise.withResolvers<void>();
+  const source = messageThreadsQuery(KEY, "none").queryKey;
+  const item = messageThreadQuery(KEY, AGENTS).queryKey;
+  let list = () => Response.json({ before: null, remaining: 0, threads: [] });
+  let open: () => Response | Promise<Response> = () => Response.json(warm);
+  answerThreads();
+  answerLookups();
+  answerRequests(
+    http.get("/api/v1/messages/:id", () => open()),
+    http.get("/api/v1/issues/:key/messages", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none" ? list() : undefined
+    )
+  );
+  const drawn = drawThreads(threadsAt(AGENTS), { client: appQueryClient() });
+  try {
+    await waitFor(() => expect(record()).toHaveTextContent("The earlier direct answer"));
+    drawn.go(threadsAt());
+    await user.click(choice(THREADS_WORDS.choices.agents));
+    list = () =>
+      Response.json({
+        before: null,
+        remaining: 0,
+        threads: [{ ...agentRow, ...listed }],
+      });
+    await act(async () => {
+      await drawn.client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(rowIds()).toContain(AGENTS));
+    await pressRow(user, AGENTS);
+    expect(record()).toHaveTextContent("The answer from the Agents list");
+
+    open = async () => {
+      await pending.promise;
+      return Response.json(
+        { error: "unavailable" },
+        { headers: { "Retry-After": "0" }, status: 503 }
+      );
+    };
+    list = () => Response.json(message404Body, { status: 403 });
+    await act(async () => {
+      await drawn.client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(record()).toBeNull());
+    expect(rowIds()).not.toContain(AGENTS);
+    await waitFor(() => expect(drawn.client.getQueryState(item)?.fetchStatus).toBe("fetching"));
+
+    pending.resolve();
+    const pane = within(main() ?? document.body);
+    await pane.findByText(ANSWER_LINES.threads_unreadable);
+    expect(record()).toBeNull();
+    expect(drawn.client.getQueryData<typeof warm>(item)).toEqual(warm);
+    open = () => Response.json(fresh);
+    await user.click(pane.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(record()).toHaveTextContent("The freshly authorized detail"));
+    expect(rowIds()).not.toContain(AGENTS);
+  } finally {
+    pending.resolve();
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("an unselected Agents message stays hidden after its list refuses", async () => {
+  const fixture = AGENTS_ROW;
+  if (fixture === undefined) throw new Error("the recorded page holds no agent thread");
+  const detail = (id: string, body: string) => ({
+    message: { ...fixture.message, body, id, in_reply_to: null, issue_key: KEY },
+    replies: null,
+  });
+  const warm = detail("00000000-0000-4000-8000-00000000000b", "The earlier answer for B");
+  const allowed = detail("00000000-0000-4000-8000-00000000000c", "The readable answer for C");
+  const fresh = detail(warm.message.id, "The freshly authorized answer for B");
+  const empty = { before: null, remaining: 0, threads: [] };
+  const listed = { ...empty, threads: [fixture, { ...fixture, ...warm }] };
+  const window = stubWindow(1440);
+  const user = userEvent.setup();
+  const pending = Promise.withResolvers<void>();
+  const source = messageThreadsQuery(KEY, "none").queryKey;
+  const target = messageThreadQuery(KEY, warm.message.id);
+  let denied = false;
+  let recovered = false;
+  const unavailable = () =>
+    Response.json({ error: "unavailable" }, { headers: { "Retry-After": "0" }, status: 503 });
+  answerThreads({ messages: () => empty });
+  answerLookups();
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none"
+        ? denied
+          ? Response.json(message404Body, { status: 403 })
+          : Response.json(listed)
+        : undefined
+    ),
+    http.get("/api/v1/messages/:id", async ({ params }) => {
+      if (params.id === allowed.message.id) return denied ? unavailable() : Response.json(allowed);
+      if (params.id !== warm.message.id) return Response.json(message404Body, { status: 404 });
+      if (recovered) return Response.json(fresh);
+      if (!denied) return Response.json(warm);
+      await pending.promise;
+      return unavailable();
+    })
+  );
+  const drawn = drawThreads(threadsAt(), { client: appQueryClient() });
+  try {
+    await act(async () => {
+      await drawn.client.fetchQuery(target);
+      await drawn.client.fetchQuery(messageThreadQuery(KEY, allowed.message.id));
+    });
+    await user.click(choice(THREADS_WORDS.choices.agents));
+    await waitFor(() =>
+      expect(rowIds()).toEqual(expect.arrayContaining([AGENTS, warm.message.id]))
+    );
+    await pressRow(user, AGENTS);
+    denied = true;
+    await act(async () => {
+      await drawn.client.refetchQueries({ exact: true, queryKey: source });
+    });
+    await waitFor(() => expect(record()).toBeNull());
+    expect(rowIds()).not.toContain(warm.message.id);
+
+    const reread = drawn.client
+      .fetchQuery({ ...target, retry: false, staleTime: 0 })
+      .catch((error: unknown) => error);
+    drawn.go(threadsAt(warm.message.id));
+    await afterFrameAndTasks();
+    expect(record()).toBeNull();
+
+    await act(async () => {
+      pending.resolve();
+      expect(await reread).toMatchObject({ status: 503 });
+    });
+    expect(record()).toBeNull();
+    drawn.go(threadsAt(allowed.message.id));
+    await waitFor(() => expect(record()).toHaveTextContent("The readable answer for C"));
+
+    act(() => {
+      drawn.client.removeQueries({ exact: true, queryKey: source });
+      drawn.client.setQueryData(source, { pageParams: [null], pages: [empty] });
+    });
+    expect(
+      drawn.client.getQueryData<InfiniteData<MessageThreadPage, string | null>>(source)
+    ).toEqual({ pageParams: [null], pages: [empty] });
+    expect(drawn.client.getQueryData(target.queryKey)).toMatchObject(warm);
+    drawn.go(threadsAt(warm.message.id));
+    await afterFrameAndTasks();
+    expect(record()).toBeNull();
+    recovered = true;
+    await act(async () => {
+      await drawn.client.cancelQueries({ exact: true, queryKey: target.queryKey });
+      await drawn.client.fetchQuery({ ...target, staleTime: 0 });
+    });
+    await waitFor(() => expect(record()).toHaveTextContent("The freshly authorized answer for B"));
+  } finally {
+    pending.resolve();
+    drawn.done();
+    window.restore();
+  }
 });
 
 describe("open, Back and Escape (R12)", () => {

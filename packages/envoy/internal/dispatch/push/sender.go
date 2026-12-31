@@ -42,6 +42,8 @@ func Duties() []string { return []string{holdName} }
 type WaitingPair struct {
 	AskID, Login, ProjectKey   string
 	IssueKey, IssueTitle       *string
+	ArtifactID                 *string
+	ApprovalArtifactIDs        []string
 	DocumentSlug, DocumentName *string
 	Question                   string
 	AsOf                       time.Time

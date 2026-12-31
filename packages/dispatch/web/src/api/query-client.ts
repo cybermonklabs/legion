@@ -32,8 +32,17 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
-import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
-import type { DispatchEvent } from "./types";
+import {
+  equivalentItemReads,
+  inboxReadsBeside,
+  isInboxNumber,
+  isInboxRead,
+  issueThreadListMembership,
+  membersReadFamily,
+  otherReadsOf,
+  projectVisibilityOf,
+} from "./other-reads";
+import type { Artifact, DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
 
@@ -138,6 +147,7 @@ export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
+  readonly #readFailures = new ReadFailures();
   #askEventOrder = 0;
   readonly #askReads = new WeakMap<Query, AskListReadStart>();
   readonly #askDataReads = new WeakMap<Query, AskListReadTime>();
@@ -146,7 +156,8 @@ export class DispatchQueryClient extends QueryClient {
   constructor(config?: QueryClientConfig) {
     super(config);
     const cache = this.getQueryCache();
-    cache.subscribe((event) => noteRead(cache, event));
+    readFailures.set(this, this.#readFailures);
+    cache.subscribe((event) => this.#readFailures.noteRead(cache, event));
     cache.subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
@@ -170,6 +181,11 @@ export class DispatchQueryClient extends QueryClient {
         else this.#askAnswerOrders.set(event.query, stillStale);
       }
     });
+  }
+
+  override clear(): void {
+    this.#readFailures.clear();
+    super.clear();
   }
 
   askListReadTime(queryKey: QueryKey): AskListReadTime | undefined {
@@ -236,8 +252,14 @@ export class DispatchQueryClient extends QueryClient {
       const query = this.getQueryCache().get(queryHash);
       const run = firstAttemptFunction(query, queryFn);
       const send = () => {
-        if (query !== undefined && isAskListKey(query.queryKey)) {
-          this.#askReads.set(query, { startedAt: Date.now(), startedOrder: ++this.#askEventOrder });
+        if (query !== undefined) {
+          this.#readFailures.begin(query);
+          if (isAskListKey(query.queryKey)) {
+            this.#askReads.set(query, {
+              startedAt: Date.now(),
+              startedOrder: ++this.#askEventOrder,
+            });
+          }
         }
         return run(context);
       };
@@ -364,11 +386,42 @@ export interface FailedRead {
   readonly refused: boolean;
   readonly error: unknown;
   readonly nextPage: boolean;
+  readonly refusalOrder?: number;
 }
 
-const refusedAttempts = new WeakMap<Query, unknown>();
-const failedReads = new WeakMap<Query, FailedRead>();
-const refusedItself = new WeakSet<Query>();
+interface ReadAttempt {
+  readonly at: number;
+  readonly order: number;
+}
+
+export interface ReadAccessChange {
+  readonly at: number;
+  readonly keys: readonly QueryKey[];
+  readonly refused: boolean;
+}
+
+type ReadAccessListener = (change: ReadAccessChange) => void;
+
+interface ManualReadAttempt {
+  readonly accept: () => boolean;
+  readonly refuse: (error: unknown) => void;
+}
+
+type RefusedIssueDocument = {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly name: string;
+};
+
+type RefusedRead = FailedRead & {
+  readonly at: number;
+  readonly issueDocument?: RefusedIssueDocument | undefined;
+  readonly key: QueryKey;
+  readonly refusalOrder: number;
+};
+
+const readFailures = new WeakMap<QueryClient, ReadFailures>();
+const membersReadHash = hashKey(membersReadFamily);
 
 export function endsRead(event: QueryCacheNotifyEvent): boolean {
   if (event.type !== "updated") return false;
@@ -377,64 +430,324 @@ export function endsRead(event: QueryCacheNotifyEvent): boolean {
   return action.type === "error" && !(action.error instanceof CancelledError);
 }
 
-function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
-  if (event.type !== "updated") return;
-  const { action, query } = event;
-  if (action.type === "fetch") {
-    refusedAttempts.delete(query);
-    return;
-  }
-  const ended = endsRead(event);
-  if (action.type === "success") {
-    if (
-      ended &&
-      (query.state.fetchMeta?.fetchMore === undefined || failedReads.get(query)?.nextPage === true)
-    ) {
-      failedReads.delete(query);
-      refusedItself.delete(query);
-      for (const read of inboxReadsBeside(cache, query)) {
-        if (isInboxNumber(read)) refusedItself.delete(read);
-        if (failedReads.get(read)?.refused === true && !refusedItself.has(read)) {
-          failedReads.delete(read);
-        }
+class ReadFailures {
+  readonly #started = new WeakMap<Query, ReadAttempt>();
+  readonly #answers = new WeakMap<Query, ReadAttempt & { readonly data: unknown }>();
+  readonly #listeners = new Set<ReadAccessListener>();
+  readonly #failed = new WeakMap<Query, FailedRead>();
+  readonly #refused = new Map<string, RefusedRead>();
+  readonly #inboxRefusedItself = new Set<string>();
+  readonly #threadListRefusalOrders = new Map<string, Map<string, number>>();
+  readonly #manualRefusals = new Map<string, number>();
+  readonly #manualListeners = new Set<() => void>();
+  readonly #answeredMembers = new WeakMap<Query, number>();
+  #order = 0;
+  #login = 0;
+  revision = 0;
+
+  refusedArtifactIdsWithoutAddress(): string[] {
+    const byId: [string, number][] = [];
+    const addressed = new Set<number>();
+    for (const { error, key, refusalOrder } of this.#refused.values()) {
+      if (isNotOfferedYet(error)) continue;
+      const [kind, id] = key;
+      if (kind === "artifact" && key.length === 2 && typeof id === "string") {
+        byId.push([id, refusalOrder]);
+      } else if (kind === "artifact-ref" || kind === "artifacts" || kind === "doc-summary") {
+        addressed.add(refusalOrder);
       }
     }
-    return;
+    return byId.filter(([, order]) => !addressed.has(order)).map(([id]) => id);
   }
-  if (!ended && action.type !== "failed") return;
-  const { error } = action as { readonly error: unknown };
-  if (
-    isReadRefusal(error) &&
-    (!refusedAttempts.has(query) || isNotOfferedYet(refusedAttempts.get(query)))
-  ) {
-    refusedAttempts.set(query, error);
-  }
-  if (!ended) return;
-  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
-  if (!refusedAttempts.has(query)) {
-    noteFailure(query, { error, nextPage, refused: false });
-    return;
-  }
-  refusedItself.add(query);
-  const failed = { error: refusedAttempts.get(query), nextPage, refused: true };
-  for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
-}
 
-function noteFailure(query: Query, failed: FailedRead): void {
-  const standing = failedReads.get(query);
-  const nextPage = failed.nextPage && standing?.nextPage !== false;
-  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) {
-    if (standing.nextPage && !nextPage) failedReads.set(query, { ...standing, nextPage });
-    return;
+  refusedIssueDocuments(issueKey: string): ReadonlyMap<string, string> {
+    const documents = new Map<string, string>();
+    for (const { error, issueDocument } of this.#refused.values()) {
+      if (issueDocument?.issueKey === issueKey && !isNotOfferedYet(error)) {
+        documents.set(issueDocument.id, issueDocument.name);
+      }
+    }
+    return documents;
   }
-  if (standing?.nextPage === false && failed.nextPage && !failed.refused) return;
-  failedReads.set(query, { ...failed, nextPage });
+
+  begin(query: Query): void {
+    if (!this.#started.has(query)) {
+      this.#started.set(query, {
+        at: performance.timeOrigin + performance.now(),
+        order: ++this.#order,
+      });
+    }
+  }
+
+  deferStart(query: Query): () => void {
+    this.#started.delete(query);
+    const request = query.promise;
+    return () => {
+      if (query.promise === request && query.state.fetchStatus !== "idle") this.begin(query);
+    };
+  }
+
+  beginManual(key: QueryKey): ManualReadAttempt {
+    const hash = hashKey(key);
+    const order = ++this.#order;
+    const login = this.#login;
+    return {
+      accept: () => {
+        if (login !== this.#login || order < (this.#manualRefusals.get(hash) ?? 0)) {
+          return false;
+        }
+        if (this.#refused.delete(hash)) this.#manualChanged();
+        return true;
+      },
+      refuse: (error) => {
+        if (login !== this.#login || !isReadRefusal(error) || isNotOfferedYet(error)) return;
+        const refusalOrder = ++this.#order;
+        this.#manualRefusals.set(hash, refusalOrder);
+        const previous = this.#refused.get(hash);
+        const at = performance.timeOrigin + performance.now();
+        this.#refused.set(hash, {
+          at,
+          error: previous?.error ?? error,
+          key,
+          nextPage: false,
+          refusalOrder,
+          refused: true,
+        });
+        this.#manualChanged();
+        this.#publish({ at, keys: [key], refused: true });
+      },
+    };
+  }
+
+  subscribeManual(receive: () => void): () => void {
+    this.#manualListeners.add(receive);
+    return () => this.#manualListeners.delete(receive);
+  }
+
+  #manualChanged(): void {
+    ++this.revision;
+    for (const receive of this.#manualListeners) receive();
+  }
+
+  #publish(change: ReadAccessChange): void {
+    for (const listener of this.#listeners) {
+      try {
+        listener(change);
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  }
+
+  subscribe(cache: QueryCache, receive: ReadAccessListener): () => void {
+    for (const { at, error, key } of this.#refused.values()) {
+      if (!isNotOfferedYet(error)) receive({ at, keys: [key], refused: true });
+    }
+    for (const query of cache.getAll()) {
+      const answer = this.answer(query);
+      if (answer !== undefined) {
+        receive({
+          at: answer.at,
+          keys: [...this.#answerKeys(cache, query, false).values()],
+          refused: false,
+        });
+      }
+    }
+    this.#listeners.add(receive);
+    return () => this.#listeners.delete(receive);
+  }
+
+  answer(query: Query): ReadAttempt | undefined {
+    const answer = this.#answers.get(query);
+    return answer?.data === query.state.data ? answer : undefined;
+  }
+
+  threadListRefusalOrder(issue: string, id: string): number {
+    return this.#threadListRefusalOrders.get(issue)?.get(id) ?? 0;
+  }
+
+  clear(): void {
+    ++this.#login;
+    this.#manualRefusals.clear();
+    this.#inboxRefusedItself.clear();
+    const changed = this.#refused.size > 0 || this.#threadListRefusalOrders.size > 0;
+    this.#refused.clear();
+    this.#threadListRefusalOrders.clear();
+    if (changed) this.#manualChanged();
+  }
+
+  failure(queryKey: QueryKey, query: Query | undefined): FailedRead | undefined {
+    return (
+      this.#refusal(queryKey, query) ?? (query === undefined ? undefined : this.#failed.get(query))
+    );
+  }
+
+  #refusal(queryKey: QueryKey, query: Query | undefined): RefusedRead | undefined {
+    const direct = this.#refused.get(hashKey(queryKey));
+    if (direct !== undefined || queryKey[0] !== membersReadFamily[0]) return direct;
+    const family = this.#refused.get(membersReadHash);
+    const answered = query === undefined ? undefined : this.#answeredMembers.get(query);
+    return (family?.refusalOrder ?? 0) > (answered ?? 0) ? family : undefined;
+  }
+
+  noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
+    if (event.type !== "updated") return;
+    const { action, query } = event;
+    if (action.type === "fetch") {
+      this.#started.delete(query);
+      return;
+    }
+    const ended = endsRead(event);
+    if (!ended && action.type !== "failed") return;
+    const started = this.#started.get(query);
+    this.#started.delete(query);
+    const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
+    if (action.type === "success") {
+      if (!nextPage || this.#failed.get(query)?.nextPage === true) this.#failed.delete(query);
+      if (started !== undefined) this.#noteAnswer(cache, query, started, nextPage);
+      return;
+    }
+    if (action.type !== "failed" && action.type !== "error") return;
+    const { error } = action;
+    if (isReadRefusal(error)) {
+      this.#noteRefusal(cache, query, error, nextPage);
+      if (ended) this.#failed.delete(query);
+    } else if (ended) {
+      const previous = this.#failed.get(query);
+      if (!nextPage || previous?.nextPage !== false) {
+        this.#failed.set(query, { error, nextPage, refused: false });
+      }
+      const refusal = this.#refusal(query.queryKey, query);
+      if (!nextPage && refusal?.nextPage === true) {
+        this.#refused.set(query.queryHash, { ...refusal, nextPage: false });
+      }
+    }
+  }
+
+  #issueDocument(
+    cache: QueryCache,
+    keys: ReadonlyMap<string, QueryKey>,
+    id: string
+  ): RefusedIssueDocument | undefined {
+    for (const [hash, [kind, issueKey, slug]] of keys) {
+      if (kind !== "artifact" && (kind !== "artifacts" || typeof slug !== "string")) continue;
+      const query = cache.get(hash);
+      if (query === undefined || this.answer(query) === undefined) continue;
+      const document = query.state.data as Artifact | undefined;
+      if (
+        document?.id === id &&
+        typeof document.issue_key === "string" &&
+        typeof document.session_id !== "string" &&
+        typeof document.name === "string" &&
+        (kind === "artifact" || (document.issue_key === issueKey && document.slug === slug))
+      ) {
+        return { id, issueKey: document.issue_key, name: document.name };
+      }
+    }
+    return undefined;
+  }
+
+  #noteRefusal(cache: QueryCache, query: Query, error: unknown, nextPage: boolean): void {
+    const rollout = isNotOfferedYet(error);
+    const kind = query.queryKey[0];
+    const keys =
+      rollout && (kind === "issue-summary" || kind === "doc-summary")
+        ? []
+        : otherReadsOf(cache, query).filter(
+            ([other]) => !rollout || (other !== "issue-summary" && other !== "doc-summary")
+          );
+    const project =
+      error instanceof ApiError && error.code === "PROJECT_NOT_FOUND"
+        ? projectVisibilityOf(query.queryKey)
+        : undefined;
+    if (project !== undefined) keys.push(project);
+    const refusalOrder = ++this.#order;
+    const at = performance.timeOrigin + performance.now();
+    ++this.revision;
+    if (isInboxRead(query)) this.#inboxRefusedItself.add(query.queryHash);
+    const membership = rollout ? undefined : issueThreadListMembership(query);
+    if (membership !== undefined && membership.ids.size > 0) {
+      const orders =
+        this.#threadListRefusalOrders.get(membership.issue) ?? new Map<string, number>();
+      for (const id of membership.ids) orders.set(id, refusalOrder);
+      this.#threadListRefusalOrders.set(membership.issue, orders);
+    }
+    const refused = new Map([[query.queryHash, query.queryKey]]);
+    for (const key of keys) refused.set(hashKey(key), key);
+    for (const [hash, key] of refused) {
+      const standing = this.#refused.get(hash);
+      const other = cache.get(hash);
+      const keepError = standing !== undefined && !isNotOfferedYet(standing.error);
+      const projectRefusal = project !== undefined && hash === hashKey(project);
+      const issueDocument =
+        !rollout && key[0] === "artifact" && key.length === 2 && typeof key[1] === "string"
+          ? this.#issueDocument(cache, refused, key[1])
+          : undefined;
+      this.#refused.set(hash, {
+        at: keepError && rollout ? standing.at : at,
+        error: keepError ? standing.error : error,
+        issueDocument: issueDocument ?? standing?.issueDocument,
+        key,
+        nextPage:
+          nextPage &&
+          !projectRefusal &&
+          standing?.nextPage !== false &&
+          (other === undefined || this.#failed.get(other)?.nextPage !== false),
+        refusalOrder: keepError && rollout ? standing.refusalOrder : refusalOrder,
+        refused: true,
+      });
+    }
+    if (!rollout && this.#listeners.size > 0) {
+      this.#publish({ at, keys: [...refused.values()], refused: true });
+    }
+  }
+
+  #answerKeys(cache: QueryCache, query: Query, nextPage: boolean): Map<string, QueryKey> {
+    const keys = new Map([[query.queryHash, query.queryKey]]);
+    if (nextPage) return keys;
+    for (const key of equivalentItemReads(cache, query)) keys.set(hashKey(key), key);
+    for (const read of inboxReadsBeside(cache, query)) {
+      if (isInboxNumber(read) || !this.#inboxRefusedItself.has(read.queryHash)) {
+        keys.set(read.queryHash, read.queryKey);
+      }
+    }
+    const project = projectVisibilityOf(query.queryKey);
+    if (project !== undefined) keys.set(hashKey(project), project);
+    return keys;
+  }
+
+  #noteAnswer(cache: QueryCache, query: Query, started: ReadAttempt, nextPage: boolean): void {
+    if (!nextPage) this.#answers.set(query, { ...started, data: query.state.data });
+    if (this.#refused.size === 0 && this.#listeners.size === 0) return;
+    if (query.queryKey[0] === membersReadFamily[0]) {
+      const refused = this.#refusal(query.queryKey, query);
+      if (refused !== undefined && started.order > refused.refusalOrder) ++this.revision;
+      this.#answeredMembers.set(query, started.order);
+    }
+    const keys = this.#answerKeys(cache, query, nextPage);
+    for (const hash of keys.keys()) {
+      const refusal = this.#refused.get(hash);
+      if (
+        refusal !== undefined &&
+        started.order > refusal.refusalOrder &&
+        (!nextPage || refusal.nextPage)
+      ) {
+        this.#refused.delete(hash);
+        this.#inboxRefusedItself.delete(hash);
+        ++this.revision;
+      }
+    }
+    if (!nextPage && this.#listeners.size > 0) {
+      this.#publish({ at: started.at, keys: [...keys.values()], refused: false });
+    }
+  }
 }
 
 function failureOf(query: Query): FailedRead | undefined {
   const { error, status } = query.state;
-  const noted = failedReads.get(query);
-  if (noted !== undefined || status !== "error") return noted;
+  if (status !== "error") return undefined;
   return {
     error,
     nextPage: query.state.fetchMeta?.fetchMore !== undefined,
@@ -444,7 +757,137 @@ function failureOf(query: Query): FailedRead | undefined {
 
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().get(hashKey(queryKey));
-  return query === undefined ? undefined : failureOf(query);
+  const failures = readFailures.get(client);
+  const noted = failures?.failure(queryKey, query);
+  if (noted !== undefined || query === undefined) return noted;
+  return failures === undefined || query.meta?.live === true ? failureOf(query) : undefined;
+}
+
+export function readAnswerOrder(client: QueryClient, queryKey: QueryKey): number | undefined {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query === undefined ? undefined : readFailures.get(client)?.answer(query)?.order;
+}
+
+const listRecoveryOrders = new WeakMap<Query, number>();
+
+export function watchListItemRecovery<T>(
+  client: QueryClient,
+  listHash: string,
+  itemKeys: (data: T) => Iterable<QueryKey>,
+  readItem: (key: QueryKey) => Promise<unknown> | undefined
+): () => void {
+  let pending: { data: T; order: number } | undefined;
+  let running = false;
+  const refusedBefore = (key: QueryKey, order: number) => {
+    const refusal = failedRead(client, key);
+    return (
+      refusal?.refused === true &&
+      refusal.refusalOrder !== undefined &&
+      refusal.refusalOrder < order &&
+      !isNotOfferedYet(refusal.error)
+    );
+  };
+  const recover = async () => {
+    while (pending !== undefined) {
+      const answer = pending;
+      const attempted = new Set<string>();
+      for (const key of itemKeys(answer.data)) {
+        if (pending !== answer) break;
+        if (!refusedBefore(key, answer.order)) continue;
+        const itemHash = hashKey(key);
+        if (attempted.has(itemHash)) continue;
+        attempted.add(itemHash);
+        const out = readOut(client, key);
+        if (out !== undefined) {
+          await out.catch(() => undefined);
+          if (pending !== answer || !refusedBefore(key, answer.order)) continue;
+        }
+        await readItem(key)?.catch(() => undefined);
+      }
+      if (pending === answer) pending = undefined;
+    }
+    running = false;
+  };
+  const stop = client.getQueryCache().subscribe((event) => {
+    const { query } = event;
+    if (query.queryHash !== listHash) return;
+    if (event.type === "removed") pending = undefined;
+    if (event.type !== "updated") return;
+    if (event.action.type === "success" && event.action.manual === true) {
+      pending = undefined;
+      return;
+    }
+    if (!endsRead(event)) return;
+    pending = undefined;
+    if (
+      event.action.type !== "success" ||
+      !query.isActive() ||
+      query.state.fetchMeta?.fetchMore !== undefined
+    ) {
+      return;
+    }
+    const listKey = query.queryKey;
+    const order = readAnswerOrder(client, listKey);
+    if (order === undefined || listRecoveryOrders.get(query) === order) return;
+    if (failedRead(client, listKey)?.refused === true) return;
+    const data = client.getQueryData<T>(listKey);
+    if (data === undefined) return;
+    listRecoveryOrders.set(query, order);
+    pending = { data, order };
+    if (running) return;
+    running = true;
+    queueMicrotask(() => void recover());
+  });
+  return () => {
+    pending = undefined;
+    stop();
+  };
+}
+
+export function threadListRefusalOrder(
+  client: QueryClient,
+  issue: string,
+  id: string | undefined
+): number {
+  return id === undefined ? 0 : (readFailures.get(client)?.threadListRefusalOrder(issue, id) ?? 0);
+}
+
+export function readRefusalRevision(client: QueryClient): number {
+  return readFailures.get(client)?.revision ?? 0;
+}
+
+export function refusedArtifactIdsWithoutAddress(client: QueryClient): string[] {
+  return readFailures.get(client)?.refusedArtifactIdsWithoutAddress() ?? [];
+}
+
+export function refusedIssueDocuments(
+  client: QueryClient,
+  issueKey: string
+): ReadonlyMap<string, string> {
+  return readFailures.get(client)?.refusedIssueDocuments(issueKey) ?? new Map();
+}
+
+export function subscribeReadAccess(client: QueryClient, receive: ReadAccessListener): () => void {
+  return readFailures.get(client)?.subscribe(client.getQueryCache(), receive) ?? (() => {});
+}
+
+export function deferReadStart(client: QueryClient, queryKey: QueryKey): (() => void) | undefined {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query === undefined ? undefined : readFailures.get(client)?.deferStart(query);
+}
+
+export function beginReadAttempt(client: QueryClient, queryKey: QueryKey): ManualReadAttempt {
+  return (
+    readFailures.get(client)?.beginManual(queryKey) ?? { accept: () => true, refuse: () => {} }
+  );
+}
+
+export function subscribeManualReadAccess(client: QueryClient, receive: () => void): () => void {
+  return readFailures.get(client)?.subscribeManual(receive) ?? (() => {});
+}
+
+export function forgetReadAccess(client: QueryClient): void {
+  readFailures.get(client)?.clear();
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
@@ -478,7 +921,7 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
-    const answered = endsRead(event) && failureOf(query)?.refused !== false;
+    const answered = endsRead(event) && failedRead(client, query.queryKey)?.refused !== false;
     if (!answered && drawn()) return;
     stop();
     resolve();
@@ -488,7 +931,7 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
 
 export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query !== undefined && failureOf(query)?.refused === false
+  return query !== undefined && failedRead(client, query.queryKey)?.refused === false
     ? nextAnswer(client, query)
     : Promise.resolve();
 }
@@ -527,6 +970,7 @@ export function onRemoveReaderReads(remove: (client: QueryClient) => void): void
 }
 
 export function removeReaderReads(client: QueryClient): void {
+  forgetReadAccess(client);
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
   for (const remove of readerReadRemovers) remove(client);
 }

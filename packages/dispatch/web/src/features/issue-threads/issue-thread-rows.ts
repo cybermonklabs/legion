@@ -1,4 +1,5 @@
 import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { QueryKey } from "@tanstack/react-query";
 
 import type {
   AskRead,
@@ -11,6 +12,7 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { approvalDocuments } from "../doc/form-refusals";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
@@ -38,6 +40,7 @@ export type IssueThreadSource =
 
 export interface IssueThreadStream {
   readonly more: boolean;
+  readonly queryKey: QueryKey;
   readonly reach?: string | undefined;
   readonly sources: readonly IssueThreadSource[];
 }
@@ -45,8 +48,11 @@ export interface IssueThreadStream {
 export interface IssueThreads {
   readonly boundary: string | undefined;
   readonly next: readonly number[];
-  readonly positions: readonly string[];
-  readonly rows: readonly MyReplyRow[];
+  readonly rows: readonly {
+    readonly position: string;
+    readonly queryKey: QueryKey;
+    readonly thread: MyReplyRow;
+  }[];
   readonly unreached: number;
 }
 
@@ -187,6 +193,9 @@ function askRow(issue: IssueOfThreads, ask: AskSource): MyReplyThreadRow {
   const at = ask.last_activity_at;
   const root: Turn = { ...ask, body: ask.question };
   return {
+    ...(ask.approval === undefined
+      ? {}
+      : { approval_documents: [...approvalDocuments(ask.approval)] }),
     ask_type: askType(ask),
     edited_at: ask.edited_at ?? undefined,
     issue,
@@ -287,14 +296,14 @@ export function mergeIssueThreads(
     undefined
   );
   const read = streams
-    .flatMap((stream) => stream.sources)
-    .map((source) => ({ position: sourcePosition(source), source }))
+    .flatMap(({ queryKey, sources }) =>
+      sources.map((source) => ({ position: sourcePosition(source), queryKey, source }))
+    )
     .sort((one, two) => comparePositions(two.position, one.position));
   const seen = new Set<string>();
-  const positions: string[] = [];
-  const rows: MyReplyRow[] = [];
+  const rows: IssueThreads["rows"][number][] = [];
   let unreached = 0;
-  for (const { position, source } of read) {
+  for (const { position, queryKey, source } of read) {
     const id = sourceId(source);
     if (seen.has(id)) continue;
     seen.add(id);
@@ -302,13 +311,11 @@ export function mergeIssueThreads(
       unreached += 1;
       continue;
     }
-    positions.push(position);
-    rows.push(marks.get(id) ?? issueThreadRow(issue, source));
+    rows.push({ position, queryKey, thread: marks.get(id) ?? issueThreadRow(issue, source) });
   }
   return {
     boundary,
     next: limits.filter(({ reach }) => reach === boundary).map(({ index }) => index),
-    positions,
     rows,
     unreached,
   };

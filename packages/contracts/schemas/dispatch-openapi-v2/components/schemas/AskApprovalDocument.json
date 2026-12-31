@@ -1,6 +1,24 @@
 {
   "additionalProperties": false,
   "properties": {
+    "address": {
+      "additionalProperties": false,
+      "properties": {
+        "issue_key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "type": "object"
+    },
     "artifact_id": {
       "type": "string"
     },

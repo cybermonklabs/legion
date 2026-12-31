@@ -9,11 +9,14 @@ import {
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { plugin } from "bun";
 
+import { installCountingStorage } from "../../__tests__/counting-storage";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { heldSession } from "../../__tests__/held-session";
 import { noAnswer } from "../../__tests__/kept-page";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
+import { readState } from "../../api/page-error";
 import { myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, InboxRow } from "../../api/types";
@@ -21,7 +24,7 @@ import { renderApp } from "../../app-sign-out-fixture";
 import { answerDraft, setAnswerDraft } from "../inbox/answer-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { signedInLogin } from "../writes/write-store";
-import { enablePush, pushDeviceQuery } from "./browser-push";
+import { enablePush, enrollmentStorage, pushDeviceQuery } from "./browser-push";
 import { PushBrowser } from "./PushBrowser";
 import "../margin/Margin";
 
@@ -58,6 +61,7 @@ const named = (login: string): AuthenticatedUser => ({ event_head: "9", kind: "u
 function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = (run) => run()) {
   let enrolled: string | null = "carol";
   let unsubscribed = 0;
+  const closeNotice = mock(() => {});
   const subscription = {
     endpoint: "https://push.example.test/device",
     options: { applicationServerKey: Uint8Array.from([1, 2, 3]).buffer },
@@ -68,7 +72,7 @@ function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = 
     },
   };
   const registration = {
-    getNotifications: async () => [],
+    getNotifications: async () => [{ close: closeNotice }],
     pushManager: {
       getSubscription: async () => subscription,
       subscribe: async () => subscription,
@@ -92,10 +96,12 @@ function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = 
       register: async () => registration,
     }),
     browserProperty(navigator, "locks", {
-      request: (_name: string, run: () => Promise<unknown>) => lock(run),
+      request: (name: string, run: () => Promise<unknown>) =>
+        name === "dispatch-push" ? lock(run) : run(),
     }),
   ];
   return {
+    closeNotice,
     enroll: async (login: string) => {
       enrolled = login;
     },
@@ -199,6 +205,7 @@ for (const { newer, left } of [
       first.resolve(named("alice"));
       expect((await read).on).toBe(false);
       expect(device.seen()).toEqual(left);
+      expect(device.closeNotice).toHaveBeenCalledTimes(newer === "alice" ? 1 : 0);
     } finally {
       stop();
       client.clear();
@@ -316,10 +323,10 @@ for (const [change, answered, left] of [
   ["enrolled for a third login", "alice", { enrolled: "dave", on: false, unsubscribed: 0 }],
 ] as const) {
   test(`a push device ${change} while its identity check runs keeps that enrollment (check: ${answered})`, async () => {
-    const { answer, device, end, read } = await checkingCarolsDevice();
+    const { answer, client, device, end, read } = await checkingCarolsDevice();
     const other =
       left.enrolled === "alice"
-        ? enablePush(PUBLIC_KEY, "alice")
+        ? enablePush(PUBLIC_KEY, "alice", client)
         : navigator.locks.request("dispatch-push", () => device.enroll("dave"));
     try {
       expect(await endsMeanwhile(other), "the enrollment waits for the check").toBe(true);
@@ -436,6 +443,424 @@ for (const signedIn of [true, false]) {
     }
   });
 }
+
+function countAnswer(count: number): MyInboxRead {
+  return {
+    answer: {
+      counts: { asks_waiting: count, by_type: {}, needs_you: count, threads_unread: 0 },
+      items: [],
+    },
+    asOf: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+const badgePage = "/native-badge-witness";
+
+for (const first of ["clear", "count"] as const) {
+  test(`a confirmed account switch replaces the native badge when ${first} finishes first`, async () => {
+    const storage = installCountingStorage();
+    const clear = Promise.withResolvers<void>();
+    const nextCount = Promise.withResolvers<MyInboxRead>();
+    const nextIdentity = Promise.withResolvers<AuthenticatedUser>();
+    const badgeWrites: (number | null)[] = [];
+    let clearStarted = false;
+    let countStarted = false;
+    let sameLoginChecks = 0;
+    let switchChecks = 0;
+    const turns = takingTurns();
+    const restore = [
+      browserProperty(navigator, "setAppBadge", async (count: number) => {
+        badgeWrites.push(count);
+      }),
+      browserProperty(navigator, "clearAppBadge", async () => {
+        clearStarted = true;
+        await clear.promise;
+        badgeWrites.push(null);
+      }),
+      browserProperty(globalThis, "PushManager", undefined),
+      browserProperty(navigator, "serviceWorker", { getRegistration: async () => undefined }),
+      browserProperty(navigator, "locks", {
+        request: (_name: string, run: () => Promise<unknown>) => turns(run),
+      }),
+    ];
+    let identity = async () => named("alice");
+    const inbox = spyOn(api, "getMyInbox").mockResolvedValue(countAnswer(7));
+    const app = renderApp({
+      at: badgePage,
+      reloads: first === "clear",
+      whoAmI: () => identity(),
+    });
+    const oldPage = app.queryClient;
+    const countRead = { ...myInboxCountQuery(), staleTime: 0 };
+    const editor = first === "count" ? heldSession("account-switch-badge") : undefined;
+    try {
+      await onRealTurns(
+        () => screen.queryByText(wholeText("Signed in as alice")) !== null,
+        "the first reader's signed-in shell to show"
+      );
+      await onRealTurns(() => badgeWrites.at(-1) === 7, "Alice's native badge to show seven");
+      expect(inbox).toHaveBeenCalledWith({ shape: "counts" });
+
+      identity = async () => {
+        sameLoginChecks += 1;
+        throw noAnswer();
+      };
+      await act(() => askSignInAgain(app.queryClient));
+      expect(sameLoginChecks).toBeGreaterThan(0);
+      expect(app.reload).not.toHaveBeenCalled();
+      expect(badgeWrites).toEqual([7]);
+      expect(clearStarted).toBe(false);
+
+      identity = async () => named("alice");
+      await act(() => askSignInAgain(app.queryClient));
+      inbox.mockRejectedValueOnce(new ApiError(503, { error: "Inbox count did not load" }));
+      await act(async () => {
+        await expect(app.queryClient.fetchQuery(countRead)).rejects.toBeInstanceOf(ApiError);
+      });
+      expect(readState(app.queryClient, countRead.queryKey).kind).toBe("old");
+      expect(app.reload).not.toHaveBeenCalled();
+      expect(badgeWrites).toEqual([7]);
+      expect(clearStarted).toBe(false);
+
+      identity = () => {
+        switchChecks += 1;
+        return nextIdentity.promise;
+      };
+      let check = Promise.resolve();
+      await act(async () => {
+        check = askSignInAgain(oldPage);
+        await realTurn();
+      });
+      await onRealTurns(() => switchChecks > 0, "the account-switch read to be outstanding");
+      expect(badgeWrites).toEqual([7]);
+      expect(clearStarted).toBe(false);
+
+      inbox.mockImplementation((options) => {
+        if (options?.shape === "counts") countStarted = true;
+        return nextCount.promise;
+      });
+      await act(async () => {
+        nextIdentity.resolve(named("bob"));
+        await check;
+      });
+      await onRealTurns(
+        () => screen.queryByText(wholeText("Signed in as alice")) === null,
+        "the old signed-in shell to leave"
+      );
+      await onRealTurns(() => clearStarted, "the old native badge to start clearing");
+      if (editor) {
+        await onRealTurns(
+          () => editor.asked() === 1,
+          "the editor save to start during badge clear"
+        );
+      }
+      await act(realTurn);
+      expect(signedInLogin(oldPage)).toBe("bob");
+      expect(app.reload).not.toHaveBeenCalled();
+      expect(app.queryClient).toBe(oldPage);
+      expect(badgeWrites).toEqual([7]);
+
+      if (first === "clear") {
+        await act(async () => {
+          clear.resolve();
+          await realTurn();
+        });
+        await onRealTurns(() => badgeWrites.at(-1) === null, "Alice's native badge to clear");
+        expect(badgeWrites).toEqual([7, null]);
+        await onRealTurns(
+          () => screen.queryByText(wholeText("Signed in as bob")) !== null,
+          "the next reader's signed-in shell to show after reload"
+        );
+        expect(app.queryClient).not.toBe(oldPage);
+        await onRealTurns(() => countStarted, "the reloaded page's count read to be outstanding");
+        expect(app.queryClient.getQueryState(countRead.queryKey)?.fetchStatus).toBe("fetching");
+        expect(app.queryClient.getQueryData(countRead.queryKey)).toBeUndefined();
+        await act(async () => nextCount.resolve(countAnswer(3)));
+      } else {
+        await act(async () => {
+          void oldPage.fetchQuery(countRead);
+          await realTurn();
+        });
+        await onRealTurns(() => countStarted, "the confirmed login's explicit count read to start");
+        await act(async () => {
+          nextCount.resolve(countAnswer(3));
+          await realTurn();
+        });
+        await onRealTurns(
+          () => oldPage.getQueryData(countRead.queryKey)?.asks_waiting === 3,
+          "the confirmed reader's count to settle in the old page"
+        );
+        expect(oldPage.getQueryData(countRead.queryKey)?.asks_waiting).toBe(3);
+        const badgeView = render(
+          <QueryClientProvider client={oldPage}>
+            <PushBrowser login="bob" />
+          </QueryClientProvider>
+        );
+        expect(badgeWrites).toEqual([7]);
+        const device = carolsDevice(turns);
+        const post = spyOn(api, "postPushSubscription").mockImplementation(async () => {
+          expect(badgeWrites).toContain(null);
+          return { id: "device" };
+        });
+        const remove = spyOn(api, "deletePushSubscription").mockResolvedValue({ value: null });
+        const enrollment = enablePush(PUBLIC_KEY, "bob", oldPage);
+        try {
+          await act(realTurn);
+          expect(app.reload).not.toHaveBeenCalled();
+          expect(badgeWrites).toEqual([7]);
+          expect(post).not.toHaveBeenCalled();
+          expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+          await act(async () => {
+            clear.resolve();
+            expect((await enrollment).on).toBe(true);
+          });
+          expect(post).toHaveBeenCalledTimes(1);
+          expect(device.seen().enrolled).toBe("bob");
+          await onRealTurns(
+            () => badgeWrites.at(-1) === 3,
+            "Bob's mounted badge to show three after clear"
+          );
+          expect(app.reload).not.toHaveBeenCalled();
+          await act(async () => editor?.answer({ unsaved: [] }));
+        } finally {
+          clear.resolve();
+          await enrollment.catch(() => undefined);
+          badgeView.unmount();
+          remove.mockRestore();
+          post.mockRestore();
+          device.restore();
+        }
+      }
+      await onRealTurns(() => badgeWrites.at(-1) === 3, "Bob's native badge to show three");
+      await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to reload after clear");
+      expect(badgeWrites).toEqual([7, null, 3]);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        nextIdentity.resolve(named("alice"));
+        nextCount.resolve(countAnswer(3));
+        clear.resolve();
+        editor?.answer({ unsaved: [] });
+      });
+      editor?.close();
+      app.teardown();
+      inbox.mockRestore();
+      for (const property of restore.reverse()) property();
+      storage.restore();
+    }
+  });
+}
+
+for (const keepsBadge of [false, true]) {
+  test(
+    keepsBadge
+      ? "a cold page keeps its reader's legacy badge after an unanswered count"
+      : "a cold page clears a former enrollment's legacy badge while the count is held",
+    async () => {
+      const storage = installCountingStorage();
+      const device = carolsDevice(takingTurns());
+      const login = keepsBadge ? "carol" : "bob";
+      const counts = myInboxCountQuery().queryKey;
+      const pushDevice = pushDeviceQuery(login).queryKey;
+      const count = Promise.withResolvers<MyInboxRead>();
+      const writes: (number | null)[] = [];
+      const restoreShow = browserProperty(navigator, "setAppBadge", async (value: number) => {
+        writes.push(value);
+      });
+      const restoreClear = browserProperty(navigator, "clearAppBadge", async () => {
+        writes.push(null);
+      });
+      const inbox = spyOn(api, "getMyInbox").mockImplementation(() => count.promise);
+      const pushKey = spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null });
+
+      let teardown: (() => void) | undefined;
+      try {
+        await navigator.setAppBadge(7);
+        expect(writes).toEqual([7]);
+        expect(window.localStorage.getItem("dispatch.app-badge-reader")).toBeNull();
+        expect((await (await enrollmentStorage()).read())?.login).toBe("carol");
+
+        const app = renderApp({ at: badgePage, whoAmI: async () => named(login) });
+        teardown = app.teardown;
+        await onRealTurns(
+          () => screen.queryByText(wholeText(`Signed in as ${login}`)) !== null,
+          "the confirmed reader's cold page to show"
+        );
+        expect(signedInLogin(app.queryClient)).toBe(login);
+        await onRealTurns(
+          () => app.queryClient.getQueryState(counts)?.fetchStatus === "fetching",
+          "the cold page's count read to be outstanding"
+        );
+        expect(inbox).toHaveBeenCalledWith({ shape: "counts" });
+        await onRealTurns(
+          () => app.queryClient.getQueryState(pushDevice)?.status === "success",
+          "the mounted page to settle its push enrollment"
+        );
+        await act(async () => navigator.locks.request("dispatch-push", async () => {}));
+        expect(device.seen()).toEqual(
+          keepsBadge ? { enrolled: "carol", unsubscribed: 0 } : { enrolled: null, unsubscribed: 1 }
+        );
+        expect(app.queryClient.getQueryData(counts)).toBeUndefined();
+        expect(app.reload).not.toHaveBeenCalled();
+
+        if (keepsBadge) {
+          await act(async () => {
+            count.reject(new ApiError(503, { error: "Inbox count did not load" }));
+            await realTurn();
+          });
+          await onRealTurns(
+            () => app.queryClient.getQueryState(counts)?.status === "error",
+            "the unanswered count to reach the shell"
+          );
+          expect(writes).toEqual([7]);
+        } else {
+          expect(app.queryClient.getQueryState(counts)?.fetchStatus).toBe("fetching");
+          expect(
+            writes.at(-1),
+            "the legacy native number should disappear before a fresh count"
+          ).toBeNull();
+          expect(writes).toEqual([7, null]);
+        }
+      } finally {
+        teardown?.();
+        await act(async () => {
+          count.resolve(countAnswer(3));
+          await realTurn();
+        });
+        pushKey.mockRestore();
+        inbox.mockRestore();
+        restoreClear();
+        restoreShow();
+        device.restore();
+        storage.restore();
+      }
+    }
+  );
+}
+
+test.each([
+  ["clears a legacy badge before removing a former enrollment", true],
+  ["keeps the legacy badge owner after a rejected clear", false],
+] as const)("a device check %s", async (_description, clearsBadge) => {
+  const storage = installCountingStorage();
+  const device = carolsDevice(takingTurns());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const identity = spyOn(api, "whoAmI").mockResolvedValue(named("bob"));
+  const clear = Promise.withResolvers<void>();
+  const retry = Promise.withResolvers<void>();
+  const writes: (number | null)[] = [];
+  let clearing = 0;
+  let settled = false;
+  let enabling: Promise<unknown> | undefined;
+  const restoreShow = browserProperty(navigator, "setAppBadge", async (value: number) => {
+    writes.push(value);
+  });
+  const restoreClear = browserProperty(navigator, "clearAppBadge", async () => {
+    clearing += 1;
+    await (clearing === 1 ? clear.promise : retry.promise);
+    writes.push(null);
+  });
+  const post = spyOn(api, "postPushSubscription").mockResolvedValue({ id: "device" });
+  const remove = spyOn(api, "deletePushSubscription").mockResolvedValue({ value: null });
+  const read = navigator
+    .setAppBadge(7)
+    .then(() => client.fetchQuery(pushDeviceQuery("bob")))
+    .finally(() => {
+      settled = true;
+    });
+  try {
+    await onRealTurns(() => clearing > 0 || settled, "the device check to start its badge clear");
+    expect(signedInLogin(client)).toBe("bob");
+    expect(clearing).toBe(1);
+    expect(settled).toBe(false);
+    expect(writes).toEqual([7]);
+    expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+
+    if (clearsBadge) clear.resolve();
+    else clear.reject(new Error("Badge clear was refused"));
+    expect((await read).on).toBe(false);
+    expect(writes).toEqual(clearsBadge ? [7, null] : [7]);
+    expect(device.seen()).toEqual({ enrolled: null, unsubscribed: 1 });
+    expect(device.closeNotice).toHaveBeenCalledTimes(1);
+
+    if (!clearsBadge) {
+      const enabled = enablePush(PUBLIC_KEY, "bob", client);
+      enabling = enabled;
+      await onRealTurns(
+        () => clearing > 1 || post.mock.calls.length > 0,
+        "the newer enrollment to retry the badge clear"
+      );
+      expect(clearing).toBe(2);
+      expect(post).not.toHaveBeenCalled();
+      expect(writes).toEqual([7]);
+      retry.resolve();
+      expect((await enabled).on).toBe(true);
+      expect(writes).toEqual([7, null]);
+      expect(post).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    clear.resolve();
+    retry.resolve();
+    await read.catch(() => undefined);
+    await enabling?.catch(() => undefined);
+    remove.mockRestore();
+    post.mockRestore();
+    identity.mockRestore();
+    client.clear();
+    restoreClear();
+    restoreShow();
+    device.restore();
+    storage.restore();
+  }
+});
+
+test("the app badge clears on a definitive count refusal and comes back after a fresh read", async () => {
+  const storage = installCountingStorage();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, named("alice"));
+  const read = { ...myInboxCountQuery(), staleTime: 0 };
+  const show = mock(async (_count: number) => {});
+  const clear = mock(async () => {});
+  const restoreShow = browserProperty(navigator, "setAppBadge", show);
+  const restoreClear = browserProperty(navigator, "clearAppBadge", clear);
+  const readInbox = spyOn(api, "getMyInbox").mockResolvedValue(countAnswer(2));
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PushBrowser login="alice" />
+    </QueryClientProvider>
+  );
+  const fail = async (status: number) => {
+    readInbox.mockRejectedValueOnce(new ApiError(status, { error: "Inbox count did not load" }));
+    await act(async () => {
+      await expect(client.fetchQuery(read)).rejects.toBeInstanceOf(ApiError);
+    });
+  };
+  try {
+    await act(() => client.fetchQuery(read));
+    await waitFor(() => expect(show).toHaveBeenCalledWith(2));
+    expect(readInbox).toHaveBeenCalledWith({ shape: "counts" });
+
+    await fail(503);
+    expect(readState(client, read.queryKey).kind).toBe("old");
+    expect(show.mock.calls).toEqual([[2]]);
+    expect(clear).not.toHaveBeenCalled();
+
+    await fail(403);
+    expect(readState(client, read.queryKey).kind).toBe("refused");
+    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1), { timeout: 1000 });
+
+    readInbox.mockResolvedValue(countAnswer(1));
+    await act(() => client.fetchQuery(read));
+    await waitFor(() => expect(show.mock.calls).toEqual([[2], [1]]));
+  } finally {
+    view.unmount();
+    readInbox.mockRestore();
+    restoreClear();
+    restoreShow();
+    storage.restore();
+    client.clear();
+  }
+});
 
 test("a count that stays at one still closes the ask that stopped waiting", async () => {
   const first = { id: "first", waiting_on: "human", waiting_on_person: "alice" } as InboxRow;
