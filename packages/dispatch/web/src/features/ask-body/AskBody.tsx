@@ -649,7 +649,13 @@ export function AskBody({
                 {ASK_FORM_WORDS.cancel}
               </button>
               <RefusableButton
-                busy={refusing && answerOut ? ASK_FORM_WORDS.sending : undefined}
+                busy={
+                  refusing && answerOut
+                    ? ASK_FORM_WORDS.sending
+                    : uploading
+                      ? ASK_APPROVAL_WORDS.send_changes
+                      : undefined
+                }
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
@@ -991,7 +997,7 @@ export function AskBody({
       }}
       onSubmit={(event) => {
         const press = answerPress.take(event);
-        if (refusing || answerClosed) {
+        if (refusing || answerClosed || uploading) {
           event.preventDefault();
         } else if (menu.asksBack) {
           event.preventDefault();
