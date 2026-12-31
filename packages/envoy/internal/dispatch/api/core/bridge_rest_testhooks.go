@@ -60,6 +60,8 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
+func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
+
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
@@ -156,6 +158,8 @@ var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
+var ReadHeadCIRecordsForTest = ReadHeadCIRecords
+
 var ReadJSONBodyForTest = ReadJSONBody
 
 type ReasoningEndForTest = ReasoningEnd
@@ -163,8 +167,6 @@ type ReasoningEndForTest = ReasoningEnd
 var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 
 var RelatedRecordRetryableForTest = relatedRecordRetryable
-
-func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
 
 const ReplyChainQueryForTest = ReplyChainQuery
 
@@ -195,6 +197,22 @@ const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeo
 const ServerTransactionBoundForTest = ServerTransactionBound
 
 var SocketRouteForTest = SocketRoute
+
+type StatusChangeRefusalForTest = StatusChangeRefusal
+
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
+const TestHookTimeoutForTest = testHookTimeout
+
+type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
 
 type TransactionBoundKeyForTest = TransactionBoundKey
 

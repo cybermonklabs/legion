@@ -51,11 +51,7 @@ func publishRecordStates(workflow *workflowRuntime, run string) {
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
 }
 
-func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project, dispatchProject string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
-	waiting, err := records.WaitingNotices(ctx, tx, dispatchProject, now)
-	if err != nil {
-		return nil, err
-	}
+func pacedCatchUps(waiting []record.OutboxRow, project string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
 	var wakes []api.WakeWaiting
 	for _, row := range waiting {
 		payload, err := record.DecodeOutboxPayload(row)
@@ -196,7 +192,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	notices, err := records.WaitingNotices(ctx, tx, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	paced, err := pacedCatchUps(notices, s.projectToken, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -308,7 +308,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		return api.State{}, err
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	notices, err := records.WaitingNoticesOfIssue(ctx, tx, s.project, key, now)
+	if err != nil {
+		return api.State{}, err
+	}
+	paced, err := pacedCatchUps(notices, s.projectToken, now, s.catchUps)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -325,16 +329,15 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if err != nil {
 		return api.State{}, err
 	}
-	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
+	state, err := projection.ProjectIssue(ctx, projection.Inputs{
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		Paused: found && !pause.Ended(), ChildWaits: s.childWaits,
-		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, s.recordIssues(key, issues, live))
-			entryClaims = claims
-			return claims, err
-		},
+	}, key, func(issues []string, workers []claim.Token) (claims []supervise.Claim, err error) {
+		claims, err = s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, issues, workers)
+		entryClaims = claims
+		return claims, err
 	})
 	if err != nil {
 		return api.State{}, err
@@ -355,25 +358,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	}
 	state.Issues[key] = view
 	return state, nil
-}
-
-func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {
-	keys := []string{key}
-	tree := ""
-	for _, issue := range issues {
-		if issue.Key == key {
-			tree = issue.Tree
-		}
-	}
-	if _, running := live[tree]; tree == "" || !running {
-		return keys
-	}
-	for _, issue := range issues {
-		if issue.Key != key && issue.Project == s.project && issue.Tree == tree && record.TreeMember(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	return keys
 }
 
 func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {

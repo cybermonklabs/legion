@@ -35,6 +35,9 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// OwnerBusy is a write that waited as long as a request may for other writes of its issue, document
+	// or project, or that found as many waiting as may.
+	OwnerBusy = Condition{"issue, document or project busy"}
 )
 
 var (
@@ -112,6 +115,8 @@ var (
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
 	// three.
 	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
+	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
 	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
 	// refuses it, so the transaction writes no event.

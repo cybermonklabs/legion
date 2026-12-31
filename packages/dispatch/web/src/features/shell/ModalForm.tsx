@@ -7,12 +7,14 @@ import { useDialog } from "./useDialog";
 export function ModalForm({
   children,
   initialFocusRef,
+  noValidate,
   onCancel,
   onSubmit,
   title,
 }: {
   children: ReactNode;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  noValidate?: boolean;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   title: string;
@@ -26,6 +28,7 @@ export function ModalForm({
           aria-label={title}
           aria-modal="true"
           className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
+          noValidate={noValidate}
           onSubmit={onSubmit}
           ref={dialog.containerRef}
           role="dialog"

@@ -55,7 +55,7 @@ type Admission struct {
 	pending                        map[string]heldSummary
 	retainedListings               map[string]heldSummary
 	stamps                         uint64
-	target                         int64
+	barrier                        intake.RecoveryBarrier
 	holds                          uint64
 	catchingUp                     map[string]struct{}
 	catchUpReleases, catchUpPassed uint64
@@ -73,8 +73,6 @@ type Admission struct {
 
 	waitsLogged map[string][]string
 	waitsPass   uint64
-
-	openCapabilities func() []string
 
 	unclassifiedLogged map[string]uint64
 
@@ -101,10 +99,6 @@ func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
-}
-
-func (a *Admission) ReportCapabilities(open func() []string) {
-	a.openCapabilities = open
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -308,7 +302,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
+	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now, barrier: intake.NoBarrier(),
 		stalledTreeNotice: config.DefaultStalledTreeNotice,
 		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
@@ -396,7 +390,7 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		return err
 	}
 	if tick {
-		if err := a.tickWake(ctx, tx, final); err != nil {
+		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
 		}
 	}
@@ -432,7 +426,7 @@ func afterCommit(ctx context.Context, fn func()) {
 	}
 }
 
-func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
 		return err
@@ -444,9 +438,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Slots: read.slots}, a.project, a.now())
-	return err
+	return nil
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
@@ -759,9 +751,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || pending {
 		return false, err
 	}
-	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
-		notice.OpenCapabilities = a.openCapabilities()
-	}
 	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
 		return false, err
 	}
@@ -913,15 +902,15 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
 }
 
-func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
 	return a.reconcile(ctx, tx, summaries, target, position, true)
 }
 
-func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
 	return a.reconcile(ctx, tx, summaries, target, position, false)
 }
 
-func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
+func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
 	op := &operation{Admission: a}
 	name := "admit.Recover"
 	if boot {
@@ -3252,23 +3241,25 @@ func (a *Admission) HoldsIssue(key string) bool {
 	return held
 }
 
-func (a *Admission) Target() int64 {
+// HoldBarrier snapshots the hold version and what the held work waits for.
+func (a *Admission) HoldBarrier() (uint64, intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.target
+	return a.holds, a.barrier
 }
 
-func (a *Admission) Holds() uint64 {
+// Retarget makes all held work wait for next, a barrier read after its listings. It does nothing
+// where the held work has changed since HoldBarrier answered version and barrier. Of a position read
+// before it, only the ack floor can still release the work, where next is of the same source.
+func (a *Admission) Retarget(version uint64, barrier, next intake.RecoveryBarrier) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.holds
-}
-
-// HoldTarget snapshots the hold version and its required stream position.
-func (a *Admission) HoldTarget() (uint64, int64) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.holds, a.target
+	if len(a.pending) == 0 || a.holds != version || a.barrier != barrier {
+		return false
+	}
+	a.holds++
+	a.barrier = next
+	return true
 }
 
 type heldSummary struct {
@@ -3276,17 +3267,15 @@ type heldSummary struct {
 	stamp   uint64
 }
 
-func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target int64) {
+func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.barrier = a.barrier.Join(target)
 	for key, summary := range deferred {
 		a.stamps++
 		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
 	}
 	a.holds++
-	if target > a.target {
-		a.target = target
-	}
 }
 
 func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
@@ -3372,7 +3361,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 	if position.HoldVersion != a.holds {
 		position.CoveredThrough, position.Idle = 0, false
 	}
-	if len(a.pending) == 0 || !position.Reached(a.target) {
+	if len(a.pending) == 0 || !position.Reached(a.barrier) {
 		return nil
 	}
 	return maps.Clone(a.pending)
@@ -3381,11 +3370,21 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	changed := false
 	for key, applied := range releasing {
-		if a.pending[key].stamp == applied.stamp {
+		switch hold, held := a.pending[key]; {
+		case held && hold.stamp == applied.stamp:
 			delete(a.pending, key)
 			a.stamps++
+		case held:
+			changed = true
 		}
+	}
+	if changed {
+		a.holds++
+	}
+	if len(a.pending) == 0 {
+		a.barrier = intake.NoBarrier()
 	}
 }
 

@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -86,12 +88,13 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
-	table := api.ServerRoutesForTest(fixture.Rig.Served)
+	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	table := testserver.ServedRoutes(fixture.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(fixture.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(fixture.Rig.Served))
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := 0, 0
+		visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, apptest.EveryRoute)
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			row, addressed := core.SightRowsForTest[route.ProjectOf]
@@ -120,6 +123,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(fixture.Rig.Served, probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					visits.Add(route)
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -215,7 +219,7 @@ func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testin
 // holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.MintPersonalToken(t, handler, apitest.SightOutsider, "a writer", []string{model.ScopePerson}).Token
 	writes := []struct{ hidden, missing string }{
@@ -223,9 +227,13 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		{"/api/v2/messages/" + fixture.Hidden.Message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
+	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
+		return api.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == core.SightPathForTest
+	}
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
 	bearerOnly := 0
-	for _, route := range api.ServerRoutesForTest(fixture.Rig.Served) {
-		if api.CallerRuleAuthForTest(route.Caller) != "bearer" || route.Sight != core.SightPathForTest {
+	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
+		if !admitsABearerAlone(route) {
 			continue
 		}
 		bearerOnly++
@@ -236,6 +244,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		}
 		hiddenAnswer := apitest.DispatchRequest(t, handler, route.Method, hidden, body, apitest.SightOutsider)
 		missingAnswer := apitest.DispatchRequest(t, handler, route.Method, missing, body, apitest.SightOutsider)
+		visits.Add(route)
 		if hiddenAnswer.Code != missingAnswer.Code || apitest.GateRefusalOf(hiddenAnswer).Code != apitest.GateRefusalOf(missingAnswer).Code {
 			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,
 				apitest.SightOutsider, hiddenAnswer.Code, hiddenAnswer.Body.String(), missingAnswer.Code, missingAnswer.Body.String())
@@ -321,7 +330,7 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 		key := uuid.NewString()
 		hidden := f.KeyedWrite(write.method, at(f.Hidden.Issue), write.undecodable, key, apitest.SightOutsider)
 		missing := f.KeyedWrite(write.method, at(apitest.SightHidden+"-1999999999"), write.undecodable, uuid.NewString(), apitest.SightOutsider)
-		gateCode, _, _ := core.CodePairForTest(core.ApiV2ForTest, apicode.IssueNotFound)
+		gateCode, _, _ := apirefusal.VersionPair(apirefusal.V2, apicode.IssueNotFound)
 		answered, want := hidden.Code == http.StatusNotFound && apitest.GateRefusalOf(hidden).Code == gateCode, "the gate's 404"
 		if !write.gate {
 			answered, want = hidden.Code == http.StatusBadRequest, "the decoder's 400"
@@ -473,23 +482,27 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	}
 }
 
+func readsTheViewer(route core.ApiRouteForTest) bool {
+	return route.Sight != core.SightOwnForTest && route.Sight != core.SightDeploymentForTest && route.Caller.Kind != core.CallerBearerForTest
+}
+
 // TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
 // viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
 // handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
 // fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
-// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. Before the document
-// check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
-// and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
-// own served it.
+// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. A gate that takes a
+// failed lookup for a caller that did not authenticate passes the request on for a layer behind to
+// refuse, and a handler that reads no caller of its own serves it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	flaky := &testserver.FlakyIdentity{Inner: api.ServerDepsForTest(served).Identity}
 	api.ServerDepsForTest(served).Identity = flaky
 	refusedBy := map[core.SightClassForTest]int{}
-	for _, route := range testserver.ReadOnlyTable() {
-		if route.Sight == core.SightOwnForTest || route.Sight == core.SightDeploymentForTest || route.Caller.Kind == core.CallerBearerForTest {
+	visits := apptest.VisitsOf(t, true, readsTheViewer)
+	for _, route := range apptest.ReadOnlyTable() {
+		if !readsTheViewer(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -515,6 +528,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 		flaky.Failures.Store(1 << 30)
 		alone.ServeHTTP(response, request)
 		flaky.Failures.Store(0)
+		visits.Add(route)
 		if ran.Load() != 0 {
 			t.Errorf("%s (%s) at %s: the handler ran while the caller's lookup failed (answered %d %s), want the gate to refuse",
 				name, route.Sight, path, response.Code, response.Body.String())
@@ -542,12 +556,13 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 // sight gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
 	classes := map[core.SightClassForTest]int{}
-	for _, route := range testserver.ReadOnlyTable() {
-		if route.Sight == core.SightOwnForTest || route.Sight == core.SightDeploymentForTest || route.Caller.Kind == core.CallerBearerForTest {
+	visits := apptest.VisitsOf(t, true, readsTheViewer)
+	for _, route := range apptest.ReadOnlyTable() {
+		if !readsTheViewer(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -571,6 +586,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		alone.ServeHTTP(response, request)
+		visits.Add(route)
 		switch {
 		case ran.Load() != 0:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: the handler ran %d times (answered %d %s), want no run",

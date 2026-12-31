@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/finished_body_limit.go
++++ b/packages/envoy/cmd/listener/finished_body_limit.go
+@@ -42,7 +42,7 @@
+ 	if err := serverLimit(item, msgID); err != nil {
+ 		return err
+ 	}
+-	return d.stampedTooLarge(item)
++	return nil
+ }
+ 
+ func (d *listenerDeps) stampedTooLarge(item contracts.Envelope) error {
