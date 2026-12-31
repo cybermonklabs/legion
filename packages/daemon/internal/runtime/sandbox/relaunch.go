@@ -434,9 +434,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if installing && replace {
 		l.spec.Plugins = nil
 	}
-	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
-		l.spec.Plugins = r.plugins
-	}
 	if replace {
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
