@@ -222,3 +222,32 @@ func TestSignalReachesEveryRegistrationOfItsChannelWithNoConnection(t *testing.T
 	}
 	wantNoSignal(t, other, "the wake of hub_test_b")
 }
+
+func TestANotificationOnASignalOnlyChannelReachesNobody(t *testing.T) {
+	t.Parallel()
+	database := emptyDatabase(t)
+	probe := newHubProbe()
+	hub := probe.hub(database.Listener)
+	before := hub.Wake("hub_test_a")
+	hub.SignalOnly("hub_test_a")
+	after := hub.Wake("hub_test_a")
+	heard, marker := make(chan string, 4), make(chan string, 1)
+	hub.Handle("hub_test_a", func(payload string) { heard <- payload })
+	hub.Handle("hub_test_marker", func(payload string) { marker <- payload })
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the wake registered before SignalOnly, after the first LISTEN", before)
+	testwait.Receive(t, "the wake registered after it, after the first LISTEN", after)
+
+	notifyChannel(t, database, "hub_test_a", "notified")
+	notifyChannel(t, database, "hub_test_marker", "after a")
+	testwait.Receive(t, "the marker after the notification on a", marker)
+	wantNoSignal(t, before, "the wake registered before SignalOnly, after a notification")
+	wantNoSignal(t, after, "the wake registered after SignalOnly, after a notification")
+	wantNoSignal(t, heard, "the handler after a notification")
+
+	hub.Signal("hub_test_a")
+	testwait.Receive(t, "the wake registered before SignalOnly, after a signal", before)
+	testwait.Receive(t, "the wake registered after it, after a signal", after)
+	testwait.Receive(t, "the handler after a signal", heard)
+}

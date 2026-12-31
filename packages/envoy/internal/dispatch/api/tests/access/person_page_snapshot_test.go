@@ -31,7 +31,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 	comment := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created).ID
-	page := "/api/v1/people/" + person + "/nodes"
+	page := "/api/v2/nodes?person=" + person
 
 	ctx := context.Background()
 	reserved := 0
@@ -62,19 +62,19 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 		t.Fatalf("%s reads %s's page as %d %s, want 200: the route decides before the write, in a snapshot in which %s may see her comment %s",
 			reader, person, answered.Code, answered.Body.String(), reader, comment)
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
-	if len(read.Rows) == 0 {
+	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answered)
+	if len(read.Items) == 0 {
 		t.Fatalf("%s reads %s's page as 200 with no rows (%s): the route decided on one snapshot that %s holds a node %s may see, and listed her rows on another, in which the write reserving her comment %s for her had committed",
 			reader, person, answered.Body.String(), person, reader, comment)
 	}
-	if read.Person != person || read.Total != 1 || len(read.Rows) != 1 || read.Rows[0].ID != comment {
+	if read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != comment {
 		t.Errorf("%s reads %s's page as %+v, want her one comment %s on its row, as the page stood when the route decided",
 			reader, person, read, comment)
 	}
 
 	after := apitest.DispatchRequest(t, handler, http.MethodGet, page, nil, reader)
-	if after.Code != http.StatusNotFound {
-		t.Fatalf("once the write has committed, %s reads %s's page as %d %s, want 404: the write did not take her comment %s out of his view, so the read before it proved nothing",
+	if listed := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, after); after.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
+		t.Fatalf("once the write has committed, %s reads %s's page as %d %s, want 200 with no row: the write did not take her comment %s out of his view, so the read before it proved nothing",
 			reader, person, after.Code, after.Body.String(), comment)
 	}
 }
