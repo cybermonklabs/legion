@@ -619,7 +619,7 @@ func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 			waitingOn = thread.WaitingOnAfter(comment.Turn)
 		}
 	}
-	payload, err := s.CommentEventPayload(ctx, q, &comment, artifactName, thread.EventThread(waitingOn), model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(ctx, q, nil, &comment, artifactName, thread.EventThread(waitingOn), model.ReferenceChanges{})
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -1171,7 +1171,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	payload, err := s.CommentEventPayload(
-		r.Context(), tx, &reply, artifactName, plan.thread.EventThread(waitingOn), plan.changes,
+		r.Context(), tx, nil, &reply, artifactName, plan.thread.EventThread(waitingOn), plan.changes,
 	)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
