@@ -1,22 +1,57 @@
 /** @stack real
  *  Which threads an issue holds, their order by last activity, where a comment's link lands and
- *  what a reply stores are the server's: its paged thread reads (`order=activity`), its single
- *  reads of a comment and a message, and the comment a reply writes. */
+ *  what a reply stores are the server's: its paged thread reads (`order=activity`, narrowed by
+ *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
+ *  message, and the comment a reply writes. */
 
-import type { Locator, Page, TestInfo } from "@playwright/test";
-
+import type { Locator, Page, Route, TestInfo } from "@playwright/test";
+import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
+  createHandoff,
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
   getComment,
+  getIssueEvents,
+  getMyState,
+  listMyReplies,
+  putIssueState,
+  replyToCommentDelivery,
+  resolveAsk,
+  resolveComment,
 } from "./api";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { threadCard } from "./editor";
+import {
+  control,
+  controlRow,
+  displayChoice,
+  openDisplayMenu,
+  openFilterPanel,
+  rowControls,
+  shutDisplayMenu,
+} from "./filters";
+import { blankPlaces, withFontlessPage } from "./fontless";
+import { nextFrames } from "./frames";
+import {
+  asSession,
+  OTHER_SESSION,
+  replyRowId,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { sql } from "./psql";
+import { refPicker } from "./ref-picker";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
+import { expectNothingLater, expectQueriesSettled, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -99,8 +134,12 @@ function list(page: Page): Locator {
   return page.getByRole("list", { name: "Threads" });
 }
 
-function row(page: Page, threadId: string): Locator {
-  return list(page).locator(`[data-inbox-row="${replyRowId(threadId)}"]`);
+function rowKey(threadId: string, seeded?: { readonly ask: string }): string {
+  return threadId === seeded?.ask ? threadId : replyRowId(threadId);
+}
+
+function row(page: Page, threadId: string, seeded?: { readonly ask: string }): Locator {
+  return list(page).locator(`[data-inbox-row="${rowKey(threadId, seeded)}"]`);
 }
 
 function pane(page: Page): Locator {
@@ -205,19 +244,22 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await expectAt(page, threadsAt(seeded.key));
     await expect(threadsTab(page)).toHaveAttribute("aria-selected", "true");
     for (const id of [seeded.ask, seeded.message, seeded.comment, seeded.long]) {
-      await expect(row(page, id), `the row of thread ${id}`).toBeVisible();
+      await expect(row(page, id, seeded), `the row of thread ${id}`).toBeVisible();
     }
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
     const order = await list(page)
       .locator("[data-inbox-row]")
       .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")));
     expect(order).toEqual(
-      [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => replyRowId(id))
+      [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => rowKey(id, seeded))
     );
     await expect(list(page).locator("input[type='checkbox']")).toHaveCount(0);
     await expect(list(page).locator("[data-inbox-row-context]")).toHaveCount(0);
     await expect(list(page)).not.toContainText(ISSUE_TITLE);
-    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(4);
+    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(3);
+    await expect(row(page, seeded.ask, seeded).locator("[data-inbox-row-head]")).toContainText(
+      "Ship the atomic checkpoint writer today, after the nightly build?"
+    );
 
     await row(page, seeded.comment).locator("time").first().click();
     await expectAt(page, threadsAt(seeded.key, seeded.comment));
@@ -355,6 +397,68 @@ function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
 
+// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
+test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key, mine.id));
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toBeFocused();
+    await page.locator("#issue-threads-panel").evaluate((element) => {
+      element.setAttribute("data-before-the-swap", "");
+    });
+    await page.evaluate(() => {
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("textarea, [contenteditable]") === null) return;
+        const html = document.documentElement;
+        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
+      });
+    });
+
+    const other = await alice.newPage();
+    await other.goto(`/issues/${issue.key}/spec`);
+    for (const choice of ["outline", "tabs"]) {
+      await other.evaluate((value) => {
+        window.localStorage.setItem("dispatch.issue.page:alice", value);
+      }, choice);
+      if (choice === "outline") {
+        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
+      }
+    }
+    await expect(reply).toBeVisible();
+    await expect(
+      page.locator("#issue-threads-panel[data-before-the-swap]"),
+      "the Threads tab was not mounted again"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    await expect(reply).not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
+      "the focus is in a text box"
+    ).toBeNull();
+    expect(
+      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
+      "the focus went into a text box after the swap"
+    ).toBe("");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
   browser,
@@ -429,6 +533,482 @@ test("a thread's address opens only a thread of its issue: a reply's address ope
   }
 });
 
+// SLOW(>=2s): it seeds 100 threads, two pages of the list.
+test("after End lands on rows that were never drawn, a thread that arrives at the top leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 100; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await showRows(page, 100);
+    await list(page).focus();
+    await page.keyboard.press("End");
+    await nextFrames(page);
+    const lastRow = ids[1] ?? "";
+    const lastTop = await rowTop(page, lastRow);
+    await createComment(issue.key, { body: "A new thread after the jump." });
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(101);
+    await nextFrames(page);
+    expect(await rowTop(page, lastRow), "the row on the screen stays in place").toBe(lastTop);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function showRows(page: Page, count: number): Promise<void> {
+  const rows = list(page).locator("[data-inbox-row]");
+  for (let drawn = 20; drawn < count; drawn += 20) {
+    await expect(rows).toHaveCount(drawn);
+    await list(page)
+      .getByRole("button", { name: /^Show more/u })
+      .click();
+  }
+  await expect(rows).toHaveCount(count);
+}
+
+async function seedMirrors(
+  count: number
+): Promise<{ readonly key: string; readonly newest: string[] }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  return { key: issue.key, newest: ids.reverse() };
+}
+
+// SLOW(>=2s): it seeds 45 threads, three pages of the list.
+test("the Threads tab draws 20 threads at a time with a control that names no count while an older page is unread, and a press draws the next ones below without moving the rows on the screen", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(45);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(20);
+    const more = list(page).getByRole("button", { exact: true, name: "Show more" });
+    await expect(more).toBeVisible();
+    await more.scrollIntoViewIfNeeded();
+    await nextFrames(page);
+    const first = nth(newest, 0);
+    const last = nth(newest, 19);
+    const tops = [await rowTop(page, first), await rowTop(page, last)];
+    await more.click();
+    await expect(rows).toHaveCount(40);
+    await nextFrames(page);
+    expect([await rowTop(page, first), await rowTop(page, last)], "the drawn rows stay").toEqual(
+      tops
+    );
+    await expect(row(page, nth(newest, 20))).toBeAttached();
+    await list(page).getByRole("button", { exact: true, name: "Show more" }).click();
+    await expect(rows).toHaveCount(45);
+    await expect(list(page).getByRole("button", { name: /^Show more/u })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 45 threads, three pages of the list.
+test("the address of a thread past the first 20 rows opens that thread at once, with no press on Show more", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(45);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(key, nth(newest, 40)));
+    await expect(
+      pane(page).getByText("Mirror 5 caught up after the restart.").first()
+    ).toBeVisible();
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await expect(list(page).getByRole("button", { exact: true, name: "Show more" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 23 threads and loads two addresses.
+test("the address of a thread the daemon started, which the list never draws, and of a done ask past the first 20 rows opens that thread at once", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const question = "Keep the old checkpoint until the restart test ends?";
+  const done = await createAsk(issue.key, { question }, asSession());
+  await answerAsk(done.id, { expected_edited_at: null, selected: [], text: "Yes, keep it." });
+  const sweep = "The nightly sweep reopened the mirror's checkpoint.";
+  const daemon = await createComment(
+    issue.key,
+    { body: sweep },
+    { actor: { id: "legion-daemon:CORE", kind: "session" }, as: "agent" }
+  );
+  for (let index = 1; index <= 21; index += 1) {
+    await createComment(issue.key, { body: `Mirror ${index} caught up after the restart.` });
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const addresses = [
+      { id: daemon.id, row: replyRowId(daemon.id), what: "the daemon's thread", words: sweep },
+      { id: done.id, row: done.id, what: "the done ask", words: question },
+    ];
+    for (const { id, row: drawn, what, words } of addresses) {
+      await page.goto(threadsAt(issue.key, id));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(
+        list(page).locator(`[data-inbox-row="${drawn}"]`),
+        `${what}: no row`
+      ).toHaveCount(0);
+      await expect
+        .soft(pane(page).getByText(words).first(), `the address of ${what} opens it`)
+        .toBeVisible();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const AFTER_LOAD_MS = 15_000;
+
+const SHELL_POLL = "/api/v1/credential-requests";
+
+// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request,
+// then 15 s more.
+test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
+  browser,
+}, testInfo) => {
+  const { key } = await seedMirrors(101);
+  await setLiveSessions([THREAD_SESSION]);
+  const ask = await createAsk(
+    key,
+    { question: "Keep the mirror's checkpoint interval at 500?" },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const traffic = await watchLoad(page);
+    const sizes: Promise<number>[] = [];
+    page.on("response", (response) => {
+      if (!(response.headers()["content-type"] ?? "").includes("application/json")) return;
+      sizes.push(
+        response.body().then(
+          (body) => body.byteLength,
+          () => 0
+        )
+      );
+    });
+    await expectNothingLater(page, traffic, async () => {
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(
+        row(page, ask.id, { ask: ask.id }),
+        "the ask is the newest thread"
+      ).toBeVisible();
+      await expect(
+        list(page).getByRole("button", { exact: true, name: "Show more" })
+      ).toBeVisible();
+    });
+    const bytes = (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
+    const routes = JSON.stringify(traffic.byRoute());
+    testInfo.annotations.push({
+      description: `${traffic.total()} requests under /api/, ${bytes} bytes of JSON: ${routes}`,
+      type: "first load",
+    });
+    const threadReads = traffic.requests
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname));
+    expect
+      .soft(
+        threadReads.filter((url) => url.searchParams.has("before")).map(String),
+        "the first load reads no older page"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        threadReads
+          .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
+          .map(String),
+        "the first load reads no list of every ask"
+      )
+      .toEqual([]);
+    expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
+    expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
+    const loaded = traffic.total();
+    await page.clock.runFor(AFTER_LOAD_MS);
+    await expectQueriesSettled(page, traffic, async () => undefined);
+    expect(
+      traffic.requests
+        .slice(loaded)
+        .filter((sent) => sent.route !== SHELL_POLL)
+        .map((sent) => sent.path),
+      `requests besides the shell's own poll started in the ${AFTER_LOAD_MS / 1000} s after the load went quiet`
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+function nth(ids: readonly string[], index: number): string {
+  const id = ids[index];
+  if (id === undefined) throw new Error(`no thread at ${index}`);
+  return id;
+}
+
+declare global {
+  interface Window {
+    __threadsFocusedRows?: { readonly held: boolean; readonly row: string }[];
+  }
+}
+
+// SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
+test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened in the list", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 600, width: 1440 });
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    await showRows(page, 50);
+    await expect
+      .poll(
+        () => list(page).locator("[data-inbox-row-held]").count(),
+        "rows held far from the screen"
+      )
+      .toBeGreaterThan(0);
+    await expect(
+      list(page).getByRole("listitem").and(rows),
+      "the rows in the accessibility tree"
+    ).toHaveCount(50);
+    await row(page, nth(newest, 1)).scrollIntoViewIfNeeded();
+    await nextFrames(page);
+    const title = row(page, nth(newest, 1)).locator("a[href]").first();
+    await title.focus();
+    await page.keyboard.press("End");
+    await expect(row(page, nth(newest, 2)), "a row beside it, far from the screen").toHaveAttribute(
+      "data-inbox-row-held",
+      ""
+    );
+    await expect(row(page, nth(newest, 1))).not.toHaveAttribute("data-inbox-row-held");
+    await expect(title, "the focus stays on the row's title").toBeFocused();
+
+    const far = nth(newest, 40);
+    await page.goto(threadsAt(key, far));
+    await showRows(page, 50);
+    await expect(
+      pane(page).getByText("Mirror 10 caught up after the restart.").first()
+    ).toBeVisible();
+    const current = list(page).locator('[aria-current="true"]');
+    await expect(current).toHaveAttribute("data-inbox-row", rowKey(far));
+    await expect(current, "the opened row is drawn").not.toHaveAttribute("data-inbox-row-held");
+    await expect(list(page).getByRole("listitem").and(current)).toHaveCount(1);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    const opened = nth(newest, 45);
+    await page.goto(threadsAt(key));
+    await showRows(page, 50);
+    await row(page, opened).scrollIntoViewIfNeeded();
+    await row(page, opened).locator("time").first().click();
+    await expect(
+      pane(page).getByText("Mirror 5 caught up after the restart.").first()
+    ).toBeVisible();
+    await page.evaluate(() => {
+      const seen: { held: boolean; row: string }[] = [];
+      window.__threadsFocusedRows = seen;
+      const frame = () => {
+        const focused = document.activeElement?.closest("[data-inbox-row]");
+        if (focused) {
+          seen.push({
+            held: focused.hasAttribute("data-inbox-row-held"),
+            row: focused.getAttribute("data-inbox-row") ?? "",
+          });
+        }
+        if (seen.length < 5) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, opened), "the row takes the focus back").toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.__threadsFocusedRows?.length ?? 0)).toBe(5);
+    expect(
+      await page.evaluate(() => window.__threadsFocusedRows?.filter((frame) => frame.held)),
+      "frames whose focused row is held"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function rowsMoveAfterJump(page: Page, share: number): Promise<number> {
+  return page.evaluate(async (part) => {
+    const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+    if (scroller === null) return Number.NaN;
+    scroller.scrollTop = part * (scroller.scrollHeight - scroller.clientHeight);
+    let named: HTMLElement | undefined;
+    let first = 0;
+    let most = 0;
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+      if (named === undefined) {
+        const top = scroller.getBoundingClientRect().top;
+        named = [...scroller.querySelectorAll<HTMLElement>("[data-inbox-row]")].find(
+          (each) => each.getBoundingClientRect().top >= top
+        );
+        first = named?.getBoundingClientRect().top ?? Number.NaN;
+        continue;
+      }
+      most = Math.max(most, Math.abs(named.getBoundingClientRect().top - first));
+    }
+    return Math.round(most);
+  }, share);
+}
+
+// SLOW(>=2s): it seeds 50 threads.
+test("with the browser's scroll anchoring off, a jump to the end or the middle of the Threads list onto rows never drawn leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await showRows(page, 50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 1), "after the jump to the end").toBe(0);
+
+    await page.goto(threadsAt(key));
+    await showRows(page, 50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 0.45), "after the jump to the middle").toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function endOfList(page: Page): Promise<{ readonly below: number; readonly top: number }> {
+  return page.locator("[data-issue-threads-scroller]").evaluate(async (element) => {
+    for (let frame = 0; frame < 30; frame += 1) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      await drawn.promise;
+    }
+    return {
+      below: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop),
+      top: Math.round(element.scrollTop),
+    };
+  });
+}
+
+// SLOW(>=2s): it seeds fifteen threads and reads the list at four widths.
+test("End and End after Home reach the end of the Threads list at once at every width, Jump to latest stands hidden in a wide list and adds nothing to its height, and the reader's own scroll after End stays @webkit @firefox", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(15);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    const jumpBox = page.locator("[data-issue-threads-jump]");
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1024, 600],
+      [1440, 600],
+    ] as const) {
+      const wide = width >= 1024;
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(15);
+      const tall = await scroller.evaluate((box) => box.scrollHeight);
+      if (wide) {
+        await expect
+          .soft(jumpBox, `${width} px: Jump to latest in the list at its top`)
+          .toHaveCount(1);
+        await expect(jumpTo, `${width} px: Jump to latest read out at the top`).toHaveCount(0);
+        expect(
+          await jumpBox.evaluateAll((buttons) =>
+            buttons.some((button) => {
+              button.focus();
+              return document.activeElement === button;
+            })
+          ),
+          `${width} px: the hidden Jump to latest takes the focus`
+        ).toBe(false);
+      }
+      await list(page).evaluate((element) => element.focus({ preventScroll: true }));
+      for (const press of ["the first End", "End after Home"]) {
+        await page.keyboard.press("End");
+        const landed = await scroller.evaluate((box) => Math.round(box.scrollTop));
+        await expect(jumpTo, `${width} px, ${press}`).toBeInViewport({ ratio: 1 });
+        const end = await endOfList(page);
+        expect.soft(end.below, `${width} px, ${press}: px left below`).toBe(0);
+        expect.soft(end.top, `${width} px, ${press}: the list's place after End`).toBe(landed);
+        if (wide) {
+          expect
+            .soft(await scroller.evaluate((box) => box.scrollHeight), `${width} px: the height`)
+            .toBe(tall);
+        }
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      if (wide) {
+        await scroller.evaluate((box) => {
+          box.scrollTop = box.scrollHeight;
+        });
+        expect
+          .soft((await endOfList(page)).below, `${width} px: px left below the scroll bar's end`)
+          .toBe(0);
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      await page.keyboard.press("End");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await scroller.hover();
+      const { top } = await endOfList(page);
+      await page.mouse.wheel(0, -60);
+      await expect.poll(async () => (await endOfList(page)).top).toBeLessThan(top);
+      const moved = await endOfList(page);
+      expect((await endOfList(page)).top, `${width} px: the reader's own place`).toBe(moved.top);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,
@@ -447,11 +1027,12 @@ test("on a phone Back returns to the list's place and to the row that was opened
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threadsAt(issue.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
-    const more = list(page).getByRole("button", { name: "Show more threads" });
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    const more = list(page).getByRole("button", { exact: true, name: "Show more" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
-    const lastRow = ids[2] ?? "";
+    await nextFrames(page);
+    const lastRow = ids[32] ?? "";
     const lastTop = await rowTop(page, lastRow);
     const nextPage = (url: URL) =>
       url.pathname === `/api/v1/issues/${issue.key}/comments` && url.searchParams.has("before");
@@ -464,12 +1045,13 @@ test("on a phone Back returns to the list's place and to the row that was opened
     expect(await rowTop(page, lastRow), "the last row stands when Show more fails").toBe(lastTop);
     await page.unroute(nextPage);
     await more.click();
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(52);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(40);
+    await expect(list(page).getByRole("button", { exact: true, name: "Show more" })).toBeVisible();
     await expect(list(page).getByRole("alert")).toHaveCount(0);
 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(threadsAt(issue.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
     await page.evaluate(() => window.scrollTo({ top: 150 }));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(150);
     const scroller = page.locator("[data-issue-threads-scroller]");
@@ -513,6 +1095,1480 @@ test("on a phone Back returns to the list's place and to the row that was opened
     await page.getByRole("button", { name: "Back to the issue's threads" }).click();
     await expectAt(page, threadsAt(issue.key));
     await expect(list(page), "the list takes the focus when the row is not drawn").toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and waits for a live read while one is open on a phone.
+test("on a phone Back shows the opened row where it stood, though a thread arrived at the top of the list while it was open", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    await scroller.evaluate((element) => {
+      element.scrollTop = 900;
+    });
+    await nextFrames(page);
+    const shown = await scroller.evaluate((element) => {
+      const top = element.getBoundingClientRect().top;
+      const first = [...element.querySelectorAll<HTMLElement>("[data-inbox-row]")].find(
+        (each) => each.getBoundingClientRect().top >= top
+      );
+      return {
+        id: first?.getAttribute("data-inbox-row") ?? "",
+        top: Math.round(first?.getBoundingClientRect().top ?? Number.NaN),
+      };
+    });
+    const opened = list(page).locator(`[data-inbox-row="${shown.id}"]`);
+    await opened.locator("time").first().click();
+    await expect(pane(page)).toBeVisible();
+    await expect(list(page)).toHaveCount(0);
+
+    const firstPage = (url: URL) =>
+      url.pathname === `/api/v1/issues/${key}/comments` && !url.searchParams.has("before");
+    const newest: string[] = [];
+    page.on("response", async (response) => {
+      if (!firstPage(new URL(response.url())) || response.status() !== 200) return;
+      const answer = (await response.json()) as {
+        readonly threads: readonly { readonly comment: { readonly id: string } }[];
+      };
+      newest.push(answer.threads[0]?.comment.id ?? "");
+    });
+    const arrived = await createComment(key, {
+      body: "A thread that arrives while another is open.",
+    });
+    await expect
+      .poll(() => newest.includes(arrived.id), "a read of the list after the new thread")
+      .toBe(true);
+    await nextFrames(page);
+
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(list(page).locator(`[data-inbox-row="${replyRowId(arrived.id)}"]`)).toHaveCount(1);
+    await expect(opened, "the row takes the focus back").toBeFocused();
+    expect(
+      await opened.evaluate((element) => Math.round(element.getBoundingClientRect().top)),
+      "the opened row's place after Back"
+    ).toBe(shown.top);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds three threads and opens them at two widths.
+test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(3);
+  const [third, second] = [nth(newest, 0), nth(newest, 1)];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const conversation = `${buildIssuePath({ key, kind: "conversation" })}?threads=1`;
+    await page.goto(conversation);
+    await threadsTab(page).click();
+    await expectAt(page, threadsAt(key));
+    await row(page, second).locator("time").first().click();
+    await expectAt(page, threadsAt(key, second));
+    await row(page, third).locator("time").first().click();
+    await expectAt(page, threadsAt(key, third));
+    const scroller = pane(page).getByTestId("inbox-pane-scroller");
+    await expect(scroller.getByText("Mirror 3 caught up after the restart.").first()).toBeVisible();
+
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await reply.fill("The third mirror is still catching up.");
+    await page.keyboard.press("Escape");
+    await expect(reply, "a caret in a box keeps Escape").toBeFocused();
+    await expectAt(page, threadsAt(key, third));
+    await scroller.focus();
+    await page.keyboard.press("Escape");
+    await expect(row(page, third), "Escape gives the focus to the open thread's row").toBeFocused();
+    await expectAt(page, threadsAt(key, third));
+    await expect(scroller).toBeVisible();
+
+    await page.goBack();
+    await expectAt(page, conversation);
+    await page.goForward();
+    await expectAt(page, threadsAt(key, third));
+
+    await page.setViewportSize({ height: 900, width: 800 });
+    await page.goto(threadsAt(key));
+    await row(page, second).locator("time").first().click();
+    await expectAt(page, threadsAt(key, second));
+    await expect(scroller).toBeFocused();
+    await reply.fill("The second mirror caught up.");
+    await page.keyboard.press("Escape");
+    await expectAt(page, threadsAt(key, second));
+    await scroller.focus();
+    await page.keyboard.press("Escape");
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, second), "the closed thread's row takes the focus").toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+interface ViewSeed {
+  readonly agents: string;
+  readonly asks: readonly string[];
+  readonly blocking: string;
+  readonly bobs: string;
+  readonly key: string;
+  readonly low: string;
+  readonly mine: string;
+  readonly note: string;
+}
+
+async function seedViews(): Promise<ViewSeed> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const note = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const agentsComment = await createComment(
+    issue.key,
+    { body: "The checkpoint writer is ready for review." },
+    asSession()
+  );
+  await createComment(
+    issue.key,
+    { body: "Reviewed; it holds.", reply_to: agentsComment.id },
+    asSession(OTHER_SESSION)
+  );
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  await createComment(
+    issue.key,
+    { body: "And the checkpoint stores it.", reply_to: mine.id },
+    asSession(OTHER_SESSION)
+  );
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const daemonComment = await createComment(
+    issue.key,
+    { body: "The nightly sweep reopened the mirror's checkpoint." },
+    daemon
+  );
+  await createComment(issue.key, { body: "Why did it reopen?", reply_to: daemonComment.id });
+  await createComment(
+    issue.key,
+    { body: "Its digest did not match.", reply_to: daemonComment.id },
+    asSession()
+  );
+  const daemonMessage = await createMessage(
+    issue.key,
+    { body: "The nightly sweep found two stale checkpoints." },
+    daemon
+  );
+  await createMessage(issue.key, {
+    body: "Keep them until the restart test ends.",
+    in_reply_to: daemonMessage.id,
+  });
+  const bobs = await createComment(
+    issue.key,
+    { body: "The retry budget for the mirror is too small." },
+    { login: "bob" }
+  );
+  await resolveComment(bobs.id);
+  const agents = await createMessage(
+    issue.key,
+    {
+      body: "Which window does the replay read?",
+      delivery: "aside",
+      target: `session:${THREAD_SESSION.session_id}`,
+    },
+    asSession(OTHER_SESSION)
+  );
+  await createMessage(
+    issue.key,
+    { body: "From the last checkpoint.", in_reply_to: agents.id },
+    asSession()
+  );
+  const blocking = await createAsk(
+    issue.key,
+    { question: "Ship the retry budget change today?", urgency: "blocking" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Rename the clock setting before the release?", urgency: "low" },
+    asSession()
+  );
+  await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
+  return {
+    agents: agents.id,
+    asks: [blocking.id, low.id],
+    blocking: blocking.id,
+    bobs: bobs.id,
+    key: issue.key,
+    low: low.id,
+    mine: mine.id,
+    note: note.id,
+  };
+}
+
+function viewKey(seeded: ViewSeed, id: string): string {
+  return seeded.asks.includes(id) ? id : replyRowId(id);
+}
+
+function viewRow(page: Page, seeded: ViewSeed, id: string): Locator {
+  return list(page).locator(`[data-inbox-row="${viewKey(seeded, id)}"]`);
+}
+
+async function expectRows(
+  page: Page,
+  seeded: ViewSeed,
+  ids: readonly string[],
+  what: string
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        list(page)
+          .locator("[data-inbox-row]")
+          .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row"))),
+      `the rows under ${what}`
+    )
+    .toEqual(ids.map((id) => viewKey(seeded, id)));
+}
+
+function viewParam(page: Page, name: string): string | null {
+  return new URL(page.url()).searchParams.get(name);
+}
+
+async function rowGaps(page: Page): Promise<number[]> {
+  return list(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) =>
+      rows
+        .slice(1)
+        .map((element, index) =>
+          Math.round(
+            element.getBoundingClientRect().top - (rows[index]?.getBoundingClientRect().bottom ?? 0)
+          )
+        )
+    );
+}
+
+async function chipNames(page: Page, head: Locator): Promise<string[]> {
+  const more = head.getByRole("button", { name: /^\d+ more filters?$/ });
+  if ((await more.count()) > 0 && (await more.getAttribute("aria-expanded")) !== "true") {
+    await more.click();
+  }
+  const names = await page
+    .getByRole("button", { name: /^Remove .+ filter$/ })
+    .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label") ?? ""));
+  return names.sort();
+}
+
+async function turnOrder(page: Page): Promise<string[]> {
+  return pane(page)
+    .locator("[data-inbox-thread-turn]")
+    .evaluateAll((turns) =>
+      turns.flatMap((turn) => {
+        const text = turn.textContent ?? "";
+        return ["Its own clock, one per mirror.", "And the checkpoint stores it."].filter((said) =>
+          text.includes(said)
+        );
+      })
+    );
+}
+
+// SLOW(>=2s): it seeds six threads and drives every control of the row, each change a read of the server.
+test("the Threads tab narrows the issue's threads with the Inbox's controls, draws them 12 px apart, and keeps its view in the address across opening a thread, a reload and Back", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedViews();
+  const every = [seeded.low, seeded.blocking, seeded.bobs, seeded.mine, seeded.note];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(seeded.key));
+    await expectRows(page, seeded, every, "All");
+    expect(await rowGaps(page), "the space between rows").toEqual([12, 12, 12, 12]);
+    await picture(page, testInfo, "threads-view-1440.png");
+
+    const head = page.locator("[data-issue-threads-head]");
+    const search = head.getByRole("searchbox", { name: "Search threads" });
+    await search.fill("retry budget");
+    await expectRows(page, seeded, [seeded.blocking, seeded.bobs], "the search");
+    await expect.poll(() => viewParam(page, "q")).toBe("retry budget");
+    await search.fill("no thread says this");
+    await expect(page.locator("[data-issue-threads-empty]")).toHaveText(
+      "Nothing matches this text"
+    );
+    await search.fill("");
+    await expectRows(page, seeded, every, "All after the search");
+
+    const sections = head.getByRole("group", { name: "Threads section" });
+    await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Threads 2" }),
+      "the Threads tab counts what Waiting on me counts"
+    ).toBeVisible();
+    await sections.getByRole("button", { exact: true, name: "Mine" }).click();
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
+    await sections.getByRole("button", { name: /^Waiting on me/ }).click();
+    await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
+    await sections.getByRole("button", { exact: true, name: "Agents" }).click();
+    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expect.poll(() => viewParam(page, "section")).toBe("agents");
+    await sections.getByRole("button", { exact: true, name: "All" }).click();
+    await expectRows(page, seeded, every, "All again");
+    expect(viewParam(page, "section")).toBeNull();
+
+    const panel = await openFilterPanel(page, head);
+    await panel.getByRole("button", { name: "Filter by state" }).click();
+    const states = page.getByRole("listbox", { name: "State options" });
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.bobs], "State: Closed");
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expectRows(page, seeded, [seeded.blocking, seeded.mine, seeded.note], "State: Open");
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expectRows(page, seeded, every, "no State");
+    await page.keyboard.press("Escape");
+    await expect(states).toHaveCount(0);
+    await panel.getByRole("button", { name: "Filter by type" }).click();
+    const types = page.getByRole("listbox", { name: "Type options" });
+    await types.getByRole("option", { name: /^Question,/ }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.blocking], "Type: Question");
+    await page.keyboard.press("Escape");
+    await expect(types).toHaveCount(0);
+    await panel.getByRole("button", { name: "Filter by urgency" }).click();
+    const urgencies = page.getByRole("listbox", { name: "Urgency options" });
+    await urgencies.getByRole("option", { name: /^Blocking,/ }).click();
+    await expectRows(page, seeded, [seeded.blocking], "Type: Question and Urgency: Blocking");
+    await page.keyboard.press("Escape");
+    await expect(urgencies).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    expect([viewParam(page, "type"), viewParam(page, "urgency")]).toEqual(["question", "blocking"]);
+    expect(await chipNames(page, head)).toEqual([
+      "Remove Type: Question filter",
+      "Remove Urgency: Blocking filter",
+    ]);
+    await page.getByRole("button", { name: "Remove Urgency: Blocking filter" }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.blocking], "the Type chip alone");
+    await head.getByRole("button", { name: "Clear filters" }).click();
+    await expectRows(page, seeded, every, "All after Clear filters");
+
+    let menu = await openDisplayMenu(page, "View", head);
+    await displayChoice(menu, "Sort by", "urgency").click();
+    await expect
+      .poll(async () =>
+        (
+          await list(page)
+            .locator("[data-inbox-row]")
+            .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")))
+        ).slice(0, 2)
+      )
+      .toEqual([seeded.blocking, seeded.low]);
+    expect(viewParam(page, "sort")).toBe("urgency");
+    await displayChoice(menu, "Sort by", "newest").click();
+    await expectRows(page, seeded, every, "Newest first");
+    await shutDisplayMenu(page, head);
+
+    await viewRow(page, seeded, seeded.mine).locator("time").first().click();
+    await expect(pane(page).getByText("And the checkpoint stores it.")).toBeVisible();
+    expect(await turnOrder(page)).toEqual([
+      "Its own clock, one per mirror.",
+      "And the checkpoint stores it.",
+    ]);
+    menu = await openDisplayMenu(page, "View", head);
+    await displayChoice(menu, "Thread order", "newest").click();
+    await shutDisplayMenu(page, head);
+    await expect
+      .poll(() => turnOrder(page), "the turns after Newest first")
+      .toEqual(["And the checkpoint stores it.", "Its own clock, one per mirror."]);
+
+    await search.fill("clock");
+    await sections.getByRole("button", { exact: true, name: "Mine" }).click();
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine with clock");
+    await viewRow(page, seeded, seeded.note).locator("time").first().click();
+    await expect
+      .poll(
+        () => [
+          new URL(page.url()).pathname,
+          viewParam(page, "threads"),
+          viewParam(page, "q"),
+          viewParam(page, "section"),
+        ],
+        "the address of the opened thread"
+      )
+      .toEqual([
+        buildIssuePath({ key: seeded.key, kind: "threads", record: seeded.note }),
+        "1",
+        "clock",
+        "mine",
+      ]);
+    await expect(
+      pane(page).getByText("The mirror's clock setting needs a better name.").first()
+    ).toBeVisible();
+    await page.reload();
+    await expect(search).toHaveValue("clock");
+    await expect(sections.getByRole("button", { exact: true, name: "Mine" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine with clock after a reload");
+
+    for (const width of [800, 390]) {
+      await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(`${threadsAt(seeded.key)}&q=clock&section=mine`);
+      await expectRows(page, seeded, [seeded.mine, seeded.note], `Mine with clock at ${width} px`);
+      await picture(page, testInfo, `threads-view-${width}.png`);
+      await viewRow(page, seeded, seeded.note).locator("time").first().click();
+      await expect(
+        pane(page).getByText("The mirror's clock setting needs a better name.").first()
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      await expect
+        .poll(() => new URL(page.url()).pathname)
+        .toBe(buildIssuePath({ key: seeded.key, kind: "threads" }));
+      expect([viewParam(page, "q"), viewParam(page, "section")]).toEqual(["clock", "mine"]);
+      await expectRows(
+        page,
+        seeded,
+        [seeded.mine, seeded.note],
+        `Mine with clock after Back at ${width} px`
+      );
+      for (const shown of await head.locator("button:visible, input:visible").all()) {
+        await expect(shown, `a control of the row at ${width} px`).toBeInViewport({ ratio: 1 });
+      }
+      await expect(sections, `the row's own section switch at ${width} px`).toHaveCount(0);
+      const filter = control(rowControls(head), CONTROL.panelTrigger);
+      await expect(filter).toHaveAccessibleName("Filter · 1");
+      const narrowPanel = await openFilterPanel(page, head);
+      const panelSections = narrowPanel.getByRole("group", { name: "Threads section" });
+      await panelSections.getByRole("button", { exact: true, name: "All" }).click();
+      await expectRows(
+        page,
+        seeded,
+        [seeded.low, seeded.mine, seeded.note],
+        `All with clock from the Filter panel at ${width} px`
+      );
+      expect(viewParam(page, "section")).toBeNull();
+      await page.keyboard.press("Escape");
+      await expect(narrowPanel).toHaveCount(0);
+      await expect(filter).toHaveAccessibleName("Filter");
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds an issue and loads its Threads tab.
+test("Shift+S that folds the focused filter chip away moves the focus to +1 more, and the next one back to the chip @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CHIP", name: "Chip" });
+  const issue = await createIssue({ project: "CHIP", title: "A bar with room for one chip" });
+  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "hidden"));
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+    const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
+    await chip.focus();
+    await expect(chip).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What a reader of a list's bar cannot read: words cut short, and controls that lie over each other. */
+async function barFaults(bar: Locator): Promise<string[]> {
+  return bar.evaluate((row) => {
+    const nameOf = (each: Element) =>
+      each.getAttribute("aria-label") ?? each.textContent?.trim() ?? each.tagName;
+    const shown = [...row.querySelectorAll("button, input")].filter(
+      (each) => each.getClientRects().length > 0
+    );
+    const cut = shown.flatMap((each) =>
+      [each, ...each.querySelectorAll("*")]
+        .filter(
+          (part) =>
+            getComputedStyle(part).overflowX !== "visible" &&
+            getComputedStyle(part).position !== "absolute" &&
+            part.scrollWidth > part.clientWidth
+        )
+        .map(
+          (part) =>
+            `"${nameOf(each)}" shows ${part.clientWidth} px of ${part.scrollWidth} px of words`
+        )
+    );
+    const over = shown.flatMap((one, index) =>
+      shown.slice(index + 1).flatMap((two) => {
+        const [a, b] = [one.getBoundingClientRect(), two.getBoundingClientRect()];
+        const shared = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        return shared > 0.5 ? [`"${nameOf(one)}" and "${nameOf(two)}" share ${shared} px`] : [];
+      })
+    );
+    return [...cut, ...over];
+  });
+}
+
+// SLOW(>=2s): it seeds an issue and loads its Threads tab at three widths.
+test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear of View at 1280, 1312 and 1408 px", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CHIP", name: "Chip" });
+  const issue = await createIssue({ project: "CHIP", title: "A bar with room for no chip" });
+  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "shown"));
+    const bar = controlRow(page.locator("[data-issue-threads-head]"));
+    for (const width of [1280, 1312, 1408]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+      await expect(bar.getByRole("button", { exact: true, name: "View" })).toBeVisible();
+      await expect
+        .soft(bar.getByRole("button", { name: "1 more filter" }), `+1 more at ${width} px`)
+        .toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await nextFrames(page);
+      await picture(page, testInfo, `threads-bar-${width}.png`);
+      expect.soft(await barFaults(bar), `the bar at ${width} px`).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const IMPLEMENTER = {
+  id: "e2e-threads-implementer",
+  kind: "session" as const,
+  origin: { session_title: "Implementer (e2e)" },
+};
+
+interface HandoffSeed {
+  readonly agents: string;
+  readonly first: string;
+  readonly key: string;
+  readonly note: string;
+  readonly second: string;
+}
+
+async function seedHandoffs(): Promise<HandoffSeed> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const note = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const first = await createHandoff(
+    issue.key,
+    "implement",
+    { phase: "implement", summary: "First pass of the checkpoint writer", verified: false },
+    IMPLEMENTER
+  );
+  const agents = await createMessage(
+    issue.key,
+    {
+      body: "Which window does the replay read?",
+      delivery: "aside",
+      target: `session:${THREAD_SESSION.session_id}`,
+    },
+    asSession(OTHER_SESSION)
+  );
+  await createMessage(
+    issue.key,
+    { body: "From the last checkpoint.", in_reply_to: agents.id },
+    asSession()
+  );
+  const second = await createHandoff(
+    issue.key,
+    "implement",
+    {
+      phase: "implement",
+      proof: [
+        {
+          claim: "a restart during a write catches up from the checkpoint before it",
+          command: "bun run test",
+        },
+        { claim: "lint clean", command: "bunx biome check" },
+      ],
+      summary: "The checkpoint writer renames into place",
+      verified: true,
+    },
+    IMPLEMENTER
+  );
+  return { agents: agents.id, first: first.id, key: issue.key, note: note.id, second: second.id };
+}
+
+function handoffKey(id: string): string {
+  return `handoff:${id}`;
+}
+
+async function rowKeys(page: Page): Promise<(string | null)[]> {
+  return list(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")));
+}
+
+function openedHandoff(page: Page, id: string): Locator {
+  return pane(page).locator(`[data-issue-threads-handoff="${id}"]`);
+}
+
+async function expectRecord(page: Page, key: string, record: string | undefined): Promise<void> {
+  await expect
+    .poll(() => new URL(page.url()).pathname, `the address of ${record ?? "the list"}`)
+    .toBe(buildIssuePath({ key, kind: "threads", record }));
+  expect(viewParam(page, "section")).toBe("agents");
+}
+
+// SLOW(>=2s): it waits for a reply written after the load to reach the tab, then opens its thread.
+test("the Threads tab counts a reply that waits on the reader as it arrives, and drops the count once the reader has read it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    const tab = page.getByRole("tab", { name: /^Threads/u });
+    await expect(tab).toHaveAccessibleName("Threads");
+
+    await createComment(
+      issue.key,
+      { body: "Its own clock, one per mirror.", reply_to: mine.id },
+      asSession()
+    );
+    await expect(tab).toHaveAccessibleName("Threads 1");
+
+    await page.goto(threadsAt(issue.key, mine.id));
+    await expect(page.getByText("Its own clock, one per mirror.")).toBeVisible();
+    await expect(tab).toHaveAccessibleName("Threads");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds two handoffs and an agent thread, and opens a handoff at three widths.
+test("Agents lists the issue's handoffs among its agent threads by time, opens one with its fields at its own address and steps through them, and counts a handoff as Closed", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedHandoffs();
+  const agentKeys = [
+    handoffKey(seeded.second),
+    replyRowId(seeded.agents),
+    handoffKey(seeded.first),
+  ];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(seeded.key));
+    await expect.poll(() => rowKeys(page), "the rows under All").toEqual([replyRowId(seeded.note)]);
+
+    const head = page.locator("[data-issue-threads-head]");
+    const sections = head.getByRole("group", { name: "Threads section" });
+    await sections.getByRole("button", { exact: true, name: "Agents" }).click();
+    await expect.poll(() => rowKeys(page), "the rows under Agents").toEqual(agentKeys);
+    const second = list(page).locator(`[data-inbox-row="${handoffKey(seeded.second)}"]`);
+    await expect(second.getByRole("img", { name: "Handoff" })).toBeVisible();
+    await second.getByRole("link", { name: "Implement handoff, version 2" }).click();
+    await expectRecord(page, seeded.key, seeded.second);
+    await expect(second).toHaveAttribute("data-inbox-selected", "true");
+    const opened = openedHandoff(page, seeded.second);
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+    await expect(opened).toContainText("Implementer (e2e)");
+    await expect(opened.locator("[data-handoff-field='summary']")).toContainText(
+      "The checkpoint writer renames into place"
+    );
+    const proof = opened.locator("[data-handoff-field='proof']");
+    await expect(proof).toHaveCount(2);
+    await expect(proof.first()).toContainText(
+      "a restart during a write catches up from the checkpoint before it"
+    );
+    await picture(page, testInfo, "threads-handoff-1440.png");
+    expect((await fit(page)).sideways, "sideways scroll at 1440 px").toBe(false);
+
+    await page.reload();
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+    await expect(second).toHaveAttribute("data-inbox-selected", "true");
+
+    const panel = await openFilterPanel(page, head);
+    await panel.getByRole("button", { name: "Filter by state" }).click();
+    const states = page.getByRole("listbox", { name: "State options" });
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents and State: Closed")
+      .toEqual([handoffKey(seeded.second), handoffKey(seeded.first)]);
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents and State: Open")
+      .toEqual([replyRowId(seeded.agents)]);
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    const search = head.getByRole("searchbox", { name: "Search threads" });
+    await search.fill("version 1");
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents for version 1")
+      .toEqual([handoffKey(seeded.first)]);
+    await search.fill("");
+
+    await page.goto(threadsAt(seeded.key, seeded.first));
+    await expect(
+      openedHandoff(page, seeded.first).getByRole("heading", {
+        name: "Implement handoff, version 1",
+      })
+    ).toBeVisible();
+
+    await page.goto(
+      `${buildIssuePath({ handoffId: seeded.second, key: seeded.key, kind: "handoff" })}?threads=1`
+    );
+    await expectAt(page, threadsAt(seeded.key, seeded.second));
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+
+    for (const width of [800, 390]) {
+      await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(`${threadsAt(seeded.key)}&section=agents`);
+      await expect
+        .poll(() => rowKeys(page), `the rows under Agents at ${width} px`)
+        .toEqual(agentKeys);
+      if (width === 390) await expect(second).toContainText("Implementer (e2e) handed off");
+      await second.locator("time").first().click();
+      await expectRecord(page, seeded.key, seeded.second);
+      await expect(
+        opened.getByRole("heading", { name: "Implement handoff, version 2" })
+      ).toBeVisible();
+      await expect(page.locator("[data-inbox-reading-title]")).toContainText(ISSUE_TITLE);
+      await expectFillsWindow(page, width);
+      expect((await fit(page)).sideways, `sideways scroll at ${width} px`).toBe(false);
+      await picture(page, testInfo, `threads-handoff-${width}.png`);
+
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectRecord(page, seeded.key, seeded.agents);
+      await expect(pane(page).getByText("From the last checkpoint.")).toBeVisible();
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectRecord(page, seeded.key, seeded.first);
+      await expect(
+        openedHandoff(page, seeded.first).getByRole("heading", {
+          name: "Implement handoff, version 1",
+        })
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Previous item" }).click();
+      await expectRecord(page, seeded.key, seeded.agents);
+      await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      await expectRecord(page, seeded.key, undefined);
+      await expect
+        .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
+        .toEqual(agentKeys);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
+test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, {
+    body: "Mirror 1 caught up after the restart.",
+  });
+  const message = await createMessage(
+    issue.key,
+    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
+    asSession()
+  );
+  const ask = await createAsk(
+    issue.key,
+    { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const comments = (url: URL) =>
+      url.pathname === `/api/v1/issues/${issue.key}/comments` && !url.searchParams.has("before");
+    await page.route(comments, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key));
+      const kept = page.locator("#issue-threads-panel");
+      await expect(kept.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+      await expect(kept.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(1);
+      await expect(
+        page.getByText("Couldn't load this issue's threads."),
+        "the whole list does not fail"
+      ).toHaveCount(0);
+      await expect(row(page, message.id)).toBeVisible();
+      await expect(row(page, ask.id, { ask: ask.id })).toBeVisible();
+      await expect(row(page, comment.id)).toHaveCount(0);
+      await picture(page, testInfo, `threads-part-failed-${width}.png`);
+    }
+
+    await page.unroute(comments);
+    await page
+      .locator("#issue-threads-panel")
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
+    await expect(row(page, comment.id)).toBeVisible();
+    await expect(page.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds thirty threads and reads the tab at three widths.
+test("away from the top of the list, Jump to latest counts the threads since the issue was read and takes the reader back to the newest, and the newest row on screen marks the issue read", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  for (let index = 1; index <= 30; index += 1) {
+    await createComment(issue.key, { body: `Mirror ${index} caught up after the restart.` });
+    if (index === 25) {
+      const [read] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+      await putIssueState(issue.key, { last_read_seq: read?.seq ?? 0 });
+    }
+  }
+  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const held: Route[] = [];
+      const readMark = `**/api/v1/me/issues/${issue.key}/state`;
+      if (width === 1440) await page.route(readMark, (route) => void held.push(route));
+      await page.goto(threadsAt(issue.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(jumpTo).toHaveCount(0);
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect(jumpTo).toHaveText(width === 1440 ? "Jump to latest · 5 new" : "Jump to latest");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await picture(page, testInfo, `threads-jump-${width}.png`);
+      if (width === 1440) {
+        await page.unroute(readMark);
+        await Promise.all(held.map((route) => route.continue()));
+      }
+      await jumpTo.click();
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+      await expect(list(page).locator("[data-inbox-row]").first()).toBeFocused();
+      await expect(jumpTo).toHaveCount(0);
+      if (width === 1440) {
+        await expect
+          .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+            message: "the issue is read through its newest event",
+          })
+          .toBe(head?.seq ?? -1);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("sorted by Type, the newest thread's row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  for (let index = 1; index <= 30; index += 1) {
+    await createAsk(
+      issue.key,
+      { question: `Replay mirror ${index} from its last checkpoint?`, urgency: "low" },
+      asSession()
+    );
+  }
+  const newest = await createComment(issue.key, { body: "Every mirror caught up." });
+  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/issues/${issue.key}/state`)) {
+        marks.push(request.postData() ?? "");
+      }
+    });
+    await page.goto(`${threadsAt(issue.key)}&sort=type`);
+    const rows = list(page).locator("[data-inbox-row]");
+    await showRows(page, 31);
+    const row = list(page).locator(`[data-inbox-row="${replyRowId(newest.id)}"]`);
+    await expect(rows.last()).toHaveAttribute("data-inbox-row", replyRowId(newest.id));
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const inside = await row.evaluate((element) => {
+      const box = element.closest<HTMLElement>("[data-issue-threads-scroller]");
+      if (box === null) return Number.NaN;
+      box.scrollTop +=
+        element.getBoundingClientRect().top - (box.getBoundingClientRect().bottom - 1);
+      return box.getBoundingClientRect().bottom - element.getBoundingClientRect().top;
+    });
+    expect(inside).toBe(1);
+    await page.waitForTimeout(DWELL_MS * 3);
+    expect(marks).toEqual([]);
+
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+        message: "the issue is read through its newest event",
+      })
+      .toBe(head?.seq ?? -1);
+    expect(marks).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds two threads of another person, opens one, waits out the dwell and reloads.
+test("a thread the reader took no part in shows the issue's mark, opening it writes no personal Inbox row, read mark or dismissal version and keeps that mark, and the mark goes without a reload once the newest thread marks the issue read", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const theirs = await createComment(
+    issue.key,
+    { body: "Mirror two replays from its checkpoint." },
+    { login: "bob" }
+  );
+  await createComment(
+    issue.key,
+    { body: "Its checkpoint is two minutes old.", reply_to: theirs.id },
+    asSession()
+  );
+  const newer = await createComment(
+    issue.key,
+    { body: "Mirror three is current." },
+    { login: "bob" }
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/me/")) {
+        writes.push(`${request.method()} ${pathname}`);
+      }
+    });
+    const marked = row(page, theirs.id).locator('[aria-label="Unread"]');
+    await page.goto(`${threadsAt(issue.key)}&q=${encodeURIComponent("Mirror two")}`);
+    await expect(row(page, theirs.id), "All lists the thread").toHaveCount(1);
+    await expect(marked, "the issue's mark on a thread the reader took no part in").toHaveCount(1);
+    await expect(row(page, newer.id), "the search leaves the newest thread out").toHaveCount(0);
+    await row(page, theirs.id).locator("time").first().click();
+    await expect(pane(page).getByText("Its checkpoint is two minutes old.")).toBeVisible();
+    await page.waitForTimeout(DWELL_MS * 3);
+
+    expect(writes, "the reader's own writes while the thread is open").toEqual([]);
+    expect(
+      await sql(
+        `select count(*) from user_threads where login = 'alice' and thread_id = ${sqlLiteral(theirs.id)}::uuid`
+      ),
+      "the reader's own row of the thread, with its read mark and dismissal version"
+    ).toBe("0");
+    const replies = await listMyReplies({ issue: issue.key }, { login: "alice" });
+    expect((replies.rows ?? []).map((one) => one.thread_id)).not.toContain(theirs.id);
+    expect((await getMyState("alice"))[issue.key]?.last_read_seq ?? 0).toBe(0);
+    await expect(marked, "the mark stays once the thread is open").toHaveCount(1);
+    await page.reload();
+    await expect(marked, "the mark stays after a reload").toHaveCount(1);
+    await page.getByRole("searchbox", { name: "Search threads" }).fill("");
+    await expect(row(page, newer.id)).toHaveCount(1);
+    await expect
+      .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+        message: "the newest thread on screen marks the issue read",
+      })
+      .toBeGreaterThan(0);
+    await expect(row(page, theirs.id)).toHaveCount(1);
+    await expect(
+      marked,
+      "the mark goes once the issue is read through its newest event"
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("behind ?threads=1 the shell reads the Threads tab as its issue's page: the sidebar marks the issue, Recents, the search bar and Create issue name the issue and its project, and like the Inbox it draws no margin", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "ALPHA", name: "Alpha" });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror caught up after the restart." });
+  await putIssueState(issue.key, { pinned: true });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(
+      page.locator('a[aria-current="page"]').filter({ hasText: issue.key }),
+      "the sidebar marks the issue as the page"
+    ).toHaveCount(1);
+    await expect(
+      page.getByTestId("margin-sheet"),
+      "the shell draws a margin beside the Threads tab"
+    ).toHaveCount(0);
+    await picture(page, testInfo, "threads-shell-1440.png");
+
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await page.keyboard.press("Control+k");
+    await expect(
+      bar.getByRole("group", { name: "Recent" }).getByRole("option", {
+        name: new RegExp(`^${issue.key}(?:\\s|$)`),
+      }),
+      "the Threads tab adds its issue to Recents"
+    ).toHaveCount(1);
+    await expect(bar.getByTestId("search-scope")).toContainText(`Acting on ${issue.key}`);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+
+    await page.locator("body").focus();
+    await page.keyboard.press("c");
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: /^Project/u }),
+      "Create issue picks the issue's project"
+    ).toContainText("CORE");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): three loads, each read after the page goes quiet.
+test("a load of the Threads tab records its first screen from its first row, from its empty line, and on a phone from the opened thread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const empty = await createIssue({ project: "CORE", title: "Nothing said yet" });
+  const comment = await createComment(issue.key, {
+    body: "The mirror caught up after the restart.",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [what, width, height, path] of [
+      ["the first row", 1440, 900, threadsAt(issue.key)],
+      ["the empty line", 1440, 900, threadsAt(empty.key)],
+      ["the opened thread", 390, 844, threadsAt(issue.key, comment.id)],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await page.goto(path);
+      const record = await page.waitForFunction(
+        (name) => {
+          const entries = performance.getEntriesByName(name, "mark") as PerformanceMark[];
+          return entries.find(({ detail }) => detail?.view === "issue")?.detail;
+        },
+        TIMING_MARK.firstLoad,
+        { timeout: 30_000 }
+      );
+      const load = (await record.jsonValue()) as FirstLoadRecord;
+      expect(load.tab, what).toBe("threads");
+      expect(
+        { missing: load.first_screen_missing, readable: load.first_screen_readable },
+        `the load records ${what} as its first screen`
+      ).toEqual({ missing: false, readable: true });
+      expect(load.first_screen_ms, what).not.toBeNull();
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds a thread, resolves and reopens it, and writes a new thread, at two widths.
+test("the open thread's pane resolves and reopens its comment, and New thread in the bar writes a thread that opens at its own address, at each width", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const resolved = async () => (await getComment(comment.id)).comment.resolved;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, comment.id));
+      await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+      await expect.poll(resolved, `Resolve resolves the comment at ${width} px`).toBe(true);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+      await picture(page, testInfo, `threads-resolved-${width}.png`);
+      await pane(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+      await expect.poll(resolved, `Reopen reopens the comment at ${width} px`).toBe(false);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toBeVisible();
+
+      await page.goto(threadsAt(issue.key));
+      const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+      const writing = page.getByRole("region", { exact: true, name: "New thread" });
+      await newThread.click();
+      await expect(writing).toBeVisible();
+      if (width === 1440) {
+        await row(page, comment.id).locator("time").first().click();
+        await expectAt(page, threadsAt(issue.key, comment.id));
+      } else {
+        await expectFillsWindow(page, width);
+        await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      }
+      await expect(
+        writing,
+        `choosing a thread or Back closes the new thread at ${width} px`
+      ).toHaveCount(0);
+      await newThread.click();
+      await expect
+        .poll(
+          () =>
+            writing
+              .getByRole("heading", { exact: true, name: "New thread" })
+              .evaluate((heading) => {
+                const box = heading.getBoundingClientRect();
+                const seen = document.elementFromPoint(box.left + 4, box.top + box.height / 2);
+                return seen !== null && heading.contains(seen);
+              }),
+          `nothing covers the new thread's heading at ${width} px`
+        )
+        .toBe(true);
+      const body = `Audit the mirror clocks at ${width} px.`;
+      await writing.getByRole("textbox", { exact: true, name: "Comment" }).fill(body);
+      await picture(page, testInfo, `threads-new-${width}.png`);
+      await writing
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("button", { exact: true, name: "Send" })
+        .click();
+      await expect
+        .poll(() => new URL(page.url()).pathname, `the new thread opens at ${width} px`)
+        .toMatch(/\/threads\/[0-9a-f-]{36}$/);
+      const written = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      expect((await getComment(written)).comment.body).toBe(body);
+      await expect(writing).toHaveCount(0);
+      await expect(pane(page).locator("[data-inbox-thread-turn]").getByText(body)).toBeVisible();
+      if (width === 1440) await expect(row(page, written)).toBeVisible();
+      await picture(page, testInfo, `threads-new-sent-${width}.png`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it writes a thread to a live session and replies as the session, at two widths.
+test("New thread names a live session with @, and the session's reply shows in that thread with no reload, at each width", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key));
+      await page.getByRole("button", { exact: true, name: "New thread" }).click();
+      const writing = page.getByRole("region", { exact: true, name: "New thread" });
+      const field = writing.getByRole("textbox", { exact: true, name: "Comment" });
+      await field.pressSequentially("@Release");
+      await refPicker(writing)
+        .getByRole("option", { name: new RegExp(`^${THREAD_SESSION.title}\\b`, "u") })
+        .first()
+        .click();
+      await field.press("End");
+      await field.pressSequentially(` audit the mirror clocks at ${width} px.`);
+      await writing
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("button", { exact: true, name: "Send" })
+        .click();
+      await expect
+        .poll(() => new URL(page.url()).pathname, `the new thread opens at ${width} px`)
+        .toMatch(/\/threads\/[0-9a-f-]{36}$/);
+      const written = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      expect(
+        ((await getComment(written)).comment.mentions ?? []).map((mention) => mention.target),
+        `the new thread names the session at ${width} px`
+      ).toContain(`session:${THREAD_SESSION.session_id}`);
+      await expect(pane(page)).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.dataset.kept = "before the reply";
+      });
+
+      const answer = `The mirror clocks agree at ${width} px.`;
+      await replyToCommentDelivery(written, { attempt: 1, body: answer }, sessionActor());
+      await expect(
+        pane(page).locator("[data-inbox-thread-turn]").getByText(answer),
+        `the session's reply shows in the open thread at ${width} px`
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.dataset.kept),
+        `the reply came with no reload at ${width} px`
+      ).toBe("before the reply");
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const PLAN_REFUSAL = "only the plan holder's current architect can write the plan";
+const LOST_ACCEPT = "Accepted, but another edit removed the new text from the document.";
+
+// SLOW(>=2s): it opens one issue in the Threads tab and the Conversation tab and sends three Accepts.
+test("a suggestion opened in the Threads tab shows its replacement in its root turn when its document cannot be read, and a refused or lost Accept says what the Conversation tab says", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestions" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: ISSUE_TITLE,
+  });
+  const first = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "swift" },
+  });
+  const second = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "red" },
+  });
+  const artifact = first.anchor?.artifact_id;
+  if (artifact === undefined) throw new Error("the suggestion has no anchor");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    await page.route(documentRead, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ json: { error: "not found" }, status: 404 })
+        : route.continue()
+    );
+    const accept = "**/api/v1/comments/*/accept";
+    await page.route(accept, (route) =>
+      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+    );
+    await page.goto(threadsAt(issue.key, first.id));
+    const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
+    await expect(page.locator("[data-inbox-pane-fallback]")).toHaveCount(1);
+    await expect(root.locator("del")).toHaveText("quick");
+    await expect(root.locator("ins")).toHaveText("swift");
+    await root.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(root.getByRole("alert")).toHaveText(PLAN_REFUSAL);
+    await page.unroute(documentRead);
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = threadCard(page, first.id);
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(PLAN_REFUSAL, { exact: true })).toBeVisible();
+
+    await page.unroute(accept);
+    await page.route(accept, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...(await response.json()), lost: true }, response });
+    });
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(LOST_ACCEPT, { exact: true })).toBeVisible();
+
+    await page.goto(threadsAt(issue.key, second.id));
+    const secondRoot = page.locator(`[data-inbox-thread-turn="${second.id}"]`);
+    await secondRoot.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(secondRoot.getByRole("alert")).toHaveText(LOST_ACCEPT);
+    await expect(secondRoot.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it loads the Threads tab in a second Chromium launched with no font.
+test("New thread in the Threads tab draws its sign in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto(threadsAt(issue.key));
+    const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+    const wide = await blankPlaces([["New thread at 1440 px", newThread]]);
+    await page.setViewportSize({ height: 844, width: 390 });
+    const phone = await blankPlaces([["New thread at 390 px", newThread]]);
+    expect(
+      [...wide, ...phone],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
+});
+
+// SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
+test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const question = "Ship the atomic checkpoint writer today, after the nightly build?";
+  const ask = await createAsk(seeded.key, { question }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const panel = page.locator("#issue-threads-panel");
+    const pinStored = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state` &&
+          (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
+            undefined
+      );
+    const pinIn = async (path: string) => {
+      await page.goto(path);
+      const stored = pinStored();
+      await panel.getByRole("button", { exact: true, name: "Pin" }).click();
+      expect((await stored).ok(), "the page did not store the pin").toBe(true);
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+    };
+    await pinIn(threadsAt(seeded.key, seeded.note));
+    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
+
+    const pinned = async () => {
+      await page.goto(`/issues/${seeded.key}/conversation`);
+      const margin = page.getByTestId("margin-sheet");
+      await margin.getByRole("tab", { exact: true, name: "Pinned" }).click();
+      return margin.getByRole("article");
+    };
+    let cards = await pinned();
+    await expect(
+      page
+        .locator(`[data-turn="handoff:${seeded.second}"]`)
+        .getByRole("button", { exact: true, name: "Unpin" })
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(cards).toHaveCount(2);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(1);
+    await expect(cards.filter({ hasText: question })).toHaveCount(1);
+
+    await page.goto(threadsAt(seeded.key, seeded.note));
+    const unpinned = pinStored();
+    await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
+    expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    cards = await pinned();
+    await expect(cards).toHaveCount(1);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens two threads and comes back to the first after its comment is deleted.
+test("a reply typed in a thread whose comment is then deleted is kept, says the comment was deleted, and Discard my draft drops it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const gone = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const other = await createComment(issue.key, { body: "The checkpoint interval stays at 500." });
+  const kept = "Call it checkpoint_clock, since it names whose clock it is.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await row(page, gone.id).click();
+    await expectAt(page, threadsAt(issue.key, gone.id));
+    await pane(page).getByRole("textbox", { name: "Reply" }).fill(kept);
+    await row(page, other.id).click();
+    await expectAt(page, threadsAt(issue.key, other.id));
+    await deleteComment(gone.id);
+    await page.goto(threadsAt(issue.key, gone.id));
+    await expect(pane(page)).toContainText(
+      "was deleted, so it takes no reply. Your reply is kept here"
+    );
+    await expect(pane(page).getByText(kept)).toBeVisible();
+    await pane(page).getByRole("button", { name: "Discard my draft" }).click();
+    await expect(pane(page).getByText(kept)).toHaveCount(0);
   } finally {
     await alice.close();
   }

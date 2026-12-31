@@ -3,16 +3,19 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/spec-sources",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
-	Handler:     (*server).listProjectSpecSources,
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: []specsource.SpecSource{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listProjectSpecSources(arg0, arg1)
+	},
+	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape: core.RouteShape{Status: http.StatusOK, Response: []model.SpecSource{}},
 })

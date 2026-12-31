@@ -1,6 +1,9 @@
 package asof
 
-import "slices"
+import (
+	"context"
+	"slices"
+)
 
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
@@ -54,13 +57,24 @@ func askCandidates(cut, scope string) string {
 			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
 }
 
-// BlockAskCandidates selects, by the rows as they are now, the id of each ask whose block can have
+// AsksOfDocuments is asks, the table or a select of it, aliased a, for a read of the asks whose blocks
+// stand in the documents that documents names, a condition on the document d. issue is the key of
+// their issue. A read at a past time builds blockAskCandidates alone.
+func AsksOfDocuments(ctx context.Context, asks, documents, issue string) string {
+	if _, atCut := CutFrom(ctx); !atCut {
+		return asks + ` a`
+	}
+	return `((` + blockAskCandidates(documents, issue) + `) candidate
+			cross join lateral (select one.* from ` + asks + ` one where one.id = candidate.id offset 0) a)`
+}
+
+// blockAskCandidates selects, by the rows as they are now, the id of each ask whose block can have
 // stood at a past time in one of the documents that documents, a condition on the document d, names.
 // A read at the cut joins it to build those asks and no other, and tests what it built. An ask's row
 // names the document its block stands in now. A block moves only between documents of one issue, so
 // the select holds every ask of issue too, the key of the documents' issue, which matches none for
 // documents of no issue.
-func BlockAskCandidates(documents, issue string) string {
+func blockAskCandidates(documents, issue string) string {
 	return `select a.id from public.asks a
 		where a.block_artifact_id = any(array(select d.id from public.artifacts d where ` + documents + `)) or a.issue_key = ` + issue
 }
@@ -182,7 +196,9 @@ func asksShadow(cut string) string {
 		s.payload->>'asked_of_by' as asked_of_by,
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
-		null::text as node_address
+		null::text as node_address,
+		a.project_key,
+		a.turn as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -193,7 +209,8 @@ func asksShadow(cut string) string {
 
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
-		null::text as node_kind, null::text as node_address
+		null::text as node_kind, null::text as node_address,
+		current_keys.project_key
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
@@ -219,6 +236,7 @@ func askFollowersShadow(cut string) string {
 		) v
 		group by v.session_id
 	) f
+	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id
 	where f.since is not null`
 }
 

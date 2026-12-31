@@ -4,6 +4,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type InboundEnvelope,
+  inboundInterestSubject,
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
@@ -13,6 +14,7 @@ import {
   isFollowedMail,
   isForMainConversation,
   isOwnSubject,
+  type StoredMail,
 } from "./host/follows";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
@@ -24,8 +26,6 @@ import {
   type ResumePoint,
 } from "./transport";
 
-export { FOLLOW_CLOCK_ALLOWANCE_MS } from "./host/follows";
-
 export const DELIVER_SUBJECT_PREFIX = "notifications.envoy.deliver.";
 
 export function deliverSubject(sessionID: string): string {
@@ -36,12 +36,7 @@ export type RelayReply = "received" | "progress" | "done" | "nak";
 
 type FirstHandlingReply = `first:v1:${string}`;
 
-function matchingFirstHandlingReply(
-  reply: string,
-  proof: string | undefined,
-  sessionID: string
-): boolean {
-  if (proof === undefined) return false;
+function matchingFirstHandlingReply(reply: string, proof: string, sessionID: string): boolean {
   const suffix = /\.([A-Z2-7]{26})\.[A-Z2-7]{26}$/.exec(reply);
   if (!suffix) return false;
   const prefix = reply.slice(0, suffix.index);
@@ -108,6 +103,7 @@ export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
   gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
+  isForSubagent?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
 }
 
@@ -134,7 +130,6 @@ export const ConsumerDeliverySnapshotSchema = z.object({
   ended: z.record(z.string(), z.number()).optional(),
   drain: z
     .object({
-      passed: z.number().optional(),
       owed: z.array(
         z.object({
           seq: z.number().int().positive(),
@@ -160,7 +155,6 @@ export interface ConsumerDelivery {
   adoptFollows(topics: Iterable<string>): void;
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
   resumeFollows(topics: Iterable<string>): void;
-  endedFollowsDrained(): readonly string[];
   unfollow(topics: Iterable<string>): void;
   persist(): void;
   resumePoint(): ResumePoint | undefined;
@@ -193,7 +187,12 @@ function every(ms: number, callback: () => void): () => void {
 interface HeldFrame {
   readonly subject: string;
   readonly storedAt: string;
-  readonly storedAtMs: number;
+  readonly storedAtMs: number | undefined;
+}
+
+interface FirstHandlingOffer {
+  readonly reply: string;
+  readonly proof: string;
 }
 
 interface Entry {
@@ -203,7 +202,8 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
-  firstPending: string | undefined;
+  readonly persistAfterDone: boolean;
+  offer: FirstHandlingOffer | undefined;
   stopProgress: () => void;
   settled: boolean;
   placed: boolean;
@@ -239,7 +239,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
   const ended = new Map<string, number>();
-  let passed: number | undefined;
   let streamID: string | undefined;
   let held = new Map<number, HeldFrame>();
   let written: number | undefined;
@@ -341,7 +340,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (streamID === id) return;
     streamID = id;
     held = new Map();
-    passed = undefined;
     written = undefined;
     gapFloor = undefined;
     troubled.clear();
@@ -364,12 +362,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
     isFollowedMail(spansOf(topics), frame, subscribedPatterns);
 
-  const drained = (topic: string, at: number): boolean => {
-    if (passed === undefined || passed <= at + FOLLOW_CLOCK_ALLOWANCE_MS) return false;
-    for (const frame of held.values()) if (reachedThrough([topic], frame)) return false;
-    return true;
-  };
-
   const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
     if (entry.settled) return;
     entry.settled = true;
@@ -383,6 +375,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (body === "done" && entry.frame.streamID === streamID) {
       held.delete(entry.frame.streamSeq);
       written = Math.max(written ?? 0, entry.frame.streamSeq);
+      if (entry.persistAfterDone) safely("gap notice save", () => persist());
     }
     release(entry);
   };
@@ -390,9 +383,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const placed = (entry: Entry) => {
     if (entry.settled || entry.placed) return;
     entry.placed = true;
-    if (entry.firstPending !== undefined) {
-      send(entry.firstPending, "received");
-      entry.firstPending = undefined;
+    if (entry.offer !== undefined) {
+      send(entry.offer.reply, "received");
+      entry.offer = undefined;
     }
     endEpisode("taken", entry.replies);
   };
@@ -478,14 +471,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       },
       release: () => release(entry),
     };
-    const proof = entry.frame.firstHandlingReply;
-    if (entry.firstPending !== undefined && proof !== undefined) {
+    if (entry.offer !== undefined) {
       handle.claimFirstHandling = () => {
-        const reply = entry.firstPending;
-        if (entry.settled || reply === undefined) {
+        if (entry.settled || entry.offer === undefined) {
           return undefined;
         }
-        entry.firstPending = undefined;
+        const { proof, reply } = entry.offer;
+        entry.offer = undefined;
         const key = crypto.randomUUID();
         send(proof, `first:v1:${key}`);
         send(reply, "received");
@@ -560,11 +552,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "nak");
       return;
     }
-    const firstHandling =
+    const proof = frame.firstHandlingReply;
+    const offered =
+      proof !== undefined &&
       frame.firstHandlingEpoch?.startsWith(receiver) === true &&
       ownsSubject(frame.subject) &&
-      matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
-    if (!firstHandling) send(frame.reply, "received");
+      matchingFirstHandlingReply(frame.reply, proof, options.sessionID)
+        ? { proof, reply: frame.reply }
+        : undefined;
+    if (offered === undefined) send(frame.reply, "received");
 
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
@@ -579,51 +575,50 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       switchStream(frame.streamID);
     }
-    passed = Math.max(passed ?? Number.NEGATIVE_INFINITY, frame.storedAtMs);
 
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
     if (first !== undefined) {
       if (
-        first.firstPending !== undefined &&
-        firstHandling &&
+        first.offer !== undefined &&
+        offered !== undefined &&
         first.frame.firstHandlingEpoch === frame.firstHandlingEpoch &&
-        first.frame.firstHandlingReply === frame.firstHandlingReply &&
         first.frame.storedAt === frame.storedAt &&
         first.frame.subject === frame.subject &&
         first.frame.data === frame.data
       ) {
-        if (!first.replies.includes(frame.reply)) {
-          first.firstPending = frame.reply;
-          first.replies.push(frame.reply);
-        }
+        const known = first.replies.includes(frame.reply);
+        if (!known) first.replies.push(frame.reply);
+        if (!known || first.offer.proof !== offered.proof) first.offer = offered;
         return;
       }
-      if (firstHandling) send(frame.reply, "received");
+      if (offered !== undefined) send(frame.reply, "received");
       first.replies.push(frame.reply);
       return;
     }
 
-    const firstPending =
-      firstHandling &&
+    const offer =
+      offered !== undefined &&
       held.get(frame.streamSeq)?.storedAt !== frame.storedAt &&
       !troubled.has(key) &&
       (written === undefined || frame.streamSeq > written)
-        ? frame.reply
+        ? offered
         : undefined;
-    if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const unfollowed = !isForMainConversation(
-      sessionID,
-      spansOf(follows.keys()),
-      frame,
-      subscribedPatterns
-    );
+    if (offered !== undefined && offer === undefined) send(frame.reply, "received");
+    const interest = inboundInterestSubject(frame.data, frame.subject);
+    const mail =
+      interest === undefined
+        ? undefined
+        : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
+    const unfollowed =
+      mail === undefined ||
+      (!isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) &&
+        host.isForSubagent?.(mail) !== true);
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
-      if (ended.size > 0) safely("follow drain save", () => persist());
       return;
     }
 
@@ -631,12 +626,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       frame.delivered > 1 ||
       held.get(frame.streamSeq)?.storedAt === frame.storedAt ||
       frame.storedAtMs < currentEpoch.startedAt;
-    held.set(frame.streamSeq, {
-      subject: frame.subject,
-      storedAt: frame.storedAt,
-      storedAtMs: frame.storedAtMs,
-    });
-    if (reachedThrough(ended.keys(), frame)) safely("owed frame save", () => persist());
+    held.set(frame.streamSeq, mail);
+    if (reachedThrough(ended.keys(), mail)) safely("owed frame save", () => persist());
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
@@ -644,14 +635,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       late,
       replies: [frame.reply],
       key,
-      firstPending,
+      persistAfterDone: noticesStored === true,
+      offer,
       stopProgress: () => undefined,
       settled: false,
       placed: false,
     };
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;
-      if (entry.firstPending !== undefined) return;
+      if (entry.offer !== undefined) return;
       for (const reply of entry.replies) send(reply, "progress");
     });
     entries.set(key, entry);
@@ -679,9 +671,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
       ...(ended.size === 0 ? {} : { ended: Object.fromEntries(ended) }),
-      ...(resume === undefined || ended.size === 0
-        ? {}
-        : { drain: { ...(passed === undefined ? {} : { passed }), owed } }),
+      ...(resume === undefined || ended.size === 0 ? {} : { drain: { owed } }),
     };
   };
 
@@ -763,11 +753,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (ownsSubject(topic)) continue;
         next.set(topic, follows.get(topic) ?? at);
       }
-      for (const [topic, until] of ended) {
-        if (next.has(topic)) continue;
+      for (const topic of ended.keys()) {
         const since = follows.get(topic);
-        if (since !== undefined && !drained(topic, until)) next.set(topic, since);
-        else ended.delete(topic);
+        if (since !== undefined && !next.has(topic)) next.set(topic, since);
       }
       follows = next;
       persist();
@@ -788,9 +776,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const topic of topics) ended.delete(topic);
       persist();
     },
-    endedFollowsDrained() {
-      return [...ended].filter(([topic, at]) => drained(topic, at)).map(([topic]) => topic);
-    },
     unfollow(topics) {
       for (const topic of topics) {
         follows.delete(topic);
@@ -802,14 +787,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     resumePoint,
     snapshot,
     restore(restored) {
-      const owed = new Map<number, HeldFrame>();
-      for (const { seq, subject, stored_at } of restored.drain?.owed ?? []) {
-        const storedAtMs = rfc3339Millis(stored_at);
-        if (storedAtMs === undefined) {
-          throw new TypeError(`owed frame ${seq} has a bad stored time: ${stored_at}`);
-        }
-        owed.set(seq, { subject, storedAt: stored_at, storedAtMs });
-      }
       const merged = new Map(Object.entries(restored.follows));
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
@@ -818,10 +795,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       streamID = restored.resume?.stream_id;
       held = new Map();
-      passed = undefined;
       if (streamID !== undefined) {
-        passed = restored.drain?.passed;
-        for (const [seq, frame] of owed) {
+        for (const { seq, subject, stored_at } of restored.drain?.owed ?? []) {
+          const frame = { subject, storedAt: stored_at, storedAtMs: rfc3339Millis(stored_at) };
           if (reachedThrough(ended.keys(), frame)) held.set(seq, frame);
         }
       }

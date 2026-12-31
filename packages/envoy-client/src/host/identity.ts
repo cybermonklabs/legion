@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { z } from "zod";
 import type {
@@ -11,6 +12,10 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
+type NamedFields<Value> = Value extends object
+  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+  : Value;
+
 export const PersonIdentitySchema = z
   .object({
     resource: z.enum(["message", "comment"]),
@@ -22,7 +27,7 @@ export const PersonIdentitySchema = z
     direct: z.literal(true).optional(),
   })
   .passthrough();
-export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;
+export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
 export const HandledIdentitySchema = z
   .object({
     sessionId: z.string().min(1),
@@ -33,12 +38,16 @@ export const HandledIdentitySchema = z
     dedupeKey: z.string().min(1).optional(),
     publicationDigest: z.string().min(1).optional(),
     sender: z.string().optional(),
-    words: z.string().optional(),
+    wordsDigest: z.string().min(1).optional(),
     silent: z.literal(true).optional(),
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
-export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
+
+export function digestOfWords(words: string): string {
+  return createHash("sha256").update(words).digest("hex");
+}
 
 export interface Name {
   readonly rule: "publication" | "event" | "attempt" | "message" | "later-attempt";
@@ -56,10 +65,10 @@ export interface Held {
 export const STILL_HELD = Infinity;
 
 export function namesOf(identity: HandledIdentity): readonly Name[] {
-  const { sessionId, source, person, sender, words } = identity;
+  const { sessionId, source, person, sender, wordsDigest } = identity;
   const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
-  if (isSessionMail && (sender === undefined || words === undefined)) return [];
-  const spoken = isSessionMail ? [sender, words] : [];
+  if (isSessionMail && (sender === undefined || wordsDigest === undefined)) return [];
+  const spoken = isSessionMail ? [sender, wordsDigest] : [];
   const origin = isSessionMail ? "session" : source;
   const name = (rule: Name["rule"], ...parts: readonly unknown[]): Name => ({
     rule,
@@ -76,16 +85,15 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
   if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
-    const { id, target, attempt, edited_at } = person;
-    names.push({
-      ...name("attempt", origin, id, target, attempt),
-      editedAt: edited_at === undefined ? undefined : Date.parse(edited_at),
-    });
+    const { id, target, attempt } = person;
+    names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
   } else if (key !== undefined) names.push(name("message", origin, key));
   if (key !== undefined && (person !== undefined || source === "dispatch"))
-    names.push(name("later-attempt", origin, "key", key));
-  else if (person !== undefined) names.push(name("later-attempt", origin, person.id));
+    names.push({ ...name("later-attempt", origin, "key", key), editedAt });
+  else if (person !== undefined)
+    names.push({ ...name("later-attempt", origin, person.id), editedAt });
   return names;
 }
 
@@ -120,6 +128,31 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
       return false;
     return held.holds(name);
   });
+}
+
+export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean {
+  if (repeats(heldAs(held, STILL_HELD), next, 0)) return true;
+  const { person } = next;
+  const earlier = held.person;
+  return (
+    earlier !== undefined &&
+    person !== undefined &&
+    earlier.resource === person.resource &&
+    earlier.id === person.id &&
+    earlier.target === person.target &&
+    earlier.attempt < person.attempt &&
+    (person.edited_at === undefined ||
+      (earlier.edited_at !== undefined &&
+        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+  );
+}
+
+export function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
 }
 
 export function findRepeat<Candidate>(
@@ -193,9 +226,12 @@ export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
   const held = heldAs(identity, seenAt);
-  return seenAt === undefined && outcome.kind === "passed-over"
-    ? { ...held, mode: identity.person?.mode }
-    : held;
+  if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
+  return {
+    ...held,
+    mode: identity.person?.mode,
+    silent: outcome.heldElsewhere ?? held.silent,
+  };
 }
 
 export type RecordedOutcome = ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome;
@@ -212,6 +248,9 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
       readonly forNow?: true;
       readonly command?: CommandPayload;
     };
+
+export const MAY_BE_A_REPEAT =
+  "This may be a repeat: the session ended before it could tell whether you had this message.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

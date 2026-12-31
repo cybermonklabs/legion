@@ -38,7 +38,7 @@ func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {
 			if err != nil || frame.Role != c.key {
 				t.Errorf("roleframe.Read of a message marked %q answers role %q and %v; want %q, the key roleframe.RoleOfTopic gives its topic", c.mark, frame.Role, err, c.key)
 			}
-			if frame, kind := takenFrame(contracts.LegacyAgentSubject("ses_marked"), data, c.key, "ses_marked", false); kind != takenRoleCopy || frame.Envelope().EventID != "evt-mark" {
+			if frame, kind := takeCheckedFrame(checkedStoredFrame(t, contracts.LegacyAgentSubject("ses_marked"), data), c.key, "ses_marked", false); kind != takenRoleCopy || frame.Envelope().EventID != "evt-mark" {
 				t.Errorf("a takeover pass of role %s takes the message marked %q: %v (event %q); want it taken to the role's lane", c.key, c.mark, kind, frame.Envelope().EventID)
 			}
 		})
@@ -77,7 +77,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 		judge func(t *testing.T, data []byte)
 	}{
 		{"a frame that is no role message, which the relay sends", contracts.AgentTopicPrefix + "ses_many_keys", func(t *testing.T, data []byte) {
-			if taken := relays.takeOverFrame(ctx, "ses_many_keys", "stream-1", bus.SessionMessage{Data: data}, nil); taken.handled {
+			if taken := relays.takeOverCheckedFrame(ctx, "ses_many_keys", "stream-1", bus.SessionMessage{Data: data}, checkedStoredFrame(t, contracts.LegacyAgentSubject("ses_many_keys"), data), nil); taken.handled {
 				t.Fatal("the relay took a frame that is no role message")
 			}
 		}},
@@ -158,7 +158,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	if got := frame.Envelope(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the relay's copy reads\n%+v\nwant every field its sender wrote\n%+v", got, want)
 	}
-	if taken, kind := takenFrame(contracts.LegacyAgentSubject("ses_after"), data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.Envelope(), want) {
+	if taken, kind := takeCheckedFrame(checkedStoredFrame(t, contracts.LegacyAgentSubject("ses_after"), data), "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.Envelope(), want) {
 		t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.Envelope(), want)
 	}
 }

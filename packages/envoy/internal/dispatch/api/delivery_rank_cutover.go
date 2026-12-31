@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,8 +33,8 @@ var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders
 
 const deliveryRankCutoverLockWait = "500ms"
 
-func DeliveryRankCutover(deps Deps, commit string) func(ctx context.Context, tx pgx.Tx) (func(), error) {
-	s := &server{deps: deps}
+func DeliveryRankCutover(deps core.Deps, commit string) func(ctx context.Context, tx pgx.Tx) (func(), error) {
+	s := &server{Server: &core.Server{Deps: deps}}
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) { return s.cutDeliveryRankOver(ctx, tx, commit) }
 }
 
@@ -83,10 +84,10 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
 	}
 	owners := make([]model.Event, len(projects))
-	for i, key := range projects {
-		owners[i] = projectOwner(key).event("project.updated", model.DeliveryRankCutoverActor, nil)
+	for i := range projects {
+		owners[i].ProjectKey = &projects[i]
 	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock every project: %w", err)
 	}
 	stored, err := tx.Exec(ctx, `update project_rank_orders set rank_order = 'one_board_order' where rank_order is distinct from 'one_board_order'`)
@@ -101,16 +102,16 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("insert one_board_order for each project with no row of project_rank_orders: %w", err)
 	}
 	for i := range owners {
-		project, err := s.loadProject(ctx, tx, projects[i])
+		project, err := s.LoadProject(ctx, tx, projects[i])
 		if err != nil {
 			return nil, fmt.Errorf("read project %s for its project.updated: %w", projects[i], err)
 		}
-		owners[i].Payload = project
+		owners[i] = model.ProjectUpdated.New(owners[i], model.DeliveryRankCutoverActor, model.ProjectUpdatedEventPayload{Project: project})
 	}
 	appended := make([]model.Event, 0, len(owners))
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for _, event := range owners {
-			if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = append(appended, written) }); err != nil {
+			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = append(appended, written) }); err != nil {
 				return err
 			}
 		}
@@ -121,7 +122,7 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 	return func() {
 		slog.Info("dispatch: made the delivery rank cutover: one board order across projects",
 			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
-		s.publish(ctx, appended...)
+		s.Publish(ctx, appended...)
 	}, nil
 }
 

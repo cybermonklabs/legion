@@ -27,7 +27,7 @@ func TestAHeldChildOfALingeringTreeReentersOnItsOwnLaterTodo(t *testing.T) {
 	}
 	r := newListedProofRig(t, log, child, lingeringProofRoot())
 	under := writeRoot
-	r.w.dispatch.(*eventLogDispatch).issues = map[string]dispatch.Issue{
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{
 		writeRoot: {Key: writeRoot, Project: "CAPTURE", ResolvedRepo: "acme/widgets", Title: writeRoot, Status: record.DoneStatus, Rank: "A",
 			HandedOver: true, LastSeq: 1},
 		writeChild: {Key: writeChild, Project: "CAPTURE", ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",

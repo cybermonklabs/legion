@@ -398,3 +398,86 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		})
 	}
 }
+
+func TestMergeBotTheWaitHoldsAcrossLooksUntilTwoMinutes(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t)
+	next := sweptProcess(t, r, g)
+	r.b.Stagings = intendedThen{landingStore: r.s, then: func(int64) {
+		dutytest.LoseLease(t, r.p, "merge-window")
+		next.step(t)
+	}}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("setup: merge intents = %+v, %v, want one", rows, err)
+	}
+	for _, after := range []time.Duration{time.Second, 30 * time.Second, 61 * time.Second, 90 * time.Second, 119 * time.Second} {
+		next.b.Now = func() time.Time { return rows[0].IntendedAt.Add(after) }
+		next.step(t)
+		if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
+			t.Fatalf("%s after the intent: posts = %v, merges = %v, want neither", after, posts, merges)
+		}
+	}
+	next.b.Now = func() time.Time { return rows[0].IntendedAt.Add(121 * time.Second) }
+	next.step(t)
+	wantPosts := []string{"post #1 head-1 failure", "post #1 head-1 success", "post #2 head-2 success", "post #3 head-3 success", "post #4 head-4 success"}
+	wantMerges := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if posts, merges := g.posts(), g.merges(); !slices.Equal(posts, wantPosts) || !slices.Equal(merges, wantMerges) || !landed(t, r) {
+		t.Fatalf("121s after the intent: posts = %v, want %v; merges = %v, want %v; staging = %+v, want a completed landing",
+			posts, wantPosts, merges, wantMerges, r.first(t))
+	}
+}
+
+func TestMergeBotALaterLandingWaitsForAnEarlierLandingsSuccess(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t)
+	next := sweptProcess(t, r, g)
+	sent, arrives, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	arrive := sync.OnceFunc(func() { close(arrives) })
+	t.Cleanup(func() {
+		arrive()
+		testwait.ReceiveInCleanup(t, "the former process to end", ended)
+	})
+	r.b.Writes = aroundSuccess{landingGitHub: g, head: "head-1", before: func() {
+		close(sent)
+		testwait.Receive(t, "the success on head-1 to be released", arrives)
+	}, after: runtime.Goexit}
+	go func() {
+		defer close(ended)
+		r.step(t)
+	}()
+	testwait.Receive(t, "the success on head-1 to be sent", sent)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("setup: merge intents = %+v, %v, want one", rows, err)
+	}
+	next.b.Now = func() time.Time { return rows[0].IntendedAt.Add(time.Second) }
+	if ok, err := r.s.DiscardStaging(t.Context(), stagingRepo, next.first(t).ID, "stopped"); err != nil || !ok {
+		t.Fatalf("setup: end the earlier landing: %t, %v", ok, err)
+	}
+	dutytest.LoseLease(t, r.p, "merge-window")
+	next.step(t)
+	all := next.all(t)
+	if len(all) != 2 || all[1].Verdict != mergebot.StagingPassed {
+		t.Fatalf("setup: want a later passed staging, got %+v", all)
+	}
+	if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
+		t.Fatalf("before the earlier success arrives: posts = %v, merges = %v, want neither", posts, merges)
+	}
+	if !all[1].EndedAt.IsZero() {
+		t.Fatalf("before the earlier success arrives: the later staging ended: %+v", all[1])
+	}
+	arrive()
+	testwait.Receive(t, "the former process to end", ended)
+	next.step(t)
+	wantPosts := []string{"post #1 head-1 success", "post #1 head-1 failure", "post #1 head-1 success"}
+	wantMerges := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if posts, merges := g.posts(), g.merges(); len(posts) < len(wantPosts) || !slices.Equal(posts[:len(wantPosts)], wantPosts) || !slices.Equal(merges, wantMerges) {
+		t.Fatalf("after the earlier success arrives: posts = %v, want %v first; merges = %v, want %v", posts, wantPosts, merges, wantMerges)
+	}
+	later, found, err := r.s.Staging(t.Context(), stagingRepo, all[1].ID)
+	if err != nil || !found || later.Verdict != mergebot.StagingPassed || later.EndedAt.IsZero() {
+		t.Fatalf("after the earlier success arrives: later staging = %+v, found %t, %v, want a completed landing", later, found, err)
+	}
+}

@@ -477,7 +477,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 }
 
 func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
-	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm)
+	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm, nil)
 }
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
@@ -659,7 +659,7 @@ func (m *SlackLogin) authTest(ctx context.Context, client *http.Client, access s
 		return slackAnswer{}
 	}
 	request.Header.Set("Authorization", "Bearer "+access)
-	body, _, err := mintAttempt(client, request, 1, m.Retry, "check Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm)
+	body, _, err := mintAttempt(client, request, 1, m.Retry, "check Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm, nil)
 	outcome, _ := classify(ctx, err)
 	m.Retry.startOnce(typeSlackLogin).count(outcome, 1)
 	var answer slackAnswer

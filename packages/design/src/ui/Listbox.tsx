@@ -1,4 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Icon } from "./Icon";
+import { usePaletteMark } from "./PaletteScope";
 
 export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
   readonly multiple?: boolean;
@@ -30,6 +32,7 @@ export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   return (
     <input
       {...props}
+      {...usePaletteMark()}
       aria-autocomplete="list"
       aria-expanded="true"
       className={className ?? SEARCH}
@@ -67,6 +70,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
   return (
     <button
       {...props}
+      {...usePaletteMark()}
       className={`${ROW} ${className ?? OPTION}`}
       data-design-focus=""
       type="button"
@@ -76,7 +80,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
 
 function markClass(mark: ListboxMark, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
-  return `grid size-4 shrink-0 place-items-center rounded-xs border text-xs ${
+  return `grid size-4 shrink-0 place-items-center rounded-xs border [&>svg]:-m-px ${
     selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
   }`;
 }
@@ -90,9 +94,11 @@ export function ListboxOption({
   selected,
   ...props
 }: ListboxOptionProps) {
+  const palette = usePaletteMark();
   return (
     <button
       {...props}
+      {...palette}
       aria-selected={selected}
       className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}
@@ -100,12 +106,14 @@ export function ListboxOption({
       role="option"
       type="button"
     >
-      <span aria-hidden="true" className={markClass(mark, selected)}>
-        {mark === "plus" ? "+" : selected ? "✓" : ""}
+      <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
+        {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
       {detail === undefined ? null : (
-        <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">{detail}</span>
+        <span {...palette} className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
+          {detail}
+        </span>
       )}
     </button>
   );

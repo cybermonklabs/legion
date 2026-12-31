@@ -10,6 +10,7 @@ const ROLES = [
   ["accent", "bg-accent"],
   ["focus", "bg-focus"],
   ["primary", "bg-primary"],
+  ["primary-hover", "bg-primary-hover"],
   ["on-primary", "bg-on-primary"],
   ["attention", "bg-attention"],
   ["attention-text", "bg-attention-text"],
@@ -21,6 +22,8 @@ const ROLES = [
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
   ["surface-recessed", "bg-surface-recessed"],
+  ["badge-info-raised", "bg-badge-info-raised"],
+  ["filter-active-ink", "bg-filter-active-ink"],
 ] as const;
 
 export const title = "Colour roles";

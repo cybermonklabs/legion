@@ -132,12 +132,13 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	if err := client.BindReportLaunch(t.Context(), key, step, 2, other); err != nil {
 		t.Fatalf("bind launch 2 of run %s: %v", step, err)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/4", map[string]any{
+	const route = "?report_write_route=" + report.DurableWriteRoute
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/4"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": "not-a-uuid"}); status != http.StatusBadRequest ||
 		len(contract.check("ErrorBody", raw)) != 0 {
 		t.Fatalf("bind a launch whose binding is no UUID = %d %s, want 400 and an error body", status, raw)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/3", map[string]any{
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/3"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": binding.BindingID}); status != http.StatusOK ||
 		len(contract.check("Confirmation", raw)) != 0 {
 		t.Fatalf("bind launch 3 of run %s = %d %s, want 200 and a Confirmation", step, status, raw)

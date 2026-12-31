@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,8 +22,8 @@ const (
 )
 
 var (
-	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
-	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
+	previousWriters = []string{previousApplication, core.IssuePatchApplicationName}
+	currentWriters  = []string{currentApplication, core.IssuePatchApplicationName}
 )
 
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)

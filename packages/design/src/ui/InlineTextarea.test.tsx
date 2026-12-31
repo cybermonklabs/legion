@@ -18,6 +18,22 @@ test("the label names the text area and is not drawn", () => {
   expect(container.textContent).toBe("Weekly report");
 });
 
+test("a caller's aria-labelledby does not replace the label", () => {
+  render(
+    <>
+      <span id="other">Another name</span>
+      <InlineTextarea
+        aria-labelledby="other"
+        focusShownBy="outline"
+        label="Title"
+        onChange={() => {}}
+        value="Weekly report"
+      />
+    </>
+  );
+  expect(area().value).toBe("Weekly report");
+});
+
 test("the caller's ref is the text area, and its other props reach it", () => {
   const ref = createRef<HTMLTextAreaElement>();
   render(

@@ -1,3 +1,4 @@
+import { Icon, ToolbarGlyph } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
@@ -8,7 +9,6 @@ import {
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type BarActionProps, PanelAction } from "./BarAction";
-import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
@@ -49,7 +49,7 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         role="menuitem"
         shown={
           <>
-            {icon}
+            <ToolbarGlyph glyph={icon} />
             {words(action)}
           </>
         }
@@ -70,10 +70,10 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         {...described}
         {...heldPress(refusal !== undefined, onPress)}
       >
-        <span aria-hidden="true" className={checked ? undefined : "invisible"}>
-          ✓
+        <span className={checked ? undefined : "invisible"}>
+          <Icon name="check" />
         </span>
-        {icon}
+        <ToolbarGlyph glyph={icon} />
         {words(action)}
       </button>
     );
@@ -91,7 +91,7 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         onPress();
       })}
     >
-      {icon}
+      <ToolbarGlyph glyph={icon} />
       {words(action)}
     </button>
   );
@@ -108,7 +108,7 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
   return (
     <PanelTrigger
       align="right"
-      appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
+      appearance={{ kind: "bar", look: { icon: "dots" } }}
       control={CONTROL.moreMenu}
       label="More"
       onOpenChange={setOpen}
