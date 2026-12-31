@@ -119,12 +119,6 @@ func (q *turnQueue) resume(t *turn, request *turnRequest, load *TurnLoad) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.kept, t.request, t.writer = false, request, request.writer()
-	if !t.aged {
-		for _, lock := range t.learned {
-			q.enter(t, lock)
-			t.known[lock] = t.wants[lock]
-		}
-	}
 	if load != nil {
 		q.learnLoad(t, load)
 	}
