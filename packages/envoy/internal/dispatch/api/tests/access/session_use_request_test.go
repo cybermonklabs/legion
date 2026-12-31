@@ -212,16 +212,19 @@ func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T
 	})
 }
 
-func TestAnUnrecordedSessionUseIsRefusedOnlyBesideALimitedMember(t *testing.T) {
+func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject, "OTHER")
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a session writes on", "")
 	caller := testserver.NewBrokerCaller(t)
-	request := func(t *testing.T, session string) *http.Request {
+	request := func(t *testing.T, session string, listed ...string) *http.Request {
 		t.Helper()
 		answer := apitest.LiveNamedToken(caller.Jkt)
 		answer.Session = session
+		if len(listed) != 0 {
+			answer.Projects = listed
+		}
 		rig.Broker.Says("token-of-"+session, answer)
 		return caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", "token-of-"+session, map[string]any{"body": "A note."})
 	}
@@ -231,32 +234,51 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyBesideALimitedMember(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "make a person a "+string(kind)+" member", `insert into people (email, member_kind) values ('limited@example.com', $1)
 			on conflict (email) do update set member_kind = excluded.member_kind`, string(kind))
 	}
+	visible := func(project, visibility string) string {
+		return `update projects set owner = 'alice', visibility = '` + visibility + `' where key = '` + project + `'`
+	}
 	for index, mode := range []struct {
 		name, begin, end string
+		listed           []string
+		recorded         bool
 		refused          bool
 	}{
 		{name: "a limited member", refused: true, begin: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`,
 			end: `update people set member_kind = 'full' where email = 'limited@example.com'`},
-		{name: "a private project", begin: `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`,
-			end: `update projects set visibility = 'public' where key = 'OTHER'`},
+		{name: "another project private", begin: visible("OTHER", "private"), end: visible("OTHER", "public")},
+		{name: "its own project private", refused: true,
+			begin: visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
+		{name: "its own project private and in its record", recorded: true,
+			begin: visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
+		{name: "a private project beside a public one in its list", refused: true, listed: []string{apitest.BrokerTestProject, "OTHER"},
+			begin: visible("OTHER", "private"), end: visible("OTHER", "public")},
 		{name: "a closing project",
 			begin: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 1, 'preparing', 'alice', now())`,
 			end:   `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 2, 'cancelled', 'alice', now())`},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
-			defer mend()
-			apitest.SeedExec(t, rig.Database, "begin "+mode.name, mode.begin)
-			session, code, rows := fmt.Sprintf("ses_unrecorded_%d", index), http.StatusCreated, int64(2)
+			session, code, rows, records := fmt.Sprintf("ses_unrecorded_%d", index), http.StatusCreated, int64(2), int64(0)
 			if mode.refused {
 				code, rows = http.StatusInternalServerError, 0
 			}
-			response := rig.Serve(request(t, session))
+			if mode.recorded {
+				records = 1
+				if _, err := store.RecordSessionUse(t.Context(), rig.Database.Pool, store.SessionUse{Session: session, Person: "carol", Projects: []string{apitest.BrokerTestProject}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
+			defer mend()
+			apitest.SeedExec(t, rig.Database, "begin "+mode.name, mode.begin)
+			response := rig.Serve(request(t, session, mode.listed...))
 			if response.Code != code {
 				t.Errorf("with %s an unrecorded use answered %d %s, want %d", mode.name, response.Code, response.Body.String(), code)
 			}
 			if left := apitest.CountRows(t, rig.Database, written, session); left != rows {
 				t.Errorf("with %s an unrecorded use left %d comments and ties, want %d", mode.name, left, rows)
+			}
+			if stored := apitest.CountRows(t, rig.Database, `select count(*) from agent_sessions where id = $1 and coalesce(person, 'carol') = 'carol'`, session); stored != records {
+				t.Errorf("with %s the session has %d records, want %d and none by alice: its use was to fail", mode.name, stored, records)
 			}
 			apitest.SeedExec(t, rig.Database, "end "+mode.name, mode.end)
 			if public := rig.Serve(request(t, fmt.Sprintf("ses_public_%d", index))); public.Code != http.StatusCreated {
