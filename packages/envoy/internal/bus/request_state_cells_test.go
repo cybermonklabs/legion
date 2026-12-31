@@ -264,7 +264,7 @@ func (c *stateCell) contextEndsFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()
 	confirmed := make(chan struct{})
-	OnReplyWait(t, c.rig.client, sync.OnceFunc(func() { close(confirmed) }))
+	SetReplyWaitBegins(t, c.rig.client, sync.OnceFunc(func() { close(confirmed) }))
 	answers := c.waitingForItsReply(t, ctx)
 	switch {
 	case c.form.rooms || !bool(c.form.flush):
