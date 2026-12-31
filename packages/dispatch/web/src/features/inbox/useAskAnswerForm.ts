@@ -34,7 +34,7 @@ import { useTooltips } from "../../components/tooltips";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -83,6 +83,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -868,12 +869,19 @@ export function useAskAnswerForm({
     completed !== null && justAnswered === null ? text : ""
   );
   const reasonFieldShownBefore = useRef(false);
-  const upload = useDraftUpload((text: string, askId: string) => {
-    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
-    appendUploadText(field, words.read(), text, () => {
-      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
-      if (askId === ask.id) setQuestionChoice(false);
-    });
+  const upload = useDraftUploadWithCounter<string>({
+    add: (count, askId) => startDraftUploads(`answer:${askId}`, count),
+    pending: useDraftUploads(`answer:${ask.id}`),
+    settle: (text, askId) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+        appendUploadText(field, words.read(), text, () => {
+          setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+          if (askId === ask.id) setQuestionChoice(false);
+        });
+      }
+      settleDraftUpload(`answer:${askId}`);
+    },
   });
   const tooltips = useTooltips();
   const waitsForRead = !tooltips;
