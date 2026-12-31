@@ -37,119 +37,61 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// parentWaitAhead is how far ahead the architect puts its deadline. The outbox reads the wall
-// clock for a due deadline, so the test waits it out in real time.
-const parentWaitAhead = 20 * time.Second
+// parentWaitAhead is how far ahead the architect puts its deadline T. The outbox reads the wall
+// clock for a due deadline, so the test waits it out in real time and reads again at T plus as much.
+const parentWaitAhead = 5 * time.Second
 
 // parentWaitHead is the default branch head the GitHub stand-in answers, and the commit of P1's
 // passing check.
 const parentWaitHead = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// TestAParentKeepsItsOnlySlotAcrossItsArchitectsChildWaitAndClosesAfterItsChild drives one
-// daemon against a real Dispatch with two admission slots. P4 takes the first slot and its own
-// task keeps working while its child C4 stays open. P1 takes the last slot, does its own work,
-// and its architect declares a wait for P1's open child C1 with a deadline T. C1 and a second
-// parent P2 become eligible: neither gets a slot or an admission grant while P1 waits, and P1
-// keeps its one slot row and its one grant through the deadline. The deadline goes to the
-// architect's own session and to no controller, and the architect acts again in that session.
-// With P1's check passing, Dispatch refuses the architect's close while C1 is open and commits it
-// once C1 is closed. Only then does P2 get the freed slot.
-func TestAParentKeepsItsOnlySlotAcrossItsArchitectsChildWaitAndClosesAfterItsChild(t *testing.T) {
+// TestAParentKeepsItsOnlySlotAndGrantAcrossItsArchitectsChildWait drives one daemon against a real
+// Dispatch with two admission slots. P4 holds the first slot, and its own task keeps working while
+// its child C4 stays open. P1 holds the last slot and has delivered its own work; its architect
+// declares a wait for P1's open child C1 with a deadline T. Then C1 and a second parent P2 become
+// eligible. Neither gets a slot or an admission grant, and P1 keeps its one slot row and its one
+// grant at T and at 2T. The deadline goes to the architect's own session and to no controller, and
+// the architect is not launched again.
+func TestAParentKeepsItsOnlySlotAndGrantAcrossItsArchitectsChildWait(t *testing.T) {
 	r := newParentWaitRig(t)
-	ctx := t.Context()
-
-	r.status(r.p4, "todo")
-	r.answerArchitect(r.p4)
-	side := r.startTask(r.p4, "side")
-	p4Slot := r.slotOf(r.p4, "P4's first slot")
-	p4Grants := r.grants.distinct(r.p4)
-	if len(p4Grants) != 1 {
-		t.Fatalf("P4 %s holds admission grants %v, want exactly one", r.p4, p4Grants)
-	}
-
-	r.status(r.p1, "todo")
-	architect := r.answerArchitect(r.p1)
-	own := r.startTask(r.p1, "own")
-	receipt, err := r.client.SubmitRunReport(ctx, r.p1, own.launch.Attempt, report.Submission{
-		Launch: own.launch.Launch, BindingID: own.launch.BindingID, Session: own.launch.Session,
-		Facts: report.Facts{Summary: "P1's own work is delivered.", Body: `{"note":"P1's own work is complete."}`},
-	})
-	if err != nil || !receipt.ForLaunch(r.p1, own.launch.Attempt, own.launch.Launch, own.launch.Session) {
-		t.Fatalf("report P1's own work: receipt %+v, error %v", receipt, err)
-	}
-	own.shim.send(shimwire.AgentEnd{})
-	own.shim.send(shimwire.PromptResult{ID: own.prompt.ID, AgentInvoked: true})
-
-	accept := r.taskLaunch(r.p1, "accept")
-	if accept.Claim != architect.token {
-		t.Fatalf("P1's owner task runs on claim %s, want the architect's claim %s", accept.Claim, architect.token)
-	}
-	prompt := architect.shim.prompt()
-	architect.shim.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	architect.shim.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	r.claimIn(architect.token, supervise.StateWorking, "P1's architect working on its owner task")
-	p1Slot := r.slotOf(r.p1, "P1's last slot")
-	p1Grants := r.grants.distinct(r.p1)
-	if len(p1Grants) != 1 {
-		t.Fatalf("P1 %s holds admission grants %v before its wait, want exactly one", r.p1, p1Grants)
-	}
-	architectLaunches := len(launchesOf(r.rt, architect.token))
+	s := r.start()
 
 	wakeAt := time.Now().UTC().Truncate(time.Second).Add(parentWaitAhead)
-	waitingOn := "child " + r.c1 + " to close"
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
-		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-		WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339),
+		ClaimToken: s.architect.token, SessionID: s.architect.session, Secret: s.architect.secret,
+		WaitingOn: "child " + r.c1 + " to close", WakeAt: wakeAt.Format(time.RFC3339),
 	}, false)
 	var declared api.WaitResponse
 	if err := json.Unmarshal(body, &declared); status != http.StatusOK || err != nil || declared.Wait == nil ||
-		declared.Wait.TaskAttempt != accept.Attempt || declared.Wait.TaskLaunch != accept.Launch || !declared.Wait.WakeAt.Equal(wakeAt) {
+		declared.Wait.TaskAttempt != s.accept.Attempt || declared.Wait.TaskLaunch != s.accept.Launch || !declared.Wait.WakeAt.Equal(wakeAt) {
 		t.Fatalf("P1's architect declares its wait for %s = %d %s (%v), want 200 naming owner attempt %s launch %d at %s",
-			r.c1, status, body, err, accept.Attempt, accept.Launch, wakeAt)
+			r.c1, status, body, err, s.accept.Attempt, s.accept.Launch, wakeAt)
 	}
 	waitID := declared.Wait.ID
-	architect.shim.send(shimwire.AgentEnd{})
-	architect.shim.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-	r.waitStands(waitID, accept, architect.session)
-
-	r.status(r.c1, "todo")
-	r.status(r.p2, "todo")
-	if view := readTypedPlan(t, r.client, r.p2); view.Status != "todo" || !view.Admission.Eligible {
-		t.Fatalf("the second parent %s is not eligible for a slot: status %s, admission %+v", r.p2, view.Status, view.Admission)
+	s.architect.shim.send(shimwire.AgentEnd{})
+	s.architect.shim.send(shimwire.PromptResult{ID: s.prompt.ID, AgentInvoked: true})
+	r.waitStands(waitID, s.accept, s.architect.session)
+	r.eligible()
+	if !time.Now().Before(wakeAt) || len(r.messagesNaming(waitID)) != 0 {
+		t.Fatalf("P1's deadline %s came before its child and the second parent were eligible; the test needs a later T", wakeAt)
 	}
-	if view := readTypedPlan(t, r.client, r.c1); view.Status != "todo" {
-		t.Fatalf("P1's child %s stands %s, want todo", r.c1, view.Status)
-	}
-	testwait.Eventually(t, "the daemon to line up the second parent "+r.p2, r.d.stateMeets(func(s api.State) bool {
-		return slices.Contains(s.Admission.Waiting, r.p2) || slices.Contains(s.Admission.Active, r.p2)
-	}))
-	held := func(when string) {
-		t.Helper()
-		r.othersHoldNothing(when, r.c1, r.p2)
-		r.sameSlot(r.p1, p1Slot, when)
-		r.sameSlot(r.p4, p4Slot, when)
-		r.sameGrants(r.p1, p1Grants, when)
-		r.sameGrants(r.p4, p4Grants, when)
-	}
-	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
-		return r.slotted(r.c1) || r.slotted(r.p2) || len(r.grants.distinct(r.c1)) != 0 || len(r.grants.distinct(r.p2)) != 0
-	}) {
-		held("while P1's architect waits and its child and a second parent are eligible")
-	}
-	held("while P1's architect waits and its child and a second parent are eligible")
+	r.mark("the wait declared and its child and a second parent eligible")
+	r.lineUp()
+	r.held(s, "while P1's architect waits and its child and a second parent are eligible")
 
 	deadline := r.deadlineMessage(waitID, wakeAt)
-	if deadline.request.TargetSession != architect.session {
-		t.Fatalf("P1's deadline went to %q, want P1's architect's session %s directly", deadline.request.TargetSession, architect.session)
+	if deadline.request.TargetSession != s.architect.session {
+		t.Fatalf("P1's deadline went to %q, want P1's architect's session %s directly", deadline.request.TargetSession, s.architect.session)
 	}
 	if deadline.request.Handoff == nil || *deadline.request.Handoff || deadline.request.SourceSession != dispatch.DaemonSession(r.cfg.Project) {
 		t.Fatalf("P1's deadline message %+v, want a live-only message from the daemon's session %s", deadline.request, dispatch.DaemonSession(r.cfg.Project))
 	}
 	r.noControllerCopy(waitID, "at T")
 	r.waitEnded(waitID)
-	held("at T, once the deadline reached P1's architect")
-	r.sameArchitect(architect, architectLaunches, "at T")
+	r.held(s, "at T, once the deadline reached P1's architect")
+	r.sameArchitect(s.architect, s.launches, "at T")
 	r.statuses("at T", map[string]string{r.p1: "in_progress", r.c1: "todo", r.p2: "todo", r.p4: "in_progress", r.c4: "triage"})
+	r.mark("the readings at T")
 
 	time.Sleep(time.Until(wakeAt.Add(parentWaitAhead)))
 	if again := r.messagesNaming(waitID); len(again) != 1 {
@@ -157,13 +99,30 @@ func TestAParentKeepsItsOnlySlotAcrossItsArchitectsChildWaitAndClosesAfterItsChi
 	}
 	r.noControllerCopy(waitID, "at 2T")
 	r.waitEnded(waitID)
-	held("at 2T")
-	r.sameArchitect(architect, architectLaunches, "at 2T")
+	r.held(s, "at 2T")
+	r.sameArchitect(s.architect, s.launches, "at 2T")
 	r.statuses("at 2T", map[string]string{r.p1: "in_progress", r.c1: "todo", r.p2: "todo", r.p4: "in_progress", r.c4: "triage"})
+	r.p4Continues(s, "at 2T")
+	r.mark("the readings at 2T")
+}
+
+// TestAParentClosesOnlyAfterItsChildAndThenFreesItsSlot starts as the wait test does: P4 holds the
+// first slot with its own task working and its child C4 open, and P1 holds the last slot with its
+// own work delivered and its architect on P1's owner task. C1 and a second parent P2 are eligible
+// and get nothing while P1 holds its slot. With P1's check passing, Dispatch refuses the architect's
+// close while C1 is open and keeps P1 open; once C1 is done it commits a verified close. Only then
+// does P2 take the freed slot, while P4's own task still works.
+func TestAParentClosesOnlyAfterItsChildAndThenFreesItsSlot(t *testing.T) {
+	r := newParentWaitRig(t)
+	s := r.start()
+	r.eligible()
+	r.lineUp()
+	r.held(s, "while P1 holds its slot and its child and a second parent are eligible")
 
 	r.passCheck(r.p1, "parent-done")
 	r.onlyChildHolds(r.p1, r.c1)
-	grant := sessionGrants(t, r.d, architect.session, architect.secret, r.p1)
+	r.mark("P1's check pass stands")
+	grant := sessionGrants(t, r.d, s.architect.session, s.architect.secret, r.p1)
 	r.closeRoot(grant(), "P1's own work and checks are done")
 	refused := r.closeAnswer(r.p1, "")
 	if refused.Request.Code == nil || *refused.Request.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(refused.Request.Reason, r.c1) {
@@ -172,7 +131,8 @@ func TestAParentKeepsItsOnlySlotAcrossItsArchitectsChildWaitAndClosesAfterItsChi
 	if refused.State != "open" || r.dispatchStatus(r.p1) != "in_progress" {
 		t.Fatalf("P1 %s closed while its child %s is open: close state %s, status %s", r.p1, r.c1, refused.State, r.dispatchStatus(r.p1))
 	}
-	held("after Dispatch refused P1's close while its child is open")
+	r.held(s, "after Dispatch refused P1's close while its child is open")
+	r.mark("the close refused while P1's child is open")
 
 	r.status(r.c1, "done")
 	r.closeRoot(grant(), "P1's child is closed and its checks pass")
@@ -187,20 +147,120 @@ func TestAParentKeepsItsOnlySlotAcrossItsArchitectsChildWaitAndClosesAfterItsChi
 		t.Fatalf("Dispatch recorded P1's close by %+v, want the daemon's session %s that carries the architect's request",
 			closed.Request.Actor, dispatch.DaemonSession(r.cfg.Project))
 	}
-	r.sameGrants(r.p1, p1Grants, "after P1 closed")
+	r.sameGrants(r.p1, s.p1Grants, "after P1 closed")
+	r.mark("the close committed once P1's child is done")
 
 	testwait.Eventually(t, "the second parent "+r.p2+" to take the slot P1 freed", func() bool {
 		return r.slotted(r.p2) && len(r.grants.distinct(r.p2)) == 1
 	})
-	r.sameSlot(r.p4, p4Slot, "after P1 closed and P2 took the freed slot")
-	r.sameGrants(r.p4, p4Grants, "after P1 closed and P2 took the freed slot")
-	r.claimIn(side.launch.Claim, supervise.StateWorking, "P4's own task still working")
-	if latest, found, err := r.built.store.LatestTaskLaunch(ctx, r.p4, side.launch.Task, side.launch.Attempt); err != nil || !found ||
-		latest.Launch != side.launch.Launch || latest.Session != side.launch.Session {
-		t.Fatalf("P4's own task launch is now %+v (found %t, %v), want the same launch %d in session %s", latest, found, err,
-			side.launch.Launch, side.launch.Session)
+	r.sameSlot(r.p4, s.p4Slot, "after P1 closed and P2 took the freed slot")
+	r.sameGrants(r.p4, s.p4Grants, "after P1 closed and P2 took the freed slot")
+	r.p4Continues(s, "after P2 took the freed slot")
+	r.mark("the second parent in the freed slot")
+}
+
+// parentWaitStart is where both tests begin. P4 holds the first slot with its own task working and
+// its child C4 open. P1 holds the last slot, has delivered its own work, and its architect works on
+// P1's owner task.
+type parentWaitStart struct {
+	side               parentWaitWorker
+	architect          parentWaitArchitect
+	accept             store.SavedTaskLaunch
+	prompt             shimwire.Prompt
+	p1Slot, p4Slot     parentWaitSlot
+	p1Grants, p4Grants []string
+	launches           int
+}
+
+func (r *parentWaitRig) start() parentWaitStart {
+	r.t.Helper()
+	var s parentWaitStart
+	r.status(r.p4, "todo")
+	r.answerArchitect(r.p4)
+	s.side = r.startTask(r.p4, "side")
+	s.p4Slot = r.slotOf(r.p4, "P4's first slot")
+	if s.p4Grants = r.grants.distinct(r.p4); len(s.p4Grants) != 1 {
+		r.t.Fatalf("P4 %s holds admission grants %v, want exactly one", r.p4, s.p4Grants)
 	}
-	r.statuses("at the end", map[string]string{r.p4: "in_progress", r.c4: "triage"})
+	r.mark("P4 in the first slot with its own task working")
+
+	r.status(r.p1, "todo")
+	s.architect = r.answerArchitect(r.p1)
+	own := r.startTask(r.p1, "own")
+	receipt, err := r.client.SubmitRunReport(r.t.Context(), r.p1, own.launch.Attempt, report.Submission{
+		Launch: own.launch.Launch, BindingID: own.launch.BindingID, Session: own.launch.Session,
+		Facts: report.Facts{Summary: "P1's own work is delivered.", Body: `{"note":"P1's own work is complete."}`},
+	})
+	if err != nil || !receipt.ForLaunch(r.p1, own.launch.Attempt, own.launch.Launch, own.launch.Session) {
+		r.t.Fatalf("report P1's own work: receipt %+v, error %v", receipt, err)
+	}
+	own.shim.send(shimwire.AgentEnd{})
+	own.shim.send(shimwire.PromptResult{ID: own.prompt.ID, AgentInvoked: true})
+
+	s.accept = r.taskLaunch(r.p1, "accept")
+	if s.accept.Claim != s.architect.token {
+		r.t.Fatalf("P1's owner task runs on claim %s, want the architect's claim %s", s.accept.Claim, s.architect.token)
+	}
+	s.prompt = s.architect.shim.prompt()
+	s.architect.shim.send(shimwire.Response{ID: s.prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	s.architect.shim.send(shimwire.AgentStart{DeliveryID: s.prompt.DeliveryID})
+	r.claimIn(s.architect.token, supervise.StateWorking, "P1's architect working on its owner task")
+	s.p1Slot = r.slotOf(r.p1, "P1's last slot")
+	if s.p1Grants = r.grants.distinct(r.p1); len(s.p1Grants) != 1 {
+		r.t.Fatalf("P1 %s holds admission grants %v, want exactly one", r.p1, s.p1Grants)
+	}
+	s.launches = len(launchesOf(r.rt, s.architect.token))
+	r.mark("P1 in the last slot with its own work delivered and its architect on its owner task")
+	return s
+}
+
+// eligible makes P1's child C1 and the second parent P2 todo, and reads P2 eligible in Dispatch.
+func (r *parentWaitRig) eligible() {
+	r.t.Helper()
+	r.status(r.c1, "todo")
+	r.status(r.p2, "todo")
+	if view := readTypedPlan(r.t, r.client, r.p2); view.Status != "todo" || !view.Admission.Eligible {
+		r.t.Fatalf("the second parent %s is not eligible for a slot: status %s, admission %+v", r.p2, view.Status, view.Admission)
+	}
+	if view := readTypedPlan(r.t, r.client, r.c1); view.Status != "todo" {
+		r.t.Fatalf("P1's child %s stands %s, want todo", r.c1, view.Status)
+	}
+}
+
+// lineUp waits until the daemon has taken the second parent into its admission line, so that a
+// free slot would reach it.
+func (r *parentWaitRig) lineUp() {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the daemon to line up the second parent "+r.p2, r.d.stateMeets(func(s api.State) bool {
+		return slices.Contains(s.Admission.Waiting, r.p2) || slices.Contains(s.Admission.Active, r.p2)
+	}))
+}
+
+// held reads that the two slots are still P4's and P1's original rows, each with its one grant, and
+// that C1 and P2 hold no slot and no grant.
+func (r *parentWaitRig) held(s parentWaitStart, when string) {
+	r.t.Helper()
+	r.othersHoldNothing(when, r.c1, r.p2)
+	r.sameSlot(r.p1, s.p1Slot, when)
+	r.sameSlot(r.p4, s.p4Slot, when)
+	r.sameGrants(r.p1, s.p1Grants, when)
+	r.sameGrants(r.p4, s.p4Grants, when)
+}
+
+// p4Continues reads P4's own task still working on its first launch while its child C4 is open.
+func (r *parentWaitRig) p4Continues(s parentWaitStart, when string) {
+	r.t.Helper()
+	r.claimIn(s.side.launch.Claim, supervise.StateWorking, when+" P4's own task still working")
+	if latest, found, err := r.built.store.LatestTaskLaunch(r.t.Context(), r.p4, s.side.launch.Task, s.side.launch.Attempt); err != nil || !found ||
+		latest.Launch != s.side.launch.Launch || latest.Session != s.side.launch.Session {
+		r.t.Fatalf("%s P4's own task launch is %+v (found %t, %v), want the same launch %d in session %s", when, latest, found, err,
+			s.side.launch.Launch, s.side.launch.Session)
+	}
+	r.statuses(when, map[string]string{r.p4: "in_progress", r.c4: "triage"})
+}
+
+func (r *parentWaitRig) mark(what string) {
+	r.t.Logf("%s at +%.1fs", what, time.Since(r.began).Seconds())
 }
 
 type parentWaitRig struct {
@@ -214,12 +274,14 @@ type parentWaitRig struct {
 	grants *parentWaitGrants
 	sent   *parentWaitSends
 	listen *noticeListener
+	began  time.Time
 
 	p1, c1, p2, p4, c4 string
 }
 
 func newParentWaitRig(t *testing.T) *parentWaitRig {
 	t.Helper()
+	began := time.Now()
 	natsURL := testnats.URL(t)
 	github := parentWaitGitHub(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
@@ -230,7 +292,7 @@ func newParentWaitRig(t *testing.T) *parentWaitRig {
 		t.Fatal(err)
 	}
 	r := &parentWaitRig{t: t, cfg: cfg, board: board, grants: &parentWaitGrants{byIssue: map[string][]string{}},
-		sent: &parentWaitSends{}, listen: newNoticeListener()}
+		sent: &parentWaitSends{}, listen: newNoticeListener(), began: began}
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/send" {
 			var message listenerwire.SendRequest
@@ -281,6 +343,7 @@ func newParentWaitRig(t *testing.T) *parentWaitRig {
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
 	r.d = startDaemon(t, r.cfg, o)
+	r.mark("Dispatch and the daemon started")
 	return r
 }
 
