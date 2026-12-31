@@ -704,6 +704,12 @@ func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult
 
 func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) filteredResult {
 	t.Helper()
+	running, ran := w.runSearch(t, of, hold)
+	return w.result(t, running, ran)
+}
+
+func (w *filteredWorld) runSearch(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) (*filteredRunning, filteredRan) {
+	t.Helper()
 	running := w.prepare(t, of)
 	var drive, finish func()
 	if hold != nil {
@@ -717,7 +723,7 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 	if finish != nil {
 		finish()
 	}
-	return w.result(t, running, ran)
+	return running, ran
 }
 
 func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunning {
@@ -754,6 +760,15 @@ func (w *filteredWorld) launch(ctx context.Context, running *filteredRunning) {
 
 func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filteredRan) filteredResult {
 	t.Helper()
+	got, id := w.resultAndRecordID(t, running, ran)
+	if got.err == nil {
+		got.record = searchRecordThroughAPI(t, w.handler, id)
+	}
+	return got
+}
+
+func (w *filteredWorld) resultAndRecordID(t *testing.T, running *filteredRunning, ran filteredRan) (filteredResult, string) {
+	t.Helper()
 	got := filteredResult{filteredRan: ran, what: running.what, before: running.before}
 	api.ServerDetachedForTest(w.served).Wait()
 	w.mu.Lock()
@@ -766,11 +781,11 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 	for _, result := range got.answer.Results {
 		got.named = append(got.named, w.label(result))
 	}
-	if got.err == nil {
-		stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
-		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
+	if got.err != nil {
+		return got, ""
 	}
-	return got
+	stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
+	return got, stored.ID
 }
 
 func (w *filteredWorld) label(result displaymodel.SearchResult) string {
