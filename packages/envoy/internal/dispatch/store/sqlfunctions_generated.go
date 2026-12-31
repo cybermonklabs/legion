@@ -330,6 +330,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"embedding_window_states_row_security_stamp":    {},
 	"embeddings_row_security_stamp":                 {},
 	"event_write_ids_row_security_stamp":            {},
+	"events_controller_feed_lock":                   {},
 	"events_row_security_stamp":                     {},
 	"file_text_row_security_stamp":                  {},
 	"going_events_row_security_stamp":               {},

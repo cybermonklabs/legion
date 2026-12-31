@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   Dispatch now writes a `controller.feed` event to a project's controller for each issue of the project created or closed, and for each priority change that touches the project: a change of an issue's own priority, of the priority it takes from above, or of the priorities it serves, and a rename, move or deletion of a priority that an open issue of the project serves.
-  One write gives one feed to each project it touches, naming the write's event and each change, and none to any other project. An edit that changes no priority, and a priority's description or owner edit, give none.
+  One write gives one feed to each project it touches, naming the write's event and each change, and none to any other project. An edit that changes no priority, a priority's description or owner edit, and a rename to the title a priority already has give none.
+  A feed names only the issues of its own project. When the write is to another project's issue, the feed names its writer as the system actor `controller-feed`.
   Only a project whose controller a Legion daemon has published gets feeds. A feed reaches the controller role whatever the writer may read, and a vacant role keeps it for its next holder.
 time: 2026-12-31T05:19:12Z
 custom:
