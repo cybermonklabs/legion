@@ -881,7 +881,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	forecast := make(map[claim.Token]string, len(printed))
 	for _, line := range printed {
 		if line.Session == "" || !line.BootStarts {
-			t.Fatalf("the release printed %+v, want a session the next boot starts", line)
+			t.Errorf("DIAG (tester3a55, was Fatalf): the release printed %+v, want a session the next boot starts", line)
 		}
 		if want[line.Token] == "" || forecast[line.Token] != "" || line.Session != before[line.Token].session || line.Ended != api.ReleasedClaimStopped {
 			t.Fatalf("the release printed %+v, want one stopped line for each original claim and its session: %+v", line, before)
