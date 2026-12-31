@@ -526,6 +526,7 @@ That gap goes into the same `save` as its list, or a stop in between would keep 
 While a recovery is open it has `followsSlept`: the topics of the host's record collected no mail, the host names them beside the gap, and this `save` ends the mark.
 An answer that repeats the list which the host already has brings no second warning.
 A `list` that is too long becomes several: the saved notices alone, then its ends, and then each follow alone, since the first two make room; ends that are too long together go in halves.
+A part of a call without notices takes a later notice along, so that no removal holds it up; only where that is too long too, it goes behind the notices.
 Only a follow that was too long alone, with no notice beside it, is dropped and told.
 The tries of one `list` are one call: the first definite answer to any of them ends it, and a later one counts as lost, which the library has to bear anyway.
 A sign-in that goes while a list is out is no try of that list and takes its place: an answer to the list counts no more, and what it carried goes again.
@@ -543,7 +544,8 @@ While a newer notice of the topic waits for its `save`, `saved` does not name th
 That ends with an answer that names it no more, to a call sent after the notice was saved, or with a list that has the topic again and is newer than each that named the removal.
 An answer to an earlier call proves nothing, because the service can have written it before the removal.
 A stored answer to a try that itself added the topic does end it, whatever the log is called and whatever became of the topic, because such a try can only have gone out after the library had heard of the removal, and the service forgets the removal with it.
-A list that goes for newer notices alone goes at once after an answer that named no removal, and else after 5, 10, 20 and every 30 seconds: a service that names a removal in each answer would get one list after the other.
+A list that goes for newer notices alone goes at once after a `stored` that named no removal and added no topic, and else after 5, 10, 20 and every 30 seconds: a service that names a removal in each answer would get one list after the other.
+The same pause holds a list that calls a removal saved once more because a `stored` has left it standing, as one with an older list does.
 The `save` of the notice ends each waiting follow of the topic with the mark `wasFollowed`, also one that the host hands on in the meantime, because the mark repeats what was followed until now.
 So a follow that such a `save` will end counts as none from the notice on: for a remembered topic that the service puts off, the library makes one of its own.
 A follow without the mark is a new wish, and goes out once that `save` has succeeded.

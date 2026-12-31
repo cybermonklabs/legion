@@ -191,6 +191,10 @@ export function wordsAfter(
     : left;
 }
 
+/** Whether the mark stands once the host has written this news. */
+export const isMarkedAfter = (stands: boolean, news: SessionNews): boolean =>
+  news.listWasAsked ?? (stands && !endsMark(news));
+
 /** What the host knows of its topics after it has written this. */
 export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;

@@ -102,6 +102,7 @@ const NOT_AFTER_THE_END: ReadonlySet<OrderEvent> = new Set<OrderEvent>([
   "fan-out reads",
   "the host takes other modes",
   "the session moves on its path",
+  "the old stay ends, and the session moves on its path",
 ]);
 
 /** @internal Plays one event in this world, or says that it cannot come now. */
