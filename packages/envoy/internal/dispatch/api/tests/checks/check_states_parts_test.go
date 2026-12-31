@@ -516,6 +516,38 @@ func wantEachStateOnce(t *testing.T, rig *testserver.CheckStatesRig, after int64
 	}
 }
 
+func TestTheRetryOfASettleThatWaitedCountsFromTheEndOfItsWait(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("c1", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI runs the unit tests."))
+	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = unreadCI{Reader: (*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler))}
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 101, partsHead(1), "open", rig.Issue)
+	ctx := context.Background()
+	holder, err := rig.Database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Issue))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	settled := make(chan bool, 1)
+	go func() {
+		ran, failed, _ := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(ctx), rig.Issue)
+		settled <- ran && !failed
+	}()
+	if _, early := storetest.AwaitWriterInMemory(t, rig.Database, "the settle", settled); early {
+		t.Fatal("the settle ended while a write held the issue")
+	}
+	freed := testserver.DatabaseNow(t, rig.Database.Pool)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Receive(t, "the settle to end once the issue is free", settled) {
+		t.Error("the settle did not run to its end")
+	}
+	apitest.WantRetryDuring(t, apitest.MarksHeld(t, rig.Database, rig.Issue), freed, testserver.DatabaseNow(t, rig.Database.Pool),
+		(*core.CheckStatesScheduleRetryForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))))
+}
+
 func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	t.Parallel()
 	const states = 6
