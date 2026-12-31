@@ -1296,7 +1296,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
-  The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token and relays no session, so it reads no listing and serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce; only Slack messages wait for the list, as the item on Slack below says.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
@@ -1314,6 +1313,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
+
+- The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
+  It reads the listing of private projects to judge what a Legion daemon may get and what a message says of its sender; as a static NATS user it reads none, and then a sender is its session id alone.
+  It serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
+  With `ENVOY_DISPATCH_ENDPOINTS=on` it takes a missing or unsynced bucket for an unknown list from the first read, since a private message that a Legion daemon has cannot be taken back, and its start refuses an nkey seed, whose user may not read the bucket.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
@@ -1722,6 +1726,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
+
+- The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener that connects as Dispatch's own NATS user: on a hub with logins no other grant holds their subjects or their reply subjects.
+  The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
+  Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
+  The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with two exceptions that keep Dispatch from acting for good on a wrong answer.
+  The endpoint alone judges an item of a private project, by the session's entry on the bucket's leader, and alone keeps from a Legion daemon a message that holds anything of one, by the rule that judges a stored message.
+  And for the target of a send and for a removal, it answers `unavailable` where the route goes on without a known-session record that it could not read or write.
+  It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
+  A removal writes that record only for a session that has an entry.
+  The record of a stopped session keeps the topic until the session registers again: until then a publish counts the session as a recipient, a lookup shows the topic, and a message on it that expires is told to the session.
+  No follow is ever made from the record, so the removed one does not come back.
+  It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
 - `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
   No server imports it yet.
