@@ -13428,6 +13428,7 @@ describe("executeDispatchTool", () => {
         return response(
           pageOf([
             {
+              id: "review-12",
               artifact_id: "artifact-42",
               version: 12,
               state: "approved",
@@ -13437,6 +13438,7 @@ describe("executeDispatchTool", () => {
               carries_version: 10,
             },
             {
+              id: "review-10",
               artifact_id: "artifact-42",
               version: 10,
               state: "approved",
@@ -13657,6 +13659,7 @@ describe("executeDispatchTool", () => {
           return answer(
             pageOf(
               [...events].reverse().map((event) => ({
+                id: `review-${event.seq}`,
                 ...event.payload,
                 actor: event.actor,
                 created_at: event.created_at,
@@ -22645,6 +22648,7 @@ describe("executeDispatchTool", () => {
           return response({ id: "doc-1", project: "CORE", slug: "runbook", name: "runbook.md" });
         }
         if (path === versionsPath) return response({ markdown: "# v", version: { number: 1 } });
+        if (path.endsWith("/reviews")) return response(pageOf([]));
         return response([]);
       };
       const result = await executeDispatchTool({

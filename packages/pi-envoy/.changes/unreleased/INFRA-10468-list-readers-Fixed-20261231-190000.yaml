@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch doc-read` of one version of a document reads all of the document's reviews again when a
+  review is written between two pages, so it no longer misses the newest one. The commands that read
+  a project's documents also read again when two documents change places between two pages. After
+  three readings that each changed, the command fails, says that the list changed, and prints no part
+  of it.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-10468

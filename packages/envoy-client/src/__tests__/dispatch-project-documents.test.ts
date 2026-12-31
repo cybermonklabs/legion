@@ -404,6 +404,27 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     expect(lists).toHaveLength(4);
   });
 
+  test.each([
+    [
+      "two documents change places",
+      201,
+      () => [...held.slice(-1), ...held.slice(1, -1), ...held.slice(0, 1)],
+    ],
+    [
+      "a document takes the place of one that left",
+      202,
+      () => [...held.slice(-1), ...held.slice(1, -1)],
+    ],
+  ])("reads again when, across a page edge, %s", async (_change, counted, moved) => {
+    held = documents(202);
+    countOf = (list, rows) => (list <= 2 ? counted : rows);
+    beforeList = (list) => {
+      if (list === 2) held = moved();
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(held));
+    expect(lists).toHaveLength(4);
+  });
+
   test("fails after three readings that each changed", async () => {
     held = documents(210);
     beforeList = (list) => {
