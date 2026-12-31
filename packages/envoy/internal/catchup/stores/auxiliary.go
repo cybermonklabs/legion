@@ -56,18 +56,6 @@ func (s *Store) ReadFanoutInfo(ctx context.Context) (bus.StreamInfo, error) {
 	return info, err
 }
 
-// ReadFanoutAnswer reads fan-out's response to an owner's stopped-agent mark.
-func (s *Store) ReadFanoutAnswer(ctx context.Context, owner, session string) (BucketReading, native.Answer, error) {
-	key, err := native.MailKey(owner, session)
-	return readFanoutValue(ctx, s, key, err, native.DecodeAnswer)
-}
-
-// ReadFanoutProjects retains the mark identity beside the projects fan-out observed.
-func (s *Store) ReadFanoutProjects(ctx context.Context, owner, session string) (BucketReading, native.Projects, error) {
-	key, err := native.ProjectsKey(owner, session)
-	return readFanoutValue(ctx, s, key, err, native.DecodeProjects)
-}
-
 // PrivateProjects is one complete leader reading, including the writer's synced key.
 type PrivateProjects struct {
 	Info     bus.StreamInfo
