@@ -4,6 +4,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type InboundEnvelope,
+  inboundInterestSubject,
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
@@ -604,9 +605,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? offered
         : undefined;
     if (offered !== undefined && offer === undefined) send(frame.reply, "received");
+    const interest = inboundInterestSubject(frame.data, frame.subject);
+    const mail =
+      interest === undefined
+        ? undefined
+        : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
     const unfollowed =
-      !isForMainConversation(sessionID, spansOf(follows.keys()), frame, subscribedPatterns) &&
-      host.isForSubagent?.(frame) !== true;
+      mail === undefined ||
+      (!isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) &&
+        host.isForSubagent?.(mail) !== true);
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
@@ -619,12 +626,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       frame.delivered > 1 ||
       held.get(frame.streamSeq)?.storedAt === frame.storedAt ||
       frame.storedAtMs < currentEpoch.startedAt;
-    held.set(frame.streamSeq, {
-      subject: frame.subject,
-      storedAt: frame.storedAt,
-      storedAtMs: frame.storedAtMs,
-    });
-    if (reachedThrough(ended.keys(), frame)) safely("owed frame save", () => persist());
+    held.set(frame.streamSeq, mail);
+    if (reachedThrough(ended.keys(), mail)) safely("owed frame save", () => persist());
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,

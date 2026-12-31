@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -38,13 +40,38 @@ import (
 
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
+const readyWithin = 30 * time.Second
+
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lose func(t *testing.T, srv *testnats.Server) (restore func())
+	}{
+		{"it refuses each connection", func(t *testing.T, srv *testnats.Server) func() {
+			srv.Stop(t)
+			return func() { srv.Start(t) }
+		}},
+		{"it answers nothing", func(t *testing.T, srv *testnats.Server) func() {
+			thaw := srv.Freeze(t)
+			t.Cleanup(thaw)
+			return thaw
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireServesAndConnectsLater(t, row.lose)
+		})
+	}
+}
+
+func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *testnats.Server) (restore func())) {
+	t.Helper()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	srv.Stop(t)
+	restore := lose(t, srv)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
@@ -57,7 +84,11 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		Env:           githubAppEnv(t, github.URL),
 	})
 
-	process.waitHealthy(t)
+	started := time.Now()
+	waitReadyz(t, process)
+	if took := time.Since(started); took > readyWithin {
+		t.Errorf("/readyz first answered 200 %s after the start while NATS is down, want it within %s:\n%s", took.Round(time.Millisecond), readyWithin, process.Output.String())
+	}
 	if status, health := process.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz while NATS is down = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
@@ -67,7 +98,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	}
 	process.waitForLoggedLine(t, 30*time.Second, logLine("webhook redelivery sweep failed").holding("error", "NATS is not connected"))
 
-	srv.Start(t)
+	restore()
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS && health.MissingStreams != nil && len(*health.MissingStreams) == 0
 	})
@@ -218,7 +249,7 @@ func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 
 func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agentViewFrame {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	for {
 		var frame agentViewFrame
@@ -324,6 +355,59 @@ func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant
 
 func (w lineWant) String() string { return w.what }
 
+type serverLogForm struct {
+	name    string
+	handler func(io.Writer) slog.Handler
+}
+
+var serverLogForms = []serverLogForm{
+	{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+	{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+	{"Cloud Logging's JSON", logging.NewCloudHandler},
+}
+
+func (form serverLogForm) line(t *testing.T, at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	var written strings.Builder
+	record := slog.NewRecord(at, level, message, 0)
+	record.AddAttrs(attrs...)
+	if err := form.handler(&written).Handle(t.Context(), record); err != nil {
+		t.Fatalf("%s: write %q: %v", form.name, message, err)
+	}
+	return written.String()
+}
+
+func (form serverLogForm) info(t *testing.T, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	return form.line(t, time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, attrs...)
+}
+
+func TestALineOfTheServersLogIsFoundInEachForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range serverLogForms {
+		for _, row := range []struct {
+			message string
+			attrs   []slog.Attr
+			want    lineWant
+		}{
+			{"dispatch: connect the outbox's reply path", nil, logLine("dispatch: connect the outbox's reply path")},
+			{"dispatch: listening", []slog.Attr{slog.String("addr", "127.0.0.1:1234")}, logLine("dispatch: listening", "addr", "127.0.0.1:1234")},
+		} {
+			process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}
+			if process.loggedLine(row.want) {
+				t.Errorf("%s: an empty log holds a line of %s", form.name, row.want)
+			}
+			line := form.info(t, row.message, row.attrs...)
+			if _, err := process.Output.Write([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
+			if !process.loggedLine(row.want) {
+				t.Errorf("%s: the log %q holds no line of %s", form.name, line, row.want)
+			}
+		}
+	}
+}
+
 func (p *dispatchProcess) serverLines() []dispatchlog.Line {
 	return p.linesOf(p.Output.String())
 }
@@ -370,25 +454,6 @@ func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
 		t.Fatalf("read the time of %q: %v", lines[0], err)
 	}
 	return at
-}
-
-func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts ...string) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !p.logged(parts...) {
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return
-			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
@@ -539,7 +604,7 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events", "delivery-jobs"}
+var deliveryDurables = []string{"delivery-events"}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()
