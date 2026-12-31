@@ -98,10 +98,14 @@ type CiGate struct {
 	Reader        string          `json:"-" dispatch:"private"`
 }
 
-// LogName is the reader a log line of the read names: Reader, or "merge gate" where it is empty.
+// MergeGateReader is the merge gate's Reader.
+const MergeGateReader = "merge gate"
+
+// LogName is the reader a log line of the read names. Each reader sets Reader. A gate without one logs as
+// an unnamed reader, so a new reader that leaves the field out is not taken for the merge gate.
 func (g *CiGate) LogName() string {
 	if g.Reader == "" {
-		return "merge gate"
+		return "unnamed reader"
 	}
 	return g.Reader
 }

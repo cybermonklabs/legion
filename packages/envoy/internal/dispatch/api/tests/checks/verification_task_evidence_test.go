@@ -479,15 +479,15 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 	})
 	r.join(t)
 	r.review(t, "review")
-	accepted, receipt := r.acceptAsTheDaemonLaunchesIt(t)
+	_, receipt := r.acceptAsTheDaemonLaunchesIt(t)
 	if before := r.decided(t); before.Pass || len(countedKinds(before, "acceptance")) != 0 {
 		t.Fatalf("while accept needs nothing: the decision %+v; want no acceptance counted", before)
 	}
 	selectPlan(t, r.TaskSettlementFixture, 2, acceptTask())
 	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Attempt == accepted
+		return deciding.Receipt == receipt.ID
 	}) {
-		t.Fatalf("with accept made to need review: the merge gate decides from %+v; want accept's attempt %s among them", evidence.Basis.Reports, accepted)
+		t.Fatalf("with accept made to need review: the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, receipt.ID)
 	}
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{refusedAcceptance("accept", receipt.ID, tookNoWork), noTaskAcceptance}
