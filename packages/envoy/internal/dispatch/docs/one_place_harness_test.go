@@ -151,6 +151,24 @@ func newOnePlaceOverTwoParagraphs(t *testing.T, service *Service, markdown strin
 	return d
 }
 
+func (d *onePlaceDocument) anchorOnBlocks(t *testing.T, kind onePlaceKind, blocks ...int) Anchored {
+	t.Helper()
+	id := uuid.NewString()
+	d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+		for _, block := range blocks {
+			for _, run := range onePlaceTextblocks(tree)[block].Children {
+				run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: testRecordMarkAttrs(id, "user:alice")})
+			}
+		}
+	})
+	anchored, err := d.service.VerifyMark(context.Background(), d.artifactID, kind.mark, id)
+	if err != nil {
+		t.Fatalf("read the mark the browser made for %s: %v", kind.name, err)
+	}
+	d.record(t, kind, id, anchored)
+	return anchored
+}
+
 func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, anchored Anchored) {
 	t.Helper()
 	ctx := context.Background()

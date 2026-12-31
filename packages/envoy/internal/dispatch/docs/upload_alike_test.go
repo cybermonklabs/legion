@@ -20,6 +20,11 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		added              = "Words that nobody wrote before.\n\n"
 		address            = "See https://example.com/a today.\n\n"
 		follows            = "My blue phrase stands in that line."
+		intro, nobody      = "Intro.\n\n", "Nobody wrote this Q before today.\n\n"
+		jumps, leaps       = "The red fox Q jumps over it.\n\n", "The red fox Q leaps over it.\n\n"
+		cat                = "The red cat Q jumps over it.\n\n"
+		counted, shortened = "One two three four five six seven eight nine ten.\n\n", "One two three four five six seven.\n\n"
+		long               = "One of the seven people met at six, and five of them took four seats; three left for one hour, two stayed for the whole evening and wrote this down.\n\n"
 	)
 	for _, row := range []struct {
 		name, live, upload string
@@ -54,6 +59,29 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		{name: "rewritten, and a new one more alike also holds its quote", quote: "Q",
 			live: fox + "a1 a2 a3 a4 a5 a6 a7 Q\n\n", upload: foxEdited + "b1 b2 b3 a4 b5 b6 b7 Q\n\na1 a2 b3 a4 a5 a6 b7 Q\n\n"},
 		{name: "half of its words left", live: fox + blue, upload: foxEdited + "My blue phrase sits where nobody looks.\n\n"},
+		{name: "changed and moved, and a new paragraph with its quote in its place", quote: "Q", live: intro + jumps,
+			upload: leaps + intro + nobody, where: "The red fox Q leaps over it."},
+		{name: "changed and moved, and a new paragraph without its quote in its place", quote: "Q", live: jumps + "## Notes\n\n",
+			upload: "Nothing to see.\n\n## Notes\n\n" + leaps, where: "The red fox Q leaps over it."},
+		{name: "changed and moved to the place of a deleted one, and a new paragraph with its quote in its place", quote: "Q",
+			live: "Alpha one two.\n\n" + intro + jumps, upload: leaps + intro + nobody, where: "The red fox Q leaps over it."},
+		{name: "rewritten in its place", quote: "Q", live: intro + jumps, upload: intro + nobody, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place beside an unchanged paragraph like it", quote: "Q", occurrence: new(1),
+			live: cat + intro + jumps, upload: cat + intro + nobody, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place, and an unchanged paragraph of the same words", quote: "Q", occurrence: new(0),
+			live: intro + jumps + "## Notes\n\n" + jumps, upload: intro + nobody + "## Notes\n\n" + jumps, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place, and one of the two paragraphs of the same words moved", quote: "Q", occurrence: new(0),
+			live: intro + jumps + "## Notes\n\n" + jumps + third, upload: intro + nobody + "## Notes\n\nNothing to see.\n\n" + third + jumps},
+		{name: "rewritten in its place beside a changed paragraph like it", quote: "Q", occurrence: new(1),
+			live: cat + intro + jumps, upload: "The red cat Q leaps over it.\n\n" + intro + nobody},
+		{name: "changed and moved, and a second paragraph as alike", quote: "Q", live: intro + jumps,
+			upload: leaps + "The red fox Q hops over it.\n\n" + intro + nobody},
+		{name: "shortened, and an unchanged paragraph shares as many of its words", quote: "One two three", occurrence: new(0),
+			live: counted + third + intro + "One two three four five six seven red.\n\n", upload: shortened + thirdEdited + intro + "One two three four five six seven red.\n\n"},
+		{name: "shortened, and a long unchanged paragraph holds all of its words", quote: "One two three",
+			live: counted + third + intro + long, upload: shortened + thirdEdited + intro + long, where: "One two three four five six seven."},
+		{name: "deleted, and a new paragraph as alike to an unchanged one", quote: "Q", occurrence: new(0),
+			live: jumps + third + cat + fox, upload: third + cat + fox + "The red dog Q jumps over it.\n\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,6 +155,41 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 	}
 }
 
+func TestAnUploadWithoutTheLiveWordsOfACommentFindsItsStoredQuote(t *testing.T) {
+	t.Parallel()
+	const orphan = ""
+	for _, row := range []struct{ name, before, live, upload, marked string }{
+		{name: "a word typed inside it", live: "own:the [bl NEW ue]", upload: "the blue", marked: "the [blue]"},
+		{name: "a word typed inside it, and other words of its paragraph changed", live: "own:the [bl NEW ue]", upload: "that blue", marked: "that [blue]"},
+		{name: "a word typed behind it under its mark", live: "own:the [blue NEW]", upload: "the blue", marked: "the [blue]"},
+		{name: "the paragraph above changes too", before: "red:One fox jumps over.|own:My phrase reads [blue] in this line.",
+			live:   "red:One fox jumps over.|own:My phrase reads [bl NEW ue] in this line.",
+			upload: "One fox leaps over.|My phrase reads blue in that line.", marked: "One fox leaps over.|My phrase reads [blue] in that line."},
+		{name: "the upload holds the live words", live: "own:the [bl NEW ue]", upload: "that bl NEW ue or blue", marked: "that [bl NEW ue] or blue"},
+		{name: "the upload holds it two times", live: "own:the [bl NEW ue]", upload: "the blue or blue", marked: orphan},
+		{name: "the upload deletes the live words and keeps another copy of it", live: "own:the [bl NEW ue] or blue", upload: "the red or blue", marked: orphan},
+		{name: "the upload holds the live words two times and it once", live: "own:the [bl NEW ue]", upload: "bl NEW ue, bl NEW ue or blue", marked: orphan},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, placesOpenComment, true)
+			if row.before != "" {
+				document.settles(row.before + "|tail:tail")
+			}
+			document.peerWrites(row.live + "|tail:tail")
+			document.uploads(row.upload + "|tail")
+			want := row.marked
+			if want == orphan {
+				want = row.upload
+			}
+			got := document.reads()
+			if got.marked != want+"|tail" || got.orphaned != (row.marked == orphan) {
+				t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", row.marked == orphan)
+			}
+		})
+	}
+}
+
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	for _, block := range tree.Children {
 		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}
@@ -134,43 +197,40 @@ func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	return tree
 }
 
-func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
+func TestAnOldBlockWithItsOwnUploadedBlockRefusesFromThreeQuartersOfTheWords(t *testing.T) {
 	t.Parallel()
-	parse := func(markdown string) *pmdoc.Node {
-		tree, err := pmdoc.Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", markdown, err)
-		}
-		return tree
+	const uploadedOwn = "One two three four five six seven eight nine ten eleven."
+	const own = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty more."
+	const drawnOwn = "[One two three] four five six seven eight nine ten eleven."
+	const eight, eightNow = "Red blue green grey five six seven eight nine ten eleven.", "Rose blue green grey five six seven eight nine ten eleven."
+	const nine, nineNow = "Red blue green four five six seven eight nine ten eleven.", "Rose blue green four five six seven eight nine ten eleven."
+	live := func(rival string) string {
+		return "Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n"
 	}
-	live, uploaded := parse("My blue phrase stands in this line.\n"), parse("My blue phrase stands in that line.\n")
-	alike := newAlikeBlocks(uploadAnchors{live: live, target: uploaded})
-	own := live.Children[0]
-	alike.left = 1
-	if _, found := alike.standInFor(own, string(MarkComment), "blue phrase"); !found || alike.undecided[own] {
-		t.Errorf("with one word left the search finds a block: %t, and gives up: %t; want the block", found, alike.undecided[own])
+	next := func(rival string) string {
+		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nKept.\n\n" + rival + "End.\n"
 	}
-	if _, found := alike.standInFor(own, string(MarkComment), "blue phrase"); found || !alike.undecided[own] {
-		t.Errorf("with %d words left the search finds a block: %t, and gives up: %t; want it to give up", alike.left, found, alike.undecided[own])
+	want := func(place, rival string) string {
+		return "Start. | " + place + " | Another text. | Kept. | " + rival + "End."
 	}
-
-	uploaded.Children = append(uploaded.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a ", 1<<20)}}})
-	placing := uploadAnchors{live: live, target: uploaded, liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(uploaded)}
-	at, err := pmdoc.FindQuote(live, "blue phrase", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, marks := make([]anchoredMark, 80), map[pmdoc.MarkRef]pmdoc.MarkFound{}
-	for index := range rows {
-		id := uploadCommentID(index)
-		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		marks[rows[index].markRef()] = pmdoc.MarkFound{Range: at, Quote: "blue phrase"}
-	}
-	places, _, orphans, err := placing.decide(rows, marks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(places) == 0 || orphans == 0 || len(places)+orphans != len(rows) {
-		t.Errorf("an upload of a million words places %d of %d comments and counts %d orphans of its bound, want some of each and no other", len(places), len(rows), orphans)
+	for _, row := range []struct{ name, live, uploaded, want string }{
+		{"8 of 12 words shared, changed in its own place", live(eight), next(eightNow + "\n\n"), want(drawnOwn, eightNow+" | ")},
+		{"8 of 12 words shared, unchanged", live(eight), next(eight + "\n\n"), want(drawnOwn, eight+" | ")},
+		{"9 of 12 words shared, changed in its own place", live(nine), next(nineNow + "\n\n"), want(uploadedOwn, nineNow+" | ")},
+		{"9 of 12 words shared, unchanged", live(nine), next(nine + "\n\n"), want(uploadedOwn, nine+" | ")},
+		{"8 of 12 words shared, with no uploaded block of its own", live(eight), next(""), want(uploadedOwn, "")},
+		{"no other block shares words", live("Nothing here."), next("Nothing here.\n\n"), want(drawnOwn, "Nothing here. | ")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, newOnePlaceService(t), row.live, "One two three", onePlaceOpenComment)
+			if _, err := joinedReplaceText(d.service, d.artifactID, row.uploaded, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatal(err)
+			}
+			anchor := d.anchors[0]
+			drawn := drawPlaces(liveTree(t, d.service, d.artifactID), anchor.mark, anchor.id)
+			if drawn != row.want {
+				t.Errorf("the comment stands on\n\t%s\nwant\n\t%s", drawn, row.want)
+			}
+		})
 	}
 }
