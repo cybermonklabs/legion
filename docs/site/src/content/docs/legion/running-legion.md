@@ -666,9 +666,11 @@ Dispatch read them, delete the files, then install every App from
   both.
 - **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
   block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
-  `model-gateway-callers`, in the cluster where the model gateway reads it. It has no create, no
-  delete, no list and no watch. The record, and what the daemon does without the grant, are in
-  `docs/kubernetes/configuration.md` in the repository, "Caller records".
+  `model-gateway-callers`, in the cluster where the model gateway reads it.
+  It has no create, no delete, no list and no watch.
+  The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
+  Without the object or the grant, the daemon still boots and runs its pods.
+  It writes nothing, logs one warning, and tries again each minute.
 
 ## The worker image
 
