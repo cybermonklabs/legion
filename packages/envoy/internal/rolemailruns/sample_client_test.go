@@ -71,9 +71,8 @@ type held struct {
 	who        string
 	why        string
 
-	losses int
-	silent *call
-	// ownSince is since when each claim has been refused in the name of this session and process.
+	losses    int
+	silent    *call
 	ownSince  time.Time
 	ownTold   bool
 	barred    bool
@@ -552,7 +551,6 @@ func (c *sample) process() string {
 	return c.env.Process
 }
 
-// refusedAsItself goes on with the pauses of a claim_again, and tells the host once that the role stands still.
 func (h *held) refusedAsItself() {
 	if h.ownSince.IsZero() {
 		h.ownSince = time.Now()

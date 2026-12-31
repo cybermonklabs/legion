@@ -85,7 +85,6 @@ func waits(c *scripted) {
 	c.patience = time.Minute
 }
 
-// onRights keeps an act for the next change of the rights, and onPutOff for the next message that the host puts off.
 func onRights(do func(*scripted)) func(*scripted) {
 	return func(c *scripted) {
 		c.mu.Lock()

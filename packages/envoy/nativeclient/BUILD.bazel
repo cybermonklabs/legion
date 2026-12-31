@@ -23,6 +23,11 @@ go_library(
         "holder.go",
         "host.go",
         "inbox.go",
+        "lease.go",
+        "lease_due.go",
+        "lease_events.go",
+        "lease_judge.go",
+        "mail_mode.go",
         "mailbox.go",
         "mailcore.go",
         "mailjudge.go",
@@ -31,6 +36,7 @@ go_library(
         "reactions.go",
         "session.go",
         "status.go",
+        "times.go",
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
     visibility = [
@@ -86,6 +92,21 @@ TOPIC_ANSWERS = ["TestFollows_NoSteadyFaultBringsARoundWithoutAPause"]
 # keep
 MORE_TOPIC_ANSWERS = ["TestFollows_NoSteadyFaultBringsARoundWithoutAPauseFromTheLaterStarts"]
 
+# keep
+LEASE_ANSWERS = [
+    "TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound",
+    "TestLeaseTwoAnswersInTurnMakeNoCallGoRound",
+]
+
+# keep
+LEASE_FAULTS = [
+    "TestLeaseK10ALateLookEndsNoPause",
+    "TestLeaseNoSteadyFaultMakesItsCallsGoRound",
+]
+
+# keep
+LEASE_ORDERS = ["TestLeaseEveryOrderOfAFewEvents"]
+
 go_test(
     name = "nativeclient_test",
     size = "small",
@@ -115,6 +136,23 @@ go_test(
         "inbox_list_test.go",
         "inbox_steady_test.go",
         "inbox_test.go",
+        "late_orders_test.go",
+        "lease_cases_test.go",
+        "lease_checks_test.go",
+        "lease_form_test.go",
+        "lease_late_test.go",
+        "lease_lost_cases_test.go",
+        "lease_lost_test.go",
+        "lease_orders_test.go",
+        "lease_review_test.go",
+        "lease_rows_test.go",
+        "lease_runs_test.go",
+        "lease_scripts_test.go",
+        "lease_steady_test.go",
+        "lease_test.go",
+        "lease_wishes_test.go",
+        "lease_words_test.go",
+        "mail_mode_test.go",
         "mailbox_test.go",
         "mailcore_loop_test.go",
         "mailcore_merge_test.go",
@@ -128,13 +166,14 @@ go_test(
         "rights_test.go",
         "role_mail_runs_test.go",
         "service_test.go",
+        "settling_test.go",
         "status_test.go",
         "wire_live_test.go",
         "words_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS),
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS + LEASE_ANSWERS + LEASE_FAULTS + LEASE_ORDERS),
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
@@ -276,6 +315,48 @@ go_test_part(
     args = [
         "-test.run",
         anchored(MORE_TOPIC_ANSWERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_lease_answers_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(LEASE_ANSWERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_lease_faults_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(LEASE_FAULTS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_lease_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(LEASE_ORDERS),
     ],
     deadline = 60,
     env = {"GOGC": "800"},
