@@ -761,11 +761,16 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 // Dispatch records one defect for each merged input, whose own protected merge stays on main, and
 // returns c alone to its implementer.
 func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	const testPull, testHead = apitest.SettlementPull + 2, "cccccccccccccccccccccccccccccccccccccccc"
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, testPull, testHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, testPull)
+	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "c", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"},
+			"repository": apitest.SettlementRepo, "pull_request": testPull})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
@@ -776,7 +781,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	inputs := []input{
 		{"a", apitest.TaskWorkflowHead, strings.Repeat("a", 40), apitest.SettlementPull},
 		{"b", apitest.LifecycleNextHead, strings.Repeat("e", 40), apitest.SettlementPull + 1},
-		{"c", strings.Repeat("c", 40), "", apitest.SettlementPull + 2},
+		{"c", testHead, "", testPull},
 	}
 	implementer := f.Worker(t, "session-implementer")
 	attempts := make(map[string]string, len(inputs))
@@ -836,10 +841,12 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 // names only K. Dispatch keeps the failed report as one defect of K and tells the architect; K does
 // not return, the tester's pass of F stands, and F's own merge task completes its protected merge.
 func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
 		map[string]any{"id": "f", "role": "implementer", "merges": true},
-		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}})
+		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"},
+			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
