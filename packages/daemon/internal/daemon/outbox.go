@@ -2390,6 +2390,10 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return wait.Routine(wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
 			row.Issue, payload.Role, stopped, err))
 	}
+	if errors.Is(err, notify.ErrNoHolder) && r.project != "" && claim.Token(payload.Role) == claim.ControllerToken(r.project) {
+		return wait.Errorf("%s's role message for the controller %s waits for a session to hold the controller's role: a message sent to the controller is never dropped: %w",
+			row.Issue, payload.Role, err)
+	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
 	switch {

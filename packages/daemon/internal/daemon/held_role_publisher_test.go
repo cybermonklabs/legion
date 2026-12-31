@@ -164,8 +164,8 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		}, "ses_controller")
-		if err := runner.execute(ctx, message(t, runner)); err != nil {
-			t.Fatalf("execute the addressed message while the controller claim waits for its own session: %v", err)
+		if err := runner.execute(ctx, message(t, runner)); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute the addressed message while the controller claim waits for its own session = %v, want it waiting: a message sent to the controller is never dropped", err)
 		}
 		if got := publisher.topics(); len(got) != 0 {
 			t.Fatalf("published to %v while the daemon's controller claim records a session it does not hold", got)
