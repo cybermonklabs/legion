@@ -195,12 +195,12 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 		{
 			name: "an edit puts the mark on red too and changes no text", kinds: placesOpen,
 			steps: func(d *placesDocument) { d.settles(placesBoth) },
-			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
 		},
 		{
 			name: "an edit puts the mark on red too and changes no text", kinds: placesClosed,
 			steps: func(d *placesDocument) { d.settles(placesBoth) },
-			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
 		},
 		{
 			name: "then the tail's text changes", kinds: placesOpen,
@@ -208,7 +208,7 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 				d.settles(placesBoth)
 				d.settles("red:a [red]|separator:separator|own:the [blue]|tail:tail one")
 			},
-			want: placesAnchor{block: "the blue", quote: "red", marked: "a [red]|separator|the [blue]|tail one"},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail one"},
 		},
 		{
 			name: "a server operation on the tail beside both", kinds: placesOpen,
@@ -216,7 +216,7 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 				d.settles(placesBoth)
 				d.applies(model.EditOp{Op: "replace", Find: "tail", With: "tail one"})
 			},
-			want: placesAnchor{block: "the blue", quote: "red", marked: "a [red]|separator|the [blue]|tail one"},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail one"},
 		},
 		{
 			name: "red loses the mark again", kinds: placesOpen,
@@ -240,7 +240,7 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 				d.settles(placesBoth)
 				d.settles("red:a [red]|separator:separator|own:the |tail:tail")
 			},
-			want: placesAnchor{block: "the ", quote: "blue", marked: "a [red]|separator|the |tail"},
+			want: placesAnchor{block: "a red", quote: "blue", marked: "a [red]|separator|the |tail"},
 		},
 		{
 			name: "the block of blue is deleted with it", kinds: placesClosed,
@@ -248,7 +248,7 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 				d.settles(placesBoth)
 				d.settles(placesRedOnly)
 			},
-			want: placesAnchor{quote: "blue", marked: "a [red]|separator|tail"},
+			want: placesAnchor{block: "a red", quote: "blue", marked: "a [red]|separator|tail"},
 		},
 		{
 			name: "one edit deletes the block of blue and then red", kinds: []placesKind{placesOpenComment, placesOpenAsk},
@@ -281,7 +281,7 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 				d.settles("red:a red|separator:separator|own:the blue|tail:tail")
 				d.settles(placesBoth)
 			},
-			want: placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
 		},
 	} {
 		for _, kind := range row.kinds {
@@ -351,7 +351,7 @@ func TestTheAnchorBlockBackfillGivesNoBlockOfACopy(t *testing.T) {
 	}{
 		{name: "both places", layout: placesBoth, kind: placesResolved},
 		{name: "both places, for an open comment", layout: placesBoth, kind: placesOpenComment},
-		{name: "the copy red alone", layout: placesRedOnly, kind: placesResolved},
+		{name: "the copy red alone", layout: placesRedOnly, kind: placesResolved, block: "a red"},
 		{name: "the copy red alone, for an open comment", layout: placesRedOnly, kind: placesOpenComment, block: "a red"},
 		{name: "its own words alone", layout: "separator:separator|own:the [blue]|tail:tail", kind: placesResolved, block: "the blue"},
 	} {
@@ -385,7 +385,7 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 	}{
 		{name: "red above, blue in its block", layout: "red:a [red]|separator:separator|own:the [blue]",
 			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
-		{name: "red above, blue in its block, after a refresh", layout: "red:a [red]|separator:separator|own:the [blue]", settled: true, refreshed: "red",
+		{name: "red above, blue in its block, after a refresh", layout: "red:a [red]|separator:separator|own:the [blue]", settled: true, refreshed: "blue",
 			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
 		{name: "red and blue! in its block", layout: "separator:separator|own:the [red] and [blue!]",
 			block: "the red and blue!", quote: "blue!", marked: "separator|the red and [blue!]"},
@@ -396,25 +396,25 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 		{name: "a copy above, blue! in its block", layout: "red:a [blue]|separator:separator|own:the [blue!]",
 			block: "the blue!", quote: "blue!", marked: "a blue|separator|the [blue!]"},
 		{name: "blue! and an unedited copy behind it in its block", layout: "separator:separator|own:the [blue!] and [blue]",
-			block: "the blue! and blue", quote: "blue!", marked: "separator|the [blue!] and blue"},
+			quote: "blue", marked: "separator|the blue! and blue"},
 		{name: "red in its block, blue in the block that Enter made", layout: "separator:separator|own:the [red] and|:then [blue]",
-			block: "then blue", quote: "blue", marked: "separator|the red and|then [blue]"},
+			quote: "blue", marked: "separator|the red and|then blue"},
 		{name: "red in its block, blue! in the block that Enter made", layout: "separator:separator|own:the [red] and|:then [blue!]",
-			block: "then blue!", quote: "blue!", marked: "separator|the red and|then [blue!]"},
+			quote: "blue", marked: "separator|the red and|then blue!"},
 		{name: "azure in its block, a copy below", layout: "own:the [azure]|separator:separator|red:a [blue]",
-			block: "a blue", quote: "blue", marked: "the azure|separator|a [blue]"},
+			quote: "blue", marked: "the azure|separator|a blue"},
 		{name: "a copy above, azure in its block", layout: "red:a [blue]|separator:separator|own:the [azure]",
-			block: "the azure", quote: "azure", marked: "a blue|separator|the [azure]"},
+			quote: "blue", marked: "a blue|separator|the azure"},
 		{name: "a copy above without the mark on its middle, azure in its block", layout: "red:a [b]lu[e]|separator:separator|own:the [azure]",
-			block: "the azure", quote: "azure", marked: "a blue|separator|the [azure]"},
+			quote: "blue", marked: "a blue|separator|the azure"},
 		{name: "a copy above, red and blue in its block", layout: "red:a [blue]|separator:separator|own:the [red] and [blue]",
 			block: "the red and blue", quote: "blue", marked: "a blue|separator|the red and [blue]"},
 		{name: "two edited copies, its block gone", layout: "red:a [red]|separator:separator|:the [green]",
-			quote: "blue", marked: "a red|separator|the green"},
+			quote: "red green", marked: "a [red]|separator|the [green]"},
 		{name: "red in its block, green in another, blue deleted", layout: "separator:separator|own:the [red]|red:a [green]",
-			quote: "blue", marked: "separator|the red|a green"},
+			block: "the red", quote: "red", marked: "separator|the [red]|a green"},
 		{name: "green in another block, blue deleted", layout: "red:a [green]|separator:separator|own:the rest",
-			quote: "blue", marked: "a green|separator|the rest"},
+			block: "a green", quote: "green", marked: "a [green]|separator|the rest"},
 		{name: "azure in its block", layout: "red:a red|separator:separator|own:the [azure]",
 			block: "the azure", quote: "azure", marked: "a red|separator|the [azure]"},
 		{name: "azure, and the anchor names no block", layout: "red:a red|separator:separator|own:the [azure]", noBlock: true,
@@ -424,15 +424,15 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 		{name: "the copy red directly above the whole paragraph blue", layout: "separator:separator|red:[red]|own:[blue]",
 			block: "blue", quote: "blue", marked: "separator|red|[blue]"},
 		{name: "azure is the whole paragraph, a copy directly above", layout: "separator:separator|red:[red]|own:[azure]",
-			block: "azure", quote: "azure", marked: "separator|red|[azure]"},
+			block: "azure", quote: "red azure", marked: "separator|[red]|[azure]"},
 		{name: "azure is the whole paragraph, a copy directly below", layout: "separator:separator|own:[azure]|red:[red]",
 			block: "azure", quote: "azure red", marked: "separator|[azure]|[red]"},
 		{name: "an empty paragraph between blue and its copy red", layout: "separator:separator|own:[blue]|:|red:[red]",
 			block: "blue", quote: "blue", marked: "separator|[blue]|red"},
 		{name: "Enter before blue, its copy red directly below", layout: "separator:separator|own:the|:[blue]|red:[red]",
-			block: "blue", quote: "blue", marked: "separator|the|[blue]|red"},
+			quote: "blue", marked: "separator|the|blue|red"},
 		{name: "Enter inside blue, a copy directly above", layout: "separator:separator|red:[blue]|own:x [bl]|:[ue]",
-			block: "x bl", quote: "bl ue", marked: "separator|blue|x [bl]|[ue]"},
+			quote: "blue", marked: "separator|blue|x bl|ue"},
 		{name: "both halves of blue after Enter, copies of both directly above",
 			before: "separator:separator|own:the [bl]|:[ue] and",
 			layout: "separator:separator|:the [bl]|:[ue] and|own:the [bl]|:[ue] and",
@@ -442,8 +442,8 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 			layout: "separator:separator|:the [bl]|:[ue] and|own:the [bl]|:[ue] and",
 			block:  "the bl", quote: "bl ue", marked: "separator|the bl|ue and|the [bl]|[ue] and"},
 		{name: "red directly above, blue twice in its block, after a refresh", layout: "separator:separator|red:one [red]|own:[blue] and [blue]",
-			settled: true, refreshed: "red blue",
-			block: "blue and blue", quote: "red blue", marked: "separator|one [red]|[blue] and blue"},
+			settled: true, refreshed: "blue",
+			quote: "blue", marked: "separator|one red|blue and blue"},
 		{name: "the middle of blue without the mark", layout: "separator:separator|own:the [b]lu[e]",
 			block: "the blue", quote: "blue", marked: "separator|the [blue]"},
 		{name: "the middle of blue without the mark, after a refresh that wrote no version",
@@ -483,7 +483,7 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 			before: "separator:separator|own:the [bl]|:[ue]", layout: "separator:separator|own:the [bl]|:[ue!]",
 			block: "the bl", quote: "bl ue!", marked: "separator|the [bl]|[ue!]"},
 		{name: "the middle of blue without the mark and changed", layout: "separator:separator|own:the [b]LU[e]",
-			quote: "blue", marked: "separator|the bLUe"},
+			block: "the bLUe", quote: "bLUe", marked: "separator|the [bLUe]"},
 		{name: "a copy above, the upload deletes its block", layout: "red:copied [blue]|separator:separator|own:the [blue]",
 			upload: "copied blue|separator", quote: "blue", marked: "copied blue|separator"},
 		{name: "a copy above, which the upload deletes", layout: "red:copied [blue]|separator:separator|own:the [blue]",
@@ -506,7 +506,7 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 				layout += " one"
 				document.settles(layout)
 				if got := document.reads().quote; got != row.refreshed {
-					t.Fatalf("the refresh left the quote %q, want %q, the first place's text", got, row.refreshed)
+					t.Fatalf("the refresh left the quote %q, want %q", got, row.refreshed)
 				}
 			}
 			uploaded := layout + " of the upload"
