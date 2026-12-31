@@ -117,8 +117,8 @@ func TestAKeylessListenerNeverDeliversOrWakesForInvalidKeyedMarks(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence); err == nil {
-			t.Fatalf("invalid metadata %q was accepted", metadata)
+		if withdrawn, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
+			t.Fatalf("the frame of a copy with metadata %q reads as withdrawn %t (%v), want withdrawn: nobody delivers that copy", metadata, withdrawn, err)
 		}
 	}
 	const role, holder = "invalid-keyed-mark", "ses_invalid_keyed_mark"

@@ -4341,6 +4341,7 @@ One builder makes the logical id from those coordinates; writers never recover t
 A keyed kept publication with missing or invalid coordinates is refused before storage.
 A keyless compatible reader validates that metadata against the trusted lane and envelope for keyed copies and uses the existing parser for clear copies, whose headers remain unchanged except that a withdrawal mark carries no receipt headers.
 Caller-supplied headers on ordinary lanes confer no authority, and malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
+A kept copy with such metadata reaches nobody, so the listener keeps a repeat that meets it anew, and a late forward whose takeover copy it is counts as withdrawn and is sent again.
 A compatible direct-send reader accepts the exact legacy id or a canonical keyed id without recalculating it with a key.
 It retains subject, sequence, body, publication-coordinate and compare-and-set checks, and refuses missing or malformed ids and server-written records, including `no_hdr` answers.
 Only keyed listener admission reserves predictable future-copy room before accepting the original request.

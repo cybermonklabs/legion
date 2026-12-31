@@ -905,10 +905,7 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 		return true, nil
 	}
 	item := frame.Envelope()
-	if bus.InvalidKeptIdentity(stored, item, role) {
-		return false, fmt.Errorf("role %s's kept copy at %d has invalid identity metadata", role, seq)
-	}
-	return isWithdrawnFrame(item, stored, role), nil
+	return bus.InvalidKeptIdentity(stored, item, role) || isWithdrawnFrame(item, stored, role), nil
 }
 
 type roleFrameResult struct {

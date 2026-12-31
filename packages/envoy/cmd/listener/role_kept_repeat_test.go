@@ -816,6 +816,43 @@ func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
 	}
 }
 
+func TestATakenCopyWithInvalidCoordinatesHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+	client := rig.harness.client
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	message := func(words string) contracts.Envelope {
+		return passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), words)
+	}
+	first, later := message("a message whose takeover copy is damaged"), message("a message behind it")
+	frame := roleForward{item: first, sessionID: passHolder}.forwarded()
+	frame.DedupeKey = callersForwardKey(first)
+	keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
+	frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
+	taken := buildTakenRoleCopy(passRole, frame, late, keep)
+	rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
+	keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
+	keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
+	rig.drainsItsLane(t)
+	requireInOrder(t, "the holder, past the frame stored late,", rig.forwards(t, passHolder), first, first, later)
+}
+
+func TestARepeatOfAMessageWhoseKeptCopyHasInvalidCoordinatesIsKeptAnew(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose kept copy is damaged")
+	lane, identity := bus.KeptRoleSubject(passRole), keptRoleIdentity(passRole, item)
+	damaged := rig.plants(t, lane, marshalListenerEnvelope(t, item), plantedID(t, rig.harness.client, identity.LogicalID()))
+	rig.sendsItsOwn(t, &item, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	if kept := rig.stored(t, lane); len(kept) != 2 || kept[1].Keep.Copy == nil || kept[1].Keep.Copy.After != damaged {
+		t.Errorf("the lane holds %+v, want the damaged copy and one stored after it", kept)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.awaitLaneDrained(t)
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), item)
+}
+
 func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
 	const role, holder = "long-key-role", "ses_long_key_holder"

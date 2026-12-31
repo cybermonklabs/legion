@@ -283,21 +283,27 @@ func endsAMintedKeyBeforeItsLast(chain []string) bool {
 	return len(chain) > 1 && slices.ContainsFunc(chain[:len(chain)-1], func(kind string) bool { return kind != chainOtherKey && kind != chainWithdrawn })
 }
 
-func plantWithdrawn(t *testing.T, client *bus.Client, role, holder string, frame contracts.Envelope, msgID string, receipt bus.KeptReceipt) uint64 {
+func plantLateFrame(t *testing.T, client *bus.Client, holder string, frame contracts.Envelope, msgID string, keep bus.Keep) (contracts.Envelope, uint64) {
 	t.Helper()
-	keep := bus.ForwardKeep(frame.Topic, bus.Keep{Receipt: receipt})
 	frame.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
 	ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), contracts.LegacyAgentSubject(holder), frame, msgID, keep)
 	if err != nil || ack.Duplicate {
-		t.Fatalf("UNKNOWN: plant a withdrawn copy: %+v, %v; want it stored", ack, err)
+		t.Fatalf("UNKNOWN: plant a frame stored late: %+v, %v; want it stored", ack, err)
 	}
+	return frame, ack.Sequence
+}
+
+func plantWithdrawn(t *testing.T, client *bus.Client, role, holder string, frame contracts.Envelope, msgID string, receipt bus.KeptReceipt) uint64 {
+	t.Helper()
+	keep := bus.ForwardKeep(frame.Topic, bus.Keep{Receipt: receipt})
+	frame, late := plantLateFrame(t, client, holder, frame, msgID, keep)
 	key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-	keep.Receipt, keep.WriterCopy = bus.KeptReceipt{}, takenCopyIdentity(role, key, ack.Sequence)
-	mark, err := client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(role), withdrawnFrame(frame, key, ack.Sequence), keep.WriterCopy.LogicalID(), keep)
+	keep.Receipt, keep.WriterCopy = bus.KeptReceipt{}, takenCopyIdentity(role, key, late)
+	mark, err := client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(role), withdrawnFrame(frame, key, late), keep.WriterCopy.LogicalID(), keep)
 	if err != nil || mark.Duplicate {
-		t.Fatalf("UNKNOWN: mark the copy at %d withdrawn: %+v, %v; want the mark stored", ack.Sequence, mark, err)
+		t.Fatalf("UNKNOWN: mark the copy at %d withdrawn: %+v, %v; want the mark stored", late, mark, err)
 	}
-	return ack.Sequence
+	return late
 }
 
 func plantedID(t *testing.T, client *bus.Client, logical string) string {
