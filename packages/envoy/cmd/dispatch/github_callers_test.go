@@ -57,6 +57,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// Include CommitOnBranch when tracing GitHub reads: deploy attribution uses it to compare
+// a deploy commit with a pull request's merge commit.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -293,7 +295,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			loop(ctx, func(context.Context, githubreads.Read, bool, string) error {
+			loop(ctx, func(context.Context, githubreads.Read, bool, githubreads.Failure) error {
 				once.Do(func() { close(ended) })
 				return nil
 			})

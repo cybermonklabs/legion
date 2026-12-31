@@ -287,15 +287,13 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			where state = $1 and resolution->>'kind' = $2
 			order by id limit 1
 		)
-		update asks a set state = $3, resolution = null
-		from withdrawn where a.id = withdrawn.id
-		returning a.id::text, withdrawn.resolution::text
+		select withdrawn.id::text, withdrawn.resolution::text
+		from withdrawn cross join lateral by_hand.settle(withdrawn.id, $3)
 	`, asks.StateResolved, model.AskResolutionWithdrawn, asks.StateOpen).Scan(&askID, &resolution); err != nil {
 		t.Fatalf("set a withdrawn ask of a closed issue open: %v", err)
 	}
 	refuses(fmt.Sprintf("a closed issue whose ask %s is open", askID), func() error {
-		_, err := pool.Exec(ctx, `update asks set state = $2, resolution = $3::jsonb where id = $1::uuid`,
-			askID, asks.StateResolved, resolution)
+		_, err := pool.Exec(ctx, `select by_hand.settle($1, $2, null, $3)`, askID, asks.StateResolved, resolution)
 		return err
 	})
 

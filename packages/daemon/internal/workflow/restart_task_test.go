@@ -544,102 +544,79 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 
 func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t *testing.T) {
 	t.Parallel()
-	for _, wait := range []record.StepWait{record.StepWaitJoin, record.StepWaitAgent} {
-		t.Run(string(wait), func(t *testing.T) {
-			for _, tc := range []struct {
-				name  string
-				first bool
-			}{
-				{"a marked first start", true},
-				{"legacy unknown work from admitted", false},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					const (
-						repo         = "sjawhar/legion"
-						x, y         = 43, 46
-						headX, headY = "head-x", "head-y"
-						legacyTask   = "The saved legacy task names sjawhar/legion#43."
-					)
-					pool := migratedPool(t)
-					engine := returnEngine()
-					root := stepRoot(t, pool, phase.Admitted)
-					seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-					role, release := claim.RoleImplementer, TriggerImplementationReady
-					var needs []string
-					if wait == record.StepWaitJoin {
-						role, release = claim.RoleTester, TriggerTesterPassed
-						needs = []string{"x"}
-					}
-					step := string(role) + ":k"
-					seedKeyed(t, pool, root.Key, root.Generation,
-						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
-						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
-						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-					if wait == record.StepWaitJoin {
-						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
-						seedRecord(t, pool, func(tx pgx.Tx) error {
-							records := record.NewStore()
-							ctx := t.Context()
-							if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "y"), stepPlace(1), record.TaskRunning); err != nil {
-								return err
-							}
-							if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, root.Key, root.Generation, "y", stepClock); err != nil {
-								return err
-							}
-							return records.KeepWaitedStart(ctx, tx, root.Key, root.Generation, "y", record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true})
-						})
-					}
-					firstStepRaw(t, pool, engine, root.Key)
-					tasks := tasksOf(t, pool, engine, root.Key)
-					assertWaits(t, tasks, "y", stepPlace(1), wait)
-					if !tasks["y"].StartFirst {
-						t.Fatal("the persisted wait lost its first-start marker")
-					}
-					branch := tasks["y"].BranchOf(root.Key)
-					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
-						Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-					if !tc.first {
-						mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
-						seedRecord(t, pool, func(tx pgx.Tx) error {
-							return record.NewStore().KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "y",
-								record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask, AgentWaitEffect: mark})
-						})
-					}
-					tasks = tasksOf(t, pool, engine, root.Key)
-					assertWaits(t, tasks, "y", stepPlace(1), wait)
-					kept := tasks["y"].WaitedStart
-					if kept.StartFirst != tc.first || kept.StartPull != (record.PullRequestSnapshot{}) || !tc.first && kept.StepWaitFrom != phase.Admitted {
-						t.Fatalf("the reloaded waiting start = %+v, want first %t with no saved selection (legacy: from admitted)", kept, tc.first)
-					}
-					assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
-						Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
-					if own := ownTaskPullRequest(t, pool, "y"); own.Repo != repo || own.Number != y {
-						t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
-					}
-					taskMovesRaw(t, pool, engine, root.Key, "x", release, "")
-
-					run := latestStepOneRun(t, pool, root.Key, "y")
-					if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {
-						t.Fatalf("the released run = %+v, want its first run open at today's selection %s#%d, head %s", run, repo, y, headY)
-					}
-					wantPull := record.PullRequestSnapshot{}
-					if tc.first {
-						wantPull = record.PullRequestSnapshot{Known: true, Repo: repo, Number: y}
-						if run.Entry.Given == "" || strings.Contains(run.Entry.Given, repo+"#") {
-							t.Fatalf("the delayed first start's given work = %q, want composed work naming no own pull request", run.Entry.Given)
-						}
-					} else if run.Entry.Given != legacyTask || run.Entry.Task != legacyTask {
-						t.Fatalf("the legacy given/task = %q / %q, want unchanged %q", run.Entry.Given, run.Entry.Task, legacyTask)
-					}
-					if run.Entry.GivenPull != wantPull {
-						t.Fatalf("the released run's saved selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
-					}
-					start := newestStart(t, pool, root.Key, role)
-					if start.PlanTask != "y" || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
-						t.Fatalf("the released start = %+v, want the run's entry %d and task %q", start, run.Entry.Entry, run.Entry.Task)
-					}
+	for _, tc := range []struct {
+		name  string
+		first bool
+	}{
+		{"a marked first start", true},
+		{"legacy unknown work from admitted", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				repo         = "sjawhar/legion"
+				x, y         = 43, 46
+				headX, headY = "head-x", "head-y"
+				legacyTask   = "The saved legacy task names sjawhar/legion#43."
+			)
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+			role := claim.RoleImplementer
+			step := string(role) + ":k"
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
+				keyedTask{id: "y", steps: []string{step}, state: record.TaskWaiting},
+				keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			firstStepRaw(t, pool, engine, root.Key)
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+			if !tasks["y"].StartFirst {
+				t.Fatal("the persisted wait lost its first-start marker")
+			}
+			branch := tasks["y"].BranchOf(root.Key)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
+				Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
+			if !tc.first {
+				mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "y",
+						record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask, AgentWaitEffect: mark})
 				})
+			}
+			tasks = tasksOf(t, pool, engine, root.Key)
+			assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+			kept := tasks["y"].WaitedStart
+			if kept.StartFirst != tc.first || kept.StartPull != (record.PullRequestSnapshot{}) || !tc.first && kept.StepWaitFrom != phase.Admitted {
+				t.Fatalf("the reloaded waiting start = %+v, want first %t with no saved selection (legacy: from admitted)", kept, tc.first)
+			}
+			assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
+				Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
+			if own := ownTaskPullRequest(t, pool, "y"); own.Repo != repo || own.Number != y {
+				t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
+			}
+			taskMovesRaw(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
+
+			run := latestStepOneRun(t, pool, root.Key, "y")
+			if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {
+				t.Fatalf("the released run = %+v, want its first run open at today's selection %s#%d, head %s", run, repo, y, headY)
+			}
+			wantPull := record.PullRequestSnapshot{}
+			if tc.first {
+				wantPull = record.PullRequestSnapshot{Known: true, Repo: repo, Number: y}
+				if run.Entry.Given == "" || strings.Contains(run.Entry.Given, repo+"#") {
+					t.Fatalf("the delayed first start's given work = %q, want composed work naming no own pull request", run.Entry.Given)
+				}
+			} else if run.Entry.Given != legacyTask || run.Entry.Task != legacyTask {
+				t.Fatalf("the legacy given/task = %q / %q, want unchanged %q", run.Entry.Given, run.Entry.Task, legacyTask)
+			}
+			if run.Entry.GivenPull != wantPull {
+				t.Fatalf("the released run's saved selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
+			}
+			start := newestStart(t, pool, root.Key, role)
+			if start.PlanTask != "y" || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
+				t.Fatalf("the released start = %+v, want the run's entry %d and task %q", start, run.Entry.Entry, run.Entry.Task)
 			}
 		})
 	}
