@@ -23,9 +23,12 @@ import (
 // claims of the tree are all the claims the tree will have. Each claim is closed as a row's close closes it:
 // its session ends, and the claim stays queued with its session, so nothing is dropped. The claims of an issue
 // that has left the tree are left to the stops of that issue's own rows, and the claims of a member the linger
-// leaves running are left running, as the linger leaves them (workflow's leftRunning).
+// leaves running are left running, as the linger leaves them (workflow's leftRunning). A close row decided before
+// the start row of the claim's run does not count as naming it: the machine refuses that row's close as outdated
+// (RequestTreeClose.DecidedAt), so this close ends that run, decided now, after its start. A retro is left to its own
+// ends: a closed issue's retro starts after its tree's close rows were written, and the cleanup waits for it.
 func (r *outbox) closeUnnamedTreeClaims(ctx context.Context, tree string, linger uint64) error {
-	named := map[claim.Token]bool{}
+	named := map[claim.Token]int64{}
 	members := map[string]bool{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		clear(named)
@@ -47,7 +50,9 @@ func (r *outbox) closeUnnamedTreeClaims(ctx context.Context, tree string, linger
 			if err != nil {
 				return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 			}
-			named[token] = true
+			if at, seen := named[token]; !seen || row.ID > at {
+				named[token] = row.ID
+			}
 		}
 		issues, err := r.records.TreeIssues(ctx, tx, tree)
 		if err != nil {
@@ -69,7 +74,8 @@ func (r *outbox) closeUnnamedTreeClaims(ctx context.Context, tree string, linger
 	}
 	for _, member := range slices.Sorted(maps.Keys(members)) {
 		unnamed := r.claimsOfIssueWhere(member, func(c supervise.Claim) bool {
-			return c.Tree == tree && !c.Over && !c.RunsNothing() && !named[c.Token]
+			at, seen := named[c.Token]
+			return c.Tree == tree && !c.Over && !c.RunsNothing() && c.Role != claim.RoleRetro && (!seen || at > 0 && c.LastStartRow > at)
 		})
 		for _, machine := range unnamed {
 			held := machine.Published()
