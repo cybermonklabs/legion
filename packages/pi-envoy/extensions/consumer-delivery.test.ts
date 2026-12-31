@@ -607,6 +607,43 @@ describe("consumer delivery", () => {
     })
   );
 
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
+
   // If this test fails because it is brittle, delete it.
   test(
     "a frame still held when the host switches to another session is closed as switch, its summary just before its nak",

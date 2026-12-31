@@ -467,6 +467,58 @@ test(
   })
 );
 
+for (const [when, isRefusedFirst] of [
+  ["before", true],
+  ["after", false],
+] as const) {
+  test(
+    `a post refused ${when} its subagent left the topic no longer holds the saved point back`,
+    inRow(async () => {
+      const topic = "notifications.team.alpha";
+      const label = `left-${when}`;
+      const { ChildRefusedError }: typeof import("./ended-subagent-mail") = await import(
+        `./ended-subagent-mail.ts?${label}`
+      );
+      const host = await bootRecordedHost(label, new ConfirmedJournal());
+      const relay = resolveSubagentTopicRelay(
+        `/sessions/${RECORDED_SESSION}/Scout.jsonl`,
+        "ses_child"
+      );
+      if (relay === undefined) throw new Error("the session has no relay for its subagents");
+      const saving = Promise.withResolvers<void>();
+      const child: SubagentTopicTarget = {
+        topics: new Map(),
+        open: () => true,
+        deliver: () => saving.promise,
+      };
+      await relay.subscribe(child, [topic]);
+      const post = host.relay(10, sessionMail("saving", { topic }), {
+        subject: topic,
+        storedAt: Date.now(),
+      });
+      const refuse = async () => {
+        saving.reject(new ChildRefusedError("at-work"));
+        await settlement(host, post);
+        expect(host.settled(post)).toEqual(["nak"]);
+      };
+      if (isRefusedFirst) await refuse();
+      await settlement(host, host.relay(11, sessionMail("next")));
+      await settle();
+      const saved = () => positionsIn(host.journal().rows).at(-1)?.sequence;
+      expect(saved()).toBe(9);
+
+      await relay.unsubscribe(child, [topic]);
+      if (!isRefusedFirst) {
+        await settle();
+        expect(saved()).toBe(9);
+        await refuse();
+      }
+      await settle();
+      expect(saved()).toBe(11);
+    })
+  );
+}
+
 test(
   "an empty topic in a subscribe is refused by name, and the session still gets its mail",
   inRow(async () => {
