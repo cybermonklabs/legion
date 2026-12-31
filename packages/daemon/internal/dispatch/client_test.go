@@ -901,9 +901,9 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
-		case "/api/v1/github/app-installation/acme/widgets":
+		case "/api/v2/repositories/acme/widgets/app-installation":
 			writeJSON(t, w, map[string]bool{"installed": true})
-		case "/api/v1/github/app-installation/acme/gadgets":
+		case "/api/v2/repositories/acme/gadgets/app-installation":
 			writeJSON(t, w, map[string]bool{"installed": false})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})

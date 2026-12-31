@@ -30,6 +30,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/github",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
