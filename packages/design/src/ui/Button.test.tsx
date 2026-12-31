@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Button, type ButtonProps } from "./Button";
 import { Collapsible } from "./Collapsible";
+import { CONTROL_TARGET } from "./control-size";
 import { Menu, MenuTrigger } from "./Menu";
 import { TooltipsOff } from "./TooltipsOff";
 
@@ -14,11 +15,22 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-test("a small secondary button keeps the native focus outline", () => {
+// If this test fails because it is brittle, delete it.
+test("a compact secondary button keeps the narrow-screen target and the shared focus ring", () => {
+  render(<Button variant="secondary-compact">Stop</Button>);
+  const button = screen.getByRole("button", { name: "Stop" });
+  expect(button.className).toBe(
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
+  );
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+});
+
+test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("outline");
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+  expect(button.className).toContain(CONTROL_TARGET);
+  expect(button.className).toContain("whitespace-nowrap");
 });
 
 test.each([

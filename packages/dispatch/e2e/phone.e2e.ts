@@ -246,7 +246,13 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
           if (!(active instanceof HTMLElement) || !container.contains(active)) {
             return "outside the sheet";
           }
-          return `${active.localName} ${active.getAttribute("aria-label") ?? active.textContent?.trim() ?? ""}`;
+          const label =
+            active instanceof HTMLTextAreaElement
+              ? active.labels[0]?.textContent?.trim()
+              : undefined;
+          const name =
+            active.getAttribute("aria-label") ?? label ?? active.textContent?.trim() ?? "";
+          return `${active.localName} ${name}`;
         })
       );
     }
