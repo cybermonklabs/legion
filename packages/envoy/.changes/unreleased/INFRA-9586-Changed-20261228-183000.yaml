@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
   The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
-  the stream holds it, where its writes of the stream's settings dropped it. This is stream
+  it reads it right before each write, where its writes of the stream's settings dropped it. A
+  change of the setting between that read and the write can still be undone. This is stream
   generation 10: a listener of generation 9 leaves a stream of generation 10 as it is. The session
   listener's retention durable takes the generation's name, `keep-to-max-age-g10`, so a start deletes
   the one before.

@@ -39,7 +39,7 @@ func (rig *DocumentSocketTokenRig) AsPerson(t *testing.T, method, path string, b
 
 func (rig *DocumentSocketTokenRig) IssueSpec(t *testing.T, project, title, spec string) string {
 	t.Helper()
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": title, "spec": spec})
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": project, "title": title, "spec": spec})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file %q in %s: status=%d body=%s", title, project, created.Code, created.Body.String())
 	}
