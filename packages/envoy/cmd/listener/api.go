@@ -2563,12 +2563,17 @@ func (d *listenerDeps) refreshClaimant(ctx context.Context, sessionID, machineID
 func (d *listenerDeps) recordClaimant(ctx context.Context, r *http.Request, logger *logging.Logger, role, sessionID string, registration session.ClaimRegistration) error {
 	projects := registeringProjects(r)
 	_, brokerToken := brokerCaller(r)
-	recorded, err := d.sessions.ClaimCredentialWithin(ctx, sessionID, registration, projects, brokerToken)
+	claimed, err := d.sessions.ClaimCredentialWithin(ctx, sessionID, registration, projects, brokerToken)
 	if err != nil {
 		return hideClaimant(logger, "listener role claim landed, but the claimant's credential was not recorded; its answer names no session",
 			role, sessionID, "the claim of role "+role+" stands, but the claimant's credential was not recorded", err)
 	}
-	if recorded {
+	if claimed.LaterClaimAt != 0 {
+		logger.Warn("listener role claim landed, but a later claim of the session recorded its credential first; the session keeps the later claim's projects",
+			slog.String("role", role), slog.String("session_id", sessionID),
+			slog.Time("claimed_at", time.UnixMilli(registration.UpdatedAt)), slog.Time("later_claimed_at", time.UnixMilli(claimed.LaterClaimAt)))
+	}
+	if claimed.Recorded {
 		d.admitClaimant(r, sessionID, true)
 		d.consumers.resumeHeld(r, sessionID)
 	}

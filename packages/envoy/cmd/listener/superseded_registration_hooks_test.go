@@ -375,6 +375,47 @@ func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 	}
 }
 
+// TestAClaimThatALaterOneOvertookSaysSo: a session claims its role with a token for INFRA and PRIV, and
+// before that claim records its projects, it claims the role again with a token for INFRA. Both are
+// answered 200, and the session keeps the later claim's projects. The listener logs the role and the
+// times of both claims.
+func TestAClaimThatALaterOneOvertookSaysSo(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	entries := &bucketWriteProbe{}
+	c.reopenSessions(t, entries.wrap)
+	c.register(t, http.StatusOK, c.token("INFRA", "PRIV"), c.topics("INFRA")...)
+	var writes atomic.Int64
+	entries.set(func() {
+		entries.beforeUpdate = func(key string) {
+			if key == accessSession && writes.Add(1) == 2 {
+				requireStatus(t, c.claim(t, c.token("INFRA")), http.StatusOK, "the later claim")
+			}
+		}
+	})
+	requireStatus(t, c.claim(t, c.token("INFRA", "PRIV")), http.StatusOK, "the earlier claim")
+	c.requireStoredProjects(t, "INFRA")
+
+	var said []string
+	for line := range strings.Lines(c.rig.harness.logs.String()) {
+		if strings.Contains(line, "a later claim of the session recorded its credential first") {
+			said = append(said, line)
+		}
+	}
+	var line struct {
+		Role    string    `json:"role"`
+		Session string    `json:"session_id"`
+		Claimed time.Time `json:"claimed_at"`
+		Later   time.Time `json:"later_claimed_at"`
+	}
+	if len(said) != 1 {
+		t.Fatalf("the listener logged %d lines of a claim that a later one overtook, want 1: %q", len(said), said)
+	}
+	if err := json.Unmarshal([]byte(said[0]), &line); err != nil || line.Role != "INFRA.access-reviewer" || line.Session != accessSession || line.Claimed.IsZero() || !line.Later.After(line.Claimed) {
+		t.Fatalf("the listener logged %s (%v), want the role, the session and the two times in order", said[0], err)
+	}
+}
+
 // TestARefusedRegistrationStoresNoTopicThatTheSessionUnsubscribed: a registration refused for PRIV's
 // topic is about to take that topic out of the session's row, or has just taken it. A newer
 // registration with a token for both projects is stored, and the session then unsubscribes from PRIV's

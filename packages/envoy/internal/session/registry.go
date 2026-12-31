@@ -1393,23 +1393,38 @@ func (c ClaimRegistration) recordedOn(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.ClaimedAt == c.UpdatedAt
 }
 
+// ClaimedCredential is what became of a role claim's credential on the session's entry.
+type ClaimedCredential struct {
+	// Recorded says that the entry holds it.
+	Recorded bool
+	// LaterClaimAt is the refresh time, in Unix milliseconds, of the later claim whose credential the
+	// entry holds in its place, 0 for none.
+	LaterClaimAt int64
+}
+
 // ClaimCredentialWithin records the credential of a role claim that landed on sessionID's entry:
 // projects, those its token names, and whether that is a broker token. A broker token that names no
 // project leaves the entry's credential as one nothing recorded, as NarrowTokenProjectsWithin does, so
 // only a service's claim records a session as one of no project, which every token is shown. It
 // writes only while the entry is that of registration, the one the claim's refresh left, and no claim
-// that refreshed it later has recorded its own credential there (ClaimedAt), and reports whether the
-// entry then holds the claim's credential. A later refresh alone takes nothing from it, since the
+// that refreshed it later has recorded its own credential there (ClaimedAt), and answers whether the
+// entry then holds the claim's credential, and the time of the later claim that kept it out. A later refresh alone takes nothing from it, since the
 // claim that made it may be refused. It writes also where the entry holds that credential already,
 // and moves NarrowedUntil on: the refresh, which a refused claim makes too, moves only the entry's
 // times.
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects TokenProjects, brokerToken bool) (bool, error) {
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects TokenProjects, brokerToken bool) (ClaimedCredential, error) {
 	missing := errors.New("the bucket holds no entry of the session")
-	holds := false
+	var claimed ClaimedCredential
 	_, err := r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", missing, func(entry *SessionEntry) bool {
-		if holds = entry.AdmissionToken == registration.AdmissionToken && entry.ClaimedAt <= registration.UpdatedAt; !holds {
+		claimed = ClaimedCredential{}
+		if entry.AdmissionToken != registration.AdmissionToken {
 			return false
 		}
+		if entry.ClaimedAt > registration.UpdatedAt {
+			claimed.LaterClaimAt = entry.ClaimedAt
+			return false
+		}
+		claimed.Recorded = true
 		entry.ClaimedAt = registration.UpdatedAt
 		entry.BrokerToken, entry.CredentialAt = brokerToken, entry.UpdatedAt
 		entry.SetTokenProjects(projects)
@@ -1420,9 +1435,12 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 		return true
 	}, nil)
 	if err == missing {
-		return false, nil
+		return ClaimedCredential{}, nil
 	}
-	return holds && err == nil, err
+	if err != nil {
+		return ClaimedCredential{}, err
+	}
+	return claimed, nil
 }
 
 // KeptProjects answers what stays of the projects recorded for a session once it registers with a

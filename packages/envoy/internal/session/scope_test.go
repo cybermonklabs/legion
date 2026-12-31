@@ -226,8 +226,8 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if recorded, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil || recorded != (row.between == nil) {
-					t.Fatalf("record the claim's credential: recorded %t, %v; want %t", recorded, err, row.between == nil)
+				if claimed, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil || claimed.Recorded != (row.between == nil) {
+					t.Fatalf("record the claim's credential: %+v, %v; want recorded %t", claimed, err, row.between == nil)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
 				if err != nil || !found {
