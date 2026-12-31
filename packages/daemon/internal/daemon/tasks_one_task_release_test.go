@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -114,8 +115,14 @@ var (
 // and place.
 func (r *leftIssueRig) resumedStep(what string) {
 	r.t.Helper()
+	bound := r.stepWait()
+	end := time.Now().Add(bound)
 	for {
-		c, prompt := r.nextPrompt(what)
+		left := time.Until(end)
+		if left <= 0 {
+			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
+		}
+		c, prompt := r.nextPromptWithin(what, left)
 		step, ok := r.briefStepOf(prompt)
 		if !ok {
 			r.passOver(c, prompt)
