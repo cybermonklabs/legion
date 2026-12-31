@@ -826,10 +826,8 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.refuseFanout(b, "ses_a")
 				close(over)
 			}))
-			deliver := listenerDeliveryHandler(cfg)
-			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-			}); err != nil {
+			deliver := coreNATSDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", deliver); err != nil {
 				t.Fatal(err)
 			}
 			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
@@ -871,7 +869,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 			testwait.Receive(t, "the delivery's second report to end", over)
 			testwait.Receive(t, "the listener's stop", stopped)
 			rig.requireNamedAtTheStop(t, named...)
-			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+			deliver(&natsgo.Msg{Subject: "notifications.role.late", Data: []byte("no envelope")})
 		})
 	}
 }

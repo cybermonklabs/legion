@@ -243,11 +243,12 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 
 // kept for one release: catch-up
 func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caughtUpEvent) (bool, error) {
-	if event.eventType == "ask.follower_added" || event.eventType == "ask.follower_removed" {
-		var payload model.AskFollowerEventPayload
-		if err := json.Unmarshal(event.payload, &payload); err != nil {
-			return false, err
-		}
+	stored, err := model.DecodeEventPayload(event.eventType, event.payload)
+	if err != nil {
+		return false, err
+	}
+	recordedEvent := model.Event{Type: event.eventType, Payload: stored}
+	if payload, follower := model.DecodedEventPayload(recordedEvent).(model.AskFollowerEventPayload); follower {
 		newest, err := newestSource(ctx, tx, `t.kind = $2 and t.to_kind = $3 and t.to_id = $4`,
 			askID, graphstore.TupleFollowedBy, graphstore.KindSession, payload.SessionID)
 		if err != nil || event.id < newest {
@@ -255,10 +256,7 @@ func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caug
 		}
 		return asks.CatchUpFollower(ctx, tx, askID, payload.SessionID, event.eventType == "ask.follower_added", event.actor, event.at, event.id)
 	}
-	var recorded model.Ask
-	if err := json.Unmarshal(event.payload, &recorded); err != nil {
-		return false, err
-	}
+	recorded, _ := model.AskOf(recordedEvent)
 	if !slices.Contains(pmdoc.AskStateChoices, recorded.State) {
 		return false, fmt.Errorf("the event records the answer state %q", recorded.State)
 	}

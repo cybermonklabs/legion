@@ -657,6 +657,26 @@ test("a managed worker's message comes back uncounted while Dispatch refuses its
   expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
 })
 
+test("a message that showed as a card shows as a card again when its person sends it in the other mode", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  run.dispatch.storesAccepted(asked.payload)
+  const first = run.send(asked)
+  const queued = await run.nextRun()
+  queued.end()
+  expect(queued.message).not.toBe("Ship it.")
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer", () => first.answers().includes("done"))
+
+  run.send(run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode: "aside" }))
+  const card = await run.nextRun()
+  card.end()
+  expect(card.message).toContain("Ship it.")
+  expect(card.message).not.toBe("Ship it.")
+})
+
 test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })

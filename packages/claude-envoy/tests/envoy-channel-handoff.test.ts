@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
@@ -172,6 +173,17 @@ test("a /clear of a session without host records leaves behind the topics that t
   }
 })
 
+const startsSession = (
+  stateDirectory: string,
+  id: string,
+  source: "clear" | "fork" | "resume",
+): Promise<void> =>
+  runHook(
+    ["session-hook.ts", "open-asks"],
+    { cwd: stateDirectory, hook_event_name: "SessionStart", session_id: id, source },
+    { CLAUDE_PLUGIN_DATA: stateDirectory, HOME: stateDirectory },
+  )
+
 testOnBothPaths("a fork keeps the followed topics and a /clear drops them", async (optionsOn) => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")
@@ -201,11 +213,7 @@ testOnBothPaths("a fork keeps the followed topics and a /clear drops them", asyn
   )
   const registeredAs = async (id: string, source: "clear" | "fork" | "resume") => {
     const before = registrations.length
-    await runHook(
-      ["session-hook.ts", "open-asks"],
-      { cwd: stateDirectory, hook_event_name: "SessionStart", session_id: id, source },
-      { CLAUDE_PLUGIN_DATA: stateDirectory, HOME: stateDirectory },
-    )
+    await startsSession(stateDirectory, id, source)
     const after = () => registrations.slice(before).filter((one) => one.id === id)
     await waitFor(async () => after().length >= 2, `two registrations of ${id}`)
     return after()
@@ -227,6 +235,99 @@ testOnBothPaths("a fork keeps the followed topics and a /clear drops them", asyn
     const resumed = (await registeredAs("ses_fork", "resume")).flatMap((one) => one.topics)
     expect(resumed).toContain(kept)
     expect(resumed).not.toContain(ended)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("posts on a topic that two sessions of one process follow show once in each, across a fork, a /clear and a /resume", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_first", "/tmp")
+  await writeSessionHandoff(sessionHandoffFile(stateDirectory, process.pid), "ses_first")
+  const ended = "notifications.dispatch.issue.DSP-8"
+  const kept = "notifications.dispatch.issue.DSP-9"
+  const nats = new FakeNats()
+  const registrations: { readonly id: string; readonly topics: readonly string[] }[] = []
+  const shown: { readonly id: string; readonly content: string }[] = []
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      client: recordingClient([], {
+        subscribe: async ({ sessionID, topics }) => {
+          registrations.push({ id: sessionID, topics })
+          return noInterest(sessionID)
+        },
+      }),
+      connection: nats,
+      handoffPid: process.pid,
+      heartbeatMs: 25,
+      notifier: {
+        async notification({ content }) {
+          shown.push({ id: identity.id, content })
+        },
+      },
+    }),
+  )
+  const topicsAfter = async (id: string, source: "clear" | "fork" | "resume") => {
+    const before = registrations.length
+    await startsSession(stateDirectory, id, source)
+    const after = () => registrations.slice(before).filter((one) => one.id === id)
+    await waitFor(
+      async () => after().length >= 2 && nats.subscriptions.has(deliverSubject(id)),
+      `the relay of ${id} and two registrations`,
+    )
+    return after().flatMap(({ topics }) => topics)
+  }
+  const posts: { readonly words: string; readonly storedAt: string }[] = []
+  const post = (words: string): void => {
+    posts.push({ words, storedAt: new Date().toISOString() })
+  }
+  let relayed = 0
+  const receives = async (id: string, seq: number, delivered = 1): Promise<void> => {
+    const stored = posts[seq - 1]
+    if (stored === undefined) throw new Error(`no post ${seq} was made`)
+    relayed += 1
+    const reply = `_INBOX.posts.${relayed}`
+    const raw = JSON.stringify({
+      ...JSON.parse(deliveryRaw),
+      event_id: `evt-post-${seq}`,
+      dedupe_key: `delivery-post-${seq}`,
+      topic: kept,
+      payload_summary: stored.words,
+    })
+    const { storedAt } = stored
+    nats.emitRelay(id, { subject: kept, seq, raw, reply, delivered, storedAt })
+    expect(await nats.settled(reply)).toBe("done")
+  }
+  const timesShownIn = (id: string): readonly number[] =>
+    posts.map(
+      ({ words }) => shown.filter((one) => one.id === id && one.content.includes(words)).length,
+    )
+
+  try {
+    await session.follow([ended, kept])
+    await session.unfollow([ended])
+
+    expect(await topicsAfter("ses_fork", "fork")).toContain(kept)
+    post("the first post")
+    await receives("ses_fork", 1)
+    expect(await topicsAfter("ses_cleared", "clear")).not.toContain(kept)
+    post("the second post")
+    await topicsAfter("ses_fork", "resume")
+    await receives("ses_fork", 2)
+    post("the third post")
+    await receives("ses_fork", 3)
+    expect(timesShownIn("ses_fork")).toEqual([1, 1, 1])
+
+    const topics = await topicsAfter("ses_first", "resume")
+    expect(topics).toContain(kept)
+    expect(topics).not.toContain(ended)
+    for (const seq of [1, 2, 3]) await receives("ses_first", seq)
+    expect(timesShownIn("ses_first")).toEqual([1, 1, 1])
+
+    for (const seq of [1, 2, 3]) await receives("ses_first", seq, 2)
+    expect(timesShownIn("ses_first")).toEqual([1, 1, 1])
+    expect(timesShownIn("ses_fork")).toEqual([1, 1, 1])
+    expect(timesShownIn("ses_cleared")).toEqual([0, 0, 0])
   } finally {
     await session.shutdown()
   }

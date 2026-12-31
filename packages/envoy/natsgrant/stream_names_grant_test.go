@@ -27,7 +27,7 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 		t.Fatalf("build the session-only grant: %v", err)
 	}
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: listenerPublic, Grant: streamNamesServerGrant(natsgrant.Listener("stream-names-machine"))},
+		testnats.GrantedUser{Public: listenerPublic, Grant: streamNamesServerGrant(natsgrant.Listener("stream-names-machine", storeWords))},
 		testnats.GrantedUser{Public: sessionPublic, Grant: streamNamesServerGrant(sessionGrant)},
 	)
 
