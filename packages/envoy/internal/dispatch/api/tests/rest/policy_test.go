@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -102,7 +103,7 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 	}
 
 	var forms, timedRoutes []string
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
 		if route.StatusChangeForm {
 			forms = append(forms, name)

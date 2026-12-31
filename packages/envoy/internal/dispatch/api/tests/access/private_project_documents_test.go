@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -47,11 +48,11 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
 	for _, caller := range callers {
-		for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for _, route := range apptest.Table(false) {
 			if route.Method != http.MethodGet || !testserver.NamesADocument(route) {
 				continue
 			}
@@ -121,11 +122,11 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
 	for sent, caller := range callers {
-		for index, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for index, route := range apptest.Table(false) {
 			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
