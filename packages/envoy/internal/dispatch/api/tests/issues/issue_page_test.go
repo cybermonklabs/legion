@@ -14,48 +14,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func summaryKeys(issues []displaymodel.IssueSummary) []string {
-	keys := make([]string, len(issues))
-	for index, issue := range issues {
-		keys[index] = issue.Key
-	}
-	return keys
-}
-
-func listedKeys(t *testing.T, handler http.Handler, query string) []string {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
-	}
-	return summaryKeys(apitest.DecodeBody[[]displaymodel.IssueSummary](t, response))
-}
-
-func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.IssueSummaryPage, bool) {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Errorf("?%s: status=%d body=%s, want 200 with a page", query, response.Code, response.Body.String())
-		return displaymodel.IssueSummaryPage{}, false
-	}
-	var page displaymodel.IssueSummaryPage
-	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		var every []displaymodel.IssueSummary
-		if json.Unmarshal(response.Body.Bytes(), &every) == nil {
-			t.Errorf("?%s: status=200 with all %d issues as a bare list, want a page", query, len(every))
-		} else {
-			t.Errorf("?%s: decode page: %v; body=%s", query, err, response.Body.String())
-		}
-		return displaymodel.IssueSummaryPage{}, false
-	}
-	return page, true
-}
 
 // If this test fails because it is brittle, delete it.
 func TestListIssuesCarriesCreatorAndCreationTime(t *testing.T) {
@@ -115,11 +79,11 @@ func TestListIssuesServesTheRequestedPage(t *testing.T) {
 		{"project=TEST&limit=3&offset=7", []string{}, 3, 7},
 		{"project=TEST&limit=3&offset=900", []string{}, 3, 900},
 	} {
-		page, ok := readPage(t, handler, test.query)
+		page, ok := issuestest.ReadPage(t, handler, test.query)
 		if !ok {
 			continue
 		}
-		if got := summaryKeys(page.Issues); !slices.Equal(got, test.want) || page.Total != len(keys) ||
+		if got := issuestest.SummaryKeys(page.Issues); !slices.Equal(got, test.want) || page.Total != len(keys) ||
 			page.Limit != test.limit || page.Offset != test.offset {
 			t.Errorf("?%s: page %v total %d limit %d offset %d, want %v total %d limit %d offset %d",
 				test.query, got, page.Total, page.Limit, page.Offset, test.want, len(keys), test.limit, test.offset)
@@ -130,9 +94,9 @@ func TestListIssuesServesTheRequestedPage(t *testing.T) {
 			t.Fatalf("pin %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
 	}
-	if page, ok := readPage(t, handler, "pinned=true&limit=1&offset=1"); ok &&
-		(!slices.Equal(summaryKeys(page.Issues), keys[2:3]) || page.Total != 2) {
-		t.Errorf("pinned page = %v total %d, want [%s] total 2", summaryKeys(page.Issues), page.Total, keys[2])
+	if page, ok := issuestest.ReadPage(t, handler, "pinned=true&limit=1&offset=1"); ok &&
+		(!slices.Equal(issuestest.SummaryKeys(page.Issues), keys[2:3]) || page.Total != 2) {
+		t.Errorf("pinned page = %v total %d, want [%s] total 2", issuestest.SummaryKeys(page.Issues), page.Total, keys[2])
 	}
 }
 
@@ -163,7 +127,7 @@ func TestListIssuePagesCoverAFilteredListingOnce(t *testing.T) {
 	}
 
 	for _, filter := range []string{"project=TEST&label=frontend", "project=TEST&route_status=live", "project=TEST"} {
-		whole := listedKeys(t, handler, filter)
+		whole := issuestest.ListedKeys(t, handler, filter)
 		if len(whole) < 5 {
 			t.Fatalf("?%s lists %v, want a listing long enough to page", filter, whole)
 		}
@@ -171,14 +135,14 @@ func TestListIssuePagesCoverAFilteredListingOnce(t *testing.T) {
 			walked := []string{}
 			for offset := 0; ; offset += limit {
 				query := filter + "&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
-				page, ok := readPage(t, handler, query)
+				page, ok := issuestest.ReadPage(t, handler, query)
 				if !ok {
 					break
 				}
 				if page.Total != len(whole) {
 					t.Errorf("?%s: total %d, want %d", query, page.Total, len(whole))
 				}
-				walked = append(walked, summaryKeys(page.Issues)...)
+				walked = append(walked, issuestest.SummaryKeys(page.Issues)...)
 				if len(page.Issues) < limit {
 					break
 				}
@@ -203,7 +167,7 @@ func TestListIssuesOrdersTiesByKeyAmongOtherIssues(t *testing.T) {
 			t.Fatalf("tie %s: %v", tied[index], err)
 		}
 	}
-	listed := listedKeys(t, handler, "")
+	listed := issuestest.ListedKeys(t, handler, "")
 	got := slices.DeleteFunc(slices.Clone(listed), func(key string) bool { return !slices.Contains(tied, key) })
 	want := slices.Clone(tied)
 	slices.Sort(want)
@@ -221,10 +185,10 @@ func TestListIssuesWithoutPagingAnswersEveryIssue(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), "[") {
 		t.Fatalf("?project=TEST: status=%d body=%.120s, want a bare array", response.Code, response.Body.String())
 	}
-	if got := summaryKeys(apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)); !slices.Equal(got, test) {
+	if got := issuestest.SummaryKeys(apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)); !slices.Equal(got, test) {
 		t.Fatalf("?project=TEST lists %v, want every TEST issue %v", got, test)
 	}
-	if got := listedKeys(t, handler, ""); len(got) != len(test)+len(other) {
+	if got := issuestest.ListedKeys(t, handler, ""); len(got) != len(test)+len(other) {
 		t.Fatalf("unfiltered listing = %v, want all %d issues", got, len(test)+len(other))
 	}
 }
@@ -278,12 +242,12 @@ func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 		{"project=TEST&closed_before=" + url.QueryEscape(watermark.Format(time.RFC3339)), []string{child}},
 		{"project=TEST&route_status=live", []string{routed}},
 	} {
-		if got := listedKeys(t, handler, filter.query); !slices.Equal(got, filter.want) {
+		if got := issuestest.ListedKeys(t, handler, filter.query); !slices.Equal(got, filter.want) {
 			t.Errorf("?%s lists %v, want %v", filter.query, got, filter.want)
 		}
-		if page, ok := readPage(t, handler, filter.query+"&limit=1"); ok &&
-			(!slices.Equal(summaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
-			t.Errorf("?%s&limit=1 pages %v total %d, want %v total %d", filter.query, summaryKeys(page.Issues), page.Total, filter.want, len(filter.want))
+		if page, ok := issuestest.ReadPage(t, handler, filter.query+"&limit=1"); ok &&
+			(!slices.Equal(issuestest.SummaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
+			t.Errorf("?%s&limit=1 pages %v total %d, want %v total %d", filter.query, issuestest.SummaryKeys(page.Issues), page.Total, filter.want, len(filter.want))
 		}
 	}
 }
@@ -352,7 +316,7 @@ func TestListIssuesFindsGitHubLinksRegardlessOfCase(t *testing.T) {
 				t.Fatalf("ref %q: status=%d body=%s", tc.ref, response.Code, response.Body.String())
 			}
 			result := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
-			gotKeys := summaryKeys(result.Items)
+			gotKeys := issuestest.SummaryKeys(result.Items)
 			if result.Total != len(tc.wantKeys) || !slices.Equal(gotKeys, tc.wantKeys) {
 				t.Errorf("ref %q: total=%d keys=%v, want total=%d keys=%v", tc.ref, result.Total, gotKeys, len(tc.wantKeys), tc.wantKeys)
 			}

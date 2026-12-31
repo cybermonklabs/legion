@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -155,7 +156,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 		t.Fatalf("v2 list: %d %s", listedV2.Code, listedV2.Body.String())
 	}
 	v2Page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, listedV2)
-	summary, found := listedRow(v2Page.Items, keys[0])
+	summary, found := issuestest.ListedRow(v2Page.Items, keys[0])
 	if !found {
 		t.Fatal("the v2 listing contains no waiting issue")
 	}
@@ -555,7 +556,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
 	for _, issue := range []map[string]json.RawMessage{answer.Issue, answer.Changed[0].Issue, answer.Changed[1].Issue} {
-		requireNoIssueEligibility(t, "the replayed v1 status change", issue)
+		issuestest.RequireNoIssueEligibility(t, "the replayed v1 status change", issue)
 	}
 }
 
