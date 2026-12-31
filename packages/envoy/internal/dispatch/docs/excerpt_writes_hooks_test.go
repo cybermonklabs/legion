@@ -237,7 +237,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("unrendered upload left the owed row at %d, want 2", owed)
 	}
 	for _, target := range []string{"CORE-201", "CORE-202", "CORE-203"} {
-		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", target)
+		stored, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", target, []string{unrenderedDoc})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of %s: %v", target, err)
 		}
