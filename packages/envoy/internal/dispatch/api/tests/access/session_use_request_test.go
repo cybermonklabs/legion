@@ -486,7 +486,7 @@ func TestAMissedSessionRecordIsCountedByItsReason(t *testing.T) {
 		{"tie", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, "lock", 1},
 		{"use", fmt.Errorf("record: %w", context.DeadlineExceeded), "time", 1},
 		{"use", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "time", 2},
-		{"use", &pgconn.PgError{Code: "25P04"}, "time", 3},
+		{"use", &pgconn.PgError{Code: store.TransactionTimeout}, "time", 3},
 		{"use", &pgconn.PgError{Code: pgerrcode.CheckViolation}, "error", 1},
 		{"use", io.ErrUnexpectedEOF, "error", 2},
 	} {

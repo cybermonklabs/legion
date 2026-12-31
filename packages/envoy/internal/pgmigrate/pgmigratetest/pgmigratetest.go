@@ -51,17 +51,35 @@ func CheckEmbedsEveryFile(embedded fs.FS, dir string) error {
 	return nil
 }
 
-func CheckNumberedOneToN(fsys fs.FS, dir string) error {
+// CheckNumberedOneToN holds a numbered set to the rule pgmigrate.Load states: every version from 1
+// to the highest is taken once. A version in withdrawn is taken by a migration the set held and took
+// out: a database that ran it records it and refuses another file of that version, so no file may
+// take it again (cmd/edited-migrations keeps it taken too), and the next file takes the number after it.
+func CheckNumberedOneToN(fsys fs.FS, dir string, withdrawn ...int) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
-	for i, migration := range migrations {
-		if migration.Version != i+1 {
+	gone := make(map[int]bool, len(withdrawn))
+	for _, version := range withdrawn {
+		gone[version] = true
+	}
+	next := 1
+	for _, migration := range migrations {
+		if gone[migration.Version] {
+			return fmt.Errorf(
+				"migration %s is numbered %d, which stays taken by a migration this set withdrew: a database that ran that one records the version and refuses another file of it; take the next free number on main",
+				migration.Name, migration.Version)
+		}
+		for gone[next] {
+			next++
+		}
+		if migration.Version != next {
 			return fmt.Errorf(
 				"migration %s is numbered %d where %d comes next: every version from 1 to the highest is taken once, or a lower number could merge after a higher one and run after it in production, before it everywhere else; take the next free number on main",
-				migration.Name, migration.Version, i+1)
+				migration.Name, migration.Version, next)
 		}
+		next++
 	}
 	return nil
 }

@@ -14,7 +14,7 @@ import (
 func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	execV1(t, builds.database, "pause the key fill before it begins, so that graph-copies may delete", `update key_fill_control set paused = true`)
+	migrateSQL(t, builds.database, `update key_fill_control set paused = true`)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, upkeepBlockIndexWake())
 	current := builds.startCurrent(t, upkeepBlockIndexWake())
