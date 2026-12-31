@@ -597,7 +597,7 @@
 #       is the judged hour's UTC day, which the copy's samples are of; --webhook-rates stays of the
 #       mix's own.
 #       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N, a copy
-#       of --layout split and a --github-fake, since with no GitHub App Dispatch binds neither
+#       of --layout split and a --github-fake, since with no GitHub App Dispatch binds no
 #       delivery intake) is at most the copy's multiple, read from
 #       the runner's /work/copy/copy.json before anything of the replay is made, since the phase
 #       writes each of its items to M replicas; a larger M is refused, naming both.
