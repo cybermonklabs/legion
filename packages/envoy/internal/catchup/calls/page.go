@@ -232,16 +232,7 @@ func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
-	var unseen, uncertain uint64
-	if at := b.numbers.OthersPassedUnseen; at != nil {
-		unseen = at.Seq
-	}
-	if maybe := b.numbers.MaybeUpTo; maybe.MailboxID == b.at.Mailboxes.Name {
-		uncertain = maybe.Seq
-	}
-	others := b.numbers.OthersPlace.Seq
-	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), b.numbers.Noted(entry.Seq))
-	return cmp.Or(word, native.SessionHandledElsewhereNo)
+	return cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, isInput(entry)), native.SessionHandledElsewhereNo)
 }
 
 func isInput(entry copies.Entry) bool {

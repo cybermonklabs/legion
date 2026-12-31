@@ -3,12 +3,14 @@
 # must fail: TestHandledElsewhereOfEachCopy/it_woke_and_another_one_was_told_that_it_is_missing
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -240,7 +240,7 @@
- 		uncertain = maybe.Seq
- 	}
- 	others := b.numbers.OthersPlace.Seq
--	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), b.numbers.Noted(entry.Seq))
-+	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), false)
- 	return cmp.Or(word, native.SessionHandledElsewhereNo)
+@@ -232,7 +232,9 @@
  }
  
+ func (b *mailbox) handledElsewhere(entry copies.Entry) string {
+-	return cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, isInput(entry)), native.SessionHandledElsewhereNo)
++	numbers := b.numbers
++	numbers.NotedLost = nil
++	return cmp.Or(mailrules.HandledElsewhere(numbers, entry.Seq, b.own, isInput(entry)), native.SessionHandledElsewhereNo)
+ }
+ 
+ func isInput(entry copies.Entry) bool {

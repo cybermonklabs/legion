@@ -108,17 +108,20 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	if !got.Write || got.Record.MailboxID != "new" || got.Record.OthersPlace.Seq != 6 || len(got.Record.Gaps) != 1 || got.Record.MaybeUpTo != (MailboxSeq{"new", 11}) {
 		t.Fatalf("the identity, gap, cut and uncertain number were not one write: %+v", got)
 	}
+	neverReplaced := got.Record
+	neverReplaced.OthersPlace = Position{}
 	for _, tc := range []struct {
-		seq       uint64
-		own, woke bool
-		want      string
+		record MailboxNumbers
+		seq    uint64
+		own    bool
+		want   string
 	}{
-		{7, false, false, "maybe"}, {11, false, false, "maybe"}, {12, false, false, "no"},
-		{5, true, true, "maybe"}, {11, true, true, "maybe"}, {12, true, true, "no"},
-		{7, true, false, "no"},
+		{got.Record, 7, false, "maybe"}, {got.Record, 11, false, "maybe"}, {got.Record, 12, false, "no"},
+		{got.Record, 5, true, "maybe"}, {got.Record, 11, true, "maybe"}, {got.Record, 12, true, "no"},
+		{neverReplaced, 7, true, "no"}, {record, 7, true, "yes"}, {record, 7, false, "no"},
 	} {
-		if word := HandledElsewhere(tc.seq, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, tc.own, tc.woke, false, false); word != tc.want {
-			t.Fatalf("copy %d, own %v, woke %v: %q, want %q", tc.seq, tc.own, tc.woke, word, tc.want)
+		if word := HandledElsewhere(tc.record, tc.seq, tc.own, false); word != tc.want {
+			t.Fatalf("copy %d, own %v, others at %d: %q, want %q", tc.seq, tc.own, tc.record.OthersPlace.Seq, word, tc.want)
 		}
 	}
 	facts.Newest = 40
@@ -142,7 +145,7 @@ func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	if !got.Write || !reflect.DeepEqual(got.Record, want) {
 		t.Fatalf("got %+v, want only the gap and the uncertain number beside %+v", got, record)
 	}
-	if word := HandledElsewhere(11, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, false, false, false, false); word != "maybe" {
+	if word := HandledElsewhere(got.Record, 11, false, false); word != "maybe" {
 		t.Fatalf("a copy that others may have handled after the backup is %q", word)
 	}
 	facts.RecordsRestored, facts.Newest = false, 40
