@@ -1135,6 +1135,9 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 }
 
 func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue, recovered bool) (bool, error) {
+	if hint.Kind == "issue.updated" && hint.Event > 0 && change.Parked {
+		return false, nil
+	}
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
 	stop := taskLifecycleStops(snapshot, change)
 	ownResume, err := q.sessionResumesOwnStop(ctx, snapshot, change)
