@@ -216,11 +216,14 @@ type streamReplies struct {
 	Other error
 }
 
+const hubRoundTrip = 5 * time.Second
+
 type streamRepliesConn interface {
 	LastError() error
 	NewInbox() string
 	SubscribeSync(string) (*nats.Subscription, error)
 	PublishRequest(string, string, []byte) error
+	FlushWithContext(context.Context) error
 	Stats() nats.Statistics
 	Status() nats.Status
 }
@@ -235,8 +238,9 @@ type streamRepliesConn interface {
 // the request, is its error, since the replies read until then may not be every member's. So is a
 // connection that was not one and the same from the request to the window's end: nats.go keeps a
 // request made between two dials until it is connected again, which the window would not wait for,
-// and the replies on their way to a connection that ends are lost. The window starts after the
-// request, since every call on the connection waits for a dial in progress.
+// and the replies on their way to a connection that ends are lost. At the window's end the hub
+// answers a ping within hubRoundTrip, with no reply before it that the window missed. The window
+// starts after the request, since every call on the connection waits for a dial in progress.
 func streamInfoReplies(ctx context.Context, nc streamRepliesConn, name string, window time.Duration) (streamReplies, error) {
 	subject := fmt.Sprintf(natsserver.JSApiStreamInfoT, name)
 	inbox := nc.NewInbox()
@@ -263,8 +267,8 @@ func streamInfoReplies(ctx context.Context, nc streamRepliesConn, name string, w
 			case ctx.Err() != nil:
 				return fmt.Errorf("request %s: %w", subject, ctx.Err())
 			case within.Err() != nil && errors.Is(err, context.DeadlineExceeded):
-				if nc.Status() != nats.CONNECTED || nc.Stats().Reconnects != reconnects {
-					return fmt.Errorf("read the replies of %s within its window: the connection to the hub was lost in it, so a reply can be too", subject)
+				if err := unbrokenWindow(undenied, nc, sub, reconnects); err != nil {
+					return fmt.Errorf("read the replies of %s within its window: %w", subject, err)
 				}
 				return nil
 			default:
@@ -286,4 +290,24 @@ func streamInfoReplies(ctx context.Context, nc streamRepliesConn, name string, w
 		return streamReplies{}, err
 	}
 	return replies, nil
+}
+
+func unbrokenWindow(ctx context.Context, nc streamRepliesConn, sub *nats.Subscription, reconnects uint64) error {
+	// nats.go reports a line that died without closing as connected until its pings fail, minutes later.
+	within, cancel := context.WithTimeout(ctx, hubRoundTrip)
+	defer cancel()
+	if err := nc.FlushWithContext(within); err != nil {
+		return fmt.Errorf("the connection to the hub gave no answer at its end, so a reply can be lost: %w", err)
+	}
+	if nc.Status() != nats.CONNECTED || nc.Stats().Reconnects != reconnects {
+		return errors.New("the connection to the hub was lost in it, so a reply can be too")
+	}
+	late, _, err := sub.Pending()
+	if err != nil {
+		return err
+	}
+	if late > 0 {
+		return fmt.Errorf("the connection to the hub brought %d more after its end", late)
+	}
+	return nil
 }
