@@ -1341,7 +1341,6 @@ jobs:
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       actions: read
@@ -1388,7 +1387,5 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
     with:
       builds: ${{ toJSON(needs) }}
