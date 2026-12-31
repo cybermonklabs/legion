@@ -277,7 +277,13 @@ func TestTheTextOfADocumentIsOneCandidateWhoseWriteCodeChooses(t *testing.T) {
 
 func TestAChoiceOutsideItsOptionsIsAskedAgainThenFaults(t *testing.T) {
 	t.Parallel()
-	chosen, calls, err := choose(t, answering(picked("DELETE /api/v2/issues/{key}", 0.9), false), Request{Words: "delete DEMO-1"})
+	outside := func(_ int, id string) agentloop.Decision {
+		if id == "route" {
+			return picked("DELETE /api/v2/issues/{key}", 0.9)
+		}
+		return no()
+	}
+	chosen, calls, err := choose(t, outside, Request{Words: "delete DEMO-1"})
 	var fault ModelFault
 	if !errors.As(err, &fault) || len(chosen) != 0 {
 		t.Fatalf("chosen = %v, %v; want a model fault", chosen, err)

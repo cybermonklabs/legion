@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	noWrite       = "nothing"
+	noWrite       = "none"
 	noRoute       = "none"
 	documentText  = "text of a document"
 	maxWrites     = 4
