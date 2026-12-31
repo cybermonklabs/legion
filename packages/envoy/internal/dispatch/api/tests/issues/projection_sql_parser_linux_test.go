@@ -24,8 +24,8 @@ var projectionParser = eventidtest.Parser{
 	},
 }
 
-func walkProjectionSQL(sql string, visitor eventidtest.Visitor) error {
-	return projectionParser.Walk(sql, visitor)
+func init() {
+	walkProjectionSQL = projectionParser.Walk
 }
 
 func readNativeProjectionSQL(parse func(string) (string, error)) func(string) (string, error) {

@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var walkProjectionSQL = eventidtest.Walk
+
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 
 type sqlProjectionFinding struct {
