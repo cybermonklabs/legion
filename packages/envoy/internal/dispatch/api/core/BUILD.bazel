@@ -170,6 +170,7 @@ go_library(
         "going_grant.go",
         "going_link_words.go",
         "going_mutation.go",
+        "going_new_issue.go",
         "going_plan_adapter.go",
         "going_plan_caller.go",
         "going_plan_calls.go",
@@ -179,8 +180,8 @@ go_library(
         "going_question.go",
         "going_read_sources.go",
         "going_read_type.go",
-        "going_reads.go",
         "going_routes.go",
+        "going_run_place.go",
         "going_run_sources.go",
         "going_run_stream.go",
         "graph_reader.go",
@@ -472,6 +473,7 @@ go_library(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/going/question",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
@@ -598,7 +600,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
-        "going_roster_passes_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",

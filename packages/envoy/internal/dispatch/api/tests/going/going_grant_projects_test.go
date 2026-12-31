@@ -3,7 +3,6 @@
 package going_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -66,12 +65,9 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 		}
 		for project, want := range of.reads {
 			direct := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issues[project], nil, token)
-			arguments, err := json.Marshal(map[string]string{"issue": issues[project]})
-			if err != nil {
-				t.Fatal(err)
-			}
 			answer, err := client.Call(t.Context(), agentwire.CallRequest{
-				Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress, Arguments: arguments,
+				Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+				Arguments: apitest.ReadCall(t, "/api/v2/issues/"+issues[project]),
 			})
 			if err != nil {
 				t.Fatalf("%s reads %s in its run: %v", of.name, project, err)

@@ -1,0 +1,173 @@
+package goingapi
+
+import (
+	"strings"
+)
+
+const (
+	anchorHeading = "heading:"
+	calledRunes   = 60
+)
+
+var personWords = map[string]string{
+	"assignee": "assignee", "branch": "branch", "description": "description", "labels": "labels", "label": "label",
+	"name": "name", "options": "options", "owner": "owner", "parent": "parent", "priority": "priority",
+	"project": "project", "question": "question", "reason": "reason", "status": "status", "summary": "summary",
+	"title": "title", "urgency": "urgency", "verdict": "verdict", "visibility": "visibility", "words": "words",
+	"due_date": "due date", "blocked_by": "blocked by",
+}
+
+var pathNouns = map[string]string{"issues": "issue", "projects": "project"}
+
+// Head is what the operation does in a person's words, with the record its path names left for the
+// row to name after it: the words its route declares, else the words its description opens with.
+func (o Operation) Head() string {
+	if o.Row != "" {
+		return o.Row
+	}
+	return o.Says()
+}
+
+// Word is what a member or a path value of the operation holds, in a person's words: the word its
+// route declares, else the member's own name where that is a word a person uses, else "".
+func (o Operation) Word(member string) string {
+	if word := o.Words[member]; word != "" {
+		return word
+	}
+	return personWords[member]
+}
+
+// Lists is every read of the catalogue that lists the records the path pattern record names
+// ("/api/v2/artifacts/{id}"), by the name of each.
+func (c Catalogue) Lists(record string) []Operation {
+	var lists []Operation
+	for _, operation := range c.operations {
+		if !operation.Writes() && operation.Of == record {
+			lists = append(lists, operation)
+		}
+	}
+	return lists
+}
+
+// ListsOf is every read of the catalogue that lists records of the noun, so a path value that a
+// route names by that word is found among them.
+func (c Catalogue) ListsOf(noun string) []Operation {
+	var lists []Operation
+	for _, operation := range c.operations {
+		if !operation.Writes() && noun != "" && operation.Noun == noun {
+			lists = append(lists, operation)
+		}
+	}
+	return lists
+}
+
+// Noun is what the value of one placeholder of a path pattern names, in a person's words: the noun
+// of the reads that list such records, else an issue or a project by the segment before it, else "".
+func (c Catalogue) Noun(pattern, placeholder string) string {
+	segments := strings.Split(pattern, "/")
+	for at, segment := range segments {
+		if segment != "{"+placeholder+"}" {
+			continue
+		}
+		for _, list := range c.Lists(strings.Join(segments[:at+1], "/")) {
+			return list.Noun
+		}
+		if at > 0 {
+			return pathNouns[segments[at-1]]
+		}
+	}
+	return ""
+}
+
+func opsWords(ops any) string {
+	listed, isList := ops.([]any)
+	if !isList || len(listed) == 0 {
+		return ""
+	}
+	words := make([]string, 0, len(listed))
+	for _, op := range listed {
+		said := opWords(op)
+		if said == "" {
+			return ""
+		}
+		words = append(words, said)
+	}
+	return strings.Join(words, "; ")
+}
+
+func opWords(op any) string {
+	members, isRecord := op.(map[string]any)
+	if !isRecord {
+		return ""
+	}
+	text := func(name string) string {
+		value, _ := members[name].(string)
+		return value
+	}
+	switch text("op") {
+	case "replace":
+		if text("find") == "" {
+			return ""
+		}
+		return "in place of “" + text("find") + "”: “" + text("with") + "”"
+	case "insert":
+		if text("markdown") == "" {
+			return ""
+		}
+		return anchorWords(text("after"), text("before")) + ": “" + text("markdown") + "”"
+	}
+	return ""
+}
+
+func anchorWords(after, before string) string {
+	anchor, side := after, "after"
+	if anchor == "" {
+		anchor, side = before, "before"
+	}
+	switch {
+	case anchor == "start":
+		return "at the start"
+	case anchor == "end":
+		return "at the end"
+	case strings.HasPrefix(anchor, "block:"):
+		return side + " one of its blocks"
+	case strings.HasPrefix(anchor, anchorHeading):
+		return side + " the heading “" + strings.TrimPrefix(anchor, anchorHeading) + "”"
+	}
+	return side + " “" + anchor + "”"
+}
+
+// Called is what a person calls one record that list lists: "the spec" for a record with a slug,
+// followed by "of" and of where of is not empty, else its label, quoted and cut, else "".
+func Called(list Operation, item map[string]any, of string) string {
+	if slug, _ := item["slug"].(string); strings.TrimSpace(slug) != "" {
+		called := "the " + strings.ReplaceAll(strings.TrimSpace(slug), "-", " ")
+		if of != "" {
+			called += " of " + of
+		}
+		return called
+	}
+	label, _ := item[list.Label].(string)
+	if label = strings.Join(strings.Fields(label), " "); label == "" {
+		return ""
+	}
+	if runes := []rune(label); len(runes) > calledRunes {
+		label = strings.TrimSpace(string(runes[:calledRunes])) + "…"
+	}
+	return "“" + label + "”"
+}
+
+// CalledAt is what a person calls the record item, which the path pattern record names, as the
+// reads that list such records show it, of the issue or the project it belongs to; "" where no read
+// lists such records.
+func (c Catalogue) CalledAt(record string, item map[string]any) string {
+	lists := c.Lists(record)
+	if len(lists) == 0 {
+		return ""
+	}
+	of, _ := item["issue_key"].(string)
+	if of == "" {
+		of, _ = item["project"].(string)
+	}
+	return Called(lists[0], item, of)
+}

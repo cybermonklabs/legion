@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -27,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&server{Server: s}).editArtifactV2,
+		Going:    goingapi.Declared{Row: "Edit", Words: map[string]string{"ops": "change"}, Edits: goingapi.EditOps},
 		Resource: "edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.EditArtifactInput{}},
 		Shape: core.RouteShape{

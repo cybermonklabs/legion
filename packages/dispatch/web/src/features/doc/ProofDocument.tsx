@@ -88,7 +88,7 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
-import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR, DOCUMENT_REF_ATTRIBUTE } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
@@ -1448,7 +1448,10 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
-        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        {...{
+          [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined,
+          [DOCUMENT_REF_ATTRIBUTE]: version === undefined ? documentRef : undefined,
+        }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
       >

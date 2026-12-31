@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -83,7 +84,7 @@ func TestAgentSocketPreservesGrantReasonBytes(t *testing.T) {
 	if err := person.Sessions.RevokeSessions(t.Context(), apitest.CommandWitnessAlice); err != nil {
 		t.Fatal(err)
 	}
-	request.Kind, request.Tool = agentwire.KindRoute, "dispatch_whoami"
+	request.Kind, request.Tool, request.Arguments = agentwire.KindRoute, agentwire.ToolDispatch, apitest.ReadCall(t, "/api/v2/me")
 	got := apitest.AgentSocketCall(t, client, agentwire.CallCall, request)
 	const want = `{"error":{"code":"GRANT_ENDED","message":"SESSION_ENDED: the person this run acts for signed out","reason":"SESSION_ENDED"}}`
 	if string(got) != want {
@@ -166,13 +167,13 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 	})
 	id := apitest.StartCommandBarRun(t, asAlice, "")
 	client, request := testserver.E4Lease(t, served, id)
-	request.Kind, request.Tool = agentwire.KindRoute, "dispatch_whoami"
+	request.Kind, request.Tool, request.Arguments = agentwire.KindRoute, agentwire.ToolDispatch, apitest.ReadCall(t, "/api/v2/me")
 	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK {
 		t.Fatalf("healthy grant-reader control = %d %s, %v", answer.Status, answer.Body, err)
 	}
 	faulty.failing.Store(true)
 	got := apitest.AgentSocketCall(t, client, agentwire.CallCall, request)
-	const want = `{"error":{"code":"CALL_FAILED","message":"the server could not complete the agent request"}}`
+	const want = `{"error":{"code":"CALL_FAILED","message":"the server could not answer the agent's call request; its log names the fault"}}`
 	if string(got) != want {
 		t.Errorf("sent generic refusal = %q, want %q", got, want)
 	}
@@ -184,7 +185,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 		strings.Contains(string(got), agentSocketCredentialMarker) {
 		t.Errorf("generic refusal copied upstream text: payload=%q logs=%s", got, logs)
 	}
-	failureLogs := logged.Lines("dispatch: agent request failed")
+	failureLogs := logged.Lines("dispatch: the server could not answer an agent call")
 	for _, field := range []string{"error_types=", "going_test.agentSocketGrantReadError", "site=", "code=CALL_FAILED", "operation=call"} {
 		if !strings.Contains(failureLogs, field) {
 			t.Errorf("generic failure log lacks %q: %s", field, failureLogs)
@@ -197,18 +198,19 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 	var state, token string
 	var steps int
 	if err := db.Pool.QueryRow(t.Context(), `select state, lease_token::text,
-		(select count(*) from going_run_steps where run_id=r.id) from going_runs r where id=$1`, id).
+		(select count(*) from going_run_steps where run_id=r.id and step <> $2) from going_runs r where id=$1`, id, goingrun.ReadRecordStep).
 		Scan(&state, &token, &steps); err != nil || state != "working" || token != request.LeaseToken || steps != 0 {
-		t.Fatalf("generic failure changed run authority or saved work: state=%q same lease=%t steps=%d err=%v", state, token == request.LeaseToken, steps, err)
+		t.Fatalf("generic failure changed run authority or saved work: state=%q same lease=%t worker steps=%d err=%v", state, token == request.LeaseToken, steps, err)
 	}
 	t.Run("unread_saved_result", func(t *testing.T) {
+		priorities := apitest.ReadCall(t, "/api/v2/priorities")
 		read, err := client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
-			Kind: agentwire.KindRoute, Tool: "dispatch_priorities"})
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: priorities})
 		if err != nil || read.Status != http.StatusOK || read.Cut {
 			t.Fatalf("read priorities for the saved-result control = %d %s, %v", read.Status, read.Body, err)
 		}
 		body := apitest.CommandJSON(t, map[string]any{
-			"call":   map[string]string{"tool": "dispatch_priorities"},
+			"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": priorities},
 			"result": "step 1, call 1: status 200\n" + string(read.Body),
 		})
 		if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: id, LeaseToken: request.LeaseToken,
@@ -221,7 +223,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 			t.Fatalf("healthy saved-result block = %d %s, %v", drawn.Status, drawn.Body, err)
 		}
 		corrupt := apitest.CommandJSON(t, map[string]any{
-			"call":   map[string]string{"tool": "dispatch_priorities"},
+			"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": priorities},
 			"result": map[string]string{"credential": agentSocketCredentialMarker, "diagnostic": agentSocketUpstreamText},
 		})
 		var planted string

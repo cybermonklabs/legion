@@ -43,6 +43,7 @@ func chosenCatalogue(t *testing.T) goingapi.Catalogue {
 				{Name: "since", Schema: json.RawMessage(`{"type":"string","format":"date-time"}`)},
 			}},
 		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Records: map[string]string{"reply_to": listComments},
+			Row: "Comment on", Words: map[string]string{"body": "comment", "reply_to": "in reply to"},
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", People: []string{"second"},
 			Body: json.RawMessage(`{"type":"object","required":["verdict"],"properties":{"verdict":{"enum":["approve","reject"],"type":"string"},"urgent":{"type":"boolean"},
@@ -126,8 +127,8 @@ func TestACommentOnThePageIssueIsPlannedAsItsRouteWithTheWordsTheWriterWrote(t *
 	if want := []string{commentRow}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if outcome.Proposal.Summary != "Comment on an issue (DEMO-1)" {
-		t.Errorf("summary = %q, want the route's words and the issue", outcome.Proposal.Summary)
+	if outcome.Proposal.Summary != "Comment on DEMO-1" {
+		t.Errorf("summary = %q, want the row's words and the issue", outcome.Proposal.Summary)
 	}
 	if len(*source.asked) != 3 {
 		t.Fatalf("%d decisions; want the group, the route, then the comment's values", len(*source.asked))
@@ -149,8 +150,8 @@ func TestACommentOnThePageIssueIsPlannedAsItsRouteWithTheWordsTheWriterWrote(t *
 	if members := slices.Sorted(maps.Keys(input.Members)); !slices.Equal(members, []string{"body"}) || input.Values["key"] != "DEMO-1" {
 		t.Errorf("the writer was asked for %v with %v; want the body alone, of a comment on DEMO-1", members, input.Values)
 	}
-	if !slices.Contains(*source.notes, "Wrote the body") {
-		t.Errorf("notes = %q; want one that says the writer wrote the body", *source.notes)
+	if !slices.Contains(*source.notes, "Wrote the comment") {
+		t.Errorf("notes = %q; want one that says the writer wrote the comment", *source.notes)
 	}
 }
 
@@ -170,7 +171,7 @@ func TestAnEnumMemberIsChosenAmongTheValuesItsSchemaAllows(t *testing.T) {
 		want   string
 	}{
 		"a sure verdict":   {false, `POST DEMO-1/reviews {"urgent":true,"verdict":"reject"}`},
-		"an unsure answer": {true, "Which verdict should it have: approve or reject? I need it to review an issue's change."},
+		"an unsure answer": {true, "Which verdict should it have: approve or reject?"},
 	} {
 		source := hearing(commenting("touch:urgent", "value:urgent"), "")
 		source.choices["route"], source.choices["value:verdict"] = reviewIssue, "reject"
@@ -188,7 +189,7 @@ func TestAWriteWhoseIssueTheWordsDoNotSettleAsksForIt(t *testing.T) {
 		reads map[string]string
 		want  string
 	}{
-		"no issue anywhere":           {"comment that it shipped on Monday", nil, "Which issue is it for? I need its key to comment on an issue."},
+		"no issue anywhere":           {"comment that it shipped on Monday", nil, "Which issue do you mean?"},
 		"a key the person cannot see": {"comment on DEMO-9 that it shipped on Monday", nil, Unfound("DEMO-9")},
 		"an issue the person may read": {"comment on the login issue that it shipped on Monday",
 			map[string]string{"/api/v2/issues": `{"items":[{"key":"DEMO-1","title":"Login"},{"key":"DEMO-2","title":"Logo"}]}`}, commentRow},
@@ -219,7 +220,7 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 	if want := []string{`PATCH DEMO-1 {"status":"done"}`, commentRow}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if want := "Change DEMO-1 and comment on an issue (DEMO-1)"; outcome.Proposal.Summary != want {
+	if want := "Change DEMO-1 and comment on DEMO-1"; outcome.Proposal.Summary != want {
 		t.Errorf("summary = %q, want %q", outcome.Proposal.Summary, want)
 	}
 	if slices.ContainsFunc(*change.notes, func(note string) bool { return strings.HasPrefix(note, "Left out: what the request asks") }) {

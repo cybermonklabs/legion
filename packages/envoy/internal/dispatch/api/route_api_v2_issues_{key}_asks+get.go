@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, answered or resolved. " + core.AskRowText + " " + core.IncludedPageLimitText(core.V2AskList, askroutes.IssueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&server{Server: s}).listIssueAsksV2,
-		Going:    goingapi.Declared{Label: "question"},
+		Going:    goingapi.Declared{Label: "question", Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        core.V2AskList,

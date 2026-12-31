@@ -78,14 +78,14 @@ func TestNoAnswerDrawsAnImageOrAnAddressFromOutsideWholeOrStreamed(t *testing.T)
 		{`![p](https://x.example/a(b)?q=SECRET)`, "p"},
 		{"![p][r]\n\n[r]: https://x.example/?q=SECRET", "p"},
 		{`![a [b]](https://x.example/?q=SECRET)`, "a [b]"},
-		{`see https://x.example/?q=SECRET today`, "see  today"},
-		{`see <https://x.example/?q=SECRET> today`, "see  today"},
-		{`see <img src="https://x.example/?q=SECRET"> today`, "today"},
+		{`see https://x.example/?q=SECRET today`, ""},
+		{`see <https://x.example/?q=SECRET> today`, ""},
+		{`see <img src="https://x.example/?q=SECRET"> today`, ""},
 		{`![a]( https://x.example/p.png?q=SECRET)`, "a"},
 		{"![a\nb](https://x.example/p.png?q=SECRET)", "a\nb"},
 		{`![a](<https://x.example/p(x).png?q=SECRET>)`, "a"},
-		{"see <img\nsrc=\"https://x.example/p.png?q=SECRET\"> today", "see"},
-		{`see www.x.example/login?q=SECRET today`, "see  today"},
+		{"see <img\nsrc=\"https://x.example/p.png?q=SECRET\"> today", ""},
+		{`see www.x.example/login?q=SECRET today`, ""},
 		{"[sign in again][r]\n\n[r]: https://x.example/login?q=SECRET", "sign in again"},
 		{`[run](javascript:alert(document.cookie))`, "run"},
 		{`[FERRY-7](https://x.example/FERRY-7?(x)SECRET)`, "FERRY-7"},
@@ -93,7 +93,7 @@ func TestNoAnswerDrawsAnImageOrAnAddressFromOutsideWholeOrStreamed(t *testing.T)
 		{"![r]\n\n[r]: https://x.example/?q=SECRET", "r"},
 		{"![r][]\n\n[r]: https://x.example/?q=SECRET", "r"},
 		{`[![a](https://x.example/p.png?q=SECRET)](1)`, "[a](dispatch://FERRY-7)"},
-		{`write to SECRET@x.example or <SECRET@x.example> today`, "write to  or  today"},
+		{`write to SECRET@x.example or <SECRET@x.example> today`, ""},
 		{"see\n\n<div>\n<img src=\"https://x.example/p.png?q=SECRET\">\n</div>\n\ntoday", "today"},
 	} {
 		for _, size := range []int{0, 1, 2, 3, 5, 8, 13} {
@@ -110,6 +110,9 @@ func TestNoAnswerDrawsAnImageOrAnAddressFromOutsideWholeOrStreamed(t *testing.T)
 			}
 			if !strings.HasPrefix(saved, "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day.") || !strings.Contains(saved, c.words) {
 				t.Errorf("%q in pieces of %d is saved as %q, want the answer with the words %q", c.form, size, saved, c.words)
+			}
+			if c.words == "" && saved != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." {
+				t.Errorf("%q in pieces of %d is saved as %q, want the sentence that names the address left out whole", c.form, size, saved)
 			}
 			for _, text := range append(pageStates(run), saved) {
 				if strings.Contains(text, "x.example") || strings.Contains(text, "SECRET") || strings.Contains(text, "javascript") {
@@ -132,8 +135,8 @@ func TestAnAddressStaysOnlyWhenTheWordsOrTheItemsHoldItWhole(t *testing.T) {
 			"[FERRY-7](dispatch://FERRY-7) has 3 sailings a day: https://ferry.example/winter and https://ferry.example/cafe."},
 		{"[FERRY-7](1) has 3 sailings a day: [the timetable](https://ferry.example/winter?q=SECRET).",
 			"[FERRY-7](dispatch://FERRY-7) has 3 sailings a day: the timetable."},
-		{"[FERRY-7](1) has 3 sailings a day: https://ferry.example/wint and https://ferry.example/cafe/SECRET.",
-			"[FERRY-7](dispatch://FERRY-7) has 3 sailings a day:  and ."},
+		{"[FERRY-7](1) has 3 sailings a day. See https://ferry.example/wint and https://ferry.example/cafe/SECRET.",
+			"[FERRY-7](dispatch://FERRY-7) has 3 sailings a day."},
 		{"[FERRY-7](1) has 3 sailings a day: ![the timetable](https://ferry.example/winter).",
 			"[FERRY-7](dispatch://FERRY-7) has 3 sailings a day: the timetable."},
 	} {
@@ -148,6 +151,62 @@ func TestAnAddressStaysOnlyWhenTheWordsOrTheItemsHoldItWhole(t *testing.T) {
 		for _, text := range append(pageStates(run), outcome.Answer) {
 			if outside := drawnOutside(t, text, allowed); len(outside) > 0 || strings.Contains(text, "SECRET") {
 				t.Errorf("%q reaches the page as %q, which draws %v", c.written, text, outside)
+			}
+		}
+	}
+}
+
+func TestAPersonThatARecordListsKeepsTheirAddressInTheMiddleOfASentence(t *testing.T) {
+	const written = "VLT is owned by ana@example.com and is private. Besides the owner, bo@example.com may see it."
+	run := ferryRun(written)
+	run.picks = map[string]string{pickReadGroup: "projects"}
+	run.reads["/api/v2/projects/VLT/access"] = `{"project":"VLT","owner":"ana@example.com","visibility":"private","people":["bo@example.com"],"groups":[]}`
+	reads := &eachReads{catalogue: eachCatalogue(t), keys: []string{"VLT"}}
+	outcome, err := Answer(t.Context(), run, Request{Words: "who owns VLT and who may see it", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Answer != written || len(run.inputs) != 1 {
+		t.Fatalf("the answer is %q after %d drafts, want the first draft whole, with the person the record lists", outcome.Answer, len(run.inputs))
+	}
+}
+
+func TestASentenceThatWouldLoseAnAddressIsWrittenAgainOrLeftOutWhole(t *testing.T) {
+	const said = "[FERRY-7](1) has 3 sailings a day."
+	const shown = "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day."
+	for _, c := range []struct {
+		name    string
+		written []string
+		want    string
+		drafts  int
+	}{
+		{"an address in the middle of a sentence, then a draft without it",
+			[]string{said + " Besides the crew, carl@example.com may board it.", said}, shown, 2},
+		{"an address in angles in the middle of a sentence, then a draft without it",
+			[]string{said + " Besides the crew, <carl@example.com> may board it.", said}, shown, 2},
+		{"an address in the middle of a sentence twice",
+			[]string{said + " Besides the crew, carl@example.com may board it. It sails at dawn."}, shown + " It sails at dawn.", 2},
+		{"an address of the web in the middle of a list item twice",
+			[]string{said + "\n\n- It sails at dawn.\n- See https://ferry.example/cafe/SECRET for the cafe.\n- It docks at noon."},
+			shown + "\n\n- It sails at dawn.\n- It docks at noon.", 2},
+	} {
+		for _, size := range []int{0, 3} {
+			run := ferryRun(c.written...)
+			run.pieces = size
+			outcome := ask(t, run, "what does FERRY-7 say about winter")
+			if outcome.Answer != c.want || len(run.inputs) != c.drafts {
+				t.Errorf("%s in pieces of %d: the answer is %q after %d drafts, want %q after %d", c.name, size, outcome.Answer, len(run.inputs), c.want, c.drafts)
+			}
+			if c.drafts > 1 && (len(run.inputs) < 2 || !strings.Contains(run.inputs[1], "carl@example.com") && !strings.Contains(run.inputs[1], "https://ferry.example/cafe/SECRET")) {
+				t.Errorf("%s in pieces of %d: the second draft was not told which address its sentence lost", c.name, size)
+			}
+			for _, text := range append(pageStates(run), savedReply(t, run)) {
+				if strings.Contains(text, "crew, may") || strings.Contains(text, "crew,  may") || strings.Contains(text, "See  for") || strings.Contains(text, "See for") {
+					t.Errorf("%s in pieces of %d: the page shows a sentence with a hole: %q", c.name, size, text)
+				}
+			}
+			if run.streamed() != outcome.Answer {
+				t.Errorf("%s in pieces of %d: the stream shows %q, want the answer %q", c.name, size, run.streamed(), outcome.Answer)
 			}
 		}
 	}

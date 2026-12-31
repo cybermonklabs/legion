@@ -1,0 +1,5 @@
+kind: Added
+body: "A command-bar run takes what is on the page: the issues ticked in a list (at most 50), the reference of the document block that holds the selected text, and the agent session shown. The planner reads them as the person: \"these\", \"them\" and \"the selected ones\" mean the ticked issues, \"this paragraph\" and \"here\" mean the selected block, and \"this agent\" means the session on the page. A ticked issue the person cannot read is left out with a line that gives only its key. `context.block` must now be a block reference such as `dispatch://KEY/spec#b-<id>`."
+time: 2026-12-29T06:02:42Z
+custom:
+  Issue: INFRA-1588

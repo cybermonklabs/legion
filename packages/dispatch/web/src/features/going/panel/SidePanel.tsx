@@ -34,6 +34,7 @@ import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
 import { errorWords } from "../plan-card/useRun";
 import { RunControls } from "../RunControls";
+import { usePanelCovers } from "./panel-covers";
 import {
   askInPanel,
   closePanel,
@@ -46,7 +47,7 @@ import {
   subscribePanel,
   widenPanel,
 } from "./panel-store";
-import { usePanelScope } from "./usePanelScope";
+import { usePanelScope, useWatchPageSelection } from "./usePanelScope";
 
 export const PANEL_ID = "going-side-panel";
 
@@ -82,6 +83,7 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
+  useWatchPageSelection();
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }
@@ -183,6 +185,7 @@ function PanelBody({
   }, [login, setLevel, taking]);
 
   const wide = state.width === "wide";
+  const covers = usePanelCovers();
   const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
   const box = changeBar.box;
   const starts = box === undefined && (taking === undefined || failed !== undefined);
@@ -238,6 +241,9 @@ function PanelBody({
         </h2>
         <Link
           className={`inline-flex items-center no-underline ${secondaryButtonCompact}`}
+          onClick={() => {
+            if (covers) closePanel();
+          }}
           to={HISTORY_PATH}
         >
           History

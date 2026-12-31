@@ -52,11 +52,11 @@ import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
+import { usePanelCovers } from "./features/going/panel/panel-covers";
 import {
   LazySidePanel,
   PANEL_DOCKED_WIDTH,
   preloadSidePanel,
-  usePanelCovers,
   usePanelDocks,
   usePanelOpen,
 } from "./features/going/panel/side-panel-loader";

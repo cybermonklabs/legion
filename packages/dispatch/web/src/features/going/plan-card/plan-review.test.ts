@@ -48,7 +48,7 @@ test("Approve says how many changes it makes", () => {
 test("an approval sends every waiting row with its tick and an edited new issue's title", () => {
   const plan = changePlan(rows, { plan: 2, version: "v7" });
   const ticks = setTick(rows, {}, 3, false);
-  expect(reviewOf(plan, ticks, { 0: "  Parse the footnotes " })).toEqual({
+  expect(reviewOf(plan, ticks, { 0: { title: "  Parse the footnotes " } })).toEqual({
     decision: "approve",
     plan: 2,
     rows: [
@@ -63,7 +63,7 @@ test("an approval sends every waiting row with its tick and an edited new issue'
 
 test("an approval leaves out rows that are not waiting and sends no title left as it was", () => {
   const plan = changePlan([{ ...filed, state: "done" }, moved]);
-  expect(reviewOf(plan, {}, { 0: "Parse footnotes", 1: "ignored" })).toEqual({
+  expect(reviewOf(plan, {}, { 0: { title: "Parse footnotes" }, 1: { title: "ignored" } })).toEqual({
     decision: "approve",
     plan: 1,
     rows: [{ row: 1, tick: true }],
@@ -89,8 +89,8 @@ test("Approve is held while no row is ticked or a ticked new issue has no title"
   expect(approveHeld(rows, {}, {})).toBeUndefined();
   const none = rows.reduce((ticks, row) => setTick(rows, ticks, row.row, false), {});
   expect(approveHeld(rows, none, {})).toBe("No change is ticked.");
-  expect(approveHeld(rows, {}, { 0: "  " })).toBe("A new issue needs a title.");
-  expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: "" })).toBeUndefined();
+  expect(approveHeld(rows, {}, { 0: { title: "  " } })).toBe("A new issue needs a title.");
+  expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: { title: "" } })).toBeUndefined();
 });
 
 const message = planRow(4, {
@@ -102,7 +102,7 @@ const comment = planRow(5, { after: { body: "Done." }, before: {}, class: "text"
 
 test("an edited message or comment goes with the approval as its body, and an unedited one does not", () => {
   const plan = changePlan([message, comment]);
-  expect(reviewOf(plan, {}, { 4: " Put it first. ", 5: "Done." })).toEqual({
+  expect(reviewOf(plan, {}, { 4: { body: " Put it first. " }, 5: { body: "Done." } })).toEqual({
     decision: "approve",
     plan: 1,
     rows: [
@@ -114,9 +114,36 @@ test("an edited message or comment goes with the approval as its body, and an un
 });
 
 test("Approve is held while a ticked message or comment has no words", () => {
-  expect(approveHeld([message, comment], {}, { 4: " " })).toBe("A message needs words.");
-  expect(approveHeld([message, comment], {}, { 5: "" })).toBe("A post needs words.");
-  expect(approveHeld([message, comment], { 4: false }, { 4: "" })).toBeUndefined();
+  expect(approveHeld([message, comment], {}, { 4: { body: " " } })).toBe("A message needs words.");
+  expect(approveHeld([message, comment], {}, { 5: { body: "" } })).toBe("A post needs words.");
+  expect(approveHeld([message, comment], { 4: false }, { 4: { body: "" } })).toBeUndefined();
+});
+
+const raise = planRow(6, {
+  arguments: { issue: "DEMO-15", priority: 1, status: "todo" },
+  fields: ["priority", "status"],
+  tool: "dispatch_issue_update",
+});
+
+test("an approval sends each value the person edited as the argument it replaces", () => {
+  const plan = changePlan([raise]);
+  expect(reviewOf(plan, {}, { 6: { priority: "0", status: "in_progress" } })).toEqual({
+    decision: "approve",
+    plan: 1,
+    rows: [{ row: 6, tick: true, values: { priority: 0, status: "in_progress" } }],
+    version: "v1",
+  });
+  expect(reviewOf(plan, { 6: false }, { 6: { priority: "0" } }).rows).toEqual([
+    { row: 6, tick: false },
+  ]);
+});
+
+test("Approve is held while a ticked row holds a value the server would refuse", () => {
+  const due = planRow(7, { arguments: { due_date: "2027-01-09", issue: "DEMO-15" } });
+  expect(approveHeld([raise, due], {}, { 7: { due_date: "Friday" } })).toBe(
+    "Write the due date as YYYY-MM-DD."
+  );
+  expect(approveHeld([raise, due], { 7: false }, { 7: { due_date: "Friday" } })).toBeUndefined();
 });
 
 test("an approval sends each edited call value by its type, a query value too, and no value left as it was or not editable", () => {
@@ -170,7 +197,7 @@ test("Approve is held while a ticked call value does not fit its type", () => {
   expect(approveHeld([issueCall], {}, {}, { 0: { priority: "" } })).toBe(
     "Priority needs a whole number."
   );
-  expect(approveHeld([commentCall], {}, {}, { 0: { body: "  " } })).toBe("Body needs words.");
+  expect(approveHeld([commentCall], {}, {}, { 0: { body: "  " } })).toBe("Comment needs words.");
   expect(approveHeld([issueCall], { 0: false }, {}, { 0: { priority: "x" } })).toBe(
     "No change is ticked."
   );

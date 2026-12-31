@@ -563,6 +563,9 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
+	if refusal := unnamedRefusal(read, path); refusal != nil {
+		return refusal
+	}
 	return a.S.GoingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
 }
 
@@ -723,18 +726,28 @@ func runsMadeFrom(ctx context.Context, q Queryer, runs []string) (map[string]goi
 }
 
 func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.Actor, runs []string) (map[string]bool, error) {
-	rows, err := q.Query(ctx, `select r.id::text, coalesce(r.words, ''), e.data
+	rows, err := q.Query(ctx, `select r.id::text, coalesce(r.words, ''), r.context, e.data
 		from going_runs r join going_run_events e on e.run_id = r.id where r.id = any($1::uuid[])`, runs)
 	if err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
 	}
-	typed, said := map[string]string{}, map[string][]GoingSaid{}
+	typed, ticked, said := map[string]string{}, map[string][]string{}, map[string][]GoingSaid{}
 	var run, words string
-	var data []byte
-	if _, err := pgx.ForEachRow(rows, []any{&run, &words, &data}, func() error {
+	var page, data []byte
+	if _, err := pgx.ForEachRow(rows, []any{&run, &words, &page, &data}, func() error {
 		frame, err := GoingFrameWords(data)
+		if err != nil {
+			return err
+		}
+		hints, err := goingrun.DecodeContext(page)
+		if err != nil {
+			return err
+		}
+		if hints != nil {
+			ticked[run] = hints.Issues
+		}
 		typed[run], said[run] = words, append(said[run], frame)
-		return err
+		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
 	}
@@ -748,6 +761,7 @@ func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.A
 	names := &PlanBackend{server: s, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer)}
 	hidden := make(map[string]bool)
 	for run, frames := range said {
+		names.ticked = ticked[run]
 		hides, err := names.SaidHidden(ctx, typed[run], frames)
 		if err != nil {
 			return nil, err

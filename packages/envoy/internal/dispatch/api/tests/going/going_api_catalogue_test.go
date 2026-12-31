@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -27,6 +28,18 @@ const (
 
 func servedV2Routes() []core.ApiRouteForTest {
 	return api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
+}
+
+func TestServersOfOneRouteTableShareItsCatalogue(t *testing.T) {
+	t.Parallel()
+	first := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	second := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	if len(first) == 0 || len(second) == 0 {
+		t.Fatalf("the servers' catalogues hold %d and %d operations", len(first), len(second))
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("the second server built the catalogue of the same route table again")
+	}
 }
 
 func TestTheGoingCatalogueIsTheServedRouteTable(t *testing.T) {
@@ -473,5 +486,35 @@ func TestThePersonsOwnActsWaitForThemWhateverTheirRouteSays(t *testing.T) {
 	}
 	if added, held := built.Named(goingAddedRoute); !held || added.Own != goingapi.OwnApproval {
 		t.Errorf("a route added with the approve scope is offered %t as %q, want an approval of the person's own", held, added.Own)
+	}
+}
+
+// TestTheGoingCatalogueOffersNoRouteOnlyADaemonOrASessionMayWrite: a route whose caller rule
+// takes any signed-in caller, but that refuses a caller without an issue daemon's or a session's
+// own proof, is left out of the catalogue, since a call the bar makes as the person never carries
+// that proof. A route whose own caller rule takes a person beside a daemon is not such a route.
+// The walk fails when no served route is such a route, since it then checks nothing.
+func TestTheGoingCatalogueOffersNoRouteOnlyADaemonOrASessionMayWrite(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	proofs := []apicode.Condition{apicode.RunReportCallerWrong, apicode.RunReportCallerProvesNoSession, apicode.UnsubscribeRequestNotTheSession}
+	mounts := catalogue.Mounts()
+	walked := 0
+	for _, route := range served {
+		if route.Caller.Kind != core.CallerSignedInForAPI ||
+			!slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return slices.Contains(proofs, refusal.Condition) }) {
+			continue
+		}
+		walked++
+		if mounts[[2]string{route.Method, route.Pattern}] {
+			t.Errorf("the catalogue offers %s %s, which refuses every caller without an issue daemon's or a session's own proof", route.Method, route.Pattern)
+		}
+	}
+	if walked == 0 {
+		t.Fatal("no served route refuses a caller for lack of an issue daemon's or a session's proof, so the walk checked nothing")
 	}
 }

@@ -11,11 +11,14 @@ import {
   type ValueEdits,
   type ValueInput,
   valueInput,
-  valueLabel,
   valueName,
   valueProblem,
+  valueTitle,
 } from "./call-values";
+import { type RowEdits, shownAfter } from "./plan-edits";
 import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
+
+export type { RowEdits } from "./plan-edits";
 
 export type Part =
   | { readonly kind: "text"; readonly text: string }
@@ -76,7 +79,12 @@ export interface RowView {
   readonly kept: boolean;
   readonly needs: readonly number[];
   readonly newIssue:
-    | { readonly parent: readonly Part[]; readonly project: string; readonly title: string }
+    | {
+        readonly assigneeDefault: boolean;
+        readonly parent: readonly Part[];
+        readonly project: string;
+        readonly title: string;
+      }
     | undefined;
   readonly quote: string | undefined;
   readonly row: number;
@@ -85,11 +93,14 @@ export interface RowView {
   readonly values: readonly ValueView[];
 }
 
-export type RowEdits = Readonly<Record<number, string>>;
-
 type Values = Readonly<Record<string, unknown>>;
 
 const NEW_ISSUE = /^\$(\d+)$/u;
+
+const COMPONENT_MODES: Readonly<Record<string, string>> = {
+  inherit: "Inherited",
+  none: "None",
+};
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   advances: PROPERTY_LABELS.advances,
@@ -102,6 +113,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   labels: PROPERTY_LABELS.labels,
   parent: PROPERTY_LABELS.parent,
   priority: PROPERTY_LABELS.priority,
+  rank: "Order",
   repo: PROPERTY_LABELS.repository,
   route: PROPERTY_LABELS.route,
   status: PROPERTY_LABELS.status,
@@ -124,10 +136,11 @@ const NEW_ISSUE_FIELDS = [
   "advances",
 ] as const;
 
-const LIST_FIELDS: Readonly<Record<string, "issue" | "label">> = {
+const LIST_FIELDS: Readonly<Record<string, "issue" | "label" | "link">> = {
   advances: "label",
   blocked_by: "issue",
   components: "label",
+  external_links: "link",
   labels: "label",
 };
 
@@ -138,9 +151,18 @@ function valuesOf(value: unknown): Values {
 }
 
 function words(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
+  const items: unknown = Array.isArray(value) ? value : valuesOf(value).ids;
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item: unknown) => (typeof item === "string" ? item : valuesOf(item).url))
+    .filter((item): item is string => typeof item === "string");
+}
+
+function listed(field: string, before: Values | null, after: Values): boolean {
+  if (field !== "components") return true;
+  return [before?.[field], after[field]].every(
+    (side) => side === undefined || side === null || valuesOf(side).mode === "explicit"
+  );
 }
 
 function partText(part: Part): string {
@@ -196,6 +218,16 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+function inheritedLevel(
+  before: Values
+): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
+  const level = before.resolved_priority;
+  const from = before.priority_from;
+  if (before.priority !== null && before.priority !== undefined) return undefined;
+  if (level !== 0 && level !== 1 && level !== 2 && level !== 3) return undefined;
+  return typeof from === "string" ? { from, level } : undefined;
+}
+
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
@@ -204,15 +236,17 @@ class RowReader {
   ) {}
 
   newTitle(row: PlanRow): string {
-    const title = valuesOf(row.after).title;
-    const edited = this.edits[row.row] ?? this.valueEdits[row.row]?.title;
+    const edited = this.edits[row.row]?.title ?? this.valueEdits[row.row]?.title;
     if (typeof edited === "string") return edited;
+    const title = valuesOf(row.after).title;
     return typeof title === "string" ? title : "";
   }
 
   body(row: PlanRow, label: string): RowBody | undefined {
     const body = valuesOf(row.after).body;
-    return typeof body === "string" ? { label, text: this.edits[row.row] ?? body } : undefined;
+    return typeof body === "string"
+      ? { label, text: this.edits[row.row]?.body ?? body }
+      : undefined;
   }
 
   issue(reference: string): Part {
@@ -247,36 +281,64 @@ class RowReader {
         const holder = typeof value === "string" ? value : valuesOf(value).id;
         return typeof holder === "string" ? [{ kind: "text", text: holder }] : [];
       }
+      case "components": {
+        const { mode, reason } = valuesOf(value);
+        const ids = words(value);
+        if (mode === "explicit" && ids.length > 0) return [{ kind: "text", text: ids.join(", ") }];
+        if (typeof mode !== "string" || !(mode in COMPONENT_MODES)) return [];
+        const named = COMPONENT_MODES[mode] ?? mode;
+        return [
+          {
+            kind: "text",
+            text:
+              mode === "none" && typeof reason === "string" && reason !== ""
+                ? `${named} — ${reason}`
+                : named,
+          },
+        ];
+      }
+      case "rank": {
+        const { after: below, before: above } = valuesOf(value);
+        const over = typeof above === "string" ? [text("Above"), this.issue(above)] : [];
+        if (typeof below !== "string") return over;
+        return [...over, text(over.length === 0 ? "Below" : "and below"), this.issue(below)];
+      }
       default:
         return typeof value === "string" ? [{ kind: "text", text: value }] : [];
     }
   }
 
   valueBefore(field: string, before: Values): readonly Part[] {
-    const level = before.resolved_priority;
-    const from = before.priority_from;
-    if (
-      field === "priority" &&
-      (before.priority === null || before.priority === undefined) &&
-      typeof level === "number" &&
-      [0, 1, 2, 3].includes(level) &&
-      typeof from === "string"
-    ) {
-      return [{ kind: "text", text: inheritedPriorityWords(level as 0 | 1 | 2 | 3, from) }];
+    const inherited = field === "priority" ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined) {
+      return [{ kind: "text", text: inheritedPriorityWords(inherited.level, inherited.from) }];
     }
     return this.value(field, before[field]);
   }
 
+  valueAfter(field: string, before: Values | null, after: Values): readonly Part[] {
+    const inherited = field === "priority" && before !== null ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined && after.priority === inherited.level) {
+      return [{ kind: "text", text: `${laneLabel(inherited.level)}, set here` }];
+    }
+    return this.value(field, after[field]);
+  }
+
   listParts(field: string, items: readonly string[]): readonly Part[] {
-    return LIST_FIELDS[field] === "issue"
-      ? items.map((item) => this.issue(item))
-      : items.map((name) => ({ kind: "label", name }));
+    switch (LIST_FIELDS[field]) {
+      case "issue":
+        return items.map((item) => this.issue(item));
+      case "link":
+        return items.map((url) => ({ kind: "text", text: url }));
+      default:
+        return items.map((name) => ({ kind: "label", name }));
+    }
   }
 
   change(field: string, before: Values | null, after: Values): ValueChange | undefined {
     const label = FIELD_LABELS[field];
     if (label === undefined) return undefined;
-    if (LIST_FIELDS[field] !== undefined) {
+    if (LIST_FIELDS[field] !== undefined && listed(field, before, after)) {
       const was = words(before?.[field]);
       const now = words(after[field]);
       return {
@@ -292,7 +354,7 @@ class RowReader {
         label,
       };
     }
-    const shownAfter = this.value(field, after[field]);
+    const shownAfter = this.valueAfter(field, before, after);
     if (shownAfter.length === 0) return undefined;
     return {
       after: shownAfter,
@@ -366,10 +428,15 @@ class RowReader {
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
       input,
-      label: FIELD_LABELS[value.name] ?? valueLabel(value.name),
+      label: FIELD_LABELS[value.name] ?? valueTitle(value),
       name: value.name,
       now,
-      parts: pathIssue ? [this.issue(now)] : this.callParts(value.name, now),
+      parts:
+        value.shown !== undefined && edit === undefined
+          ? [text(value.shown)]
+          : pathIssue
+            ? [this.issue(now)]
+            : this.callParts(value.name, now),
       problem: valueProblem(row, value, edit),
       prose,
       text: inputText(value, edit),
@@ -404,6 +471,10 @@ function fieldVerb(change: ValueChange): string {
       return "Rename";
     case "route":
       return "Change where messages go for";
+    case "rank":
+      return "Reorder";
+    case "external_links":
+      return adds ? "Link" : "Remove links from";
     default:
       return `Change the ${change.label.toLowerCase()} of`;
   }
@@ -483,7 +554,7 @@ function callHead(says: string | undefined, values: readonly PlanValue[]): strin
   const said = says?.trim() ?? "";
   const [first] = values;
   if (first === undefined) return said;
-  const lead = `${valueName(first.name)} `;
+  const lead = `${first.label ?? valueName(first.name)} `;
   const at = said.indexOf(": ");
   if (at > 0 && said.startsWith(lead, at + 2)) return said.slice(0, at);
   return said === "" || said.startsWith(lead) ? "" : undefined;
@@ -498,6 +569,12 @@ export function rowView(
   return { ...classView(row, plan, edits, valueEdits), kept: cannotUndo(row) };
 }
 
+function namesAssignee(call: unknown): boolean {
+  if (typeof call !== "object" || call === null || !("body" in call)) return true;
+  const { body } = call;
+  return typeof body !== "object" || body === null || "assignee" in body;
+}
+
 function classView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
@@ -505,7 +582,7 @@ function classView(
   valueEdits: ValueEdits
 ): RowView {
   const reader = new RowReader(plan, edits, valueEdits);
-  const after = valuesOf(row.after);
+  const after = shownAfter(row, edits[row.row]);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
     body: undefined,
@@ -525,14 +602,32 @@ function classView(
     case "call": {
       const values = row.values ?? [];
       const head = callHead(row.says, values);
-      const named = head === undefined || row.issue === undefined ? [] : [reader.issue(row.issue)];
+      const target =
+        head === undefined || row.issue !== undefined
+          ? undefined
+          : values.find((value) => value.in === "path" && value.shown !== undefined);
+      const named =
+        head === undefined
+          ? []
+          : row.issue !== undefined
+            ? [reader.issue(row.issue)]
+            : target?.shown !== undefined
+              ? [text(target.shown)]
+              : [];
       const edited = valueEdits[row.row] ?? {};
       return {
         ...base,
         kept: row.undoable === false,
         sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
         values: values
-          .filter((value) => named.length === 0 || value.in !== "path" || value.value !== row.issue)
+          .filter(
+            (value) =>
+              value !== target &&
+              (row.issue === undefined ||
+                named.length === 0 ||
+                value.in !== "path" ||
+                value.value !== row.issue)
+          )
           .map((value) => reader.valueView(row, value, edited[value.name], before)),
       };
     }
@@ -549,7 +644,12 @@ function classView(
         return {
           ...base,
           chips,
-          newIssue: { parent, project: row.item, title: reader.newTitle(row) },
+          newIssue: {
+            assigneeDefault: !namesAssignee(row.arguments),
+            parent,
+            project: row.item,
+            title: reader.newTitle(row),
+          },
           sentence: [text("File a new issue in"), text(row.item)],
         };
       }

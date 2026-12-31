@@ -38,17 +38,17 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
-				case request.Read != "":
-					answer, known := reads[request.Read]
+				case readOf(request) != "":
+					answer, known := reads[readOf(request)]
 					if !known {
-						t.Errorf("a read of %s the test does not answer", request.Read)
+						t.Errorf("a read of %s the test does not answer", readOf(request))
 						return agentwire.CallAnswer{Status: 404, Unsaved: tc.unsaved}, nil
 					}
 					return agentwire.CallAnswer{Status: 200, Body: []byte(answer), Unsaved: tc.unsaved}, nil
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
-			run := agentwire.ClaimedRun{ID: "run-sources", LeaseToken: "lease-sources", Words: "label DEMO-1 wontfix", Person: "person@example.com"}
+			run := agentwire.ClaimedRun{ID: "run-sources", LeaseToken: "lease-sources", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com"}
 			(&Agent{Wire: wire}).Work(t.Context(), run)
 			said := wire.said()
 			plan := slices.Index(said, "call "+agentwire.KindPlan)
@@ -105,16 +105,16 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
-				case request.Read != "":
-					if answer, known := reads[request.Read]; known {
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
 						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
 					}
-					t.Errorf("a read of %s the test does not answer", request.Read)
+					t.Errorf("a read of %s the test does not answer", readOf(request))
 					return agentwire.CallAnswer{Status: 404}, nil
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
-			run := agentwire.ClaimedRun{ID: "run-auto", LeaseToken: "lease-auto", Words: "label DEMO-1 wontfix", Person: "person@example.com"}
+			run := agentwire.ClaimedRun{ID: "run-auto", LeaseToken: "lease-auto", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com"}
 			(&Agent{Wire: wire}).Work(t.Context(), run)
 			said := wire.said()
 			plan := slices.Index(said, "call "+agentwire.KindPlan)

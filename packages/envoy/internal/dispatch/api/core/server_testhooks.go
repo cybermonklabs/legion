@@ -48,6 +48,13 @@ type ServerHooks struct {
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
 }
 
+func (s *Server) newIssueOverride() (NewIssueSettings, bool) {
+	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
+		return *set, true
+	}
+	return NewIssueSettings{}, false
+}
+
 // DecodeJSONTestHook is DecodeJSON for a route this tree alone calls: the test hooks, mounted only
 // under Deps.TestHooks.Enabled. No page or command of another build reaches one, so a member the
 // hook does not declare is a mistake in the test that sent it, and is refused by name rather than

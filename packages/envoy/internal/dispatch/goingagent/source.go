@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -93,10 +95,41 @@ func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
 		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
+func readCall(path string) (json.RawMessage, *agentwire.Error) {
+	refused := &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
+	asked, err := url.Parse(path)
+	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" || asked.Fragment != "" {
+		return nil, refused
+	}
+	values, err := url.ParseQuery(asked.RawQuery)
+	if err != nil {
+		return nil, refused
+	}
+	call := goingapi.Call{Method: http.MethodGet, Path: asked.EscapedPath()}
+	for key, sent := range values {
+		if len(sent) != 1 {
+			return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q sends %s more than once", path, key)}
+		}
+		if call.Query == nil {
+			call.Query = map[string]string{}
+		}
+		call.Query[key] = sent[0]
+	}
+	raw, err := call.Raw()
+	if err != nil {
+		return nil, refused
+	}
+	return raw, nil
+}
+
 func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswer, *agentwire.Error) {
 	defer w.took(&w.tool, w.a.now())
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return agentwire.CallAnswer{}, refused
+	}
 	request := w.request(agentwire.KindRoute)
-	request.Read = path
+	request.Tool, request.Arguments = agentwire.ToolDispatch, arguments
 	answer, refusal := w.call(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
@@ -461,4 +494,53 @@ func (c *grantCheck) refused() *agentwire.Error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.refusal
+}
+
+func (w *Work) selection(ctx context.Context, page *agentwire.RunPage) (string, error) {
+	named := page.Blocks
+	if len(named) == 0 && page.Block != "" {
+		named = []string{page.Block}
+	}
+	if len(named) == 0 || page.Selection == "" {
+		return "", nil
+	}
+	held := make([]string, 0, len(named))
+	for _, ref := range named {
+		var answer struct {
+			Node struct{ Text string } `json:"node"`
+		}
+		found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
+		if err != nil || !found {
+			return "", err
+		}
+		held = append(held, answer.Node.Text)
+	}
+	if !selectionHeld(page.Selection, held) {
+		return "", nil
+	}
+	return page.Selection, w.Note(ctx, "Read the selected text")
+}
+
+func selectionHeld(selection string, blocks []string) bool {
+	var shown strings.Builder
+	for _, markdown := range blocks {
+		writeShownWords(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), &shown)
+	}
+	want := strings.Join(strings.Fields(selection), " ")
+	return want != "" && strings.Contains(strings.Join(strings.Fields(shown.String()), " "), want)
+}
+
+func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
+	switch {
+	case node == nil:
+	case node.Type == "text":
+		into.WriteString(node.Text)
+	case node.Type == "hardbreak":
+		into.WriteString("\n")
+	case len(node.Children) != 0:
+		for _, child := range node.Children {
+			writeShownWords(child, into)
+		}
+		into.WriteString("\n")
+	}
 }

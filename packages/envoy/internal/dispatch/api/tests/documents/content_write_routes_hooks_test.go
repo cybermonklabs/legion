@@ -178,6 +178,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
 		{"POST /api/v2/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", insert("Added at v2."))},
+		{"POST /api/v2/artifacts/{id}/block-edits", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/block-edits",
+				testserver.BlockEditBody(t, handler, spec, "Written over at v2."), "alice")
+		}},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/edits", notes.ID, http.StatusOK,
 			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/edits", insert("Added by the issue's slug."))},
 		{"POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectNotes.ID, http.StatusOK,

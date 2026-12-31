@@ -32,28 +32,33 @@ const wouldDeliverRoutingSQL = `
 // from JSON as a batch decodes a stored event's. routeSet is the route the write that appends
 // event sets on its issue ("" clears it), nil for a write that sets none: a batch reads the route
 // when it publishes the event, so the write's own event goes to the route it sets. notify says
-// whether the broker would mark the event as one that notifies (events.Broker.Notify). It also
-// answers the owner subjects the publisher sends the event on for whoever follows its owner
-// (ownerSubjects), none for a quiet event: no recipient lookup names who listens there, and a
-// session that subscribed to one of them hears the event too, so the caller asks the listener. It
-// writes nothing. An event that names no issue, document or project reaches nobody.
+// whether the broker would mark the event, its payload in that decoded form, as one that notifies
+// (events.Broker.Notify). It also answers the owner subjects the publisher sends the event on for
+// whoever follows its owner (ownerSubjects), none for a quiet event: no recipient lookup names who
+// listens there, and a session that subscribed to one of them hears the event too, so the caller
+// asks the listener. It writes nothing. An event that names no issue, document or project reaches
+// nobody.
 func WouldDeliver(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, []string, error) {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.ProjectKey == nil && event.Project == "" {
 		return false, nil, nil
 	}
-	event.Notify = notify(event)
-	encoded, err := json.Marshal(event.Payload)
+	stored, err := json.Marshal(event.Payload)
 	if err != nil {
 		return false, nil, fmt.Errorf("encode the payload of a %s event: %w", event.Type, err)
 	}
-	event.Payload = nil
-	if err := json.Unmarshal(encoded, &event.Payload); err != nil {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(stored, &members) == nil && members != nil {
+		delete(members, "mentions")
+		if stored, err = json.Marshal(members); err != nil {
+			return false, nil, fmt.Errorf("encode the payload of a %s event: %w", event.Type, err)
+		}
+	}
+	if event.Payload, err = model.DecodeEventPayload(event.Type, stored); err != nil {
 		return false, nil, fmt.Errorf("decode the payload of a %s event: %w", event.Type, err)
 	}
-	if members, ok := event.Payload.(map[string]any); ok {
-		delete(members, "mentions")
-	}
+	event.Notify = notify(event)
 	item := &batchEvent{pendingEvent: pendingEvent{event: event}}
+	item.event, item.asksUnfollow = asPublished(event)
 	var project string
 	err = db.QueryRow(ctx, wouldDeliverRoutingSQL, event.IssueKey, event.ArtifactID).Scan(
 		&item.routing.route, &item.routing.claimant, &item.slug, &project)

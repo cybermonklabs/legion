@@ -49,8 +49,8 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := core.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, before, "/api/v1/agents",
-				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`[{"session_id":"` + session + `","title":"Rekey the harbour"}]`)}); err != nil {
+			if err := core.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, before, "/api/v2/agents",
+				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`{"items":[{"session_id":"` + session + `","title":"Rekey the harbour"}],"total":1}`)}); err != nil {
 				t.Fatal(err)
 			}
 			withheld := func() bool {

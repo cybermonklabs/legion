@@ -153,7 +153,7 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	if run.State != "waiting" || run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run is %s with plan %+v and reply %q; want it waiting on the comment's row alone", run.State, run.Plan, w.Replies(t, path))
 	}
-	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on an issue: key "+issue+"; body "+words {
+	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on: issue "+issue+"; comment "+words {
 		t.Fatalf("the row is a %q row that says %q; want the comment route's call with the words the writer wrote", row.Class, row.Says)
 	}
 	if !run.Plan.Rows[0].Undoable {
@@ -643,7 +643,7 @@ func workerReplied(t *testing.T, w testserver.CommandWitness, says, words string
 func readStep(t *testing.T, key, result string) agentwire.StepRequest {
 	t.Helper()
 	return agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read " + key, Body: apitest.CommandJSON(t, map[string]any{
-		"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + key}},
+		"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + key}},
 		"result": result})}
 }
 
@@ -836,7 +836,7 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false},
 		{"a worker's tool step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read the report",
 			Body: apitest.CommandJSON(t, map[string]any{
-				"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + renamed}},
+				"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + renamed}},
 				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false},
 	}
 	proposed, run, proposer := planned("rename the ferry work after the report")
@@ -1188,7 +1188,7 @@ func TestAWorkersListReadKeepsAnIssueItsReaderLostBeforeTheStep(t *testing.T) {
 	}
 	w.LeaveVault(t, private)
 	step := agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Listed the issues", Body: apitest.CommandJSON(t, map[string]any{
-		"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues"}},
+		"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues"}},
 		"result": "step 1, call 1: status 200\n" + listed.Body.String()})}
 	words := "Read " + secret
 	path := workerReplied(t, w, "what is in my issues", words, step)
@@ -1261,7 +1261,7 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 	}
 	project := "/api/v2/projects/" + apitest.CommandWitnessProject
 	for _, path := range []string{"/api/v2/issues", project + "/issues", "/api/v2/issues/" + issue.Key, "/api/v2/issues/" + issue.Key + "/comments",
-		"/api/v2/artifacts/" + issue.PrimaryArtifactID, "/api/v2/search-results", project + "/labels", "/api/v2/projects", "/api/v1/people"} {
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID, "/api/v2/search-results", project + "/labels", "/api/v2/projects", "/api/v2/users"} {
 		if _, read := answers[path]; !read {
 			t.Errorf("control: the planner never read %s; it read %v", path, slices.Sorted(maps.Keys(answers)))
 		}

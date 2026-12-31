@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -27,6 +28,7 @@ const (
 	goingRowRefusedWords   = "Dispatch refused this change."
 	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
+	goingRowUntriedWords   = "This change was not tried: the run's last try ran out of time before it reached this change."
 	goingRowMovedWords     = "It changed after you approved this change, so Dispatch did not make it."
 	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
 )
@@ -62,7 +64,8 @@ func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []str
 }
 
 // SaidHidden reports for each text whether it names an issue or a project that the run's reader may not see now
-// and that stood in no text the run read. A key in typed releases only the sentence that says it was not found.
+// and that stood in no text the run read. A key in typed releases only the sentence that says it was not found,
+// and a key that the run's person ticked on the page only the note that it was left out.
 func (b *PlanBackend) SaidHidden(ctx context.Context, typed string, texts []GoingSaid) ([]bool, error) {
 	return b.saidHidden(ctx, typed, texts, nil)
 }
@@ -100,8 +103,53 @@ func (b *PlanBackend) saidHidden(ctx context.Context, typed string, texts []Goin
 		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
 			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
 				func(key string) bool { return said.Words == changeplan.Unfound(key) })
+		if hides[at] {
+			if hides[at], err = b.hidesPastNotes(ctx, said, hidden); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return hides, nil
+}
+
+func (b *PlanBackend) hidesPastNotes(ctx context.Context, said GoingSaid, hidden []string) (bool, error) {
+	lines := strings.Split(said.Words, "\n")
+	isNote := func(line string) bool {
+		_, noted := changeplan.SelectedUnseen(line)
+		return noted
+	}
+	if !slices.ContainsFunc(lines, isNote) {
+		return true, nil
+	}
+	ticked, err := b.tickedRead(ctx)
+	if err != nil {
+		return false, err
+	}
+	kept := slices.DeleteFunc(lines, func(line string) bool {
+		keys, noted := changeplan.SelectedUnseen(line)
+		return noted && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(ticked, key) })
+	})
+	names := append(goingWordsKey.FindAllString(strings.ToUpper(strings.Join(kept, "\n")), -1), said.Projects...)
+	return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(hidden, name) }), nil
+}
+
+func (b *PlanBackend) tickedRead(ctx context.Context) ([]string, error) {
+	if b.Run == "" || b.tickedKnown {
+		return b.ticked, nil
+	}
+	var chip []byte
+	if err := b.Q.QueryRow(ctx, `select context from going_runs where id = $1::uuid`, b.Run).Scan(&chip); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	page, err := goingrun.DecodeContext(chip)
+	if err != nil {
+		return nil, err
+	}
+	if page != nil {
+		b.ticked = page.Issues
+	}
+	b.tickedKnown = true
+	return b.ticked, nil
 }
 
 const goingRunTypedText = `with conversation as (select r.id, r.words from going_runs this
@@ -326,7 +374,7 @@ func (s *Server) readNames(ctx context.Context, reader model.Actor, before model
 		_, gone := slices.BinarySearch(lost, name)
 		return sees || gone
 	}
-	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) }))
+	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) && !text.IsIssueKey(name) }))
 	mentioned = slices.DeleteFunc(unseen, func(name string) bool {
 		_, found := slices.BinarySearch(answered, name)
 		_, identity := slices.BinarySearch(returned, name)
@@ -403,7 +451,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons := make(map[int]string)
+	reasons, told := make(map[int]string), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
@@ -412,12 +460,13 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(landing.Effect.Item)
 			continue
 		}
-		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
-			told.Message = goingRowRefusedWords
+		var answer struct{ Message string }
+		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		if !told[landing.Row] {
+			answer.Message = goingRowRefusedWords
 		}
-		reasons[landing.Row] = told.Message
-		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+		reasons[landing.Row] = answer.Message
+		for _, key := range goingWordsKey.FindAllString(answer.Message, -1) {
 			name(key)
 		}
 	}
@@ -427,7 +476,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
-		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
+		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
 			for _, key := range goingWordsKey.FindAllString(reason, -1) {
 				if _, visible := plan.Titles[key]; !visible {
@@ -490,10 +539,34 @@ func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLi
 	return readable, nil
 }
 
+func goingRowShown(row goingplan.Row) []string {
+	var shown []string
+	for _, value := range row.Values {
+		if value.Shown != "" {
+			shown = append(shown, value.Shown)
+		}
+	}
+	return shown
+}
+
 func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
-	words := make([]GoingSaid, 0, 3*len(rows))
+	words := make([]GoingSaid, 0, 5*len(rows))
 	for _, row := range rows {
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+		var source json.RawMessage
+		if row.Source != nil {
+			var err error
+			if source, err = json.Marshal(row.Source); err != nil {
+				return nil, err
+			}
+		}
+		var called json.RawMessage
+		if shown := goingRowShown(row); len(shown) != 0 {
+			var err error
+			if called, err = json.Marshal(shown); err != nil {
+				return nil, err
+			}
+		}
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source, called} {
 			if len(written) == 0 {
 				continue
 			}

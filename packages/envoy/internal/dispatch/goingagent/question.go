@@ -6,8 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strconv"
+	"runtime/debug"
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
@@ -24,8 +23,62 @@ var _ question.Run = questionWork{}
 // Question is the work as the answer of a question sees its run.
 func (w *Work) Question() question.Run { return questionWork{w} }
 
-func (w *Work) answerQuestion(ctx context.Context) (string, error) {
-	return w.answerAs(ctx, false)
+// answerSettled answers a run that has no line, or the line ask. Beside its first reads, the run
+// reads the line of its words with the first line's judgment: words that ask for a change go on
+// to a plan, after the answer when they also ask something.
+func (w *Work) answerSettled(ctx context.Context) (string, error) {
+	var line string
+	_, err := w.answerWith(ctx, false, func(ctx context.Context) (question.Settled, error) {
+		settled, found, err := w.settle(ctx)
+		line = settled
+		return found, err
+	})
+	switch {
+	case errors.Is(err, question.ErrUnasked):
+		return w.propose(ctx, false)
+	case err != nil:
+		return "", err
+	case line == agentwire.LineDo:
+		return w.propose(ctx, true)
+	}
+	return agentwire.StateDone, nil
+}
+
+// settle reads the line of the run's words as the command bar's first line does, records it on
+// the run, and says what the answer does. A first line of do or file is do. A run with no line
+// whose words the judgment could not read goes on as do, and a run asked as ask stays ask.
+func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		asked.Issue, asked.Project = page.Issue, page.Project
+	}
+	reading := changeplan.ReadLine(ctx, w.Decide, asked, w.survive)
+	if err := ctx.Err(); err != nil {
+		return "", question.Settled{}, err
+	}
+	first, decided := question.FirstLine(reading)
+	line := agentwire.LineAsk
+	if decided && (first == question.LineDo || first == question.LineFile) || !decided && w.run.Line == "" {
+		line = agentwire.LineDo
+	}
+	if line != w.run.Line {
+		request := w.request(agentwire.KindLine)
+		request.Line = line
+		if _, refusal := w.retried(ctx, request); refusal != nil {
+			return "", question.Settled{}, refusal
+		}
+	}
+	if line == agentwire.LineAsk {
+		return line, question.Settled{Answers: true}, nil
+	}
+	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
+}
+
+func (w *Work) survive(doing, _ string, then func()) {
+	if recovered := recover(); recovered != nil {
+		w.a.log().Error("dispatch: "+doing+" panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
+		then()
+	}
 }
 
 // answerFirst answers the question in a request that also asks for a change, and says whether it
@@ -54,7 +107,11 @@ func (w *Work) answerFirst(ctx context.Context) (bool, error) {
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level}
+	return w.answerWith(ctx, thenPlan, nil)
+}
+
+func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle func(context.Context) (question.Settled, error)) (string, error) {
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle}
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
@@ -78,16 +135,17 @@ func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
 }
 
 func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
-	arguments, err := readArguments(path)
-	if err != nil {
-		return question.Read{}, err
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return question.Read{}, refused
 	}
-	read := heldRead{label: label, tool: agentwire.ReadTool, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
+	read := heldRead{label: label, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
 	if !w.holding {
-		if read.step, err = w.starts(ctx, label); err != nil {
+		step, err := w.starts(ctx, label)
+		if err != nil {
 			return question.Read{}, err
 		}
-		read.call, read.shown = 1, true
+		read.step, read.call, read.shown = step, 1, true
 	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
@@ -247,28 +305,6 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 		return question.Read{}, refusal
 	}
 	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
-}
-
-func readArguments(path string) (json.RawMessage, error) {
-	asked, err := url.Parse(path)
-	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" {
-		return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
-	}
-	values := asked.Query()
-	arguments := map[string]any{}
-	for _, name := range []string{"limit", "offset"} {
-		if value := values.Get(name); value != "" {
-			number, err := strconv.Atoi(value)
-			if err != nil {
-				return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("the %s of %q is no number", name, path)}
-			}
-			arguments[name] = number
-			values.Del(name)
-		}
-	}
-	asked.RawQuery = values.Encode()
-	arguments["path"] = asked.RequestURI()
-	return json.Marshal(arguments)
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
