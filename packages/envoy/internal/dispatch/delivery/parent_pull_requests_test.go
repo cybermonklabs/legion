@@ -328,8 +328,8 @@ func TestAMoveTakesTheLinkReadKeysOfBothRepositoriesInTheirOrder(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const number = 91
 	var forkFirst bool
-	if err := pool.QueryRow(ctx, `select hashtextextended('pull-request-link-read:' || lower($1) || '#' || $3::text, 0)
-		< hashtextextended('pull-request-link-read:' || lower($2) || '#' || $3::text, 0)`, forkRepo, parentRepo, number).Scan(&forkFirst); err != nil {
+	if err := pool.QueryRow(ctx, `select hashtextextended('pull-request-link-read:' || lower($1) || '#' || $3::bigint::text, 0)
+		< hashtextextended('pull-request-link-read:' || lower($2) || '#' || $3::bigint::text, 0)`, forkRepo, parentRepo, number).Scan(&forkFirst); err != nil {
 		t.Fatal(err)
 	}
 	lower, higher := parentRepo, forkRepo
