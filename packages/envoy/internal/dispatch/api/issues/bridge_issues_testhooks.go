@@ -140,6 +140,12 @@ func IssueStreamReaderForTest(v *IssueStream) *IssueBlock { return v.Reader }
 
 var IssueSummaryJoinsForTest = issueSummaryJoins
 
+type IssueTreeTextSourceFieldsForTest struct{ Trees bool }
+
+func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTreeTextSource {
+	return &IssueTreeTextSource{Trees: f.Trees}
+}
+
 type IssueTreeQueryForTest = IssueTreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap

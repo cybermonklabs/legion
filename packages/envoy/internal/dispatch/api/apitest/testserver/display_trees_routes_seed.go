@@ -113,6 +113,9 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		return response
 	}
 
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "plan.md",
+		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
+			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")
 	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "notes.md", apitest.NotesWithAnAskBlock)
 	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",
@@ -155,6 +158,15 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	answered := apitest.DecodeBody[askroutes.AskRead](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
+	}, http.StatusOK)
+	placed := apitest.DecodeBody[model.Ask](t, write("an ask placed under the issue, which the conversation view lists", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Which **order** does the conversation draw?",
+			"options":  []map[string]string{{"label": "The *stored* one"}, {"label": "A new one"}},
+			"under":    "dispatch://" + issue,
+		}, http.StatusCreated))
+	write("the placed ask's answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+placed.ID+"/answer", map[string]any{
+		"selected": []string{"The *stored* one"}, "text": "The order the **tree** keeps.", "expected_edited_at": nil,
 	}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,

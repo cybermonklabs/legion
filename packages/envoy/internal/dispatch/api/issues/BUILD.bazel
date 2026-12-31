@@ -74,6 +74,7 @@ go_library(
         "issue_tree_branch.go",
         "issue_tree_children.go",
         "issue_tree_plan.go",
+        "issue_tree_text.go",
         "issue_visibility.go",
         "legion_issue.go",
         "list_answers.go",

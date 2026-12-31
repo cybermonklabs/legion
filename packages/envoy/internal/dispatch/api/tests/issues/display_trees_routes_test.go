@@ -142,6 +142,11 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
 	{Row: displaymodel.CheckBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{Row: displaymodel.CheckResult{}, Field: "Observed", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
+	{
+		Row: displaymodel.IssueTreeNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
+	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
+	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
+	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: model.GraphNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: ownNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.BlockPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: pinnedNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.GraphExcerpt{}, Field: "Text", Form: apitest.TreeSibling, Mode: edgeExcerptMode, Reads: "the references reads", Only: nil},
@@ -294,6 +299,10 @@ var storedTextReads = map[string]storedTextRead{
 		target: "/api/v2/projects/$project/related-searches",
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
+	},
+	"GET /api/v2/issues/{key}/tree": {
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
+		why:  "issue children, the Plan view and the conversation view answer their stored texts through reads of their own",
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +

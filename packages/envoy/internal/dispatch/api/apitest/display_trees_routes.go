@@ -27,6 +27,7 @@ const (
 	TreeUpSibling
 	TreeHandoffFields
 	TreeEventEnvelope
+	TreeAttributeFields
 )
 
 type StoredTextField struct {
@@ -68,6 +69,8 @@ func (p StoredTextPath) TreeMember() string {
 		return "field_trees"
 	case TreeEventEnvelope:
 		return "trees"
+	case TreeAttributeFields:
+		return "attribute_trees"
 	}
 	return last + "_tree"
 }
@@ -92,7 +95,7 @@ func (p StoredTextPath) SchemaPath() string {
 	switch p.Entry.Form {
 	case TreeSiblingList:
 		steps = append(steps, "0")
-	case TreeHandoffFields:
+	case TreeHandoffFields, TreeAttributeFields:
 		steps = append(steps, "value")
 	}
 	return strings.Join(steps, ".")
@@ -358,7 +361,7 @@ func snippetMarkdown(snippet string) string {
 func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPath) {
 	t.Helper()
 	switch path.Entry.Form {
-	case TreeHandoffFields, TreeEventEnvelope:
+	case TreeHandoffFields, TreeEventEnvelope, TreeAttributeFields:
 		if !reflect.DeepEqual(place.Trees, place.Want) {
 			t.Errorf("%s %s %s =\n\t%v\nwant the tree of each stored text it holds\n\t%v",
 				read, place.Where, path.TreeMember(), place.Trees, place.Want)

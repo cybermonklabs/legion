@@ -77,6 +77,9 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
 				continue
 			}
+			if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
+				apitest.RequireNoTrees(t, name+" "+at+" ("+variant.Name+")", bare)
+			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
 			if carried.Code != http.StatusOK {
 				t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
@@ -186,6 +189,9 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 }
 
 var pieceFields = map[reflect.Type]apitest.PieceField{
+	reflect.TypeOf(displaymodel.IssueTreeNode{}): {Field: "Text", Of: func(holder map[string]any) bool {
+		return apitest.MemberString(holder, "kind") == "block"
+	}},
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
@@ -259,6 +265,32 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 			}
 			places = append(places, apitest.StoredTextPlace{
 				Trees: apitest.TreesIn(t, holder[path.TreeMember()]), Want: handoffBodyTrees(t, body, mode), Where: path.At(),
+			})
+		case apitest.TreeAttributeFields:
+			attributes, _ := value.(map[string]any)
+			want := map[string]json.RawMessage{}
+			var fields []string
+			switch apitest.MemberString(holder, "kind") {
+			case "constraint":
+				fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+			case "risk":
+				fields = []string{"heading", "early_warning", "prevention"}
+			case "lens":
+				fields = []string{"verdict"}
+			case "lens_kind", "interaction":
+				fields = []string{"words"}
+			}
+			for _, field := range fields {
+				if text := apitest.MemberString(attributes, field); text != "" {
+					want[field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+				}
+			}
+			trees := apitest.TreesIn(t, holder[path.TreeMember()])
+			if len(want) == 0 && len(trees) == 0 {
+				return
+			}
+			places = append(places, apitest.StoredTextPlace{
+				Trees: trees, Want: want, Where: path.At() + " of " + apitest.MemberString(holder, "kind"),
 			})
 		case apitest.TreeEventEnvelope:
 			want := apitest.ExpectedEventTrees(t, holder)
