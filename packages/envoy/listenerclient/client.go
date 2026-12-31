@@ -20,11 +20,8 @@
 // drawn at random from 125 to 250 ms between them. A read and a keyed write take the second attempt
 // after an answer that may come from a server that did not act (no answer, a 5xx or a 408); an
 // unkeyed write takes it only when its first attempt reached nothing, since sending it again could
-// act twice. A session read answered 503 with a Retry-After of whole seconds, as a listener whose
-// session copy is refilling answers (code refilling), takes its next attempt after that many
-// seconds, at most 5, and never past the context, up to three attempts; a third such answer is a
-// retryable refusal with Applied "no". The listener's subscribe route merges the topics it names
-// into the session's topics, so a subscribe that names one topic adds it and keeps the rest.
+// act twice. The listener's subscribe route merges the topics it names into the session's topics,
+// so a subscribe that names one topic adds it and keeps the rest.
 package listenerclient
 
 import (
@@ -38,7 +35,6 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -87,9 +83,9 @@ func (Options) GoString() string { return "listenerclient.Options" }
 // could not be confirmed. Code is the listener's code, or one of this package's (KEPT, KEY_TAKEN,
 // TRANSPORT, INVALID_ANSWER, NOT_SIGNED_IN, FORBIDDEN, SERVER_LACKS_OPERATION, SERVER_REFUSED,
 // RATE_LIMITED, CREDENTIAL_SESSION_MISMATCH, INVALID_IDEMPOTENCY_KEY, INVALID_INVOCATION_ID,
-// INVALID_LISTENER_URL, INVALID_REQUEST, ALL_NEEDS_ONE_PAGE, INVALID_SESSION_TOTAL, UNPAGED_ANSWER,
-// INVALID_SESSION_LINK). RequestID is the answer's X-Request-Id header, which the listener itself
-// does not set; a proxy in front of it may. Kept is the 202 answer of a send.
+// INVALID_LISTENER_URL, INVALID_REQUEST, INVALID_SESSION_TOTAL). RequestID is the answer's
+// X-Request-Id header, which the listener itself does not set; a proxy in front of it may. Kept is
+// the 202 answer of a send.
 type Error struct {
 	Code           string
 	Detail         string
@@ -253,7 +249,7 @@ func call[T any](ctx context.Context, c *Client, method, target string, input an
 			return Result[T]{}, localError("INVALID_REQUEST", "the listener request could not be encoded")
 		}
 	}
-	raw, fault := c.request(ctx, method, target, body, key, shortPause, 0)
+	raw, fault := c.request(ctx, method, target, body, key)
 	return decode[T](c, method, key, raw, fault)
 }
 
@@ -276,10 +272,9 @@ func decode[T any](c *Client, method, key string, raw Result[struct{}], fault *E
 	return result, nil
 }
 
-// request makes at most two attempts, or up to refills attempts while the listener answers that
-// its session copy is refilling.
-func (c *Client) request(ctx context.Context, method, target string, body []byte, key string, wait func(Result[struct{}]) time.Duration, refills int) (Result[struct{}], *Error) {
-	attempts := 2
+// request makes at most two attempts.
+func (c *Client) request(ctx context.Context, method, target string, body []byte, key string) (Result[struct{}], *Error) {
+	const attempts = 2
 	var latest Result[struct{}]
 	var fault, unknown *Error
 	for attempt := 1; ; attempt++ {
@@ -293,11 +288,7 @@ func (c *Client) request(ctx context.Context, method, target string, body []byte
 				break
 			}
 		}
-		limit := attempts
-		if fault.Code == codeRefilling {
-			limit = max(limit, refills)
-		}
-		if attempt >= limit || !pause(ctx, wait(latest)) {
+		if attempt >= attempts || !pause(ctx) {
 			break
 		}
 	}
@@ -307,28 +298,8 @@ func (c *Client) request(ctx context.Context, method, target string, body []byte
 	return latest, fault
 }
 
-func shortPause(Result[struct{}]) time.Duration {
-	return time.Duration(125+rand.IntN(126)) * time.Millisecond
-}
-
-const (
-	maxRetryAfter       = 5 * time.Second
-	sessionReadAttempts = 3
-	codeRefilling       = "refilling"
-)
-
-func retryAfterPause(latest Result[struct{}]) time.Duration {
-	if latest.Status == http.StatusServiceUnavailable {
-		seconds, err := strconv.Atoi(strings.TrimSpace(latest.Headers.Get("Retry-After")))
-		if err == nil && seconds >= 0 {
-			return min(time.Duration(seconds)*time.Second, maxRetryAfter)
-		}
-	}
-	return shortPause(latest)
-}
-
-func pause(ctx context.Context, wait time.Duration) bool {
-	timer := time.NewTimer(wait)
+func pause(ctx context.Context) bool {
+	timer := time.NewTimer(time.Duration(125+rand.IntN(126)) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
