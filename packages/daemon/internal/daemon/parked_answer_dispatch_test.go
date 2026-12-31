@@ -64,6 +64,11 @@ const (
 
 const parkedAnswerText = "Start with the north rows."
 
+// parkedReadInstruction is the sentence that tells a re-admitted root's architect to read its tree's
+// decisions in Dispatch. Dispatch keeps the decision and the daemon copies none, so this sentence is
+// the architect's only pointer to it.
+const parkedReadInstruction = "Read the tree's questions, answers and approvals in Dispatch before continuing."
+
 type parkedDecisionCase struct {
 	r               *personHandoverRig
 	listener        *controllerRoleListener
@@ -188,6 +193,9 @@ func (p *parkedDecisionCase) checkFirstTask(task string) {
 	t.Helper()
 	if !strings.Contains(task, p.root.Key) || strings.Contains(task, parkedAnswerText) || (p.askID != "" && strings.Contains(task, p.askID)) {
 		t.Errorf("the architect's first task = %q; want %s without the parked answer or its ask reference", task, p.root.Key)
+	}
+	if !strings.Contains(task, parkedReadInstruction) {
+		t.Errorf("the architect's first task = %q; want it to tell the architect %q", task, parkedReadInstruction)
 	}
 }
 
