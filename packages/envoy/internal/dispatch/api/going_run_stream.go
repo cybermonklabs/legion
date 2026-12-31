@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -381,19 +382,23 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 	if err != nil {
 		return nil, false, err
 	}
-	sights, err := s.ListedRunSights(r.Context(), caller, []string{run.ID})
+	return s.goingFramesFor(r.Context(), caller, run, frames)
+}
+
+func (s *server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
+	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
 	if err != nil {
 		return nil, false, err
 	}
 	sight := sights[run.ID]
-	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, caller)
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
 	if err != nil {
 		return nil, false, err
 	}
 	reader.Run = run.ID
 	unread := false
 	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
-		if unread, err = reader.InputsHidden(r.Context(), run.ID); err != nil {
+		if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -408,7 +413,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 			return nil, false, err
 		}
 	}
-	hides, err := reader.SaidHidden(r.Context(), run.Words, texts)
+	hides, err := reader.SaidHidden(ctx, run.Words, texts)
 	if err != nil {
 		return nil, false, err
 	}

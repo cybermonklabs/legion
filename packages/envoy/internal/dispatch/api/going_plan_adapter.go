@@ -53,10 +53,19 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, login)
+	answer, err := s.goingRunFor(ctx, run, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
+	}
+	return answer, true
+}
+
+func (s *server) goingRunFor(ctx context.Context, run goingrun.Run, caller model.Actor) (goingRunWithPlan, error) {
+	pool := s.Deps.Store.Pool
+	plan, err := goingplan.PlanOf(ctx, pool, run.ID, model.CanonicalLogin(caller.ID))
+	if err != nil {
+		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
 		reader, err := s.GoingPlanReader(ctx, pool, caller)
@@ -71,14 +80,12 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		case errors.As(err, &refused):
 			plan = nil
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
-	landings, err := goingplan.Landings(ctx, pool, id)
+	landings, err := goingplan.Landings(ctx, pool, run.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, err
 	}
 	var reversals []goingplan.UndoLine
 	undoable := false
@@ -88,8 +95,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State))
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
 	if run.StopReason != nil && !goingReasonDispatchWrote(*run.StopReason) {
@@ -97,11 +103,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		run.StopReason = &unknown
 	}
 	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
-	}
-	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, true
+	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, err
 }
 
 func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {

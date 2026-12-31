@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +47,8 @@ type goingConversationTurn struct {
 	Frames   []goingConversationFrame `json:"frames"`
 	Plan     *goingplan.Plan          `json:"plan"`
 	Undoable bool                     `json:"undoable"`
+	// Reversals is what Undo did to each change of the turn, as the read of its run gives it.
+	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
 }
 
 type goingConversationFrame struct {
@@ -82,6 +86,10 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := s.readableGoingStops(r.Context(), caller, listed); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	items := make([]goingConversation, len(listed))
 	for index, c := range listed {
 		items[index] = s.goingConversationOf(c)
@@ -94,9 +102,8 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	login := model.CanonicalLogin(caller.ID)
-	conversation, turns, err := goingrun.ConversationOf(ctx, pool, id, login)
+	ctx := r.Context()
+	conversation, turns, err := goingrun.ConversationOf(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -105,35 +112,91 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.GoingPlanReader(ctx, pool, caller)
-	if err != nil {
+	listed := []goingrun.Conversation{conversation}
+	if err := s.readableGoingStops(ctx, caller, listed); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read := goingConversationRead{goingConversation: s.goingConversationOf(conversation), Turns: make([]goingConversationTurn, len(turns))}
+	read := goingConversationRead{goingConversation: s.goingConversationOf(listed[0]), Turns: make([]goingConversationTurn, len(turns))}
 	for index, turn := range turns {
-		shown := goingConversationTurn{Run: turn.Run, Context: turn.Context, Steps: turn.Steps,
-			Frames: make([]goingConversationFrame, len(turn.Frames))}
-		for at, frame := range turn.Frames {
-			shown.Frames[at] = goingConversationFrame{Sequence: frame.Sequence, Name: frame.Name, Data: frame.Data}
-		}
-		if shown.Plan, err = goingplan.PlanOf(ctx, pool, turn.ID, login); err == nil && shown.Plan != nil {
-			if err = reader.ReleaseForAPI(ctx, shown.Plan); err == nil {
-				err = reader.TellForAPI(ctx, shown.Plan)
-			}
-			var refused goingplan.Refusal
-			if errors.As(err, &refused) {
-				shown.Plan, err = nil, nil
-			}
-		}
-		if err == nil && shown.Plan != nil && goingrun.Ended(turn.State) {
-			shown.Undoable, err = goingplan.UndoOf(ctx, pool, turn.ID)
-		}
-		if err != nil {
+		if read.Turns[index], err = s.goingTurnFor(ctx, caller, turn); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		read.Turns[index] = shown
 	}
 	core.WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *server) goingTurnFor(ctx context.Context, caller model.Actor, turn goingrun.Turn) (goingConversationTurn, error) {
+	answer, err := s.goingRunFor(ctx, turn.Run, caller)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	frames, lost, err := s.goingFramesFor(ctx, caller, turn.Run, turn.Frames)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	shown := goingConversationTurn{Run: answer.Run, Context: turn.Context, Steps: slices.Clone(turn.Steps), Plan: answer.Plan,
+		Undoable: answer.Undoable, Reversals: answer.Reversals, Frames: make([]goingConversationFrame, 0, len(frames)+1)}
+	if lost {
+		data, err := json.Marshal(map[string]string{"text": core.GoingWordsHidden})
+		if err != nil {
+			return goingConversationTurn{}, err
+		}
+		shown.Frames = append(shown.Frames, goingConversationFrame{Name: core.GoingReplyFrame, Data: data})
+	}
+	for _, frame := range frames {
+		shown.Frames = append(shown.Frames, goingConversationFrame{Sequence: frame.Sequence, Name: frame.Name, Data: frame.Data})
+	}
+	notes := make([]string, len(shown.Steps))
+	for at, step := range shown.Steps {
+		notes[at] = step.Note
+	}
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	reader.Run = turn.ID
+	hides, err := reader.NamesHidden(ctx, turn.Words, notes)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	for at := range shown.Steps {
+		if lost || hides[at] {
+			shown.Steps[at].Note = ""
+		}
+	}
+	return shown, nil
+}
+
+func (s *server) readableGoingStops(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
+	var at []int
+	var reasons []string
+	for index := range listed {
+		if stop := listed[index].Latest.StopReason; stop != nil {
+			reason := *stop
+			if !goingReasonDispatchWrote(reason) {
+				reason = core.GoingEndUnknown
+			}
+			listed[index].Latest.StopReason = &reason
+			at, reasons = append(at, index), append(reasons, reason)
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err != nil {
+		return err
+	}
+	hides, err := reader.NamesHidden(ctx, "", reasons)
+	if err != nil {
+		return err
+	}
+	for index, hidden := range hides {
+		if hidden {
+			listed[at[index]].Latest.StopReason = nil
+		}
+	}
+	return nil
 }

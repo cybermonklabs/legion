@@ -458,7 +458,6 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			path := w.PlanFromTheVault(t, "Changes 1 issue", "Harbour code "+apitest.HarbourCode)
-			api.ServerAgentSocketsForTest(w.Server).Add(1)
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
 			apitest.RequireCommandStatus(t, "read the plan", read, http.StatusOK)
 			apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Bob, path, apitest.DecodeBody[goingplan.Plan](t, read)), http.StatusOK)

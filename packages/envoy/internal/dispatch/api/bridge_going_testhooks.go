@@ -4,7 +4,6 @@ package api
 
 import (
 	"net/http"
-	"sync/atomic"
 	"time"
 )
 
@@ -71,8 +70,6 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
-
-func ServerAgentSocketsForTest(v *server) *atomic.Int64 { return &v.AgentSockets }
 
 var ReleaseShortCardForTest = releaseShortCard
 

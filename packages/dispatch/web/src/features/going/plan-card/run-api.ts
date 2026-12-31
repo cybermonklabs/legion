@@ -31,7 +31,6 @@ export type PlanRow = Omit<GoingPlanRow, "class"> & {
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
 export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & {
   readonly plan?: ChangePlan;
-  readonly reversals?: readonly UndoLine[] | null;
 };
 export type PlanReview = GoingReviewInput;
 export type UndoAnswer = Undo;
