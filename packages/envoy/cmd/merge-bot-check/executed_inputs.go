@@ -39,8 +39,8 @@ reached. A script reached through relative links inside the checkout is listed w
 that the links name, resolved one path step at a time as the system does, and that file's
 relative paths are followed too, from the resolved directory of the name that reached it and from
 the directory as that name spells it; a file is scanned once for each resolved directory and
-extension (.py is read as Python, others as shell), so a second name for the same file and
-directory adds no name of its own.
+extension (.py is read as Python, others as shell): when two names share all of these, both are
+listed, and only the first one read has its spelled directory followed.
 A script reached through a link that leaves the checkout, on the file or on a directory of its
 path, is listed and not read, as is an absolute link inside the checkout and a chain of links
 that does not end. Data lists the other files under .github/ that a reached file names, leaving

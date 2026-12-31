@@ -471,8 +471,7 @@ func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
 // directory as the name spells it. A program that shortens ../ by its text (Python's
 // os.path.abspath and os.path.normpath) opens a name there, and a link into a testdata directory
 // must not make the names below it test files. A Python file reached by a .sh name or a name with
-// no extension is read as shell for that name and as Python for its own name. Reading a file once
-// per resolved directory and extension must not lose a name that a read from each name finds.
+// no extension is read as shell for that name and as Python for its own name.
 func TestExecutedInputsFollowsAScriptFromWhereItsLinkLeads(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
