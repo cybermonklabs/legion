@@ -25,11 +25,12 @@ import (
 )
 
 var (
-	DocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
-	BlockMissingRefusal    = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
-	VersionMissingRefusal  = apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound}
-	IssueMissingRefusal    = apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}
-	ProjectMissingRefusal  = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
+	DocumentMissingRefusal   = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
+	BlockMissingRefusal      = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
+	VersionMissingRefusal    = apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound}
+	IssueMissingRefusal      = apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}
+	ProjectMissingRefusal    = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
+	ProjectNotCoveredRefusal = apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}
 )
 
 var (
