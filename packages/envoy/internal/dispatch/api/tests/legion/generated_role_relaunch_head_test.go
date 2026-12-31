@@ -15,17 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// A generated merger or retro launches again at a new head only when that head holds the approved
-// report, and a retro also once the work it serves is delivered. A merged pull request is no
+// A generated merger or retro launches at a new head only when that head holds the approved
+// report, and a retro also once the work it serves is delivered. This holds at launch 1 when the
+// head moved after the take, and at the launch after an ended one. A merged pull request is no
 // delivery by itself (R51: unknown evidence is not delivery): the protected merge at a later
 // commit delivers the approved work only once the post-merge read finds the approved commit in it.
 func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *testing.T) {
 	t.Parallel()
 	const approved, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
 	for _, tc := range []struct {
-		name, role, head, state string
-		closeIssue, delivered   bool
-		want                    int
+		name, role, head, state            string
+		closeIssue, delivered, firstLaunch bool
+		want                               int
 	}{
 		{name: "the head is unchanged", role: "merger", head: approved, state: "open", want: http.StatusOK},
 		{name: "the head is unchanged", role: "retro", head: approved, state: "open", want: http.StatusOK},
@@ -35,6 +36,8 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 		{name: "an ordinary commit is pushed and the issue is closed", role: "retro", head: next, state: "open", closeIssue: true, want: http.StatusConflict},
 		{name: "the pull request merged at a later commit that delivered the approved work", role: "retro", head: next, state: "merged", delivered: true, want: http.StatusOK},
 		{name: "the pull request merged at a later commit not yet known to hold the approved work", role: "retro", head: next, state: "merged", want: http.StatusConflict},
+		{name: "an ordinary commit is pushed after the take and before launch 1", role: "merger", head: next, state: "open", firstLaunch: true, want: http.StatusConflict},
+		{name: "an ordinary commit is pushed after the take and before launch 1", role: "retro", head: next, state: "open", firstLaunch: true, want: http.StatusConflict},
 	} {
 		t.Run(tc.role+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -67,6 +70,12 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 				t.Fatalf("the reviewed work has no %s: %+v", tc.role, slots)
 			}
 			attempt := testserver.TakeGeneratedRolesTask(t, f, slots[at])
+			if tc.firstLaunch {
+				see(tc.head, tc.state)
+				response, _ := f.LaunchAt(t, attempt, f.Worker(t, "session-relaunch-head-"+tc.role), tc.head)
+				apitest.WantStatus(t, "launch 1 of the "+tc.role+" at "+tc.head, response, tc.want)
+				return
+			}
 			f.ConfirmAt(t, attempt, f.Worker(t, "session-relaunch-head-"+tc.role), approved)
 			if tc.head != approved || tc.state != "open" {
 				see(tc.head, tc.state)

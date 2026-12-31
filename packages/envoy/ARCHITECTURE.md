@@ -669,7 +669,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
   For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
   For a converted merger or a retro, it checks the repository name, the number and the head.
-  A retro moves to a new head only when that head holds the approved report or the work it serves is delivered.
+  A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report: the merge gate sends that producer back to an ordinary new commit, and two writers must not work on one branch.
   At that launch a converted merger keeps the ended launch's workspace and place key, so it stays in an imported worktree, and takes only the pull request's present head.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
