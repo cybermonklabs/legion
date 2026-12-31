@@ -194,6 +194,27 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Threads tab
+
+The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread. With a
+thread open beside the list, they act on that thread. Otherwise they act on the **focused** row.
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
+| `↓` / `↑` | Next / previous thread while the focus is in the list |
+| `Enter` | Open the focused row, or move the caret into the open question's answer box |
+| `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
+| `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
+| `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
+| `r` | Move the caret into the thread's reply box |
+| `o` | Open the thread on its own page |
+| `y` | Copy the thread's reference |
+| `f` | Move the focus to the **Search threads** box |
+| `Escape` | Leave the open thread for its row, or the search box for the list. In the single-item layout, return to the list. A text field in the open thread keeps its own Escape |
+
+The other [Issue](#issue) keys work on this tab as they do on every other tab.
+
 ## Conversation tree
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
