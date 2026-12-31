@@ -313,6 +313,16 @@ function framePictures(body: HTMLElement): void {
 
 const referenceWords = new WeakMap<Element, string>();
 
+function wordsBeside(link: Element, picture: Element | null): string | null {
+  if (picture === null) return link.textContent;
+  let words = "";
+  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+    if (!picture.contains(text)) words += text.nodeValue ?? "";
+  }
+  return words;
+}
+
 function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
@@ -327,21 +337,20 @@ function focusKeys(node: Element): readonly string[] {
             held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
             held.getAttribute("alt"),
           ];
-  if (picture === null && reference === null) {
-    const address = [
-      ...kind,
-      node.getAttribute("href"),
-      node.getAttribute("type"),
-      node.textContent,
-    ];
-    const link = JSON.stringify(address);
-    return [held === null ? link : JSON.stringify([...address, ...shows]), link];
-  }
-  const words =
-    picture === null
-      ? (referenceWords.get(node) ?? node.textContent)
-      : node.getAttribute("data-picture-caption");
-  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
+  const plain = picture === null && reference === null;
+  const named = plain
+    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
+    : [
+        ...kind,
+        picture === null
+          ? (referenceWords.get(node) ?? node.textContent)
+          : node.getAttribute("data-picture-caption"),
+      ];
+  return [
+    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([...named, ...shows]),
+    JSON.stringify(plain ? named : kind),
+  ];
 }
 
 function focusMatches(

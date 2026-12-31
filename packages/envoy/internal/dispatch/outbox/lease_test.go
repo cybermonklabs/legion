@@ -1119,6 +1119,51 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
+func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + $3::interval)
+	`, publisherHold, uuid.New(), stagedAhead); err != nil {
+		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
+	}
+	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	broker := events.NewBroker()
+	outbox := New(Deps{
+		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					ranks <- struct{}{}
+				}
+			}
+		},
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
+
+	writeMessage(t, &process{store: database, broker: broker}, "one commit")
+	for _, channel := range []string{events.EventsChannel, "dispatch_rank_orders"} {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, channel); err != nil {
+			t.Fatalf("notify %s: %v", channel, err)
+		}
+	}
+	testwait.Receive(t, "a notification sent after the event's", ranks)
+	select {
+	case <-outbox.wake:
+		t.Fatal("the commit's own notification or broadcast woke the outbox, which the process's read of the log wakes too")
+	default:
+	}
+	log <- struct{}{}
+	testwait.Receive(t, "the outbox's one wake for the commit", outbox.wake)
+}
+
 // A standby waits for the hold to be released or to lapse, or for its NATS connection
 // to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {

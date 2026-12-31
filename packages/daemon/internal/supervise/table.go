@@ -2431,6 +2431,12 @@ func updateRoundOf(id string) (string, bool) {
 	return rest[:cut], true
 }
 
+// UpdateAsk reports whether this delivery is the ask of an older daemon for an update round.
+func (d Delivery) UpdateAsk() bool {
+	_, asks := updateRoundOf(d.ID)
+	return asks
+}
+
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
 	if m.dropsUpdateTask() {
 		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",

@@ -42,8 +42,6 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"command":"dispatch_issue_update","targets":{"issue":"NONE-1"},"policy":{"title":"probe"}}`
 	case "POST /api/v2/issues/{key}/asks/preflight", "POST /api/v2/artifacts/{id}/asks/preflight", "POST /api/v2/asks/{id}/preflight":
 		return `{"question":"Which way does the probe go?"}`
-	case "POST /api/v1/asks/{id}/rewrites":
-		return ""
 	case "POST /api/v1/asks/{id}/instructed-rewrites":
 		return `{"instructions":"probe"}`
 	}
