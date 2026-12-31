@@ -198,7 +198,7 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close(ctx) })
-	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: binary == baseRelease(t), SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	t.Cleanup(func() { stopProcess(t, p) })
 	p.waitHealthy(t)
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COST","name":"Upload cost"}`, http.StatusCreated)

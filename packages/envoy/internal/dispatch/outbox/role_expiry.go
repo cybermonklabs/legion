@@ -106,22 +106,36 @@ type holderWrite struct {
 	commitComment model.CommitComment
 }
 
-func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(pgx.Tx) (holderWrite, error)) error {
+func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
+	if deps.Undelivered == nil {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, subject, write)
+	}
+	return deps.Undelivered.UnderSchema(ctx, func(ctx context.Context) error {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, subject, write)
+	})
+}
+
+func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
 	var written holderWrite
+	var fenced pgx.Tx
 	err := deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "role-copies", Subject: subject,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
+			fenced = tx
+			if deps.Undelivered != nil {
+				fenced = deps.Undelivered.Fence(ctx, tx)
+			}
+			if mine, err := holdsPublisherHold(ctx, fenced, instance); err != nil {
 				return err
 			} else if !mine {
 				return errNotTheHolder
 			}
 			deps.runAfterHoldRead()
 			var err error
-			written, err = write(tx)
+			written, err = write(ctx, fenced)
 			return err
 		},
-		Work: func(ctx context.Context, tx pgx.Tx) error {
+		Work: func(ctx context.Context, _ pgx.Tx) error {
 			keepHold := func(ctx context.Context, tx pgx.Tx) error {
 				if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
 					return err
@@ -134,7 +148,10 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, sub
 			if written.commitComment != nil {
 				return written.commitComment(ctx, keepHold)
 			}
-			return keepHold(ctx, tx)
+			if err := keepHold(ctx, fenced); err != nil {
+				return err
+			}
+			return fenced.Commit(ctx)
 		},
 	})
 	if err != nil {
@@ -166,7 +183,7 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredC
 			"event_id", end.eventID, "role", end.role, "keeps", end.keeps, "reason", end.known.Why)
 		return nil, nil
 	}
-	return deps.QueueUndelivered(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
+	return deps.Undelivered.Queue(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
 }
 
 type expiredCopy struct {
@@ -493,7 +510,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
-	return inHolderTransaction(ctx, deps, instance, roleCopySubject(held.eventID, held.role), func(tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, roleCopySubject(held.eventID, held.role), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		var carried bool
 		if err := tx.QueryRow(ctx, `
 			select exists (

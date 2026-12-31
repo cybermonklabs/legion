@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,13 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 	return &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
 }
 
-func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (told bool, err error) {
+func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		return t.tellUnderSchema(ctx, left)
+	})
+}
+
+func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (told bool, err error) {
 	s := t.s
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -46,6 +53,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (t
 			return core.LockPatchOwners(ctx, tx, left.IssueKey)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			tx = docs.FenceTransactionSchema(ctx, tx)
 			quiet := left.IssueKey == ""
 			if !quiet && mergeBotForkNotice(left) {
 				if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
@@ -61,7 +69,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (t
 			}
 			told = true
 			if quiet {
-				return nil
+				return tx.Commit(ctx)
 			}
 			var mode string
 			if left.Reason != mergebot.LeftFromFork {

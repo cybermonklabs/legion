@@ -16,6 +16,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,15 +69,11 @@ func inFlightDocumentSize(sendGrant, receiveGrant int) int {
 	return sendGrant + receiveGrant + 4*stateFrameBytes
 }
 
-const writeStalledAfter = 100 * time.Millisecond
-
 type documentStall struct {
 	write int
 	since time.Time
 	took  time.Duration
 }
-
-const revokedPageReadsAfter = 250 * time.Millisecond
 
 func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed time.Time) documentStall {
 	t.Helper()
@@ -84,8 +81,11 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 	testwait.Until(t, "the server's writer to stall inside the document it owes the page, which this test needs in flight when the revoke arrives", func() (string, bool) {
 		writes, _ := socket.record()
 		last := len(writes) - 1
-		if last < 0 || !writes[last].returnedAt.IsZero() || time.Since(writes[last].startedAt) < writeStalledAfter {
-			return fmt.Sprintf("%d writes, the last of them not stalled", len(writes)), false
+		if last < 0 || !writes[last].returnedAt.IsZero() {
+			return fmt.Sprintf("%d writes, all of them returned", len(writes)), false
+		}
+		if trace, stalled := goroutinetest.WaitsIn(writes[last].writer, "IO wait", "docs.(*serverSocket).Write"); !stalled {
+			return fmt.Sprintf("%d writes, the last of them not stalled: %s", len(writes), trace), false
 		}
 		read, err := readServerStream(streamOf(writes))
 		stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
@@ -96,6 +96,36 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 		return reading, socket.holdReturn(t, last)
 	})
 	return stall
+}
+
+func waitForTheRevokedCloseToQueue(t *testing.T, socket *serverSocket, inFlight int) {
+	t.Helper()
+	testwait.Until(t, "ygo's close of the revoked page to wait for the write in flight", func() (string, bool) {
+		if writes, closedAt := socket.record(); !closedAt.IsZero() || len(writes) > inFlight+1 {
+			t.Fatalf("with write %d still in flight, the server made %d writes to the revoked page's socket and closed it at %v, want neither a later write nor a close", inFlight+1, len(writes), closedAt)
+		}
+		var closing string
+		for _, trace := range goroutinetest.Traces() {
+			if strings.Contains(trace, "websocket.(*peer).closeForCause(") {
+				closing = trace
+			}
+		}
+		header, frames, _ := strings.Cut(closing, "\n")
+		return closing, strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/gorilla/websocket.(*Conn).WriteControl(")
+	})
+}
+
+func requireTheRevokedCloseWaitedUntil(t *testing.T, writes []socketWrite, end time.Time) {
+	t.Helper()
+	for _, write := range writes {
+		if code, ok := closeFrameCode(write.asked); ok && code == contracts.DocumentAdmissionRevokedCloseCode {
+			if write.deadline.Before(end) {
+				t.Fatalf("the admission-revoked close would have waited for the write in flight until %v, want at least until %v", write.deadline, end)
+			}
+			return
+		}
+	}
+	t.Fatalf("none of the server's %d writes to the revoked page's socket is the admission-revoked close frame", len(writes))
 }
 
 const ygoCloseFrameTimeout = time.Second

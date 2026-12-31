@@ -128,14 +128,14 @@ type Deps struct {
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
 	// sets either.
 	RoleSender rolesend.Sender
-	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	Undelivered rolesend.UndeliveredWriter
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueUndelivered noted as
+	// stored: the message about the events that the build before Undelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -508,7 +508,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// have one time together, since each keeps the publisher's lane lock while it waits. The
 		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
 		written := context.WithoutCancel(ctx)
-		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin())
+		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
 		defer endsOver()
 		var outcomes []outcome
 		var settled []*batchEvent

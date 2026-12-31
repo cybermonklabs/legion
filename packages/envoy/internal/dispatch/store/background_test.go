@@ -1073,12 +1073,12 @@ func standOutside(t *testing.T, database *Store, lock AdvisoryLock) (release fun
 	})
 	t.Cleanup(release)
 	go func() { taken <- LockAdvisory(ctx, tx, lock) }()
-	testwait.Eventually(t, "the other process to stand behind the step", func() bool {
+	testwait.Eventually(t, "the other process to stand behind the step or to have the lock", func() bool {
 		var stands bool
 		if err := database.Pool.QueryRow(reads, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, pid).Scan(&stands); err != nil {
 			t.Fatalf("read the other process's wait: %v", err)
 		}
-		return stands
+		return stands || len(taken) > 0
 	})
 	return release
 }

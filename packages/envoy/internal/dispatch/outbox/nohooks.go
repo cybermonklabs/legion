@@ -23,7 +23,7 @@ func (outboxHooks) runBeforeStandbyWait() {}
 
 type depsHooks struct{}
 
-func (depsHooks) endSendsWithin() time.Duration { return recordTimeout }
+func (depsHooks) endSendsWithin(limit time.Duration) time.Duration { return limit }
 
 func (depsHooks) runAfterStoodBy() {}
 

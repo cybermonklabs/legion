@@ -232,7 +232,7 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer func() { _ = database.Close(ctx) }()
-	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: binary == baseRelease(t), SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	defer stopProcess(t, p)
 	p.waitHealthy(t)
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RPLY","name":"Upload replay"}`, http.StatusCreated)
