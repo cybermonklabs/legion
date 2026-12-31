@@ -248,6 +248,8 @@ func endsOf(rt *fake.Runtime, token claim.Token) int {
 	return n
 }
 
+// A child's agent and its team's tasks go together: a tree's close that meets a child that moved out of the tree
+// leaves both, and every other agent of the tree and its team's tasks go.
 func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndNotTheChilds(t *testing.T) {
 	t.Parallel()
 	const tree, mover, other, newTree = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-300"
@@ -280,17 +282,16 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				trees: outboxTreeStore(t, pool, admitted...), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			var armed atomic.Bool
-			armed.Store(true)
-			moveErr := errors.New("the child never moved at the close's moment, so this case tests nothing")
-			var afterMove supervise.Claim
-			endsAfterMove := 0
-			// The child moves out of the tree after its close read the tree and right before the close reaches the
-			// child's machine.
-			runner.releaseOutsideForTeam = func(ctx context.Context, row record.OutboxRow, mayClose bool) error {
-				if mayClose && row.Issue == mover && armed.CompareAndSwap(true, false) {
-					moveErr = moveClaimRun(ctx, moved, newTree)
-					afterMove, endsAfterMove = moved.Claim(), endsOf(rt, moving)
+			// The child moved out of the tree after its close read the issue's tree, which still names the closed
+			// tree, and before the close reaches the child's machine.
+			if err := moveClaimRun(t.Context(), moved, newTree); err != nil {
+				t.Fatalf("end the child's run, move it and start its next run: %v", err)
+			}
+			afterMove, endsAfterMove := moved.Claim(), endsOf(rt, moving)
+			teamTasksReleased := map[string]bool{}
+			runner.releaseOutsideForTeam = func(_ context.Context, row record.OutboxRow, mayClose bool) error {
+				if mayClose {
+					teamTasksReleased[row.Issue] = true
 				}
 				return nil
 			}
@@ -300,8 +301,9 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 					t.Fatalf("the close of tree %s for the tester of %s = %v, want it done", tree, key, err)
 				}
 			}
-			if moveErr != nil {
-				t.Fatal(moveErr)
+			if teamTasksReleased[mover] || !teamTasksReleased[other] {
+				t.Fatalf("the team tasks released: of the child that moved %t, of the other child %t; want the moved child's kept with its agent and the other child's released with its agent",
+					teamTasksReleased[mover], teamTasksReleased[other])
 			}
 			if c := moved.Claim(); c.RunsNothing() || c.Tree != newTree || c.Generation != afterMove.Generation || endsOf(rt, moving) != endsAfterMove {
 				t.Fatalf("the child that moved is %s at generation %d in tree %s after %d more stops or releases; want its run at generation %d in tree %s going on, and nothing of it ended",
@@ -311,5 +313,44 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 				t.Fatalf("the other child of the closed tree is %s in tree %s, want it stopped in %s", c.State, c.Tree, tree)
 			}
 		})
+	}
+}
+
+func TestAnEndOfTheTreeAnIssueLeftEndsNothingOnceTheIssueIsBackInThatTree(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	issue := record.Issue{Key: lateEndKey, Tree: lateEndKey, Project: "LEGION", Title: lateEndKey, Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 2, Status: "todo", Rank: "V"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	var armed atomic.Bool
+	// The issue moves back to the tree the row names after the row read it in its own tree and before the end
+	// reaches the claim's lock.
+	sup.deps.BeforeStartCut = func(context.Context, supervise.RequestEnd) {
+		if !armed.CompareAndSwap(true, false) {
+			return
+		}
+		back := issue
+		back.Tree = lateEndOldTree
+		putOutboxIssue(t, pool, records, back)
+	}
+	token := launchedClaim(t, sup, lateEndOldTree, lateEndKey, claim.RoleImplementer)
+	machine, _ := sup.Machine(token)
+	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, lateEndOldTree),
+		project: "legion", log: quietLogger(), now: time.Now}
+	ends := func() int { return len(rt.CallsOf("Stop")) + len(rt.CallsOf("Release")) }
+	before := ends()
+	armed.Store(true)
+	err := runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session", Tree: lateEndOldTree,
+		Role: claim.RoleImplementer, Generation: 1, Reason: "the stop queued for the tree the issue left", CutsTurn: true}, time.Now()))
+	if armed.Load() {
+		t.Fatalf("the end (%v) never came between its first checks and the claim's lock, so this case tests nothing", err)
+	}
+	if err != nil && !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the end of tree %s after the issue came back to it = %v, want it done or a wait to read the issue again", lateEndOldTree, err)
+	}
+	if c := machine.Claim(); c.RunsNothing() || c.Tree != lateEndOldTree || ends() != before {
+		t.Fatalf("the claim is %s in tree %s after %d stops or releases; want its run in tree %s, where its issue is again, going on and nothing ended",
+			c.State, c.Tree, ends()-before, lateEndOldTree)
 	}
 }
