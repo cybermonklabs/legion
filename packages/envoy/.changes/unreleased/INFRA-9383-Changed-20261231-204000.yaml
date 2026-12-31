@@ -12,7 +12,8 @@ body: |-
   The error in `dispatch: an index build failed` names the migration's file for a build that
   PostgreSQL refused.
   Once a migration has cancelled one meaning graph of a pass, no graph whose session is still being
-  set up starts its build. A project deleted while a pass runs gets no graph from it.
+  set up starts its build. A project deleted before its graph's
+  turn gets no graph from that pass.
   Where two workers change a search index's definition at once, no first try of its `<name>_next`
   stays once both are done, so the overdue line no longer names an index that nobody builds.
   After a rollback to a release that writes no first tries, delete every row of version zero from

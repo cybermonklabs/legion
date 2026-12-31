@@ -1602,7 +1602,7 @@ Three kinds of maintenance work show a name of their own without the ID while th
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
-- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+- a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
