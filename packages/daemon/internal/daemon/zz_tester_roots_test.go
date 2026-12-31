@@ -1414,3 +1414,98 @@ func TestT8526EveryScheduleWithALaterStopKeepsTheStop(t *testing.T) {
 		}
 	}
 }
+
+func TestT8526AnAdmissionPassInsideAWorkerPassStartsNothingBeforeALaterStop(t *testing.T) {
+	t.Parallel()
+	unlabel, relabel := rootStep{unlabels: true}, rootStep{labels: true}
+	for _, known := range []struct {
+		name string
+		step rootStep
+	}{{"a park is known", parkRoot}, {"a verified close is known", verifiedClose}} {
+		for _, after := range []struct {
+			name  string
+			steps []rootStep
+		}{
+			{"park", []rootStep{todoRoot, parkRoot}},
+			{"park, edit", []rootStep{todoRoot, parkRoot, editRoot}},
+			{"park, a session's todo", []rootStep{todoRoot, parkRoot, {status: "todo", session: "ses_other"}}},
+			{"label removed", []rootStep{todoRoot, unlabel}},
+			{"label removed, label", []rootStep{todoRoot, unlabel, relabel}},
+			{"a verified close", []rootStep{todoRoot, verifiedClose}},
+			{"a person's close", []rootStep{todoRoot, {status: record.DoneStatus, closes: true, unverified: true}}},
+			{"triage", []rootStep{todoRoot, {status: "triage"}}},
+		} {
+			for _, edit := range []rootEdit{renameOfAFreeRoot, stepLink, stepUnlink, stepMove} {
+				for _, variant := range []string{"in order", "a listing, in order", "a listing, newest first", "a listing and a pass, in order"} {
+					head := fmt.Sprintf("%s, then todo, %s|%s|%s", known.name, after.name, edit.name, variant)
+					t.Run(strings.ReplaceAll(head, "|", "/"), func(t *testing.T) {
+						t.Parallel()
+						for n := 1; ; n++ {
+							acted := false
+							t.Run(fmt.Sprint(n), func(t *testing.T) {
+								r := newStepRig(t, edit)
+								r.knows(known.step)
+								serving, wrote := r.issue().Generation, r.progressWrites()
+								hints := r.storeAll(after.steps)
+								if strings.HasPrefix(variant, "a listing") {
+									r.list(false)
+								}
+								if strings.Contains(variant, "a pass") {
+									r.admit()
+								}
+								if strings.HasSuffix(variant, "newest first") {
+									slices.Reverse(hints)
+								}
+								where, early, open, queued := "", "", false, 0
+								r.b.after = func(k int, name string) {
+									if k != n || acted {
+										return
+									}
+									acted, where = true, name
+									r.b.arm(false)
+									passed := make(chan struct{})
+									go func() {
+										defer close(passed)
+										if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("inside-%d", n), intake.OwedPass{Since: time.Now()}); err != nil {
+											t.Logf("T8526|INSIDEPASS|%s|%d|%s|%v", head, n, name, err)
+										}
+										drainFixtureRank(t, r.pool, r.w.admission, r.served, r.w.handlers...)
+										issue := r.issue()
+										open = r.slotted() && issue.StoppedBy == "" && issue.Readmitted() != nil
+										early = r.startHeld(serving, 0)
+										queued = r.progressWrites() - wrote
+									}()
+									select {
+									case <-passed:
+									case <-time.After(20 * time.Second):
+										t.Errorf("T8526|INSIDEBLOCKED|%s|%d|%s", head, n, name)
+									}
+								}
+								r.b.arm(true)
+								r.owed = append(r.owed, r.once(hints...)...)
+								r.b.arm(false)
+								if !acted {
+									return
+								}
+								got := r.finish()
+								left := r.progressWrites() - wrote
+								if open {
+									t.Logf("T8526|INSIDE|%s|%d|%s|Dispatch shows %s|queued %d left %d", head, n, where, r.status, queued, left)
+								}
+								if early != "" {
+									t.Errorf("T8526|INSIDESTART|%s|%d|%s|%s", head, n, where, early)
+								}
+								if got.Ends == "runs" || got.Slotted {
+									t.Errorf("T8526|INSIDEBAD|%s|%d|%s|slot inside %t|%+v", head, n, where, open, got)
+								}
+							})
+							if !acted {
+								return
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
