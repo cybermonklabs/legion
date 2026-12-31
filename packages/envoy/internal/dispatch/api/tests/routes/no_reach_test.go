@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -685,7 +686,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement api.WorkflowWaitAcknowledgementForTest
+	acknowledgement apiMoveLegion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -722,7 +723,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id
