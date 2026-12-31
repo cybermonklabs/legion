@@ -24,7 +24,7 @@ jobs:
   select:
     runs-on: ubuntu-24.04
     cache-mode: read
-    # actions: read lists this workflow's passed runs on main (Find the comparison base).
+    # actions: read lists this workflow's runs on main and reads their jobs (Find the comparison base).
     permissions:
       contents: read
       actions: read
@@ -69,7 +69,7 @@ jobs:
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
           REF_PROTECTED: ${{ github.ref_protected }}
-          # Lists this workflow's runs on main that passed.
+          # Lists this workflow's runs on main and reads their jobs.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -103,8 +103,7 @@ jobs:
           fi
           # A replaced, failed or cancelled run may not have tested its range. A successful
           # run also cannot anchor the inventory check if its tree lacks a checker input.
-          # Use the newest passed first-parent commit with those inputs. Otherwise test every
-          # target and use the push's before commit for the inventory comparison.
+          # Use the newest passed first-parent commit with those inputs. Otherwise test every target.
           declare -A first_parent_chain=()
           while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
           tested=
@@ -140,11 +139,47 @@ jobs:
           if [[ -n "$select_all" ]]; then
             printf '::warning::Test every target: %s.\n' "$select_all"
           fi
+          # The inventory step has a base of its own: the newest first-parent commit whose latest run attempt
+          # passed that step, whatever else failed in the run. On a push the step passes only when it has judged
+          # everything since its own base, so a failed, cut or dropped run leaves its commits to the next run.
+          # History gives the order, so a run that ends late changes nothing. Job 163043663584 judged the
+          # inventory up to proved: older passes, unread runs and a renamed step end there.
+          proved=d421c85aaeabe0c07d3c52abf135f598853f5961
+          declare -A failed_runs=()
+          if answer=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-cache.yaml/runs?branch=main&event=push&status=failure&per_page=100" \
+               --jq '.workflow_runs[] | select(.conclusion == "failure") | "\(.head_sha) \(.id)/attempts/\(.run_attempt)"'); then
+            while read -r commit run; do
+              if [[ -n "$commit" ]]; then failed_runs[$commit]=$run; fi
+            done <<< "$answer"
+          else
+            echo "::warning::The inventory's base comes from the passed runs alone: this workflow's failed runs on main could not be read."
+          fi
+          inventory_base=$base
+          inventory_reason='no pass of the inventory step was found'
+          while read -r commit; do
+            if [[ "$commit" == "$tested" ]]; then
+              inventory_base=$commit inventory_reason='its whole run passed'
+              break
+            elif [[ "$commit" == "$proved" ]]; then
+              inventory_base=$commit inventory_reason='no newer pass of the inventory step was found'
+              break
+            fi
+            run=${failed_runs[$commit]:-}
+            if [[ -n "$run" ]] &&
+               step=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                 --jq '.jobs[] | select(.name == "select") | .steps[] | select(.name == "Check test inventory against the comparison base") | .conclusion') &&
+               [[ "$step" == success ]]; then
+              inventory_base=$commit inventory_reason="run $run passed the inventory step"
+              break
+            fi
+          done < <(git rev-list --first-parent "$PUSH_BEFORE")
+          printf 'The inventory is compared with %s: %s.\n' "$inventory_base" "$inventory_reason"
           kind=merged-range
           registry_mode=merged-range
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_INVENTORY_BASE_SHA=%s\n' "$inventory_base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"
