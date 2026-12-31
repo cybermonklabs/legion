@@ -93,6 +93,40 @@ func (s *exactAbsenceStream) clientThrough(t *testing.T, subject string, rewrite
 	return relay, bustest.Client(t, relay.URL(), bustest.Answered(t, options...)...)
 }
 
+func TestCIStreamInfoRequiresALeaderTermForReplicatedStreams(t *testing.T) {
+	t.Parallel()
+	stream := newExactAbsenceStream(t)
+	client := bustest.Client(t, stream.info.URL(), bustest.Answered(t)...)
+	for _, tc := range []struct {
+		name   string
+		copies int
+		leader bool
+	}{
+		{name: "one copy", copies: 1, leader: true},
+		{name: "three copies without a leader term", copies: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream.info.Hooks(nil, func(_ bool, data []byte) ([]byte, error) {
+				var response map[string]any
+				if err := json.Unmarshal(data, &response); err != nil {
+					return nil, err
+				}
+				config, ok := response["config"].(map[string]any)
+				if !ok {
+					return nil, errors.New("stream info is missing its config")
+				}
+				config["num_replicas"] = tc.copies
+				response["cluster"] = map[string]any{"leader": "n1"}
+				return json.Marshal(response)
+			})
+			info, err := client.CIStreamInfo(testwait.Context(t), bus.Stream)
+			if err != nil || info.FromLeader != tc.leader {
+				t.Fatalf("CIStreamInfo with %d copies and no leader term = %+v, %v; want FromLeader=%t", tc.copies, info, err, tc.leader)
+			}
+		})
+	}
+}
+
 func TestExactSequenceUnreadableTargetIsNotAbsent(t *testing.T) {
 	t.Parallel()
 	for _, ci := range []bool{false, true} {
