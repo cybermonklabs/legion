@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -55,20 +54,15 @@ func (b *verdictReadBudget) observe(headers http.Header) {
 }
 
 func (b *verdictReadBudget) retry(status int, headers http.Header, message string, secondary *time.Duration) bool {
-	if b == nil || status != http.StatusForbidden && status != http.StatusTooManyRequests {
-		return false
-	}
-	remaining, after := headers.Get("X-RateLimit-Remaining"), headers.Get("Retry-After")
-	message = strings.ToLower(message)
-	secondaryWording := strings.Contains(message, "secondary rate limit") || strings.Contains(message, "secondary rate-limit") ||
-		strings.Contains(message, "abuse detection mechanism")
-	if status != http.StatusTooManyRequests && remaining != "0" && after == "" &&
-		!secondaryWording && !strings.Contains(message, "rate limit") {
+	if b == nil {
 		return false
 	}
 	now := cmp.Or(b.clock, clock.Real()).Now()
-	delay := githubrate.LimitWait(headers, now)
-	if after == "" && (remaining != "0" || secondaryWording) {
+	kind, delay := githubrate.ClassifyLimit(status, headers, []byte(message), now)
+	if kind == githubrate.NoLimit {
+		return false
+	}
+	if kind == githubrate.SecondaryLimit && headers.Get("Retry-After") == "" {
 		*secondary = min(max(*secondary*2, time.Minute), 15*time.Minute)
 		delay = max(delay, *secondary)
 	}

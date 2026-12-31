@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubrate",
     srcs = [
-        "body_rule.go",
         "events.go",
         "githubrate.go",
         "graphql_quota.go",
@@ -22,7 +21,6 @@ go_test(
     name = "githubrate_test",
     size = "small",
     srcs = [
-        "body_rule_test.go",
         "counting_test.go",
         "events_test.go",
         "githubrate_test.go",
@@ -30,7 +28,6 @@ go_test(
         "limits_test.go",
         "native_test.go",
         "process_start_test.go",
-        "query_hold_test.go",
         "quota_test.go",
         "refusal_test.go",
         "untagged_test.go",

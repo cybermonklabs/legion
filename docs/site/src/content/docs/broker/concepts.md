@@ -1854,10 +1854,9 @@ The broker evaluates every name
   revokes no token other grants are served, only a mint a reread dropped while it ran that no
   other release took, and its proxy refuses any call with one to `/installation/token`,
   GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
-  401 to a call the proxy carried with such a token to one of the hosts whose answers the refusal
-  rule reads (GitHub's API host, `uploads.github.com` and `github.com`), and the rule reads it as
-  unauthorized, the broker asks GitHub once whether the token still works
-  (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops the token, so the next call of each grant of the scope is served one minted anew: what recovers
+  401 to a call the proxy carried with such a token, the broker asks GitHub once whether the token
+  still works (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops
+  the token, so the next call of each grant of the scope is served one minted anew: what recovers
   the scope after its App is uninstalled and installed again, which ends every token of the old
   installation. A token GitHub minted moments ago is not checked for ten seconds, and one a check
   did not drop is not checked again for a minute. While a held token lives, a release is served it

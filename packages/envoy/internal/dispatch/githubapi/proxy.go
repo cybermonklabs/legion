@@ -284,7 +284,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
-			if limited := githubapp.RateRefusal(status, header, body); limited != nil {
+			if limited := githubapp.RateLimit(status, header, body); limited != nil {
 				err = limited
 			}
 		}

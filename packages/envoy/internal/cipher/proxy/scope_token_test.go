@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const scopeAllow = `[{"method": "GET", "pathPrefix": "/repos/"}]`
@@ -247,17 +246,16 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 }
 
 // TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm: a grant reads through the proxy
-// under its scope's token, on a bound host that is GitHub's API host (Options.GitHubAPIHost), so the
-// refusal rule reads its answers, and then GitHub ends every token of the installation, as an
-// uninstall and install again does. The next read is carried and answered GitHub's 401, after which
-// the broker asks GitHub once whether the token still works, drops it on GitHub's 401, and the
-// proxy drops the grant's values: the read after that reads the grant again, is served one token
-// minted anew, and GitHub answers it.
+// under its scope's token, and then GitHub ends every token of the installation, as an uninstall
+// and install again does. The next read is carried and answered GitHub's 401, after which the
+// broker asks GitHub once whether the token still works, drops it on GitHub's 401, and the proxy
+// drops the grant's values: the read after that reads the grant again, is served one token minted
+// anew, and GitHub answers it.
 //
 // The named revert: drop nothing on GitHub's 401, and every later read of the scope carries the
 // ended token until its refresh.
 func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T) {
-	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{})
 	pr.grants.machine.Load().ScopeTokenCheck = secrets.GitHubApp{Base: pr.minting.URL()}.TokenLive
 	start := time.Now()
 	clock := clocktest.New(start)
@@ -298,57 +296,6 @@ func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T)
 	}
 	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) == ended {
 		t.Errorf("the read after the drop reached the service as %+v; want it under a new token", carried)
-	}
-}
-
-// TestOnlyA401TheRuleReadsStartsTheScopeTokenCheck: a grant reads through the proxy under its
-// scope's token, which the github kind binds on the rig's bound host, a host the refusal rule does
-// not read, and on GitHub's API host, which it reads. Then GitHub ends the token. The bound host's
-// 401 is no answer the rule read, so it starts no check of the token: the broker asks GitHub
-// nothing (requests.Machine.ScopeTokenCheck), since the check is a call to GitHub that such a 401
-// does not justify. The API host's 401, which the rule reads as unauthorized, starts one check of
-// the token the call carried: the control, which shows that a check a 401 starts reaches the
-// channel this test reads.
-//
-// The named revert: proxy-scope-token-check-by-status.
-func TestOnlyA401TheRuleReadsStartsTheScopeTokenCheck(t *testing.T) {
-	profile := `{"name": "` + profileName + `", "source": "` + profileSource + `", "github": {"accounts": ["acme", "ada"], "permissions": ` +
-		readOnly + `, "value": "` + githubname.ValueToken + `"}, "allow": ` + scopeAllow + `}`
-	world := readWorld()
-	world.hosts = []string{gitHubHost}
-	pr := newProfileRig(t, policytest.KindsFileOf(appKindsJSON, profile), world, Options{})
-	checks := make(chan string, 4)
-	pr.grants.machine.Load().ScopeTokenCheck = func(_ context.Context, token string, _ int64, _ string) (bool, error) {
-		checks <- token
-		return true, nil
-	}
-	start := time.Now()
-	clock := clocktest.New(start)
-	pr.grants.machine.Load().Clock = clock
-	_, released := pr.grant(t, profileName, profileTarget)
-	placeholder := placeholderOf(t, released, profileName, requests.SlotValue)
-	client := pr.client(released.ProxyPassword)
-	read := func(host string) (*http.Response, string) {
-		t.Helper()
-		return pr.get(client, "https://"+host+profileRepository, "Authorization", "Bearer "+placeholder)
-	}
-	if answer, body := read(boundHost); answer.StatusCode != http.StatusOK {
-		t.Fatalf("the read before GitHub ended the token = %d %s; want 200", answer.StatusCode, body)
-	}
-	token := carriedToken(t, pr.upstream(0)[0])
-
-	clock.Set(start.Add(requests.MintedGrace))
-	pr.stand.EndTokens()
-	if answer, body := read(boundHost); answer.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the bound host's read after GitHub ended the token = %d %s; want its 401, carried", answer.StatusCode, body)
-	}
-	testwait.Quiet(t, "a check of the token after the bound host's 401", checks, time.Second,
-		"the check runs on a goroutine of its own that the handler starts and nothing waits for: no state of the proxy says one started, the call is a real HTTP request, so synctest cannot see it, and the one later effect, the API host's check below, would race a check the bound host's 401 started")
-	if answer, body := read(gitHubHost); answer.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the API host's read after GitHub ended the token = %d %s; want its 401, carried", answer.StatusCode, body)
-	}
-	if checked := testwait.Receive(t, "the check of the token after the API host's 401", checks); checked != token {
-		t.Errorf("the API host's 401 started a check of %q; want one of the token the call carried, %q", checked, token)
 	}
 }
 

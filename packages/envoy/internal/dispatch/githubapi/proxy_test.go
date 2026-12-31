@@ -349,11 +349,9 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		retryAfter string
 		waitText   string
 	}{
-		// The shared hold rule (githubrate.HoldOf) clause 5, the header floor: a 403 that shows
-		// X-RateLimit-Remaining 0 and no reset holds at least a minute, whatever its Retry-After.
 		{"the read answered 403 with no requests remaining", nil, &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"},
-		}}, "60", "60s"},
+		}}, "30", "30s"},
 		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7", "7s"},
 		{"the read answered with no wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"0"}}}, "1", "1s"},
 		{"the token mint reset is 74.75 seconds away", &limitedAnswer{http.StatusForbidden, http.Header{

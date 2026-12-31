@@ -59,7 +59,7 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
-	if limited := rateRefusalAt(status, header, body, now); limited != nil {
+	if limited := rateLimitAt(status, header, body, now); limited != nil {
 		if status == http.StatusForbidden {
 			return limited
 		}

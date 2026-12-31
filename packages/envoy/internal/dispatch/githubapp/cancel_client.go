@@ -107,10 +107,10 @@ func (c *CancelClient) WriteToken(ctx context.Context, owner, repo string) (time
 // GitHub's status: 202 where GitHub took the cancel and 409 where the run had already completed,
 // both of which leave the run ended, and any other status for the caller to judge. The error is a
 // call that got no answer; a limit the shared ledger holds the installation to (a held
-// *RateLimitError, with nothing sent) or a refusal for a rate GitHub answered, as the shared
-// refusal rule reads it (RateRefusal: a *RateLimitError beside its status); or the write token's
-// own failure, where an installation whose grant lacks Actions write is an *ActionsGrantError and
-// sends no force-cancel. A 401, and a 403 that is no rate refusal, drop the token (refused).
+// *RateLimitError, with nothing sent) or one GitHub answered (a *RateLimitError beside its
+// status); or the write token's own failure, where an installation whose grant lacks Actions write
+// is an *ActionsGrantError and sends no force-cancel. A 401, and a 403 that is no rate limit, drop
+// the token (refused).
 func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runID int64) (int, error) {
 	token, err := c.token(ctx, owner, repo, cancelWrites)
 	if err != nil {
@@ -122,7 +122,7 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 	if err != nil {
 		return status, err
 	}
-	limited := rateRefusalAt(status, header, body, c.client.limitNow())
+	limited := rateLimitAt(status, header, body, c.client.limitNow())
 	c.refused(owner, repo, cancelWrites, token, status, limited != nil)
 	if limited != nil {
 		return status, limited
@@ -159,7 +159,7 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 	body, status, header, response, err := c.client.readRESTResponse(Unconditional(ctx), http.MethodGet, target, token.token,
 		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
 	if err == nil {
-		c.refused(owner, repo, cancelReads, token, status, rateRefusalAt(status, header, body, c.client.limitNow()) != nil)
+		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
 	}
 	return body, status, header, response, err
 }

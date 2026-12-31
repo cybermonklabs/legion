@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -217,22 +216,15 @@ func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 }
 
 // Each limit GitHub answers is held for the cause GitHub's answer names, in the row of
-// github_rate_limits and in the hold the process reports: a hold that ends at the reset of an
-// answer with no request remaining is GitHub's primary limit, and GitHub's secondary-limit
-// wording, or a Retry-After or 429 with requests remaining, is its secondary limit (the shared
-// hold rule, githubrate.HoldOf), for a REST read (restAnswer.primary) and for a GraphQL query
-// alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
+// github_rate_limits and in the hold the process reports: no request remaining is GitHub's primary
+// limit, and GitHub's secondary-limit wording, or a Retry-After or 429 with requests remaining, is
+// its secondary limit (githubrate.ClassifyLimit), for a REST read (restAnswer.primary) and for a GraphQL
+// query alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
 // alone, not its queries, which read past it (Limits.SharedWait): its hold stops each REST rate
 // resource the REST transport refuses a call of under it, core, search and code_search, each a hold
 // of its own. A query's primary limit, its RATE_LIMITED entry, holds the GraphQL
 // points of the installation whose token met it; a query's secondary limit met with a token that
 // names no installation holds the App's GraphQL scope, which every query reads.
-//
-// A REST read GitHub refuses for a permission, with a Retry-After, is held as a secondary limit for
-// that Retry-After, the wait GitHub asked for. The row is a control: it is held the same before
-// githubapp took the shared hold rule (githubrate.HoldOf) and after, and the named revert,
-// githubapp-holds-by-classifylimit-own-reading, holds it too, so a change to the rule that loses
-// it fails here.
 func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	const notMinted = "ghs_not_minted_here"
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -251,8 +243,6 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 		stopsName       string
 		restResources   []string
 		cause           githubrate.Cause
-		// wait, where set, is the wait the row of github_rate_limits was recorded with.
-		wait time.Duration
 	}{{
 		name: "a REST read with no request remaining",
 		answer: func(w http.ResponseWriter, _ *http.Request) {
@@ -278,15 +268,6 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 		},
 		minted: true, scope: InstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
 		stops: githubrate.StopsAll, cause: githubrate.CauseSecondaryLimit,
-	}, {
-		name: "a REST read GitHub refuses for a permission, with a Retry-After",
-		answer: func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "120")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
-		},
-		minted: true, scope: InstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
-		stops: githubrate.StopsAll, cause: githubrate.CauseSecondaryLimit, wait: 120 * time.Second,
 	}, {
 		name: "a query GitHub answers RATE_LIMITED",
 		answer: func(w http.ResponseWriter, _ *http.Request) {
@@ -344,11 +325,6 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 			}
 			if deref(cause) != string(row.cause) || deref(setBy) != "dispatch-causes/1" {
 				t.Errorf("the row of %s holds cause %s set by %s, want %s set by dispatch-causes/1", row.scope, deref(cause), deref(setBy), row.cause)
-			}
-			if row.wait > 0 {
-				if wait := ratelimittest.RecordedWait(t, database, row.scope); wait != row.wait {
-					t.Errorf("the row of %s was recorded with a wait of %s, want %s", row.scope, wait, row.wait)
-				}
 			}
 			_, got := holds.Take(row.key)
 			if row.restResources != nil {

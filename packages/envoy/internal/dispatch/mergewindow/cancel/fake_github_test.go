@@ -123,11 +123,8 @@ type fakeGitHub struct {
 	// GitHub's hour.
 	tokenLife time.Duration
 	// fault, where set, answers a request with a status of its own (or oversized), given how many
-	// times this method and URL were asked; 0 answers it as GitHub would. A fault's answer carries
-	// faultHeader, and faultMessage as its message where set.
-	fault        func(req request, attempt int) int
-	faultHeader  http.Header
-	faultMessage string
+	// times this method and URL were asked; 0 answers it as GitHub would.
+	fault func(req request, attempt int) int
 	// hold, where set, holds a request it answers true for until the request's own context ends.
 	hold func(req request) bool
 	// onCancel, where set, runs before a force-cancel is answered.
@@ -257,7 +254,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.attempts[key]++
 	attempt := f.attempts[key]
 	f.requests = append(f.requests, req)
-	fault, faultHeader, faultMessage, hold, onCancel := f.fault, f.faultHeader, f.faultMessage, f.hold, f.onCancel
+	fault, hold, onCancel := f.fault, f.hold, f.onCancel
 	f.mu.Unlock()
 	f.checkAuth(*req)
 	answer := 0
@@ -275,17 +272,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case answer > 0:
 		f.setStatus(req, answer)
-		for name, values := range faultHeader {
-			w.Header()[name] = values
-		}
 		w.WriteHeader(answer)
-		message := fmt.Sprintf("fault %d", answer)
-		if faultMessage != "" {
-			message = faultMessage
-		}
 		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
 		// headers alone, as GitHub does; any other failed write fails the test.
-		if _, err := fmt.Fprintf(w, `{"message":%q}`, message); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
+		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
 			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
 		}
 		return

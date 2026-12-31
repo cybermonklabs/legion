@@ -3063,7 +3063,7 @@ func (a *Attributor) ReadPullRequestHead(
 // RepositoryUnreadable reports whether err is the App saying it cannot read a repository: it is
 // installed on none that covers it (githubapp.ErrNoInstallation), or its token is refused the
 // repository or the resource (githubapp.ErrRepositoryUnreadable, a 403 or 404 that
-// githubapp.RateRefusal does not read as a refusal for a rate; the pull request read makes its own 404
+// githubapp.RateLimit does not read as a rate limit; the pull request read makes its own 404
 // ErrPullRequestNotFound instead). Both are GitHub's answer about the repository and not a read
 // that failed: no retry changes either until someone gives the App the repository, while a rate
 // limit, a 5xx and a transport failure are reads to make again. So the reconcile stamps the row

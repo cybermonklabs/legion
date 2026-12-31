@@ -135,37 +135,6 @@ var lifeRows = []traceCase{
 			t.Fatalf("the outcome line says %q, want the page past the response limit", why)
 		}
 	}},
-	// A listing GitHub refuses for no rate, a 403 of a missing permission, is the read's failure
-	// whatever its Retry-After says: the shared refusal rule (githubrate.ReadBody) reads no rate
-	// refusal in it, so the event is handed to CI's own act on GitHub's 403 and does not wait as
-	// if rate-limited. The client still records the Retry-After's hold for its next calls.
-	{"non-rate-403-with-retry-after-fails", func(t *testing.T, r *rig) {
-		r.loseWebhooks()
-		_, b := r.olderAndAsking(2851, 2852)
-		r.gh.change(func(f *fakeGitHub) {
-			f.faultHeader = http.Header{"Retry-After": {"120"}}
-			f.faultMessage = "Resource not accessible by integration"
-			f.fault = func(req request, _ int) int {
-				if req.Kind == "list" && req.Query.Get("status") == "in_progress" && req.Query.Get("event") == "merge_group" {
-					return http.StatusForbidden
-				}
-				return 0
-			}
-		})
-		id := r.record(startedOf("guid-b", b))
-		r.drain(r.worker("a", r.db.Pool))
-		r.requirePosts()
-		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
-		if why, _ := r.outcome("guid-b")["why"].(string); !strings.Contains(why, "status 403") || !strings.Contains(why, "Resource not accessible by integration") {
-			t.Fatalf("the outcome line says %q, want GitHub's 403 and its message", why)
-		}
-		if lines := r.logs.Lines("a GitHub rate limit holds"); lines != "" {
-			t.Fatalf("a refusal of no rate was held as a rate limit:\n%s", lines)
-		}
-		if wait := ratelimittest.RecordedWait(t, r.db, githubapp.InstallationScope(testInstallation)); wait != 2*time.Minute {
-			t.Fatalf("the installation's hold was recorded with a wait of %s, want the Retry-After's 2m0s", wait)
-		}
-	}},
 	{"already-completed-409", func(t *testing.T, r *rig) {
 		a, b := r.olderAndAsking(2901, 2902)
 		r.gh.change(func(f *fakeGitHub) { f.cancels[a.ID] = []int{http.StatusConflict} })

@@ -353,7 +353,7 @@ func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha,
 func statusAnsweredAtLimit(body []byte, status int, err error) bool {
 	limited, ok := AsRateLimit(err)
 	return ok && !limited.Held && status/100 == 2 &&
-		!githubrate.QueryEnvelopeNamesLimit(body) && answersStatusContext(body)
+		readGraphQLLimitEvidence(status, body).kind == githubrate.NoLimit && answersStatusContext(body)
 }
 
 func answersStatusContext(body []byte) bool {

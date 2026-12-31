@@ -262,7 +262,7 @@ func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Cont
 			}
 			continue
 		}
-		if limited := githubapp.RateRefusal(status, header, body); limited != nil {
+		if limited := githubapp.RateLimit(status, header, body); limited != nil {
 			return nil, status, header, limited
 		}
 		if (status == http.StatusRequestTimeout || status >= 500) && attempt < readAttempts {

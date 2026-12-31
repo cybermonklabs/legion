@@ -31,12 +31,9 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 // limitGitHub is a GitHub App API that records every request it is sent ("METHOD path
 // Authorization"): one repository (acme/web) and the installation covering it, token mints, the
 // App's installation list, and any other path answered as a read. A request to limitPath is
-// answered as GitHub answers an exhausted primary rate limit: 403, X-RateLimit-Remaining: 0 and an
-// X-RateLimit-Reset an hour after the answer, chosen to keep the hold in force during the test, or
-// as limitAnswer writes when a row sets one (limitWith). It is the shape GitHub documents for a
-// primary limit (githubtest's rate-limit-primary-403.txt), with no Retry-After: the hold of an
-// answer with one ends at the later of the two (githubrate.HoldOf), a secondary limit where the
-// Retry-After's end is later.
+// answered as GitHub answers an exhausted rate limit: 403, X-RateLimit-Remaining: 0 and a
+// Retry-After of 3,600 seconds, chosen to keep the hold in force during the test, or as
+// limitAnswer writes when a row sets one (limitWith).
 // The limit it leaves is staged state for the database's clock, not a wait, and is still in force
 // when the row reads another request under it however slow the row is: no `go test -timeout` CI
 // gives this package reaches an hour.
@@ -119,7 +116,7 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if limited {
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("Retry-After", stagedRetryAfter)
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -820,7 +817,7 @@ func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 	}
 	primary429 := func(w http.ResponseWriter) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("Retry-After", stagedRetryAfter)
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 	}
@@ -1101,8 +1098,8 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 
 	fake.limit("/app/installations/9/access_tokens")
 	_, err = a.Token(ctx, 9)
-	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden || limited.Wait <= time.Hour-time.Minute || limited.Wait > time.Hour {
-		t.Fatalf("A's limited mint: err = %v, want GitHub's own 403 as a *RateLimitError until its reset, an hour ahead", err)
+	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden || limited.Wait != time.Hour {
+		t.Fatalf("A's limited mint: err = %v, want GitHub's own 403 as a *RateLimitError of an hour", err)
 	}
 	requests := fake.count()
 	_, err = b.Token(ctx, 9)

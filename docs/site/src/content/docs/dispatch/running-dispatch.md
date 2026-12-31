@@ -771,9 +771,8 @@ that the GitHub client counts on every request a pass sends, except the [CI repa
 - GitHub gave no answer: a network error, the client's own 20-second timeout, or a body the client
   could not read or that was past its size limit.
 - GitHub answered with a 408, a 5xx status or 401.
-- A rate limit: a 4xx the shared hold rule holds (githubrate's `HoldOf`, below), every 429 among
-  them, a GraphQL answer that reports a limit (also with status 200), or a limit already recorded
-  that held the request before it was sent.
+- A rate limit: a 429, a 403 that carries a limit, a GraphQL answer that reports a limit (also
+  with status 200), or a limit already recorded that held the request before it was sent.
 
 The second kind is a part of its read that a loop gives up:
 
@@ -1079,18 +1078,9 @@ primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core 
 each such installation from each server, N being the App's installations. A secondary limit is
 different: GitHub asks a client to send nothing while one holds, and may ban an integration that
 goes on. So once GitHub answers one of this server's calls with an installation's token with a
-refusal whose hold ends at no reset, the server sends that installation's reading nothing until the
-hold ends. The hold is the one the shared refusal rule reads for each answer (githubrate's
-`HoldOf`): the latest of the `Retry-After` of any 4xx but a 401, a permission's refusal among them;
-the wait of a secondary limit, of a 429 the rule cannot classify and of a primary limit with no
-`x-ratelimit-reset` (`Retry-After`, else one minute); the wait of a 403 or a 422 whose body
-mentions "rate limit", "secondary rate-limit" or "abuse detection mechanism" anywhere, in any case
-(`Retry-After`, else its reset, else one minute); and one minute for a 403, a 422 or a 429 with no
-requests remaining and no readable `x-ratelimit-reset`, or with a `Retry-After` that is neither
-seconds nor a date. The last two hold whatever the rule reads the answer as, a permission's refusal
-among them. A hold that ends at the reset of an answer with no requests remaining is the primary
-limit's and holds no reading. The line carries the hold as its `error`. While `github_rate_limits`
-keeps a hold
+secondary limit, the server sends that installation's reading nothing for the full wait GitHub
+names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
+else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
 on every transport of the installation, the reading sends nothing with the installation's token
 either, and its line carries that hold as its `error`: a secondary limit another server met, or a
 limit a release before migration `20261222194400` recorded, whose kind no server can tell. A

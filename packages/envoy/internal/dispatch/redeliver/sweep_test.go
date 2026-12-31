@@ -669,10 +669,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	}{{
 		name: "a listing GitHub refuses",
 		arrange: func(h *harness) {
-			// A 422 that names no rate limit. One with GitHub's secondary wording, as Limit
-			// writes, is a rate limit (githubrate.HoldOf's wording floor), and the client notes the
-			// limit as the read's cause before the sweep names the listing.
-			h.webhook.FailListingAfter(0, http.StatusUnprocessableEntity)
+			h.webhook.Limit(http.MethodGet, http.StatusUnprocessableEntity, nil)
 		},
 		causeHas: []string{"list webhook deliveries since", "status 422"},
 	}, {

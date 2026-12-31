@@ -303,19 +303,12 @@ or a refused list keeps the resets the installation's last readings read, a fail
 where it read the core counter before it failed, so the pass before them still runs; an
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
-rather than pass after pass. An installation is sent nothing while GitHub's answer to one of the
-daemon's calls with that installation's token holds it with a hold that ends at no reset. The hold
-is the one the shared refusal rule reads for each answer (githubrate's `HoldOf`): the latest of the
-`Retry-After` of any 4xx but a 401, a permission's refusal among them; the wait of a secondary
-limit, of a 429 the rule cannot classify and of a primary limit with no `x-ratelimit-reset`
-(`Retry-After`, else one minute); the wait of a 403 or a 422 whose body mentions "rate limit",
-"secondary rate-limit" or "abuse detection mechanism" anywhere, in any case (`Retry-After`, else
-its reset, else one minute); and one minute for a 403, a 422 or a 429 with no requests remaining
-and no readable `x-ratelimit-reset`, or with a `Retry-After` that is neither seconds nor a date.
-The last two hold whatever the rule reads the answer as, a permission's refusal among them.
-Its line carries the hold as its `error`. A primary limit, a hold that ends at the reset of an
-answer with no requests remaining, holds no reading, since its refusal still names the spent
-counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+rather than pass after pass. An installation that a secondary limit holds, because GitHub
+answered one of the daemon's calls with that installation's token with one, is sent nothing for
+the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
+requests remaining, else one minute.
+Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
+names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest.
@@ -344,8 +337,9 @@ App's list no longer holds, gets one last message with `leaving: true`. Each mes
 installation's live rate windows as the daemon's own answers from GitHub named them, one for each
 resource and reset with the largest used count those answers gave for that reset, the daemon's
 calls since that scope's last message by caller kind, rate resource and
-status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each hold the daemon met since then.
-The hold's cause is `primary_limit` if it ends at the reset of an answer with no requests remaining, and `secondary_limit` otherwise.
+status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
+limit the daemon met since then as a hold of
+cause `secondary_limit`.
 The caller list includes `token_mint` and an empty `other` row.
 It makes no call to GitHub. Its subjects are
 `notifications.envoy.github_rate.<account>._` for an installation,

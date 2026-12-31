@@ -1041,10 +1041,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logCarried(false)
-	// The refusal rule's reading of the answer decides, not its status: a 401 it read refuses the
-	// credential (githubrate.NonRateUnauthorized). It reads none from a host it does not read
-	// (isGitHubHost), whose 401 does not justify the check, a call to GitHub.
-	if result.rate.reading.NonRate() == githubrate.NonRateUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
+	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.

@@ -574,13 +574,9 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 	}
 }
 
-// TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint: GitHub answers a mint's token request 403
-// "Resource not accessible by integration", a refusal of no rate, with X-RateLimit-Remaining 0 and
-// its reset a second away, or with a Retry-After of a second. The mint reads that answer by the
-// refusal rule that writes its line (githubrate.ReadBody, as githubrate.LogRefusal reads it): it
-// counts the attempt refused in broker_mint_attempts_total, not rate_limited, makes no second
-// attempt, fails the mint as refused, and writes one github_quota_non_rate_refusal line of kind
-// permission and no github_quota_refusal line. The controls keep their rate limit: a primary 403
+// TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint: GitHub answers a mint's token request with a
+// refusal, which the mint counts in broker_mint_attempts_total by its own reading and whose line
+// githubrate.LogRefusal writes. A primary 403
 // (X-RateLimit-Remaining 0, "API rate limit exceeded") and a secondary 403 (Retry-After, "You have
 // exceeded a secondary rate limit") are counted rate_limited and retried after their wait, and a
 // 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 422 is read by
@@ -608,7 +604,6 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		header.Set("X-Github-Request-Id", "F00D:1:2:3")
 		return reply{status: status, header: header, body: body}
 	}
-	const permission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"403"}`
 	const validation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"422"}`
 	noneLeft := func(now time.Time) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Second).Unix(), 10)}}
@@ -625,14 +620,6 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		rate    []string
 		nonRate []string
 	}{
-		{"a permission 403 with none remaining", func(now time.Time) []reply {
-			refused := answer(http.StatusForbidden, noneLeft(now), permission)
-			return []reply{installed, refused, refused, refused}
-		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", nil, []string{"permission"}},
-		{"a permission 403 naming a wait", func(time.Time) []reply {
-			refused := answer(http.StatusForbidden, waitASecond, permission)
-			return []reply{installed, refused, refused, refused}
-		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", nil, []string{"permission"}},
 		{"a primary 403, then a token", func(now time.Time) []reply {
 			return []reply{installed, answer(http.StatusForbidden, noneLeft(now), `{"message":"API rate limit exceeded for installation ID 7."}`), tokenMinted}
 		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"primary"}, nil},

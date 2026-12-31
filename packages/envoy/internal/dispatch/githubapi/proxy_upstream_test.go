@@ -234,47 +234,6 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	}
 }
 
-// A read GitHub refuses for no rate -- a 404, or a 403 of one of GitHub's non-rate messages -- is
-// passed on as GitHub answered it, even when the answer carries a Retry-After: the shared refusal
-// rule (githubrate.ReadBody) reads no rate refusal in it. The hold the shared hold rule
-// (githubrate.HoldOf) reads in that Retry-After is still recorded in github_rate_limits, so the
-// next read inside it never reaches GitHub and is a 503 GITHUB_RATE_LIMITED.
-func TestANonRateRefusalIsPassedOnAndItsHoldStopsTheNextRead(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		status int
-		body   string
-	}{
-		{"a 404 with Retry-After 120", http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}`},
-		{"a permission 403 with Retry-After 120", http.StatusForbidden,
-			`{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			client, fake := newProxyRig(t, githubapp.WithLimits(ratelimit.New(storetest.Open(t).Pool)))
-			fake.read = func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.Header().Set("Retry-After", "120")
-				w.WriteHeader(row.status)
-				fmt.Fprint(w, row.body)
-			}
-			now := time.Now()
-			cache := clockedCache(&now)
-			first := cacheRequest(client, cache, upstreamPull)
-			if first.Code != row.status || first.Body.String() != row.body {
-				t.Errorf("first read: status %d body %s; want GitHub's own %d %s passed on", first.Code, first.Body.String(), row.status, row.body)
-			}
-			next := cacheRequest(client, cache, "repos/acme/web/pulls/8")
-			wantProxyError(t, next, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-			if retry, err := strconv.Atoi(next.Header().Get("Retry-After")); err != nil || retry < 1 || retry > 120 {
-				t.Errorf("Retry-After %q on the read inside the hold; want whole seconds from 1 to 120", next.Header().Get("Retry-After"))
-			}
-			if n := len(fake.seen()); n != 1 {
-				t.Errorf("GitHub reads %d, want 1: the read inside the hold sends nothing", n)
-			}
-		})
-	}
-}
-
 func TestAKeptAnswerOlderThanTenMinutesIsNotServed(t *testing.T) {
 	read, now := proxyReadSequence(t, http.StatusOK, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusForbidden, http.StatusNotModified)
 	wantKeptPull(t, read(), "")

@@ -219,7 +219,7 @@ func (c *Client) buildREST() error {
 			return response, nil
 		}
 		call.terminal = true
-		if answer.limited != nil && answer.limited.Refusal {
+		if answer.limited != nil {
 			return nil, answer.limited
 		}
 		return nil, errRESTStatusHandled
@@ -285,13 +285,15 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
-	var kind githubrate.LimitKind
-	answer.limited, kind = classifyLimitAt(status, response.Header, data, answer.complete, c.limitNow())
-	answer.primary = kind == githubrate.PrimaryLimit
-	if answer.limited != nil && answer.limited.Refusal {
-		answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
+		if answer.limited != nil {
+			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+		}
 	}
-	if err != nil && (answer.limited == nil || !answer.limited.Refusal) {
+	if err != nil && answer.limited == nil {
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}
@@ -557,7 +559,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		if answer.limited != nil && answer.limited.Incomplete {
 			return nil, 0, nil, answer.limited
 		}
-		if answer.limited != nil && answer.limited.Refusal && !call.raw {
+		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
 		return answer.body, answer.status, answer.header, nil
