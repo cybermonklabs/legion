@@ -17,6 +17,9 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(mergewindowTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	if os.Getenv(coldVerdictBuildSocketEnv) != "" {
+		os.Exit(mergewindowtest.Main(m))
+	}
 	os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) }))
 }
 

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -94,7 +95,10 @@ func newVerdictRig(t *testing.T) *verdictRig {
 
 func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
 	t.Helper()
-	h := mergewindowtest.NewHarness(t, database)
+	return newVerdictRigWithHarness(mergewindowtest.NewHarness(t, database))
+}
+
+func newVerdictRigWithHarness(h *mergewindowtest.Harness) *verdictRig {
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
@@ -435,7 +439,19 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
 		const onlyLimitOnTheRealClock = 90 * time.Second
 		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
-		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
+		if socket := os.Getenv(coldVerdictBuildSocketEnv); socket != "" {
+			buildColdVerdictFixture(t, socket)
+			return
+		}
+		if pgDump := os.Getenv(coldVerdictDumpEnv); pgDump != "" {
+			checkColdVerdictFixture(t, pgDump)
+			return
+		}
+		archived := os.Getenv(coldVerdictFixtureEnv) == "1"
+		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" && !archived {
+			t.Fatalf("cold 700 verdict needs a PostgreSQL service with %s", coldVerdictFixture)
+		}
+		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit, archived)
 	})
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {

@@ -322,42 +322,42 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	numbers := verdictTimeNumbers()
 	t.Run("cold_without_statistics", func(t *testing.T) {
 		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000})
+		runVerdictTime(t, cold, true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000}, false)
 	})
 	t.Run("warm_700", func(t *testing.T) {
-		runVerdictTime(t, numbers, false, steadyBound, steadyPace, eventWork{passes: 2, blocks: 90_000, rows: 70_000})
+		runVerdictTime(t, numbers, false, steadyBound, steadyPace, eventWork{passes: 2, blocks: 90_000, rows: 70_000}, false)
 	})
 }
 
-func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, most eventWork) {
+func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, most eventWork, archived bool) {
 	const wantHolders = "50,100,150,200,250,300"
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
 	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	var r *verdictRig
+	if archived {
+		t.Logf("cold verdict fixture source: PostgreSQL snapshot database %s", coldVerdictFixture)
+		database := storetest.TracedStore(t, storetest.OpenBazelFixture(t, coldVerdictFixture), statements)
+		r = newVerdictRigWithHarness(mergewindowtest.NewHarnessFromFixture(t, database))
+	} else {
+		r = newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	}
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
 	worker, client := newPacedWorker(t, open, cold)
 	r.h.Evaluator.Worker, r.h.Evaluator.Clock = client, nil
 	var answers mergewindow.Answers
-	if cold {
-		r.h.Exec(`alter table pull_request_heads set (autovacuum_enabled = false);
-			alter table pull_request_window_facts set (autovacuum_enabled = false)`)
-	} else {
+	if !cold {
 		answers = make(mergewindow.Answers, open*(open-1)/2)
 	}
-	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
-	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
-		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
-		from unnest($1::int[]) n`, numbers)
-	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
-		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	if !archived {
+		seedVerdictTimeIssues(r.h, numbers, cold)
+	}
 	began := time.Now()
-	heads := make([]string, open)
+	heads := verdictTimeHeads(numbers)
 	for i, n := range numbers {
-		heads[i] = fmt.Sprintf("%040x", n)
 		worker.head(heads[i], n)
 	}
 	// The answers to every pair of heads are the test's own work; it builds them while PostgreSQL
@@ -377,7 +377,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if cold {
 		openers = 1
 	}
-	openVerdictTimePullRequests(t, r, numbers, heads, openers)
+	if archived {
+		for i, n := range numbers {
+			head := heads[i]
+			r.h.RememberOpen(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
+			r.h.CI.Failed(head)
+			approveVerdictTimePull(r.h, n, head, time.Now())
+		}
+	} else {
+		openVerdictTimePullRequests(t, r.h, numbers, heads, openers, time.Now)
+	}
 	opened := time.Now()
 	r.h.Reconcile()
 	read := time.Now()
@@ -499,6 +508,27 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 }
 
+func seedVerdictTimeIssues(h *mergewindowtest.Harness, numbers []int, cold bool) {
+	if cold {
+		h.Exec(`alter table pull_request_heads set (autovacuum_enabled = false);
+			alter table pull_request_window_facts set (autovacuum_enabled = false)`)
+	}
+	h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
+	h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
+		from unnest($1::int[]) n`, numbers)
+	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
+		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+}
+
+func verdictTimeHeads(numbers []int) []string {
+	heads := make([]string, len(numbers))
+	for i, n := range numbers {
+		heads[i] = fmt.Sprintf("%040x", n)
+	}
+	return heads
+}
+
 // verdictTimeOpeners is how many pull requests openVerdictTimePullRequests opens at once in the
 // warm case. Each opening is a few round trips to PostgreSQL in turn, so on a loaded machine one
 // at a time spends most of its time waiting for a CPU between them; the intake records the events
@@ -510,7 +540,7 @@ const verdictTimeOpeners = 8
 // openVerdictTimePullRequests opens each of numbers at its head of heads, linked to its issue,
 // settles its checks with ci-ok passed, and has GitHub answer it mergeable and approved by alice at
 // that head, as one pull request at a time would, openers at once.
-func openVerdictTimePullRequests(t *testing.T, r *verdictRig, numbers []int, heads []string, openers int) {
+func openVerdictTimePullRequests(t *testing.T, h *mergewindowtest.Harness, numbers []int, heads []string, openers int, now func() time.Time) {
 	t.Helper()
 	next := make(chan int)
 	failed := make([]error, len(numbers))
@@ -518,7 +548,7 @@ func openVerdictTimePullRequests(t *testing.T, r *verdictRig, numbers []int, hea
 	for range openers {
 		opening.Go(func() {
 			for i := range next {
-				failed[i] = openVerdictTimePullRequest(r, numbers[i], heads[i])
+				failed[i] = openVerdictTimePullRequest(h, numbers[i], heads[i], now)
 			}
 		})
 	}
@@ -532,18 +562,22 @@ func openVerdictTimePullRequests(t *testing.T, r *verdictRig, numbers []int, hea
 	}
 }
 
-func openVerdictTimePullRequest(r *verdictRig, n int, head string) error {
-	if err := r.h.TryOpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main"); err != nil {
+func openVerdictTimePullRequest(h *mergewindowtest.Harness, n int, head string, now func() time.Time) error {
+	if err := h.TryOpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main"); err != nil {
 		return err
 	}
-	if err := r.h.TrySettle(n, head); err != nil {
+	if err := h.TrySettle(n, head); err != nil {
 		return err
 	}
-	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
-		p.Mergeable = mergewindow.MergeableYes
-		p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
-	})
+	approveVerdictTimePull(h, n, head, now())
 	return nil
+}
+
+func approveVerdictTimePull(h *mergewindowtest.Harness, n int, head string, at time.Time) {
+	h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
+		p.Mergeable = mergewindow.MergeableYes
+		p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: at.UTC()}}
+	})
 }
 
 func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {

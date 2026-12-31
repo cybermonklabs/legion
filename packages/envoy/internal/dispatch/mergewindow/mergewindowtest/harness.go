@@ -703,6 +703,7 @@ type Harness struct {
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
 	readsOnClock  bool
+	intakeClock   func() time.Time
 	readsHeads    bool
 	mergeBot      bool
 }
@@ -739,6 +740,9 @@ func WithCIReader(reader cievents.Reader) Option {
 
 func (h *Harness) ReadOnClock() { h.readsOnClock = true }
 
+// SetIntakeTime fixes the Go timestamps used while opening and settling fixture pulls.
+func (h *Harness) SetIntakeTime(at time.Time) { h.intakeClock = func() time.Time { return at } }
+
 // ReadsHeads has the reconcile write the head rows it reads through Attributor, which serves
 // Repo's merge window (WindowReconcile.WithHeads, Attributor.WithMergeWindow), as Dispatch's
 // reconcile does. With mergeBot, Repo is a repository whose merge bot is on, as Dispatch configures
@@ -762,6 +766,15 @@ func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness {
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
+	h := NewHarnessFromFixture(t, database, options...)
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, h.Origin.SHA("main"), h.GitHub.requiredChecks)
+	return h
+}
+
+// NewHarnessFromFixture restores the harness's in-memory services for a database whose CI lane
+// and repository NewHarness already initialized before it was copied.
+func NewHarnessFromFixture(t *testing.T, database *store.Store, options ...Option) *Harness {
+	t.Helper()
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
@@ -790,7 +803,6 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 			return load(ctx, database.Pool, repo, now)
 		},
 	}
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
 	return h
 }
 
@@ -971,6 +983,9 @@ func (h *Harness) deliver(payload map[string]any) error {
 			PullRepositoryID: RepositoryID, PullRequestID: PullRequestID(number),
 		}
 		now := time.Now()
+		if h.intakeClock != nil {
+			now = h.intakeClock()
+		}
 		head.CheckedAt, head.AttributionComplete = &now, true
 		if key, _ := payload["issue_key"].(string); key != "" {
 			head.IssueKey = &key
@@ -983,10 +998,11 @@ func (h *Harness) deliver(payload map[string]any) error {
 	if err != nil {
 		return err
 	}
+	readClock := h.intakeReadClock()
 	record := delivery.RecordWindowEnvelope
-	if h.readsOnClock {
+	if readClock != nil {
 		record = func(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
-			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, h.Clock.Now())
+			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, readClock())
 		}
 	}
 	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
@@ -1048,13 +1064,22 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 }
 
 func (h *Harness) openFrom(n int, issue, head, headRef, baseRef, headRepo string) error {
+	h.rememberOpenFrom(n, issue, head, headRef, baseRef, headRepo)
+	return h.deliver(h.pr(n, "opened"))
+}
+
+// RememberOpen restores an already delivered opening in the harness and fake GitHub.
+func (h *Harness) RememberOpen(n int, issue, head, headRef, baseRef string) {
+	h.rememberOpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+func (h *Harness) rememberOpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
 	h.GitHub.update(n, func(p *Pull) {
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 	})
-	return h.deliver(h.pr(n, "opened"))
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1272,12 +1297,19 @@ func (h *Harness) SettleAsRecorded(n int, head string) {
 }
 
 func (h *Harness) settleAsRecorded(n int, head string) error {
-	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
-	if h.readsOnClock {
-		window.ReadClock = h.Clock.Now
-	}
+	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck, ReadClock: h.intakeReadClock()}
 	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
 		return fmt.Errorf("record the window's view of #%d at %s: %w", n, head, err)
+	}
+	return nil
+}
+
+func (h *Harness) intakeReadClock() func() time.Time {
+	if h.intakeClock != nil {
+		return h.intakeClock
+	}
+	if h.readsOnClock {
+		return h.Clock.Now
 	}
 	return nil
 }

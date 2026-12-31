@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 7)); then
-  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT
-Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version." >&2
+if (($# != 7 && $# != 8)) || { (($# == 8)) && [[ $7 != --verify ]]; }; then
+  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT | --verify ARCHIVE
+Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version.
+With --verify, restore ARCHIVE at the same clock and give BUILDER the path to pg_dump." >&2
   exit 2
 fi
-launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7
+launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7 archive=${8:-}
 libc=$(LC_ALL=C getconf GNU_LIBC_VERSION)
 FIXED_CLOCK=$("$builder" clock)
 export FIXED_CLOCK
@@ -21,6 +22,7 @@ fail() { echo "pg_snapshot.sh: $*" >&2; tail -n 40 -- "$log" >&2; exit 1; }
 # Nothing here may write by the time of day or the machine's load: no background vacuum, no timed
 # checkpoint or log record, no parallel index build, and no hint bit that waits for a later flush.
 LD_PRELOAD=$clock RUNFILES_DIR=$PWD POSTGRES=$postgres LOCALE_CTYPE=$locale PORT=5432 TEST_TMPDIR=$work \
+  PG_SNAPSHOT_ARCHIVE=$archive PG_SNAPSHOT_TAR=$tar TEST_UNDECLARED_OUTPUTS_DIR= \
   bash "$launcher" -c listen_addresses= -c unix_socket_directories="$work" \
   -c autovacuum=off -c checkpoint_timeout=1d -c max_wal_size=16GB -c wal_level=minimal -c max_wal_senders=0 \
   -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0 -c synchronous_commit=on \
@@ -42,8 +44,13 @@ if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 
-"$builder" "$work" || fail "$builder failed"
+if [[ -n $archive ]]; then
+  PG_SNAPSHOT_VERIFY_DUMP=$PWD/$bin/pg_dump "$builder" "$work" || fail "$builder failed to verify $archive"
+else
+  "$builder" "$work" || fail "$builder failed"
+fi
 "$bin/pg_ctl" -D "$data" -w -m fast stop
+[[ -z $archive ]] || exit 0
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
 # pg_server.sh reads it before it starts a copy. The archive holds the file's mode.

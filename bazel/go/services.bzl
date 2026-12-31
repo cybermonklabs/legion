@@ -51,6 +51,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_cold_verdict": struct(
+        label = "//bazel/postgres:server_cold_verdict",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_cold_verdict",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_COLD_VERDICT_FIXTURE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_cold_verdict",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_cold_verdict",
+        },
+        data = [],
+    ),
     "postgres_dispatch_disk": struct(
         label = "//bazel/postgres:server_dispatch_disk",
         env = {
