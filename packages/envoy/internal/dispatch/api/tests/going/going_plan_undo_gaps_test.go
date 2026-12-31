@@ -101,3 +101,58 @@ func TestTheUndoOfACommentTheRunMadeWithAMentionSaysTheMentionStaysSent(t *testi
 		t.Fatalf("the Undo of the made comment answered %+v, want it deleted with words that say its mention stays sent", field)
 	}
 }
+
+func blockEditRun(t *testing.T, w testserver.CommandWitness, block string) (testserver.CommandCallRun, string) {
+	t.Helper()
+	issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan",
+		"Harbour access.\n\n"+block+"\n\nKeep the tide notice here.\n")
+	blocks := apitest.ReadDocumentPreconditionBlocks(t, w.Alice, issue.PrimaryArtifactID)
+	if len(blocks) != 3 {
+		t.Fatalf("the seed has %d blocks, want 3", len(blocks))
+	}
+	path := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/block-edits"
+	c := approveOneCall(t, w, issue.Key, "Take the long block out", apitest.CommandCall(t, http.MethodPost, path,
+		map[string]any{"version": 1, "edits": []map[string]string{{"block": blocks[1].ID, "markdown": ""}}}))
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved block edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	return c, issue.PrimaryArtifactID
+}
+
+func TestABlockEditWhoseAnswerIsPastTheLimitSaysItWasMadeAndCannotBeUndone(t *testing.T) {
+	t.Parallel()
+	t.Run("control_a_short_block", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		c, _ := blockEditRun(t, w, "See the old ferry map.")
+		if row := w.ReadPlan(t, c.Path).Rows[0]; row.State != "done" || row.Reason != "" {
+			t.Fatalf("the short block edit reads %s (%q), want done with no reason", row.State, row.Reason)
+		}
+		w.RequireRunOffersUndo(t, c.Path)
+	})
+	t.Run("a_block_past_half_the_limit", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		long := strings.Repeat("tide", 3*agentwire.CallBodyLimit/16)
+		c, artifact := blockEditRun(t, w, long)
+		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "")
+		apitest.RequireCommandStatus(t, "read the document", read, http.StatusOK)
+		if text := apitest.DecodeBody[struct{ Markdown string }](t, read).Markdown; strings.Contains(text, long) {
+			t.Fatal("the document still holds the long block, want the block edit made")
+		}
+		landings, err := goingplan.Landings(t.Context(), w.Db.Pool, c.Id)
+		if err != nil || len(landings) != 1 {
+			t.Fatalf("the block edit kept %+v (%v), want one landing", landings, err)
+		}
+		if row := w.ReadPlan(t, c.Path).Rows[0]; row.State != "done" ||
+			row.Reason != "Dispatch made this change but cannot undo it: its answer was longer than the 1 MiB Dispatch reads, so Dispatch did not get the way to put it back." {
+			t.Fatalf("the block edit whose answer was cut reads %s (%q), want done with words that say it cannot be undone", row.State, row.Reason)
+		}
+		if run := readCommandRun(t, w, c.Path); run.Undoable {
+			t.Fatal("the run offers an Undo of a block edit whose way back it never read")
+		}
+	})
+}

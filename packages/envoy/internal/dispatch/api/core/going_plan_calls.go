@@ -136,7 +136,8 @@ func (a *AgentListener) carryOutCall(
 		effect, err := goingplan.CallEffect(lookups, row, answer.Status, answer.Body)
 		if err != nil {
 			a.S.Log().Warn("dispatch: a landed call's effect could not be read", "run", request.Run, "error", err)
-			effect = nil
+			landing.Answer = goingUndoLostAnswer(answer)
+			return a.keepCallLanding(ctx, request, landing, "done")
 		}
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
@@ -213,6 +214,19 @@ func goingCallAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer 
 	}
 	answer.Body, _ = json.Marshal(body)
 	return answer
+}
+
+var goingUndoTooLargeWords = fmt.Sprintf("Dispatch made this change but cannot undo it: its answer was longer than the %d MiB Dispatch reads, so Dispatch did not get the way to put it back.", agentwire.CallBodyLimit>>20)
+
+const goingUndoUnreadWords = "Dispatch made this change but cannot undo it: Dispatch could not read from its answer the way to put it back."
+
+func goingUndoLostAnswer(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	words := goingUndoUnreadWords
+	if answer.Cut {
+		words = goingUndoTooLargeWords
+	}
+	body, _ := json.Marshal(map[string]string{"message": words})
+	return agentwire.CallAnswer{Status: answer.Status, ContentType: "application/json", Body: body}
 }
 
 func goingCreatedRecords(plan int, landings []goingplan.Landing) map[int]string {
