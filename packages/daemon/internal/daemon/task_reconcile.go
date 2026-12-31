@@ -2410,8 +2410,6 @@ func readLocalTaskIssueFacts(ctx context.Context, pool *store.Pool, issue string
 	})
 }
 
-// taskIssueWaitsForAdmission says the issue holds no admission slot and Dispatch lets admission give it one: the task
-// roster runs none of its tasks until admission does, and only admission can tell when.
 func taskIssueWaitsForAdmission(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	return !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)

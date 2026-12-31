@@ -23,12 +23,9 @@ import (
 )
 
 const (
-	// rosterParityNative is the attempt on which the released architect's ended native launch ran.
-	rosterParityNative = "3c9d2e1f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
-	// rosterParityFresh and rosterParityEarlier are attempts of the same slot that ran on a fresh worker.
-	rosterParityFresh   = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b"
-	rosterParityEarlier = "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901"
-	// rosterParityOtherTeam is a team run that is not the one the issue's task custody holds.
+	rosterParityNative      = "3c9d2e1f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+	rosterParityFresh       = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b"
+	rosterParityEarlier     = "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901"
 	rosterParityOtherTeam   = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
 	rosterParityFreshWorker = "task-0f1e2d3c4b5a69788796a5b4"
 )
@@ -48,13 +45,11 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	plan := func(tasks ...dispatch.WorkflowTask) *dispatch.WorkflowPlan {
 		return &dispatch.WorkflowPlan{ID: "plan", Tasks: tasks}
 	}
-	// native is the attempt whose launch ran on the architect, current on its slot.
 	native := func(team string) dispatch.WorkflowAttempt {
 		return dispatch.WorkflowAttempt{ID: rosterParityNative, Task: task.ID, TaskKey: "build", TeamIssue: custodyTestIssue,
 			TeamRun: team, PlanID: "plan", Definition: task, Current: true,
 			Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "architect"}}}
 	}
-	// reopened is native after Dispatch reopened its slot: no longer current, its launch retired.
 	reopened := func(team string) dispatch.WorkflowAttempt {
 		a := native(team)
 		a.Current, a.Launches[0].Retired = false, true
@@ -67,11 +62,9 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	ready := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", Ready: true, ReadinessRevision: 1}
 
 	for _, tc := range []struct {
-		name string
-		// stopMark has the claim hold a person's stop of it: its last start row is at or before the stop's row.
+		name     string
 		stopMark bool
-		// work is the plan, slots and attempts of the one Dispatch snapshot, for the team run custody holds.
-		work func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
+		work     func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
 			name: "settled_plan",
@@ -136,8 +129,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 
-			// The released root architect, as the release's stop leaves it: queued, marked stopped by the release, with
-			// its session kept.
 			owner := stoppedByRelease(t, claim.RoleArchitect)
 			owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
 			lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
@@ -148,7 +139,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			if tc.stopMark {
 				owner.LastStartRow, owner.StoppedStartRow = 3, 7
 			}
-			// A project release frees no admission slot, so the issue keeps the slot it ran with.
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +146,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			if err != nil {
 				t.Fatalf("supervise %s: %v", owner.Token, err)
 			}
-			// Native task custody holds the claim: the issue's team run, and the ended launch of the claim.
 			var team string
 			if err := st.Pool().QueryRow(ctx, `with owner_team as (insert into task_issue_custody (issue) values ($1) returning team_run)
 				insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, session, process_generation, ended_at, team_run)
@@ -191,7 +180,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 				t.Fatalf("the premise: no process started before the forecast and the roster: architect %d, others %v", mine, others)
 			}
 
-			// The release's forecast of the next boot, over the snapshot the roster's first pass reads.
 			forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
 				log: quietLogger(), dispatch: board}
 			forecast, err := forecaster.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: owner.Token, Tree: owner.Tree,
@@ -201,8 +189,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			}
 			boots, unknown := forecast.starts(owner.Token)
 
-			// The task roster's passes over the issue, as the boot runs them: the first over the same snapshot, the second
-			// over what Dispatch returns after the first.
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}, requestClose: board.requestClose}
 			w.overSupervisor.Store(r.sup)
@@ -215,8 +201,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			t.Logf("forecast: boot starts the architect %t, not known: %q; roster: architect starts %d, other starts %v, takes %d, opened %+v, pass errors %v",
 				boots, unknown, started, others, takes, opened, passes)
 
-			// The control: a pass that took the task reached the start of the worker the opened attempt names, so a
-			// count of zero for the architect is the roster's decision, not a pass that stopped early.
 			if takes != 0 && started+len(others) != 1 {
 				t.Errorf("the roster took the task %d times and started %d processes (architect %d, others %v), want the one worker of the opened attempt started; pass errors %v",
 					takes, started+len(others), started, others, passes)
@@ -235,12 +219,6 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	}
 }
 
-// rosterParityDispatch is Dispatch for one issue's task workflow. It answers the release's forecast and the task
-// roster with the same snapshot. A take opens the slot's next attempt as Dispatch does
-// (workflowstore.TaskWorkflow.Take and insertTaskAttempt): of the plan's task, linked to the slot's attempt, else to
-// the slot's last attempt in Dispatch's attempt list, which is in creation order; it becomes the slot's attempt,
-// launch-ready and no longer ready. A confirmation records the launch, and a retirement retires it. Any other route
-// answers not found.
 type rosterParityDispatch struct {
 	*dispatch.HTTPClient
 	mu       sync.Mutex
