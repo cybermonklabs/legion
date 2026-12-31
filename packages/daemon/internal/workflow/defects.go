@@ -120,7 +120,11 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		if err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect), open)}, nil
+		named := strings.TrimSpace(fact.Named)
+		if named == "" {
+			named = fmt.Sprint(fact.Defect)
+		}
+		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, named, open)}, nil
 	}
 	switch {
 	case defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction:
@@ -225,7 +229,7 @@ func sightsOfPull(seed pullSight, sights []pullSight) []pullSight {
 	return group
 }
 
-func commitPulls(reason record.Defect, fact intake.DefectWithdrawal, recorded []record.CommitPullRequest) (pulls []commitPull, unshown []string) {
+func commitPulls(reason record.Defect, fact intake.DefectWithdrawal, recorded []record.CommitPullRequest) (pulls, unshown []commitPull) {
 	if reason.Head == "" {
 		return nil, nil
 	}
@@ -258,8 +262,9 @@ func commitPulls(reason record.Defect, fact intake.DefectWithdrawal, recorded []
 		pulls = append(pulls, pullOfSights(seed, group))
 	}
 	for _, sight := range sights {
-		if sight.state == record.PullRequestOpen && !slices.Contains(held, sight) && !headShown(sight, sights) && !slices.Contains(unshown, sight.name()) {
-			unshown = append(unshown, sight.name())
+		if (sight.state == record.PullRequestOpen || sight.state == record.PullRequestMerged) && !slices.Contains(held, sight) && !headShown(sight, sights) &&
+			!slices.ContainsFunc(unshown, func(pull commitPull) bool { return pull.name == sight.name() }) {
+			unshown = append(unshown, commitPull{name: sight.name(), state: sight.state})
 		}
 	}
 	return pulls, unshown
@@ -277,12 +282,12 @@ func pullOfSights(seed pullSight, group []pullSight) commitPull {
 	return commitPull{name: seed.name(), state: record.PullRequestClosed}
 }
 
-func headShown(open pullSight, sights []pullSight) bool {
-	if !open.listed {
-		return open.head != ""
+func headShown(sight pullSight, sights []pullSight) bool {
+	if !sight.listed {
+		return sight.head != ""
 	}
-	return slices.ContainsFunc(sights, func(sight pullSight) bool {
-		return !sight.listed && sight.repo == open.repo && sight.number == open.number && sight.head != ""
+	return slices.ContainsFunc(sights, func(shown pullSight) bool {
+		return !shown.listed && shown.number == sight.number && strings.EqualFold(shown.repo, sight.repo) && shown.head != ""
 	})
 }
 
@@ -296,7 +301,7 @@ func pullStateOf(state record.PullRequestState, merged bool) record.PullRequestS
 	return ""
 }
 
-func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls []commitPull, unshown []string) *intake.Refusal {
+func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls, unshown []commitPull) *intake.Refusal {
 	kept := func(found string) *intake.Refusal {
 		return refused("DEFECT_HEAD_NOT_MERGED", fmt.Sprintf("Reason %d of %s records task commit %s, which no merge contains. %s This withdrawal changed nothing.",
 			reason.ID, issue.Key, reason.Head, found)).Refusal
@@ -318,9 +323,15 @@ func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls []commitPu
 		return kept(fmt.Sprintf("Pull request %s holds it, and Dispatch records no state for it, so nothing shows that it will not merge. Merge the commit to answer the reason.",
 			pulls[at].name))
 	}
+	for _, pull := range unshown {
+		if pull.state == record.PullRequestOpen {
+			return kept(fmt.Sprintf("Pull request %s of %s is open, and Dispatch shows no commit for it, so it may hold the commit. Merge it, or close it without a merge, and withdraw the reason again.",
+				pull.name, issue.Key))
+		}
+	}
 	if len(unshown) > 0 {
-		return kept(fmt.Sprintf("Pull request %s of %s is open, and Dispatch shows no commit for it, so it may hold the commit. Merge it, or close it without a merge, and withdraw the reason again.",
-			unshown[0], issue.Key))
+		return kept(fmt.Sprintf("Pull request %s of %s merged, and Dispatch shows no commit for it, so it may have merged other commits in the commit's place. Merge the commit itself to answer the reason.",
+			unshown[0].name, issue.Key))
 	}
 	return nil
 }

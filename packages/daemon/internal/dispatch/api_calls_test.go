@@ -760,6 +760,7 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskWorkflowImport",
 		"dispatch.TaskWorkflowImportReceipt",
 		"dispatch.WorkflowNotice",
+		"dispatch.issuePullRequestPage",
 		"dispatch.outageAnswer",
 		"dispatch.outageBody",
 		"dispatch.projectResponse",

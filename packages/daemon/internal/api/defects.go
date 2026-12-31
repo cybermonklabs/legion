@@ -141,11 +141,10 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(req.Defect), 10, 64)
-	if err != nil || id <= 0 {
-		s.refuseUnheldDefect(w, r, req.Issue, req.Defect)
-		return
+	if err != nil || id < 0 {
+		id = 0
 	}
-	fact := intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Reason: req.Reason, By: grant.Claim}
+	fact := intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Named: req.Defect, Reason: req.Reason, By: grant.Claim}
 	if !s.readUnmergedHeadWork(w, r, &fact) {
 		return
 	}
@@ -195,22 +194,6 @@ func (s *server) readUnmergedHeadWork(w http.ResponseWriter, r *http.Request, fa
 	}
 	fact.Work, fact.Credited = &snapshot, credited
 	return true
-}
-
-func (s *server) refuseUnheldDefect(w http.ResponseWriter, r *http.Request, issue, id string) {
-	var open []record.Defect
-	if s.pool != nil && s.records != nil {
-		var err error
-		if open, err = store.ReadOnly(r.Context(), s.pool, "read the open defects of an issue to name them",
-			func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
-				return s.records.LiveDefects(ctx, tx, issue)
-			}); err != nil {
-			s.logRequestFailure(r, err, "api: read the open defects of an issue", "issue", issue)
-			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not read the open defects of the issue; nothing was withdrawn")
-			return
-		}
-	}
-	s.writeRefusal(w, r, intake.DefectNotFound(issue, id, open))
 }
 
 func (s *server) applyDefectFact(w http.ResponseWriter, r *http.Request, route string, fact intake.Fact) (intake.DefectAnswer, bool) {

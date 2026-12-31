@@ -770,7 +770,7 @@ export function createLegionTool(deps: {
         "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
         "For a failed check, change the Verification document and obtain approval instead. " +
         "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
-        "and shows the commit of each other open pull request of the issue. Otherwise merge that commit. " +
+        "and shows the commit of each other open or merged pull request of the issue. Otherwise merge that commit. " +
         "An ordinary defect already carried by a merged change cannot be withdrawn. " +
         "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
         "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +

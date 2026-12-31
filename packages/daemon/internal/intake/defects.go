@@ -24,6 +24,7 @@ func (f DefectReport) namedIssue() (string, bool) { return f.Issue, true }
 type DefectWithdrawal struct {
 	Issue    string
 	Defect   int64
+	Named    string
 	Reason   string
 	By       claim.Token
 	Work     *dispatch.WorkflowSnapshot
