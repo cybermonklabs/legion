@@ -31,11 +31,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
 		Query: commentReadV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentReadV2{}},
-		IDs:   v2CommentIDs(),
+		IDs:   V2CommentIDs(),
 		AbsentFields: slices.Concat(commentFieldsV2(""), commentFieldsV2("/replies/*"), []asof.AbsentField{
 			{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock},
 		}),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal, core.EnvoyUnreachableRefusal, core.FormNotServedAtACutRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal, core.EnvoyUnreachableRefusal, core.FormNotServedAtACutRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })
