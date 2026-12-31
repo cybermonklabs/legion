@@ -30,6 +30,8 @@ const (
 	longestWait = 5 * time.Second
 	// longestRefusal is the longest wait before a message that the launcher refused goes to it again.
 	longestRefusal = 5 * time.Minute
+	// closedWait is the wait while the launcher takes no message at all.
+	closedWait = time.Second
 )
 
 // ErrSessionEnded is the end of Run when the agent ended, and not only its launcher.
@@ -59,8 +61,10 @@ type Conversation struct {
 	open    []*entry
 	current *handler
 	// turns counts each beginning and each end of a turn.
-	turns   int
-	forks   bool // the agent copies its conversation for a side question
+	turns int
+	forks bool // the agent copies its conversation for a side question
+	// closed is until when no message goes to the launcher, because it takes none.
+	closed  time.Time
 	session string
 	sources json.RawMessage
 	ended   bool
@@ -296,6 +300,9 @@ func (c *Conversation) joined(session string) bool {
 func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if closed := time.Until(c.closed); closed > 0 {
+		return nil, c.changed, closed
+	}
 	var wait time.Duration
 	for _, e := range c.open {
 		if e.state != toSend {
@@ -362,6 +369,11 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, turns 
 		e.state = held
 	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrHeld), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
+		c.change()
+	case acpclient.Reason(err) == legionacp.ReasonAdmissionClosed:
+		// The launcher refuses every message then. The first one asks again for all, so they keep their order.
+		e.state, c.closed = toSend, time.Now().Add(closedWait)
+		c.log.Info("the launcher takes no messages now; they are sent again", "message", e.ID)
 		c.change()
 	default:
 		e.state, e.after = toSend, time.Now().Add(e.wait())

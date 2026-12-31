@@ -3,12 +3,12 @@
 # must fail: TestTheReadRefusesAStaticUserThatCanPublishABarrier
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -189,7 +189,7 @@
- 		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: in.HubConfigMap,
- 			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
+@@ -154,7 +154,7 @@
+ 		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: object,
+ 			message: what + " declares no user, in its authorization block or in any account, where every hub's render declares one"}
  	}
--	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
-+	if err := condition1("the hub's auth.conf", in.HubConfigMap, nil); err != nil {
+-	if err := condition1(what, object, users); err != nil {
++	if err := condition1(what, object, nil); err != nil {
  		return Result{}, err
  	}
  	var keys []string
