@@ -733,7 +733,7 @@ func TestANativeOperatorReplayWakesTheChildItsBacklogStopped(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the failed child read to be owed after the parent replay returned", func() bool {
 		worker.mu.Lock()
 		defer worker.mu.Unlock()
-		return maps.Equal(worker.retryReads, map[string]int64{child: 0})
+		return maps.Equal(worker.retryReads, map[string]intake.IssueHint{child: {Issue: child, Reload: true}})
 	})
 	worker.retry(t.Context())
 	if err := testwait.ReceiveWithin(t, 3*time.Second, "the stopped child's workflow read", "its wake uses the daemon context", childRead); err != nil {

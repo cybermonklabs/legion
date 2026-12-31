@@ -338,7 +338,7 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 				testwait.Eventually(t, "the listing owes another read of "+writeChild+" at its todo's sequence 2", func() bool {
 					r.queue.mu.Lock()
 					defer r.queue.mu.Unlock()
-					return r.queue.retryReads[writeChild] == 2
+					return r.queue.retryReads[writeChild].Revision == 2
 				})
 				if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != writeRoot || got.Generation != 1 || got.LastDispatchSeq != 1 {
 					t.Fatalf("%s whose stored todo cannot be read back stands at sequence %d, generation %d, stopped by %q; want it still held, "+
@@ -363,7 +363,7 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 				}
 			}
 			r.queue.mu.Lock()
-			owed := r.queue.retryReads[writeChild]
+			owed := r.queue.retryReads[writeChild].Revision
 			r.queue.mu.Unlock()
 			if owed != 0 {
 				t.Errorf("the resumed %s still owes a read at %d", writeChild, owed)

@@ -94,6 +94,53 @@ func TestHeldWorkIsReleasedOnlyByAPositionOfItsConsumer(t *testing.T) {
 			covered.HoldVersion, _ = a.HoldBarrier()
 			release(t, a, covered, 1)
 		}},
+		{"a duplicate listing keeps an inferred consumer position usable", func(t *testing.T, a *Admission) {
+			read := func() {
+				a.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {
+					Key: "LEGION-1", Status: "todo", Seq: 5,
+					TaskRootHistory: &intake.TaskRootHistoryRead{After: 3, Through: 5},
+				}}, intake.BarrierAt(current, 5))
+			}
+			read()
+			position := at(a, current, 4)
+			position.CoveredThrough = 5
+			read()
+			release(t, a, position, 1)
+		}},
+		{"a duplicate listing leaves a release in progress current", func(t *testing.T, a *Admission) {
+			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
+			releasing := a.releasable(at(a, current, 5))
+			if len(releasing) != 1 {
+				t.Fatalf("the consumer reached the hold, but can release %d listings, want 1", len(releasing))
+			}
+			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
+			a.clearReleased(releasing)
+			if a.HoldsIssue("LEGION-1") {
+				t.Fatal("the duplicate kept the listing after its release committed")
+			}
+		}},
+		{"a changed listing at the same revision invalidates an inferred consumer position", func(t *testing.T, a *Admission) {
+			target := intake.BarrierAt(current, 5)
+			hold(a, "LEGION-1", target)
+			position := at(a, current, 4)
+			position.CoveredThrough = 5
+			a.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {
+				Key: "LEGION-1", Status: "todo", Seq: 5, Title: "New observation from the same revision",
+			}}, target)
+			release(t, a, position, 0)
+			releasing := a.releasable(at(a, current, 5))
+			if got := releasing["LEGION-1"].summary.Title; got != "New observation from the same revision" {
+				t.Fatalf("the held listing has title %q after the changed read", got)
+			}
+		}},
+		{"an equal listing with a higher target still raises the barrier", func(t *testing.T, a *Admission) {
+			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
+			short := at(a, current, 6)
+			short.CoveredThrough = 9
+			hold(a, "LEGION-1", intake.BarrierAt(current, 7))
+			release(t, a, short, 0)
+			release(t, a, at(a, current, 7), 1)
+		}},
 		{"a hold that comes while the new target is read", func(t *testing.T, a *Admission) {
 			hold(a, "LEGION-1", intake.BarrierAt(earlier, 100))
 			version, barrier := a.HoldBarrier()

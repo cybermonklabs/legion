@@ -1232,7 +1232,9 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			q.mu.Lock()
 			reads, admissions := maps.Clone(q.retryReads), maps.Clone(q.retryAdmissions)
 			q.mu.Unlock()
-			owedRead := maps.Equal(reads, map[string]int64{backlogStopRoot: event.Seq}) && len(admissions) == 0
+			owedRead := maps.Equal(reads, map[string]intake.IssueHint{
+				backlogStopRoot: {Issue: backlogStopRoot, Revision: event.Seq, Reload: true},
+			}) && len(admissions) == 0
 			owedAdmission := len(reads) == 0 && maps.Equal(admissions, map[string]bool{backlogStopRoot: true})
 			if !owedRead && !owedAdmission {
 				t.Fatalf("the failed listing owes workflows %v and admission %v, want %s alone at revision %d", reads, admissions, backlogStopRoot, event.Seq)

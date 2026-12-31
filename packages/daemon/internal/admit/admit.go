@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -820,22 +821,22 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 }
 
 func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, true, nil)
+	return a.reconcile(ctx, tx, summaries, target, position, true, false)
 }
 
 func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, false, nil)
+	return a.reconcile(ctx, tx, summaries, target, position, false, false)
 }
 
 // RecoverWithCatchUp applies native admission readings and holds the issues that need recovery.
 func (a *Admission) RecoverWithCatchUp(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue,
-	target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, waitForCatchUp func(string) bool,
+	target intake.RecoveryBarrier, position intake.DispatchConsumerPosition,
 ) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, false, waitForCatchUp)
+	return a.reconcile(ctx, tx, summaries, target, position, false, true)
 }
 
 func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier,
-	position intake.DispatchConsumerPosition, boot bool, waitForCatchUp func(string) bool,
+	position intake.DispatchConsumerPosition, boot, nativeListing bool,
 ) ([]string, error) {
 	op := &operation{Admission: a}
 	name := "admit.Recover"
@@ -878,8 +879,8 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
 		hold := !caughtUp
-		if waitForCatchUp != nil {
-			hold = hold && waitForCatchUp(summary.Key) || a.HoldsIssue(summary.Key)
+		if nativeListing {
+			hold = (hold && !summary.OrdinaryRead) || a.HoldsIssue(summary.Key)
 		}
 		var outcome summaryOutcome
 		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
@@ -899,6 +900,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		case summaryHeld:
 			a.log.Debug("admission reconcile: the stream may still hold or redeliver an event for this issue; holding it for the consumer to catch up",
 				"issue", summary.Key, "status", summary.Status, "dispatch", summary.Seq)
+			summary.OrdinaryRead = false
 			deferred[summary.Key] = summary
 		case summaryStale:
 			refused = append(refused, summary.Key)
@@ -941,39 +943,34 @@ func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
 }
 
 func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
-	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "recovery")
+	return a.unrecordedListingSequences(ctx, tx, summaries, nil, "recovery")
 }
 
 // heldListingSequences reads what the release of the held summaries would otherwise read one key at
 // a time. A consumer that falls far behind can hold every unrecorded closed summary of a listing,
 // and the release runs inside the transaction that holds the project's event-processing lock: at
 // 350,000 held summaries the per-key reads of applySummary are 700,000 queries under that lock.
-// These two queries take their place, and only a summary that can admit or wake a parent still
-// goes through applySummary.
-func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
-	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "the release of the held summaries")
+// Two shared queries read their records and applied sequences, together with those of withdrawn
+// Todos whose replacement still needs applying, such as a cancelled child.
+func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, withdrawalKeys []string) (map[string]int64, error) {
+	return a.unrecordedListingSequences(ctx, tx, summaries, withdrawalKeys, "the release of the held summaries")
 }
 
-// listingSequencesWithoutAdmission answers, for each listed summary that admits nothing and wakes
-// nobody, how far the daemon has applied that issue's facts, and leaves out every summary the
-// record holds an issue row for. Those rows are what applySummary would read key by key; a summary
-// this map names needs no read of its own, since applyListed does nothing for it beyond the
-// comparison with that sequence. It reads issues by key alone, as applySummary's own read does.
-func (a *Admission) listingSequencesWithoutAdmission(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, what string) (map[string]int64, error) {
-	var inactive []string
+func (a *Admission) unrecordedListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, withdrawalKeys []string, what string) (map[string]int64, error) {
+	keys := withdrawalKeys
 	for _, summary := range summaries {
 		if !summaryNeedsApply(summary) {
-			inactive = append(inactive, summary.Key)
+			keys = append(keys, summary.Key)
 		}
 	}
-	if len(inactive) == 0 {
+	if len(keys) == 0 {
 		return nil, nil
 	}
-	stored, err := a.store.IssuesByKey(ctx, tx, inactive)
+	stored, err := a.store.IssuesByKey(ctx, tx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read %s's recorded issues: %w", what, err)
 	}
-	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
+	applied, err := a.store.DispatchIssuesApplied(ctx, tx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read %s's applied Dispatch sequences: %w", what, err)
 	}
@@ -1081,7 +1078,19 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
-		return summaryAwaitingReopen, nil
+		if hold && stored.Behind(summary.Seq) {
+			return summaryHeld, nil
+		}
+		return summaryNeedsRead, nil
+	}
+	// The issue worker records the stop before this label removal can advance the issue's cursor.
+	if a.taskAdmissionOwed != nil && stored != nil && stored.Project == a.project &&
+		stored.HandedOver && stored.StoppedBy == "" && !record.OutOfWorkflow(stored.Status) && stored.Behind(summary.Seq) &&
+		summary.Status != record.DoneStatus && !summary.HandedOver {
+		if hold {
+			return summaryHeld, nil
+		}
+		return summaryNeedsRead, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
 		if hold {
@@ -1110,7 +1119,12 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		outcome = summaryHeld
 	}
 	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
-		return summaryApplied, err
+		if !errors.Is(err, errUnprovenReadmission) {
+			return summaryApplied, err
+		}
+		if outcome == summaryApplied {
+			outcome = summaryReadmissionUnproven
+		}
 	}
 	if summary.LinksKnown {
 		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
@@ -1159,7 +1173,7 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 		if err != nil {
 			return nil, err
 		}
-		if outcome != summaryAwaitingReopen {
+		if outcome != summaryNeedsRead {
 			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
 		}
 	}
@@ -1177,7 +1191,8 @@ const (
 	summaryApplied summaryOutcome = iota
 	summaryStale
 	summaryHeld
-	summaryAwaitingReopen
+	summaryNeedsRead
+	summaryReadmissionUnproven
 )
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
@@ -1215,8 +1230,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if NativeOrdinaryRootAdmission(*stored, summary) {
 		readmitted, proven := summary.ReadmissionSeq()
 		if !proven {
-			a.logUnprovenReadmission(ctx, *stored, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *stored, summary)
 		}
 		return a.readmit(ctx, tx, *stored, observed{
 			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved, PrioritySeq: summary.Seq,
@@ -1244,8 +1258,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 		if summary.Status == "todo" && !proven && !claim.IsTreeRoot(refreshed.Key, refreshed.Tree) {
-			a.logUnprovenReadmission(ctx, *refreshed, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *refreshed, summary)
 		}
 		stored, status = refreshed, summary.Status
 	}
@@ -1257,8 +1270,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if proven {
 			return a.readmit(ctx, tx, *stored, o, false)
 		}
-		a.logUnprovenReadmission(ctx, *stored, summary)
-		return nil
+		return a.unprovenReadmission(ctx, *stored, summary)
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
 		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
@@ -1271,8 +1283,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if orphan {
 		move, proven := workflow.ReadmissionOf(*stored, summary)
 		if !proven {
-			a.logUnprovenReadmission(ctx, *stored, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *stored, summary)
 		}
 		o.ReadmittedSeq, o.TodoMove = move, move
 		pg.OnCommit(ctx, func() {
@@ -1377,9 +1388,12 @@ func (a *Admission) stampMovePastQueuedClose(ctx context.Context, tx pgx.Tx, sto
 	return nil
 }
 
-func (a *Admission) logUnprovenReadmission(ctx context.Context, stored record.Issue, summary intake.DispatchIssue) {
+var errUnprovenReadmission = errors.New("listing has no proof of readmission")
+
+func (a *Admission) unprovenReadmission(ctx context.Context, stored record.Issue, summary intake.DispatchIssue) error {
 	a.logOnCommit(ctx, "admission: a listing re-admits no issue whose Dispatch event log proves no move back to todo; it waits for the issue's next event or the next reconcile",
 		"issue", stored.Key, "listed", summary.Seq, "recorded", stored.LastDispatchSeq)
+	return errUnprovenReadmission
 }
 
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
@@ -2314,6 +2328,21 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	}
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
+	for key, listing := range listings {
+		held, waiting := a.pending[key]
+		if !waiting {
+			continue
+		}
+		listing.summary.OrdinaryRead = false
+		if listing.summary.Seq > held.summary.Seq ||
+			listing.summary.Seq == held.summary.Seq && listing.stamp > held.stamp && !reflect.DeepEqual(listing.summary, held.summary) {
+			listing.withdrewTodo = held.withdrawnBy(listing.summary)
+			a.pending[key] = listing
+			a.holds++
+		}
+		delete(a.retainedListings, key)
+		delete(listings, key)
+	}
 	a.mu.Unlock()
 	inputs, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
@@ -3274,24 +3303,32 @@ func (a *Admission) Retarget(version uint64, barrier, next intake.RecoveryBarrie
 }
 
 type heldSummary struct {
-	summary intake.DispatchIssue
-	stamp   uint64
+	summary      intake.DispatchIssue
+	stamp        uint64
+	withdrewTodo bool
+}
+
+func (h heldSummary) withdrawnBy(next intake.DispatchIssue) bool {
+	return (h.withdrewTodo || next.Seq > h.summary.Seq && h.summary.AdmissionBound()) && !next.AdmissionBound()
 }
 
 func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	barrier := a.barrier.Join(target)
 	updated := false
 	for key, summary := range deferred {
-		if held, ok := a.pending[key]; ok && held.summary.Seq > summary.Seq {
+		held, ok := a.pending[key]
+		if ok && (held.summary.Seq > summary.Seq ||
+			barrier == a.barrier && reflect.DeepEqual(held.summary, summary)) {
 			continue
 		}
 		a.stamps++
-		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
+		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps, withdrewTodo: held.withdrawnBy(summary)}
 		updated = true
 	}
 	if updated {
-		a.barrier = a.barrier.Join(target)
+		a.barrier = barrier
 		a.holds++
 	}
 }
@@ -3332,8 +3369,8 @@ func (a *Admission) replaceHeldSummary(hold heldSummary, observation intake.Disp
 	a.pending[observation.Key] = heldSummary{summary: intake.DispatchIssue{
 		Key: observation.Key, CreatedAt: createdAt, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
-		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
-	}, stamp: a.stamps}
+		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry, CancelledCloseSeq: observation.CancelledCloseSeq,
+	}, stamp: a.stamps, withdrewTodo: hold.withdrawnBy(observation)}
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) error {
@@ -3345,6 +3382,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		releasing = a.releasable(position)
 	}
 	caughtUp := releasing != nil
+	var reread []string
 	if caughtUp {
 		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
@@ -3356,22 +3394,36 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		}
 		live := record.LiveRoots(issues, facts)
 		held := make([]intake.DispatchIssue, 0, len(releasing))
+		var withdrawals []intake.DispatchIssue
+		var activeWithdrawalKeys []string
 		for _, hold := range releasing {
 			held = append(held, hold.summary)
+			if hold.withdrewTodo {
+				withdrawals = append(withdrawals, hold.summary)
+				if summaryNeedsApply(hold.summary) {
+					activeWithdrawalKeys = append(activeWithdrawalKeys, hold.summary.Key)
+				}
+			}
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
-		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
+		unrecorded, err := a.heldListingSequences(ctx, tx, held, activeWithdrawalKeys)
 		if err != nil {
+			return err
+		}
+		if err := a.rememberWithdrawals(ctx, tx, withdrawals, unrecorded); err != nil {
 			return err
 		}
 		for _, summary := range parentsFirst(held) {
 			var outcome summaryOutcome
-			if applied, found := withoutAdmission[summary.Key]; found {
+			if applied, found := unrecorded[summary.Key]; found && !summaryNeedsApply(summary) {
 				if a.summaryOutdated(summary, applied) {
 					outcome = summaryStale
 				}
 			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return err
+			}
+			if outcome == summaryNeedsRead || outcome == summaryReadmissionUnproven {
+				reread = append(reread, summary.Key)
 			}
 			if outcome == summaryStale {
 				key, listed := summary.Key, summary.Seq
@@ -3393,7 +3445,34 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	if err != nil || !caughtUp {
 		return err
 	}
-	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
+	pg.OnCommit(ctx, func() {
+		a.clearReleased(releasing)
+		if owe := a.taskAdmissionOwed; owe != nil {
+			for _, key := range reread {
+				owe(key)
+			}
+		}
+	})
+	return nil
+}
+
+func (a *operation) rememberWithdrawals(ctx context.Context, tx pgx.Tx, withdrawn []intake.DispatchIssue, unrecorded map[string]int64) error {
+	var readings []record.DispatchReading
+	slices.SortFunc(withdrawn, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+	for _, summary := range withdrawn {
+		if applied, found := unrecorded[summary.Key]; found && applied < summary.Seq {
+			readings = append(readings, record.DispatchReading{
+				Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
+				CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
+			})
+		}
+	}
+	if len(readings) == 0 {
+		return nil
+	}
+	if err := a.store.PutDispatchIssues(ctx, tx, readings); err != nil {
+		return fmt.Errorf("remember the withdrawals of held Todos: %w", err)
+	}
 	return nil
 }
 
