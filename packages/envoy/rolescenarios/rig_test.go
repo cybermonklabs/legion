@@ -52,6 +52,7 @@ type replica struct {
 	change  []func(roleservice.Stores) roleservice.Stores
 	engine  *roleservice.Engine
 	stores  *nats.Conn
+	pushes  *nats.Conn
 	end     func()
 	calls   *nats.Conn
 	down    atomic.Bool
@@ -100,8 +101,8 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 func (p *replica) opens(url string) {
 	t := p.r.t
 	t.Helper()
-	conn, logger := testnats.Connect(t, url), slog.New(slog.DiscardHandler)
-	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.seen, p.signals, logger)
+	conn, pushes, logger := testnats.Connect(t, url), testnats.Connect(t, url), slog.New(slog.DiscardHandler)
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, pushes, p.seen, p.signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func (p *replica) opens(url string) {
 	for _, c := range p.change {
 		stores = c(stores)
 	}
-	p.stores, p.end = conn, end
+	p.stores, p.pushes, p.end = conn, pushes, end
 	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
 }
 
@@ -657,7 +658,7 @@ func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"
 	for _, p := range a.r.replicas {
-		if err := p.stores.Publish(a.liveSubject(), []byte(last)); err != nil {
+		if err := p.pushes.Publish(a.liveSubject(), []byte(last)); err != nil {
 			a.r.t.Fatal(err)
 		}
 	}
