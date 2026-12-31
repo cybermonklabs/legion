@@ -101,10 +101,15 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		land             string
 		// mainMovesBeforeMerge moves main once more after the gate's last read at the head and
 		// before a person merges, and the merge holds the head's work on that main. mergeLacksWork
-		// gives the merge main's tree, so it holds none of the work. landHeld says why the merge
-		// must deliver nothing; it is empty where the merge delivers the joined work.
+		// gives the merge main's tree, so it holds none of the work. mergeKeepsHead makes the
+		// person's merge a merge commit whose second parent is the head; without it the merge is a
+		// squash, as the merge bot's. After a carry that the gate kept while a check waited, only a
+		// read of the merge commit proves a joined input, and that read finds no input commit in a
+		// squash. landHeld says why the merge must deliver nothing; it is empty where the merge
+		// delivers the joined work.
 		mainMovesBeforeMerge bool
 		mergeLacksWork       bool
+		mergeKeepsHead       bool
 		landHeld             string
 		// approveAtMovedBase reads the gate at the moved base before the carry is retracted, so the
 		// join holds a joined approval at both bases. reviewAddedBeforeMerge names a review of the
@@ -114,14 +119,15 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		reviewAddedBeforeMerge string
 	}{
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
-		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", wantCarries: 5},
+		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
 		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
-		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", wantCarries: 5},
-		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", wantCarries: 5},
-		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", wantCarries: 5},
-		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, wantCarries: 5},
+		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
-		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -1543,6 +1549,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							tree = git("rev-parse", currentBase+"^{tree}")
 						}
 						merge := git("commit-tree", tree, "-p", currentBase, "-m", "Squash the joined pull request")
+						if tc.mergeKeepsHead {
+							merge = git("commit-tree", tree, "-p", currentBase, "-p", next, "-m", "Merge the joined pull request by hand")
+						}
 						push("main", merge)
 						var at time.Time
 						if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
@@ -1567,14 +1576,16 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							pull := w.Pull(repo, joinPull)
 							got := apitest.TaskAttemptIn(t, w, join.Run)
 							var rows string
+							var read int
 							if err := pool.QueryRow(ctx, `select coalesce(string_agg(format('withdrawn %s kept %s scopes %s landed %s approvals %s',
-								joined_withdrawn, carry_kept, joined_scopes is not null, coalesce(landed_sha, 'none'), joined_approvals), E'\n'), 'no row')
+								joined_withdrawn, carry_kept, joined_scopes is not null, coalesce(landed_sha, 'none'), joined_approvals), E'\n'), 'no row'),
+								(select count(*) from workflow_task_carried_heads where issue_key = $1 and head_sha = $3 and base_sha = $4)
 								from workflow_task_carried_heads where issue_key = $1 and receipt_id = $2::uuid and head_sha = $3`,
-								f.Issue.Key, join.ID, next).Scan(&rows); err != nil {
+								f.Issue.Key, join.ID, next, merge).Scan(&rows, &read); err != nil {
 								t.Fatal(err)
 							}
-							t.Logf("%s, %s: pull state %s merge %s protected %t, delivered %t, join's carry at the merged head: %s", tc.land, stage,
-								pull.State, pull.Merge, pull.Protected, got.Delivered, rows)
+							t.Logf("%s, %s: pull state %s merge %s protected %t, delivered %t, carries the read of the merge commit recorded %d, join's carry at the merged head: %s",
+								tc.land, stage, pull.State, pull.Merge, pull.Protected, got.Delivered, read, rows)
 							return got.Delivered
 						}
 						if tc.landHeld != "" {
