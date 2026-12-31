@@ -116,6 +116,67 @@ func (p taskLifecyclePayload) changesPriority() bool {
 	})
 }
 
+// ListedTaskStatusReplay returns the stored events to replay when a listing spans multiple
+// status moves or a label removal before a status move.
+func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, through int64) ([]IssueHint, error) {
+	var hints []IssueHint
+	var moves int
+	var removedLabel, movedAfterRemoval bool
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, fmt.Errorf("decode the listed status history of %s: %w", issue, err)
+		}
+		if event.Seq > through {
+			break
+		}
+		if event.Seq <= after {
+			continue
+		}
+		switch event.Type {
+		case StopReachedEventType:
+			hints = append(hints, IssueHint{Issue: event.IssueKey, Event: event.ID, Revision: event.Seq, Kind: event.Type})
+		case "issue.updated", "issue.closed":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return nil, fmt.Errorf("decode the listed status event of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			moved := statusChanged(event.Type, payload.Changed)
+			if moved {
+				moves++
+				movedAfterRemoval = movedAfterRemoval || removedLabel
+			}
+			removesLabel := payload.LegionLabelChange == "removed"
+			removedLabel = removedLabel || removesLabel
+			hint := taskStatusIssueHint(event, payload)
+			if moved || removesLabel || hint.ParentChanged {
+				hints = append(hints, hint)
+			}
+		}
+	}
+	if moves < 2 && !movedAfterRemoval {
+		return nil, nil
+	}
+	for _, hint := range hints {
+		if hint.Issue != issue || hint.Event <= 0 || hint.Revision <= after {
+			return nil, fmt.Errorf("the listed status history of %s does not name a stored event at revision %d", issue, hint.Revision)
+		}
+		after = hint.Revision
+	}
+	return hints, nil
+}
+
+func taskStatusIssueHint(event dispatchEvent, payload taskLifecyclePayload) IssueHint {
+	hint := IssueHint{Issue: event.IssueKey, Event: event.ID, Revision: event.Seq, Kind: event.Type,
+		ParentChanged: slices.Contains(payload.Changed, "parent")}
+	if event.Type == "issue.updated" {
+		hint.Labelled = payload.labelsTriageIssue()
+		hint.Lifecycle = payload.canChangeWork()
+		hint.Priority = payload.changesPriority()
+	}
+	return hint
+}
+
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
 
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
@@ -1012,12 +1073,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		if err != nil {
 			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
-		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
-		if event.Type == "issue.updated" {
-			hint.Labelled = payload.labelsTriageIssue()
-			hint.Lifecycle = payload.canChangeWork()
-			hint.Priority = payload.changesPriority()
-		}
+		hint = taskStatusIssueHint(event, payload)
 	}
 	return hint, true, nil
 }

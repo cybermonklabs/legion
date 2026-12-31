@@ -171,17 +171,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if recorded != nil && listingReadmits(*recorded, fact) {
-			change, todo, err := w.listingProof(ctx, recorded, fact)
+			change, todo, err := w.listingProof(ctx, recorded, fact, w.taskIssues != nil)
+			if err == nil && len(todo.replay) > 0 {
+				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				continue
+			}
 			if err != nil || todo.move == 0 {
 				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 				if w.taskIssues != nil {
 					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 				}
-				continue
-			}
-			if len(todo.replay) > 0 {
-				w.replayListedStops(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 				continue
 			}
 			fact.TodoMoveSeq = todo.move
@@ -198,7 +198,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			if len(todo.replay) > 0 {
-				w.replayListedStops(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 				continue
 			}
 			fact.TodoMoveSeq = todo.move
@@ -212,7 +212,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			if len(passed) > 0 {
-				w.replayListedStops(ctx, passed, hint)
+				w.replayListedEvents(ctx, passed, hint)
 				continue
 			}
 		}

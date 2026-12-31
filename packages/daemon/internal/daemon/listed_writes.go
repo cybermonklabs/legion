@@ -62,7 +62,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed)
+	change, todo, err := w.listingProof(ctx, recorded, listed, false)
 	return change, todo.move, err
 }
 
@@ -72,7 +72,7 @@ type todoProof struct {
 	replay  []intake.IssueHint
 }
 
-func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replayStatus bool) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
@@ -113,6 +113,12 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
 			return nil, todoProof{}, err
+		}
+	}
+	if replayStatus {
+		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq)
+		if err != nil || len(replay) > 0 {
+			return nil, todoProof{replay: replay}, err
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
@@ -318,11 +324,11 @@ type listedReplay struct {
 	listed intake.IssueHint
 }
 
-func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
 	if w.taskIssues == nil {
 		return
 	}
-	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
+	w.log.Info("workflow: a listing leaves the issue's history to the issue worker, which applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
