@@ -148,7 +148,7 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 			walked[readOfThePerson]++
 			continue
 		}
-		raw, err := json.Marshal(builtAnswer(reflect.TypeOf(route.ShapeForAPI().Response), "", 0))
+		raw, err := json.Marshal(builtAnswer(reflect.TypeOf(route.ShapeForAPI().Response), "", 0, builtRow.text))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +234,7 @@ func TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom(t
 	}
 }
 
-func builtAnswer(kind reflect.Type, name string, depth int) any {
+func builtAnswer(kind reflect.Type, name string, depth int, text func(string) string) any {
 	if kind == nil || depth > 6 {
 		return nil
 	}
@@ -245,7 +245,7 @@ func builtAnswer(kind reflect.Type, name string, depth int) any {
 	case kind == reflect.TypeFor[time.Time]():
 		return "2026-12-31T09:00:00Z"
 	case kind == reflect.TypeFor[json.RawMessage]():
-		return map[string]any{"words": "Harbour words of the vault"}
+		return map[string]any{"words": text("words")}
 	}
 	switch kind.Kind() {
 	case reflect.Struct:
@@ -255,22 +255,22 @@ func builtAnswer(kind reflect.Type, name string, depth int) any {
 			if !field.IsExported() || field.Anonymous && member == "" || member == "-" {
 				continue
 			}
-			object[cmp.Or(member, field.Name)] = builtAnswer(field.Type, cmp.Or(member, field.Name), depth+1)
+			object[cmp.Or(member, field.Name)] = builtAnswer(field.Type, cmp.Or(member, field.Name), depth+1, text)
 		}
 		return object
 	case reflect.Slice, reflect.Array:
 		if kind.Elem().Kind() == reflect.Uint8 {
-			return "Harbour words of the vault"
+			return text("words")
 		}
-		return []any{builtAnswer(kind.Elem(), name, depth+1)}
+		return []any{builtAnswer(kind.Elem(), name, depth+1, text)}
 	case reflect.Map:
-		return map[string]any{"VAULT": builtAnswer(kind.Elem(), name, depth+1)}
+		return map[string]any{text("project"): builtAnswer(kind.Elem(), name, depth+1, text)}
 	case reflect.Bool:
 		return false
 	case reflect.String:
-		return builtText(strings.ToLower(name))
+		return text(strings.ToLower(name))
 	case reflect.Interface:
-		return "Harbour words of the vault"
+		return text("words")
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32,
 		reflect.Uint64, reflect.Float32, reflect.Float64:
 		return 1
@@ -278,19 +278,25 @@ func builtAnswer(kind reflect.Type, name string, depth int) any {
 	return nil
 }
 
-func builtText(member string) string {
+type rowValues struct{ project, issue, session, id, words string }
+
+var builtRow = rowValues{"VAULT", "VAULT-1", "ses-vault", "33333333-3333-4333-8333-333333333333", "Harbour words of the vault"}
+
+func (v rowValues) text(member string) string {
 	switch {
 	case member == "project" || member == "project_key" || member == "projects" || strings.HasSuffix(member, "_project"):
-		return "VAULT"
+		return v.project
 	case member == "key" || member == "keys" || member == "issue" || member == "parent" || member == "blocked_by" || member == "blocks" ||
 		strings.HasSuffix(member, "_key") || strings.HasSuffix(member, "_keys"):
-		return "VAULT-1"
+		return v.issue
 	case member == "session_id" || member == "session" || strings.HasSuffix(member, "_session_id"):
-		return "ses-vault"
+		return v.session
 	case member == "id" || member == "ids" || strings.HasSuffix(member, "_id"):
-		return "33333333-3333-4333-8333-333333333333"
+		return v.id
+	case member == "address" || strings.HasSuffix(member, "_address"):
+		return "dispatch://" + v.issue + "/spec#b-abcdefgh"
 	}
-	return "Harbour words of the vault"
+	return v.words
 }
 
 func answeredRecord(answer reflect.Type) (reflect.Type, bool) {
