@@ -405,7 +405,7 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if row.Kind == record.OutboxKindCheckWake && errors.Is(err, record.ErrOutboxLeaseLost) {
+	if (row.Kind == record.OutboxKindCheckWake || row.Kind == record.OutboxKindDispatchStatus) && errors.Is(err, record.ErrOutboxLeaseLost) {
 		return
 	}
 	var finished *finishedWith
@@ -1233,7 +1233,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if !held {
 		r.log.Info("outbox status write finished without reading or writing Dispatch: its row was dropped, or another lane leased it, while it waited on its issue's lock",
 			"row", row.ID, "issue", row.Issue)
-		return nil
+		return record.ErrOutboxLeaseLost
 	}
 	if record.ArchitectDisplayStatus(payload.Status) {
 		if payload.Reason != "" {
