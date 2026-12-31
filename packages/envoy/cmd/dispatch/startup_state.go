@@ -60,6 +60,7 @@ type startupState struct {
 	holdStop     bool
 	ctx          context.Context
 	cancel       context.CancelFunc
+	cancelWork   context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -176,6 +177,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
+	fileText                                          api.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

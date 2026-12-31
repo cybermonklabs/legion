@@ -56,6 +56,7 @@ type unreadableLine struct {
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id"`
 	Read              string `json:"read"`
+	Sequence          uint64 `json:"sequence"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
 	Since             string `json:"since"`
