@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgerrcode"
@@ -22,13 +23,35 @@ type TreeLockSeries struct {
 
 type dependencyWriteMark struct{}
 
-type dependencyWrite struct{ locks, counted atomic.Bool }
+type dependencyWrite struct {
+	locks atomic.Bool
+
+	mu     sync.Mutex
+	series *metrics.FixedHistogram
+	trees  int
+}
+
+func (w *dependencyWrite) count(series *metrics.FixedHistogram, trees int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.series, w.trees = series, max(w.trees, trees)
+}
+
+func (w *dependencyWrite) end() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.series != nil {
+		w.series.Observe(float64(w.trees))
+	}
+}
 
 // MarkDependencyWrites answers a context that remembers whether a write under it is a dependency
 // write, so that RefuseWriteConflict knows the deadlocks of those writes from the others. It is of one
-// write, however often that write runs again, so that the series count its trees once.
-func MarkDependencyWrites(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dependencyWriteMark{}, new(dependencyWrite))
+// write, however often that write runs again. The caller runs ended when the write is over: the series
+// of trees then gets one count for it, the largest of its attempts.
+func MarkDependencyWrites(ctx context.Context) (marked context.Context, ended func()) {
+	write := new(dependencyWrite)
+	return context.WithValue(ctx, dependencyWriteMark{}, write), write.end
 }
 
 // MarkDependencyWrite notes in ctx a dependency write. A write calls it before it waits for its first
@@ -70,7 +93,9 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 
 func (s *Server) countTrees(ctx context.Context, rounds, trees int) {
 	s.Deps.TreeLocks.RoundsRepeated.Add(int64(rounds - 1))
-	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); !ok || !write.counted.Swap(true) {
+	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); ok {
+		write.count(s.Deps.TreeLocks.Trees, trees)
+	} else {
 		s.Deps.TreeLocks.Trees.Observe(float64(trees))
 	}
 }
