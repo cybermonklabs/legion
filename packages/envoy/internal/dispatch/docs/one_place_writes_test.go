@@ -210,7 +210,7 @@ func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
 		{"the second half", " sky end."},
 		{"the first half", "A blue"},
 	} {
-		split := []onePlaceEdit{splitBlock(1, "A blue"), writeParagraph(2, row.copy)}
+		split := []onePlaceEdit{splitBlock(1, " sky end."), writeParagraph(2, row.copy)}
 		t.Run(row.name+", comments and asks", func(t *testing.T) {
 			d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
 			d.run(t, []onePlaceStep{{split, onePlaceWant{drawn: "Intro. | A [blue] | " + row.copy + " |  sky end. | Tail.", quote: "blue"}}})
