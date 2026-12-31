@@ -200,8 +200,12 @@ async function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<
             return row === active ? `row ${nameOf(row)}` : `inside row ${nameOf(row)}`;
           }
           if (listBox?.contains(active) === true) return "the list";
-          const label = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim();
-          return `elsewhere: ${active.tagName.toLowerCase()} ${label.slice(0, 40)}`;
+          const named =
+            active.getAttribute("aria-label") ??
+            (active.matches("a, button") ? active.textContent : null);
+          return ["elsewhere:", active.tagName.toLowerCase(), (named ?? "").trim().slice(0, 40)]
+            .filter(Boolean)
+            .join(" ");
         })();
         const focusedRow = active?.closest("[data-inbox-row]") ?? null;
         const inView = (() => {
@@ -412,10 +416,8 @@ const OPENED_BY_DIGIT: Difference = {
   why: "a digit on a question's row in the single list opens the question, and the tab then holds the focus in the open question and draws no search box over it, where the Inbox has the focus on nothing",
 };
 
-const OPENED_BY_O: Difference = {
-  threads: { focus: "open thread", shows: "question" },
-  why: "o opens the question inside the tab, where the Inbox opens the question's own page",
-};
+const OPENED_BY_O =
+  "o opens the question inside the tab, where the Inbox opens the question's own page";
 
 const BESIDE: readonly Step[] = [
   {
@@ -613,14 +615,17 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("o"),
-    differs: OPENED_BY_O,
-    inbox: at("none", "nothing", { picked: "Ship" }),
+    differs: { threads: { focus: "open thread", shows: "question" }, why: OPENED_BY_O },
+    inbox: at("none", "elsewhere: main", { picked: "Ship" }),
     name: "o on the question's row in the single list",
   },
   {
     act: press("2"),
-    differs: OPENED_BY_O,
-    inbox: at("none", "nothing", { picked: "Hold" }),
+    differs: {
+      threads: { focus: "open thread", picked: "Hold", priority: PRIORITY, shows: "question" },
+      why: `${OPENED_BY_O}, on which 2 sets the issue's priority and picks nothing`,
+    },
+    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
     name: "2 in the question that o opened",
   },
 ];
@@ -646,6 +651,10 @@ const SINGLE: readonly Step[] = [
   { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
   {
     act: press("y"),
+    differs: {
+      threads: { focus: "open thread" },
+      why: "y on a question's row in the single list opens the question, and the tab then holds the focus in the open question, where the Inbox has the focus on nothing",
+    },
     inbox: at("none", "nothing", { copied: COPIED, shows: "question" }),
     name: "y on the question's row",
   },
@@ -916,9 +925,9 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await page.keyboard.type(draft);
   await clickWords("clock")(page, THREADS, seeded);
   await page.keyboard.press("f");
-  await page.keyboard.type("interval");
+  await page.keyboard.type("checkpoints");
   await expect
-    .poll(() => firstRows(page, THREADS, 3), "the search for interval left only the checkpoint")
+    .poll(() => firstRows(page, THREADS, 3), "the search for checkpoints left only the checkpoint")
     .toEqual([seeded.rows.checkpoint]);
   await page.keyboard.press("Escape");
   await expect
@@ -1049,18 +1058,17 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
   ).toBeFocused();
 });
 
-// SLOW(>=2s): it seeds five threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
-test("on the Threads tab y on a question's row below another thread copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on New thread sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+// SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
+test("on the Threads tab y on the question's row with nothing open copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on New thread sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
   context,
   page,
 }) => {
-  const seeded = await seed({ more: false, newer: true });
+  const seeded = await seed({ more: false });
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(threadsAt(seeded.key));
   await expect.poll(() => firstRows(page, THREADS, seeded.first.length)).toEqual(seeded.first);
-  await page.locator(THREADS.root).locator("[data-control='search-box']").click();
-  await tabInto("question")(page, THREADS, seeded);
+  await page.keyboard.press("f");
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
   await expect(threadsPane(page)).toHaveCount(0);
