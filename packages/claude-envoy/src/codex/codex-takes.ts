@@ -486,6 +486,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           })
         }
         if (Date.now() - startedAt < RUN_SAVE_MAX_MS) break
+        if (held !== undefined) refused.add(held)
       }
       const add = Promise.withResolvers<HeldEnd>()
       if (held !== undefined) running.set(held, add)
