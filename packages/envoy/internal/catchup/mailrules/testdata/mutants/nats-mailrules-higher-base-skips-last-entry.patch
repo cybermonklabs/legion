@@ -1,0 +1,14 @@
+# nats-mailrules-higher-base-skips-last-entry: a higher base counts as lost without reading the last entry.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHigherBaseReadsTheLastEntryBeforeCountingLoss
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -119,7 +119,7 @@
+ 	}
+ 	higher := base != nil && base.LogSeq > number
+ 	if higher {
+-		if !f.NewestRead {
++		if false {
+ 			out.Status = "read_last"
+ 			return out
+ 		}
