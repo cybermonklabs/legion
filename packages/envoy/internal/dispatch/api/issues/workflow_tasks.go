@@ -698,7 +698,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return nil
 	}
 	returning := submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil
-	if converted && !recordedMerge && !returning {
+	if converted && !recordedMerge && facts.Verdict != "fail" {
 		return nil
 	}
 	if returning {
