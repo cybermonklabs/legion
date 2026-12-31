@@ -419,8 +419,10 @@ func waitForGroup(cmd *exec.Cmd) error {
 	_ = syscall.Kill(-group, syscall.SIGKILL)
 	err := cmd.Wait()
 	for !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
-		_, _ = syscall.Wait4(-group, nil, syscall.WNOHANG, nil) // At the launcher's own end nothing else takes its orphans.
-		time.Sleep(10 * time.Millisecond)
+		// At the launcher's own end nothing else takes its orphans.
+		if taken, _ := syscall.Wait4(-group, nil, syscall.WNOHANG, nil); taken <= 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	return err
 }
