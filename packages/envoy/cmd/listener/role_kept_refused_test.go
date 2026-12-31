@@ -345,184 +345,272 @@ func keepAsItIs(t *testing.T, client *bus.Client, role string, item contracts.En
 	}
 }
 
-func TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
-	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, false)
+type keyedSends struct {
+	key, from, other string
+	minted           bool
+	keep             bus.Keep
 }
 
-func TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten(t *testing.T) {
-	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, true)
+var (
+	ordinarySends = keyedSends{key: "own-key-", from: "ses_chain_sender_", other: "ses_chain_other_"}
+	mintedSends   = keyedSends{key: bus.PublishDedupePrefix, from: "ses_chain_sender_", other: "ses_chain_other_", minted: true}
+	daemonSends   = keyedSends{key: "legion-notice:", from: ciphertoken.LegionDaemonSessionPrefix + "CHAIN", other: ciphertoken.LegionDaemonSessionPrefix + "OTHER", keep: bus.Keep{Receipts: true}}
+)
+
+func chainsThatBegin(withItsOwn bool) [][]string {
+	return slices.DeleteFunc(eachKindEachPairAndEachRunThatMovesTheID(), func(chain []string) bool {
+		return (len(chain) > 0 && (chain[0] == chainOwn || chain[0] == chainWithdrawn)) != withItsOwn
+	})
 }
 
-func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
-	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, false, bus.WithEnvironment(keyedProofEnvironment(t)))
+func chainsPastAMintedKey() [][]string {
+	return slices.DeleteFunc(eachKindEachPairAndEachRunThatMovesTheID(), endsAMintedKeyBeforeItsLast)
 }
 
-func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten(t *testing.T) {
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopies(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, true, bus.WithEnvironment(keyedProofEnvironment(t)))
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(false), false)
 }
 
-func eachMessageArrivesOncePastEachChain(t *testing.T, forgets bool, options ...bus.ConnectOption) {
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopy(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(true), false)
+}
+
+func TestEachMessageUnderAMintedKeyArrivesOnce(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, mintedSends, chainsPastAMintedKey(), false)
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopies(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(false), false)
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopy(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(true), false)
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(false), true)
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(true), true)
+}
+
+func TestEachMessageUnderAMintedKeyArrivesOnceWithItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, mintedSends, chainsPastAMintedKey(), true)
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(false), true)
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(true), true)
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(false), false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(true), false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, mintedSends, chainsPastAMintedKey(), false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(false), false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(true), false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(false), true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, ordinarySends, chainsThatBegin(true), true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKeyAndItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, mintedSends, chainsPastAMintedKey(), true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(false), true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, daemonSends, chainsThatBegin(true), true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func eachMessageArrivesOncePastEachChain(t *testing.T, sends keyedSends, chains [][]string, forgets bool, options ...bus.ConnectOption) {
 	t.Helper()
-	for _, row := range []struct {
-		name, key, from, other string
-		minted                 bool
-		keep                   bus.Keep
-	}{
-		{name: "an ordinary key", key: "own-key-", from: "ses_chain_sender_", other: "ses_chain_other_"},
-		{name: "a minted key", key: bus.PublishDedupePrefix, from: "ses_chain_sender_", other: "ses_chain_other_", minted: true},
-		{name: "a daemon's notice", key: "legion-notice:", from: ciphertoken.LegionDaemonSessionPrefix + "CHAIN", other: ciphertoken.LegionDaemonSessionPrefix + "OTHER", keep: bus.Keep{Receipts: true}},
-	} {
-		chains := eachKindEachPairAndEachRunThatMovesTheID()
-		if row.minted {
-			chains = slices.DeleteFunc(chains, endsAMintedKeyBeforeItsLast)
-		}
-		for part := range slices.Chunk(chains, chainsOnOneRig) {
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newSizedRig(t, options...)
-				for n, chain := range part {
-					t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
-						t.Parallel()
-						cfg, client := rig.cfg, rig.harness.client
-						name := fmt.Sprintf("chain-%d", n)
-						role, second, holder := name+"-first", name+"-second", "ses_"+name
-						for _, held := range []string{role, second} {
-							claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, held, nil)
+	for part := range slices.Chunk(chains, chainsOnOneRig) {
+		t.Run("one server", func(t *testing.T) {
+			t.Parallel()
+			rig := newSizedRig(t, options...)
+			for n, chain := range part {
+				t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
+					t.Parallel()
+					cfg, client := rig.cfg, rig.harness.client
+					name := fmt.Sprintf("chain-%d", n)
+					role, second, holder := name+"-first", name+"-second", "ses_"+name
+					for _, held := range []string{role, second} {
+						claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, held, nil)
+					}
+					from, other := sends.from, sends.other
+					if sends.keep.Receipts == false {
+						from, other = from+name, other+name
+					}
+					key, agent := sends.key+id.New(), contracts.LegacyAgentSubject(holder)
+					message := func(role, sender, words string) contracts.Envelope {
+						item := listenerCopy(role, sender, words)
+						item.DedupeKey, item.Payload = key, `{"text":"`+words+` in full"}`
+						return item
+					}
+					planted := func(words string) contracts.Envelope {
+						frame := roleForward{item: message(role, from, words), sessionID: holder}.forwarded()
+						frame.DedupeKey = callersForwardKey(contracts.Envelope{DedupeKey: key})
+						return frame
+					}
+					first := bus.KeyedMsgID(planted("a"), agent)
+					msgID, last := first, uint64(0)
+					arrives, conflict, settled := true, false, false
+					for _, kind := range chain {
+						frame, subject := planted("words of a planted copy"), agent
+						var data []byte
+						switch kind {
+						case chainUndecodable:
+							data = undecodableCopy(t, frame)
+						case chainElsewhere:
+							subject, data = contracts.LegacyAgentSubject(holder+"_elsewhere"), marshalListenerEnvelope(t, frame)
+						case chainOtherKey:
+							frame.DedupeKey += "-other"
+							data = marshalListenerEnvelope(t, frame)
+						case chainOwn, chainGone:
+							data = marshalListenerEnvelope(t, planted("the first message"))
+						case chainWithdrawn:
+							last = plantWithdrawn(t, rig.writer, role, holder, planted("the first message"), msgID, owedReceipt(role, msgID, key, message(role, from, "the first message"), sends.keep))
+							msgID = withdrawnForwardMsgID(msgID, last)
+							continue
 						}
-						from, other := row.from, row.other
-						if row.keep.Receipts == false {
-							from, other = from+name, other+name
+						stored, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {plantedID(t, client, msgID)}}}, natsgo.Context(testwait.Context(t)))
+						if err != nil || stored.Duplicate {
+							t.Fatalf("UNKNOWN: plant %s: %+v, %v; want it stored", kind, stored, err)
 						}
-						key, agent := row.key+id.New(), contracts.LegacyAgentSubject(holder)
-						message := func(role, sender, words string) contracts.Envelope {
-							item := listenerCopy(role, sender, words)
-							item.DedupeKey, item.Payload = key, `{"text":"`+words+` in full"}`
-							return item
-						}
-						planted := func(words string) contracts.Envelope {
-							frame := roleForward{item: message(role, from, words), sessionID: holder}.forwarded()
-							frame.DedupeKey = callersForwardKey(contracts.Envelope{DedupeKey: key})
-							return frame
-						}
-						first := bus.KeyedMsgID(planted("a"), agent)
-						msgID, last := first, uint64(0)
-						arrives, conflict, settled := true, false, false
-						for _, kind := range chain {
-							frame, subject := planted("words of a planted copy"), agent
-							var data []byte
-							switch kind {
-							case chainUndecodable:
-								data = undecodableCopy(t, frame)
-							case chainElsewhere:
-								subject, data = contracts.LegacyAgentSubject(holder+"_elsewhere"), marshalListenerEnvelope(t, frame)
-							case chainOtherKey:
-								frame.DedupeKey += "-other"
-								data = marshalListenerEnvelope(t, frame)
-							case chainOwn, chainGone:
-								data = marshalListenerEnvelope(t, planted("the first message"))
-							case chainWithdrawn:
-								last = plantWithdrawn(t, rig.writer, role, holder, planted("the first message"), msgID, owedReceipt(role, msgID, key, message(role, from, "the first message"), row.keep))
-								msgID = withdrawnForwardMsgID(msgID, last)
-								continue
-							}
-							stored, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {plantedID(t, client, msgID)}}}, natsgo.Context(testwait.Context(t)))
-							if err != nil || stored.Duplicate {
-								t.Fatalf("UNKNOWN: plant %s: %+v, %v; want it stored", kind, stored, err)
-							}
-							if kind == chainGone {
-								if err := client.JS().DeleteMsg(bus.Stream, stored.Sequence, natsgo.Context(testwait.Context(t))); err != nil {
-									t.Fatalf("UNKNOWN: delete %s: %v", kind, err)
-								}
-							}
-							last = stored.Sequence
-							msgID = pastOtherMsgID(first, last)
-							if !settled && kind != chainOtherKey {
-								conflict = row.minted && kind != chainOwn
-								arrives, settled = kind != chainOwn && !conflict, kind == chainOwn || conflict
+						if kind == chainGone {
+							if err := client.JS().DeleteMsg(bus.Stream, stored.Sequence, natsgo.Context(testwait.Context(t))); err != nil {
+								t.Fatalf("UNKNOWN: delete %s: %v", kind, err)
 							}
 						}
-						hand := func(role string, item contracts.Envelope) contracts.Envelope {
-							if forgets {
-								cfg.dedupeCache = dedupe.New[bus.MsgKey](time.Minute)
-								t.Cleanup(cfg.dedupeCache.Stop)
-							}
-							keepUnderCallersKey(t, rig.writer, role, item, row.keep)
-							if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
-								t.Fatalf("drain the lane of %q: %v", item.PayloadSummary, err)
-							}
-							return item
+						last = stored.Sequence
+						msgID = pastOtherMsgID(first, last)
+						if !settled && kind != chainOtherKey {
+							conflict = sends.minted && kind != chainOwn
+							arrives, settled = kind != chainOwn && !conflict, kind == chainOwn || conflict
 						}
-						sent := []contracts.Envelope{
-							hand(role, message(role, from, "the first message")),
-							hand(second, message(second, from, "the second message")),
-							hand(role, message(role, other, "the second message")),
-							hand(role, message(role, from, "the first message")),
-							hand(second, message(second, from, "the second message")),
+					}
+					hand := func(role string, item contracts.Envelope) contracts.Envelope {
+						if forgets {
+							cfg.dedupeCache = dedupe.New[bus.MsgKey](time.Minute)
+							t.Cleanup(cfg.dedupeCache.Stop)
 						}
-						for _, role := range []string{role, second} {
-							following := message(role, from, "the message behind them for "+role)
-							following.DedupeKey = "following-" + id.New()
-							hand(role, following)
+						keepUnderCallersKey(t, rig.writer, role, item, sends.keep)
+						if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+							t.Fatalf("drain the lane of %q: %v", item.PayloadSummary, err)
 						}
-						stored, err := readStoredFrom(testwait.Context(t), client, agent, last+1)
-						if err != nil {
+						return item
+					}
+					sent := []contracts.Envelope{
+						hand(role, message(role, from, "the first message")),
+						hand(second, message(second, from, "the second message")),
+						hand(role, message(role, other, "the second message")),
+						hand(role, message(role, from, "the first message")),
+						hand(second, message(second, from, "the second message")),
+					}
+					for _, role := range []string{role, second} {
+						following := message(role, from, "the message behind them for "+role)
+						following.DedupeKey = "following-" + id.New()
+						hand(role, following)
+					}
+					stored, err := readStoredFrom(testwait.Context(t), client, agent, last+1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, receipts := map[string]int{}, map[string]string{}
+					for _, one := range stored {
+						var item contracts.Envelope
+						if err := json.Unmarshal(one.Data, &item); err != nil {
 							t.Fatal(err)
 						}
-						got, receipts := map[string]int{}, map[string]string{}
-						for _, one := range stored {
-							var item contracts.Envelope
-							if err := json.Unmarshal(one.Data, &item); err != nil {
-								t.Fatal(err)
-							}
-							if item.Payload != `{"text":"`+item.PayloadSummary+` in full"}` {
-								t.Errorf("the holder got %q with the payload %s, want it whole", item.PayloadSummary, item.Payload)
-							}
-							got[item.PayloadSummary+" from "+item.SourceSession]++
-							if receipt := one.Keep.Receipt.ID; row.keep.Receipts && (receipt == "" || receipts[receipt] != "") {
-								t.Errorf("%q asks for the receipt %q, which %q asks for too", item.PayloadSummary, receipt, receipts[receipt])
-							} else {
-								receipts[receipt] = item.PayloadSummary
-							}
+						if item.Payload != `{"text":"`+item.PayloadSummary+` in full"}` {
+							t.Errorf("the holder got %q with the payload %s, want it whole", item.PayloadSummary, item.Payload)
 						}
-						want := map[string]int{"the message behind them for " + role + " from " + from: 1, "the message behind them for " + second + " from " + from: 1}
-						if arrives {
-							want["the first message from "+from] = 1
+						got[item.PayloadSummary+" from "+item.SourceSession]++
+						if receipt := one.Keep.Receipt.ID; sends.keep.Receipts && (receipt == "" || receipts[receipt] != "") {
+							t.Errorf("%q asks for the receipt %q, which %q asks for too", item.PayloadSummary, receipt, receipts[receipt])
+						} else {
+							receipts[receipt] = item.PayloadSummary
 						}
-						if !row.minted {
-							want["the second message from "+from], want["the second message from "+other] = 1, 1
+					}
+					want := map[string]int{"the message behind them for " + role + " from " + from: 1, "the message behind them for " + second + " from " + from: 1}
+					if arrives {
+						want["the first message from "+from] = 1
+					}
+					if !sends.minted {
+						want["the second message from "+from], want["the second message from "+other] = 1, 1
+					}
+					if !maps.Equal(got, want) {
+						t.Errorf("the holder got %v, want %v", got, want)
+					}
+					if sends.keep.Receipts {
+						return
+					}
+					for at, item := range sent {
+						letters, wantLetters := 0, 0
+						if sends.minted && (item.PayloadSummary != "the first message" || conflict) {
+							wantLetters = 1
 						}
-						if !maps.Equal(got, want) {
-							t.Errorf("the holder got %v, want %v", got, want)
-						}
-						if row.keep.Receipts {
-							return
-						}
-						for at, item := range sent {
-							letters, wantLetters := 0, 0
-							if row.minted && (item.PayloadSummary != "the first message" || conflict) {
-								wantLetters = 1
+						for _, letter := range sentTo(t, client, item.SourceSession) {
+							if letter.Source != "envoy" || letter.SourceEventID != item.EventID {
+								continue
 							}
-							for _, letter := range sentTo(t, client, item.SourceSession) {
-								if letter.Source != "envoy" || letter.SourceEventID != item.EventID {
-									continue
-								}
-								letters++
-								if !strings.Contains(letter.PayloadSummary, "its key is already in use") {
-									t.Errorf("message %d, %q, ended with the letter %q, want one of a key in use", at+1, item.PayloadSummary, letter.PayloadSummary)
-								}
-							}
-							if letters != wantLetters {
-								t.Errorf("message %d, %q, has %d letters, want %d", at+1, item.PayloadSummary, letters, wantLetters)
+							letters++
+							if !strings.Contains(letter.PayloadSummary, "its key is already in use") {
+								t.Errorf("message %d, %q, ended with the letter %q, want one of a key in use", at+1, item.PayloadSummary, letter.PayloadSummary)
 							}
 						}
-					})
-				}
-			})
-		}
+						if letters != wantLetters {
+							t.Errorf("message %d, %q, has %d letters, want %d", at+1, item.PayloadSummary, letters, wantLetters)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

@@ -57,6 +57,16 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where none waits, since the listener settled every message itself, the next request asks for twice as many as one that was filled, and for as many as one that ran out.
   So a session that answers nothing costs one search, up to its first unread message, and none at a restart that puts that message back.
   A request for more than one message, after the listener settled a silent session's first messages itself, can still search past the message that the session is then sent.
+  A server can answer a pull request that no subscription on it or its routes takes with 503, no responders: for a consumer that the server does not hold, and, around a change of the consumer's leader, for one it holds, since a new leader can answer reads of the consumer before it takes pull requests, and the other servers hear that it takes them only over their routes.
+  A request that a server has already sent over a route to a leader that stops can also go unanswered, which the pull's bound on silence (two heartbeat intervals) covers.
+  So the pull reads the consumer at a 503, for at most a second, and ends with `bus.ErrSessionConsumerNotFound` only where the read finds no consumer; where the read finds it, or fails, as it can while the consumer has no leader, the pull asks again after a wait that doubles from 50 ms up to a second.
+  Once its requests have gone untaken for two heartbeat intervals since the first 503, it ends stalled (`bus.ErrSessionPullStalled`): a wait ends at that bound at the latest, and the pull sends no request past it, also where an observer's `BeforeRequest` holds the request past it.
+  The pull keeps the wait and the bound past a call of `Next` that its context ends, as the relay's call does at the receipt deadline: the next call waits out the rest of the wait, or ends stalled, before it sends a request.
+  A non-503 answer that `Next` hands over or acts on ends the bound; an idle heartbeat only feeds the separate bound on silence.
+  A loss of the pull's connection during the read or the wait ends it with `bus.ErrSessionPullReconnected`.
+  So does a loss that the pull finds just before it sends its next request, after an observer's `BeforeRequest`, once the connection that replaced the lost one has connected, where the server would hold that request for a pull that has ended; the pull then does not send it (`bus.SessionPull.Next`).
+  A reconnect that completes between that check and the send lets the request out on the new connection: the pull hands over any message already delivered for it, and then ends at the loss; the server drops a waiting pull request once no subscription takes its reply subject, which ends when the relay drains the ended pull's inbox subscription (`Detach`) or stops it.
+  While NATS still reconnects, nats.go refuses the request, since the connection keeps no reconnect buffer, and the pull ends with `bus.ErrReconnecting`.
   When the oldest unanswered frame reaches the receipt deadline, the relay stops its pull and retains only that frame's metadata and server acker.
   At the existing doubled and capped pause times, and at once at a registration with the same epoch (or at the edge a role claim) heard after that frame went out, it reads the exact stored sequence again and checks its stream identity, store time, consumer incarnation, ownership, stored filter, whose consumer filters (`bus.SessionConsumerFilters`, the session's own subjects among them) take the message's subject, and current edge permissions before resending that one frame, or, for a message too large to relay, its notice.
   A probe whose stored filter is no longer the one the relay last restarted on takes the full rewind instead, and so does one whose reads answer that the consumer, the stream or the stored message is gone or replaced; a read that fails without such an answer sends nothing and waits for the next pause time.
@@ -4713,7 +4723,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
@@ -4741,7 +4751,10 @@ An unknown private list or unreadable stopped-session scope postpones an undecid
 The listener beside Dispatch raises no followed-topic wake, whether or not it reads a list; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
-JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
+JetStream stores at most one report per session, subject and stop of the session on each wake subject in each five-minute interval, even when several listeners publish it.
+A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
+A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
+One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
