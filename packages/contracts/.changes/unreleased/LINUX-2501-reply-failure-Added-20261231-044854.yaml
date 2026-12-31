@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A message may carry `failure`: a reply that failed, with its runtime's `title` and optional
+  `words`. `readAgentStreamFailure` reads it. A blank or overlong title reads as no failure, and
+  bad words keep the title alone. A message from an older plugin carries none and draws as before.
+time: 2026-12-31T04:48:54Z
+custom:
+  Issue: LINUX-2501
