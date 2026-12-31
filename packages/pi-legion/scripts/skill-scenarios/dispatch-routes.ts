@@ -192,6 +192,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ],
   ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}", "none", ["task_wait.waiting_on"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
+  ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   [
     "PUT",
