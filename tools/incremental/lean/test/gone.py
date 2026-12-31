@@ -344,7 +344,24 @@ def judge(lab, label, run, sources_now, person_things, make_reference):
             elif target.is_dir() and not (target / "note.txt").exists():
                 found.append(f"THE PERSON'S FILE IN THE LINKED DIRECTORY GONE: {data}/note.txt")
     lines = [line for line in run.err.splitlines() if "stays" in line or "left" in line]
-    return found, left, missing, lines
+    # Directories with nothing in them that a build from nothing does not have: `compared` leaves directories out
+    empty = sorted(
+        name
+        for name, (kind, _) in ours.items()
+        if kind == "dir" and name not in right and not any(other.startswith(name + "/") for other in ours) and not any(name == one or name.startswith(one + "/") for one in person_things)
+    )
+    return found, left, missing, lines, empty
+
+
+def runs_each_time(found, left, missing, lines, empty):
+    """Whether all that differs from a build from nothing is an empty directory that stays, which a line names, with
+    outputs of units that ran, and a line says that the unit that looked there runs each time. Then nothing is kept
+    wrongly, and the run says what stays and what it costs."""
+    if not found or not empty or left or missing:
+        return False
+    ran = all(one.startswith("WRONG ") and not one.startswith("WRONG exit") and ("; the run: ran " in one or " (ran) saw: " in one) for one in found)
+    named = all(any(f"{B}/{dir}, which" in line and "it is empty" in line for line in lines) for dir in empty)
+    return ran and named and any("runs each time until somebody deletes" in line for line in lines)
 
 
 def person_state(tree, paths):
@@ -371,7 +388,7 @@ def scene(lab, name, program, command):
     report, bad = [], False
     if steps[0][0] == "two":
         return two(lab, name, program, command, steps[0][1])
-    now, person, made, judged = None, {}, [], 0
+    now, person, made, judged, named = None, {}, [], 0, False
     for kind, arg in steps:
         if kind == "state":
             now = arg
@@ -479,7 +496,7 @@ def scene(lab, name, program, command):
                         for inner, bytes_ in data:
                             (at / inner).write_bytes(bytes_)
 
-            found, left, missing, lines = judge(lab, label, run, now, person, make_reference)
+            found, left, missing, lines, empty = judge(lab, label, run, now, person, make_reference)
             ends = " ".join(f"{word}:{unit}" for unit, word in sorted(run.ends.items()))
             report.append(f"  judged run {judged}: exit {run.exit}; {ends}")
             if name == "restore":
@@ -496,11 +513,14 @@ def scene(lab, name, program, command):
                     if not any(path.split("/")[-1] in line for line in lines):
                         found.append(f"NO LINE names the person's {path}")
                         report.append(f"  NO LINE names the person's {path}")
-            if kind == "judge":
+            if kind == "judge" and runs_each_time(found, left, missing, lines, empty):
+                report.append(f"  RUNS EACH TIME, NAMED: only the empty {empty} differ from nothing; a line names each, the units that looked there ran, and nothing is kept wrongly")
+                named = True
+            elif kind == "judge":
                 bad |= bool(found)
             else:
                 report.append("  SAID, not judged: the run above is in a build directory of an older version")
-    return report, bad
+    return report, ("named" if named and not bad else bad)
 
 
 def two(lab, name, program, command, how):
@@ -619,15 +639,16 @@ def main():
             except Exception as error:  # noqa: BLE001
                 report, bad = [f"UNKNOWN: {error!r}"], None
             results[(name, program)] = bad
-            word = "UNKNOWN" if bad is None else ("RED" if bad else "green")
+            word = {None: "UNKNOWN", True: "RED", False: "green", "named": "RUNS EACH TIME, NAMED"}[bad]
             print(f"== {name} {program}: {word} ({SCENES[name][0]})", flush=True)
             print("\n".join(report), flush=True)
     failed = 0
     first = options.programs[0][0]
     for program, _ in options.programs:
-        reds = sorted(name for (name, one), bad in results.items() if one == program and bad)
+        reds = sorted(name for (name, one), bad in results.items() if one == program and bad is True)
         unknown = sorted(name for (name, one), bad in results.items() if one == program and bad is None)
-        print(f"{program}: {len(reds)} of {len(options.scenes)} scenes red: {reds}; unknown: {unknown}")
+        each_time = sorted(name for (name, one), bad in results.items() if one == program and bad == "named")
+        print(f"{program}: {len(reds)} of {len(options.scenes)} scenes red: {reds}; unknown: {unknown}; runs each time, named: {each_time}")
         if program.startswith("control"):
             # A scene in which the first program is red too can't show that this one is found wrong for its fault
             only = [name for name in reds if results.get((name, first)) is False]
