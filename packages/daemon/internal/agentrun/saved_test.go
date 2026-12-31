@@ -138,6 +138,60 @@ func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) 
 	})
 }
 
+func TestWaitsReachTheDaemonInTheOrderInWhichTheAgentDeclaredThem(t *testing.T) {
+	t.Parallel()
+	for name, early := range map[string]int{"when the launcher sends them all again": 5, "when the agent declares the newest after that": 4} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.daemon.set(func(d *daemon) { d.noWaits = true })
+				var want []string
+				for i := range 5 {
+					if i == early {
+						r.daemon.set(func(d *daemon) { d.noWaits, d.waits = false, nil })
+					}
+					want = append(want, r.save(wait()))
+					if _, answered := r.declareWait(want[i]).(launcherwire.WaitAnswered); answered != (i >= early) {
+						t.Fatalf("the agent has the final answer to its wait %d: %t, want %t", i+1, answered, i >= early)
+					}
+					time.Sleep(time.Second)
+				}
+				if early == 5 {
+					r.daemon.set(func(d *daemon) { d.noWaits, d.waits = false, nil })
+				}
+				pass(time.Hour)
+				var got []string
+				for _, wait := range r.daemon.waits {
+					got = append(got, wait.Key)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("the daemon got the waits %q, want %q: each new wait replaces the one before it", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestTheEndOfATurnWithTwoWaitsGoesToADaemonThatTakesNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.set(func(d *daemon) { d.untaken = true })
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			for range 2 {
+				r.save(wait())
+				time.Sleep(time.Second)
+			}
+			return turn.Reply("I wait.")
+		})
+		pass(time.Minute)
+		if ends := r.daemon.ends(); len(ends) != 1 || len(ends[0].Saved) != 2 {
+			t.Fatalf("the daemon got the ends %+v, want the one of the turn with its two waits", ends)
+		}
+	})
+}
+
 func TestStartTaskDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

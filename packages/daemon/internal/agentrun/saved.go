@@ -220,7 +220,9 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	var body string
 	saved, wait := request.request.(launcherwire.SavedWait)
 	if wait {
-		status, body, err = r.daemon.DeclareWait(ctx, saved)
+		if err = r.forwardWaitsBefore(ctx, saved); err == nil {
+			status, body, err = r.daemon.DeclareWait(ctx, saved)
+		}
 		if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
 			r.mu.Lock()
 			r.untaken[request.key] = untaken
@@ -251,6 +253,23 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 		r.mu.Unlock()
 	}
 	return answer, err
+}
+
+func (r *runner) forwardWaitsBefore(ctx context.Context, wait launcherwire.SavedWait) error {
+	requests, all := r.savedRequests()
+	if !all {
+		return errors.New("nobody knows which waits the agent declared before this one")
+	}
+	for _, request := range requests {
+		older, is := request.request.(launcherwire.SavedWait)
+		if !is || request.answered || !older.SavedAt.Before(wait.SavedAt) {
+			continue
+		}
+		if _, err := r.forward(ctx, request); err != nil {
+			return fmt.Errorf("the wait %s that the agent declared before has no final answer yet: %w", request.key, err)
+		}
+	}
+	return nil
 }
 
 func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first bool, err error) {
