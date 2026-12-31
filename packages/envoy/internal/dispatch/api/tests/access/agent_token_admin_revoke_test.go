@@ -288,7 +288,7 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 	})
 }
 
-func TestACredentialThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testing.T) {
+func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{apitest.AccessAdmin}})
 	f := testserver.AccessFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}

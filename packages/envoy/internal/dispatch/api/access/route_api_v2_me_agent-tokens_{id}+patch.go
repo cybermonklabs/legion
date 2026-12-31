@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the " +
 			"403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 " +
 			"OAUTH_SCOPE_REQUIRED: only a credential holding p0, settings or issue-create can grant that scope, even to a token " +
-			"that already holds it, since the set sent is the whole set. A credential that lists projects gives a token " +
+			"that already holds it, since the set sent is the whole set. A personal token that lists projects gives a token " +
 			"that lists none no scope that the token does not hold already: 400 PROJECTS_REQUIRED, and it can still take scopes away. Each of them may be held alone or removed by omission; settings writes Dispatch settings. Answers the token, with no plaintext; it keeps its " +
 			"expires_at. Needs the person and " +
 			"approve scopes. " +

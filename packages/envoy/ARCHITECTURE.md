@@ -616,7 +616,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A deployment administrator can revoke any personal or read-only token without gaining access to the token owner's projects.
   A credential that lists projects cannot, an administrator's own included, because a write of the whole deployment is a person's or an unlisted credential's.
-  Such a credential makes a writing token only with a list, and gives a token without one no scope that it does not hold, so it can neither make nor widen a token that this limit does not bind.
+  A personal token that lists projects makes a writing token only with a list, and gives a token without one no scope that it does not hold, so it can neither make nor widen a token that this limit does not bind.
   Owner and administrator revokes share one function and invalidate the same identity-cache entry; a repeated revoke preserves the first revoker and time, while an earlier build's revoke keeps its unknown revoker.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).

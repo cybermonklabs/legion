@@ -9,7 +9,7 @@ body: |-
   `20261231073900_agent_token_revoked_by`), null for a token revoked before it, and the token
   list in Settings shows both.
 
-  A credential that lists projects now neither makes nor widens a writing token that lists none.
+  A personal token that lists projects now neither makes nor widens a writing token that lists none.
   `POST /api/v1/me/agent-tokens` and `POST /api/v2/me/agent-tokens` answer it
   `400 PROJECTS_REQUIRED` without `projects`, where they made the token before. `PATCH` on
   `/api/v1/me/agent-tokens/{id}` and `/api/v2/me/agent-tokens/{id}` answers the same for a scope
