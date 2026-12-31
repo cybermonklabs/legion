@@ -191,7 +191,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A follow counts as later where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   Where the event names no time that can be read, the time at which its frame was stored counts.
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
-  A move to another session, but not a fork, forgets these times (`forgetTimes`), since the next session restores its own.
+  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
   A removal event without an id ends no follow, and the log names its topics.
   It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.

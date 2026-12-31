@@ -4795,7 +4795,7 @@ function installSessionAdoption(
     void ledger.leave()
     if (!isFork) {
       userTopics.clear()
-      topicTurns.forgetTimes()
+      topicTurns.forgetFollowTimes()
     }
     vars.isForkUnsaved = isFork
     followedTopics.unfollow([])

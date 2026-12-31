@@ -1187,7 +1187,7 @@ describe("the time of a follow", () => {
     ).toBe(true);
   });
 
-  test("is forgotten with the session that made it, and its number stays", () => {
+  test("is forgotten with the session that made it, and its number and the time of a removal stay", () => {
     let now = FOLLOWED_AT;
     const turns = createTopicTurns(() => now);
     const [left, again] = ["notifications.team.left", "notifications.team.again"];
@@ -1195,8 +1195,8 @@ describe("the time of a follow", () => {
     turns.follow([TOPIC, again]);
     now += 60_000;
 
-    turns.forgetTimes();
-    expect(turns.returned([left, again])).toMatchObject({ topics: [] });
+    turns.forgetFollowTimes();
+    expect(turns.returned([left, again])).toMatchObject({ topics: [left] });
     expect(turns.isFollowedAfter(TOPIC, 0)).toBe(false);
     expect([left, again].map((topic) => turns.isFollowedSince(topic, before))).toEqual([
       false,
