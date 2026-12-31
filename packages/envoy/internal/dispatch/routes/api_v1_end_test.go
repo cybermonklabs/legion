@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -108,25 +109,30 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	}
 }
 
-const bunThatAdds = `#!/bin/sh
-set -eu
-test "$1 $2" = "add --cwd"
+const bunThatChecksItsArguments = `#!/bin/sh
+set -eux
+printf %s "$3" >"${0%/*}/installed-in"
+test $# -eq 5
+test "$1 $2 $4" = "add --cwd --ignore-scripts"
+test "${5##*@}" = latest
 test -f "$3/package.json"
-for package; do :; done
-bin=$3/node_modules/${package%@*}/bin
+`
+
+const bunThatAdds = bunThatChecksItsArguments + `
+bin=$3/node_modules/${5%@*}/bin
 mkdir -p "$bin"
 printf '#!/bin/sh\necho "the newest dispatch ran: $*"\n' >"$bin/dispatch"
 chmod 755 "$bin/dispatch"
-echo "installed $package"
+echo "installed $5"
 `
 
-const bunThatFails = `#!/bin/sh
+const bunThatFails = bunThatChecksItsArguments + `
 echo "bun add v1.0.0"
 echo "error: ConnectionRefused downloading package manifest" >&2
 exit 1
 `
 
-func lastLineOfTheEndedAnswersCommand(t *testing.T, bun string) string {
+func lastLineOfTheEndedAnswersCommand(t *testing.T, bun string, exitCode int) string {
 	t.Helper()
 	handler, _ := newTestRouter(t)
 	const path = "/api/v1/reference-rows"
@@ -135,31 +141,45 @@ func lastLineOfTheEndedAnswersCommand(t *testing.T, bun string) string {
 	if len(quoted) != 3 {
 		t.Fatalf("GET %s answered %q, want one command between backticks", path, body.Error)
 	}
-	temporary, err := os.MkdirTemp("/tmp", "ended-v1-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(temporary) })
-	if err := testexec.WriteFile(filepath.Join(temporary, "bun"), []byte(bun), 0o755); err != nil {
+	own := testtmp.Without(t, "", " :")
+	const kept = "a file whose name is the start of TMPDIR"
+	beside, temporary := filepath.Join(own, "notes"), filepath.Join(own, "notes old")
+	if err := errors.Join(os.WriteFile(beside, []byte(kept), 0o600), os.Mkdir(temporary, 0o700),
+		testexec.WriteFile(filepath.Join(own, "bun"), []byte(bun), 0o755)); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
 	shell := exec.CommandContext(t.Context(), "sh", "-c", quoted[1])
 	shell.Dir = t.TempDir()
-	shell.Env = []string{"PATH=" + temporary + ":" + os.Getenv("PATH"), "TMPDIR=" + temporary}
+	shell.Env = []string{"PATH=" + own + ":" + os.Getenv("PATH"), "TMPDIR=" + temporary}
 	shell.Stdout, shell.Stderr = &stdout, &stderr
-	err = shell.Run()
+	err := shell.Run()
 	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
 		t.Fatal(err)
 	}
 	t.Logf("%s\nstdout:\n%sstderr:\n%s", quoted[1], stdout.String(), stderr.String())
+	if got := shell.ProcessState.ExitCode(); got != exitCode {
+		t.Errorf("the command ended with exit code %d, want %d", got, exitCode)
+	}
+	if content, err := os.ReadFile(beside); err != nil || string(content) != kept {
+		t.Errorf("%s holds %q (%v) after the command, want %q", beside, content, err, kept)
+	}
+	installedIn, err := os.ReadFile(filepath.Join(own, "installed-in"))
+	if err != nil {
+		t.Fatalf("the command gave bun no directory: %v", err)
+	}
+	if directory := string(installedIn); filepath.Dir(directory) == "/tmp" {
+		t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	} else {
+		t.Errorf("the command had bun install in %q, want a new directory in /tmp", directory)
+	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	return lines[len(lines)-1]
 }
 
 func TestTheEndedAnswersCommandPrintsThePathOfADispatchThatRuns(t *testing.T) {
 	t.Parallel()
-	path := lastLineOfTheEndedAnswersCommand(t, bunThatAdds)
+	path := lastLineOfTheEndedAnswersCommand(t, bunThatAdds, 0)
 	second := exec.CommandContext(t.Context(), "sh", "-c", path+" api --path /api/v2/me")
 	second.Dir = t.TempDir()
 	output, err := second.CombinedOutput()
@@ -170,8 +190,8 @@ func TestTheEndedAnswersCommandPrintsThePathOfADispatchThatRuns(t *testing.T) {
 
 func TestTheEndedAnswersCommandPrintsNoPathWhereBunAddFails(t *testing.T) {
 	t.Parallel()
-	if last := lastLineOfTheEndedAnswersCommand(t, bunThatFails); strings.Contains(last, "bin/dispatch") {
-		t.Errorf("the last line is %q, want no path of a dispatch that bun did not install", last)
+	if last := lastLineOfTheEndedAnswersCommand(t, bunThatFails, 1); strings.Contains(last, "/") {
+		t.Errorf("the last line is %q, want no path where bun installed nothing", last)
 	}
 }
 
