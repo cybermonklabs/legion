@@ -2621,9 +2621,10 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
 		status       int
+		kept         []string
 	}{
-		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0},
-		{"step command failed", "probe: PASS\nruntime failed", 1},
+		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, []string{"dispatch.log.gz", "step.tgz"}},
+		{"step command failed", "probe: PASS\nruntime failed", 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2650,6 +2651,7 @@ cat >"$lt/run-step.sh" <<'RUNTIME'
 dir=$LOADTEST_ROOT/runs/issue-lists
 printf '%s\n' '{"skipped":false,"reading":{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}}' >"$dir/start-state.json"
 printf '%s\n' '{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}' >"$dir/visibility-start.jsonl"
+for f in dispatch.log TABLES.md summary.json meta.json run.log; do echo "$f" >"$dir/$f"; done
 mkdir -p "$TEST_WORK/out/visibility"
 printf '%s\n' '{"reading":"window start","at":"2026-12-20T12:05:00Z","relpages":1000,"relallvisible":388,"autovacuum_count":3}' '{"reading":"window end","at":"2026-12-20T12:35:00Z","relpages":1000,"relallvisible":500,"autovacuum_count":3}' >"$TEST_WORK/out/visibility/window.jsonl"
 printf '%s\n' "$TEST_OUTPUT"
@@ -2672,6 +2674,11 @@ load_step
 			}
 			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
 				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
+			}
+			for _, name := range tc.kept {
+				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
+					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
+				}
 			}
 			var rep issueListReport
 			if err := rep.withVisibility(filepath.Join(work, "upload", "visibility", "readings.jsonl")); err != nil {
