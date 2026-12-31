@@ -213,3 +213,13 @@ Two more things in Go's runtime depend on the number of the machine's processors
 
 - With `GODEBUG=gctrace=1`, the garbage collector's lines give the CPU time of its two stops, which counts no more processors than the machine has.
 - The memory that the runtime takes for random numbers from the kernel (`vgetrandom`) grows with the number.
+
+## Which of the tests CI runs
+
+`gotests_common_wrong_keeps_test` runs in CI. It has one test for each change after which people would most often get an old result: an edit to code that a test runs, an edit to a file that it reads, a new file in a directory that it lists, another value of an environment variable, and another version of a module. Each of them also asks `go test`, so an edit that changes nothing for the test fails there.
+
+`gotests_test` has all tests of this package. They start the go command many times under the engine's recorder. The recorder puts a filter on the calls of that command and reads its memory, and the workers of a build service can refuse both. On CI's own machine all the tests together take longer than a run can wait. So the target is marked `manual`. Run it before each release of the engine or of this plug-in:
+
+```sh
+bazel test //tools/incremental/gotests:gotests_test
+```

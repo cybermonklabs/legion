@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
 load(":build_cache.bzl", "build_cache")
 
 go_library(
@@ -63,6 +63,7 @@ go_test(
     srcs = [
         "asked_test.go",
         "behind_test.go",
+        "common_test.go",
         "compiler_test.go",
         "contract_test.go",
         "digest_test.go",
@@ -99,6 +100,7 @@ go_test(
     # Each of these tests has the go command compile and link, on several processors at once.
     tags = [
         "cpu:3",
+        "manual",
         "requires-ptrace",
     ],  # keep
     tools = ["go_sdk"],  # keep
@@ -107,4 +109,21 @@ go_test(
         "//tools/incremental/gotests/marks",
         "//tools/incremental/gotests/testkeys/analysis",
     ],
+)
+
+# keep
+go_test_part(
+    name = "gotests_common_wrong_keeps_test",
+    size = "medium",
+    args = [
+        "-test.run",
+        "^TestRunsAgainAfter",
+    ],
+    of = "gotests_test",
+    shared = True,
+    tags = [
+        "cpu:3",
+        "requires-ptrace",
+    ],
+    tools = ["go_sdk"],
 )
