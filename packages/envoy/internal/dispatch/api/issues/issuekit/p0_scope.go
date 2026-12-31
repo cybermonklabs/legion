@@ -31,7 +31,7 @@ const p0ScopeRefusal = "this request's credential does not hold the p0 scope, wh
 
 // p0MoveRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED that refuses a move of the issue key
 // under parent that makes key, and each issue under it that takes its priority from it, P0
-// (decidePatchP0). Like p0ScopeRefusal it names the scope and says how to proceed,
+// (DecidePatchP0). Like p0ScopeRefusal it names the scope and says how to proceed,
 // and it names the issue the move is under, since that issue is where the P0 comes from.
 func p0MoveRefusal(key, parent string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a move that makes work P0 needs: "+
@@ -42,7 +42,7 @@ func p0MoveRefusal(key, parent string) string {
 
 // p0ClearRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED that refuses a clear of the issue
 // key's own priority after which key takes P0 from the issue from, and so does each issue under key
-// that takes its priority from it (decidePatchP0).
+// that takes its priority from it (DecidePatchP0).
 func p0ClearRefusal(key, from string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a clear that makes work P0 needs: "+
 		"with no priority of its own, %s would take priority 0 from %s, and so would each issue under it that takes its priority from it. "+
@@ -52,7 +52,7 @@ func p0ClearRefusal(key, from string) string {
 
 // p0NewChildRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED that refuses a new issue with no
 // priority of its own under parent, which reads P0, from a writer that is not parent's architect
-// (refuseNewChildP0WithoutScope). It says the three ways to proceed.
+// (RefuseNewChildP0WithoutScope). It says the three ways to proceed.
 func p0NewChildRefusal(parent string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: "+
 		"%s reads P0, so the new issue would take priority 0 from it. "+
@@ -60,11 +60,11 @@ func p0NewChildRefusal(parent string) string {
 		parent, parent, p0GrantClause)
 }
 
-// refuseP0WithoutScope checks a write that sets an issue's own priority to 0. It returns
+// RefuseP0WithoutScope checks a write that sets an issue's own priority to 0. It returns
 // the controller role when the writer needs and holds that authority. Without either that
 // role or the p0 scope, it returns 403 OAUTH_SCOPE_REQUIRED with a challenge naming p0.
 // Create checks once on the pool and again under the project owner lock, which PUT also
-// takes before changing the controller. PATCH applies this rule in decidePatchP0.
+// takes before changing the controller. PATCH applies this rule in DecidePatchP0.
 //
 // named is the priority the write names: nil for a write that names none and for one that clears
 // the priority, since neither makes it 0. stored is the issue's own stored priority, the column
@@ -72,7 +72,7 @@ func p0NewChildRefusal(parent string) string {
 // issue, which has none yet. A write makes the priority 0 when it names 0 and the issue's own is
 // not 0 already, so a write that keeps P0, lowers it or sets 1 to 3 needs no scope. A clear, and a
 // move under another parent, can still make the issue or an issue under it P0 by the priority it
-// takes from above. decidePatchP0 checks that after the issue's own priority.
+// takes from above. DecidePatchP0 checks that after the issue's own priority.
 func RefuseP0WithoutScope(ctx context.Context, q core.Queryer, writer core.IssueWriter, project string, named, stored *int) (string, error) {
 	if !makesP0WithoutScope(writer.Credential, named, stored) {
 		return "", nil
@@ -84,7 +84,7 @@ func RefuseP0WithoutScope(ctx context.Context, q core.Queryer, writer core.Issue
 	return "", core.MissingScopeError(model.ScopeP0, p0ScopeRefusal)
 }
 
-// makesP0WithoutScope is the rule of refuseP0WithoutScope as a predicate: whether a write that
+// makesP0WithoutScope is the rule of RefuseP0WithoutScope as a predicate: whether a write that
 // names named, on an issue whose own priority is stored, makes that priority 0 from a credential
 // that does not hold p0. It builds no refusal, so a caller that only asks whether a write could be
 // refused allocates nothing.
@@ -112,17 +112,17 @@ func passedDownPriority(key string, own, resolved *int, from *string) passedDown
 	return passedDown{priority: resolved, from: from}
 }
 
-// priorityMove is what a write that names the own priority or the parent of an issue does to what
-// the issue passes down, as readPriorityMove reads it once for the write. Each rule of such a
+// PriorityMove is what a write that names the own priority or the parent of an issue does to what
+// the issue passes down, as ReadPriorityMove reads it once for the write. Each rule of such a
 // write that turns on what the issue passes down follows from this one value: which issues under
 // it the write reads and locks, and the changed of the issue.updated it appends on each of them
-// (changed), and the p0 check of its move or clear (makesP0, decidePatchP0). The
+// (changed), and the p0 check of its move or clear (makesP0, DecidePatchP0). The
 // zero value moves nothing and refuses nothing: it is the move of a write that names neither field,
 // and of a key that no issue holds.
 type PriorityMove struct {
 	// found is whether an issue holds the key the move was read for.
 	found bool
-	// own is the issue's own priority before the write, the column refuseP0WithoutScope judges.
+	// own is the issue's own priority before the write, the column RefuseP0WithoutScope judges.
 	own *int
 	// project is the written issue's project, not the parent's.
 	project string
@@ -144,19 +144,19 @@ func (move PriorityMove) makesP0() bool {
 	return !core.IsPriorityZero(move.before.priority) && core.IsPriorityZero(move.after.priority)
 }
 
-// readPriorityMove reads through q what write, a write that names the own priority or the parent
+// ReadPriorityMove reads through q what write, a write that names the own priority or the parent
 // of the issue key, does to what key passes down. Before the write, that is key's own priority
 // where it has one, else the priority it resolves to (readIssuePriorityStanding). After it, it is
 // key's own priority after the write where it has one; else what its parent after the write passes
 // down, the parent the write names or the one key has where the write names none, read by the same
 // walk; else none, for a root with no priority. A parent that no issue holds passes down nothing:
 // the write's own read of its parent refuses it (validateIssueParent). A key that no issue holds
-// answers the zero priorityMove and reads no parent.
+// answers the zero PriorityMove and reads no parent.
 //
 // It takes no lock. writeIssue reads it once, under the locks of the trees of the issue and of the
 // parent it names, which every write of a priority or a parent in them takes, and before any owner
 // lock, so the priorities and the parents it reads stand until the write commits, and a write that moves nothing under key locks no issue there;
-// refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
+// RefuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func ReadPriorityMove(ctx context.Context, q core.Queryer, key string, write core.P0Write) (PriorityMove, error) {
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
@@ -195,8 +195,8 @@ func ReadPriorityMove(ctx context.Context, q core.Queryer, key string, write cor
 // priority it resolves to (refs.IssuePriorityTerms) and the issue that priority comes from (nil
 // where it is its own or there is none), and its project with whether that project is private.
 // readIssuePriorityStanding reads it: of the written
-// issue and its parent after the write for readPriorityMove, and of a new issue's parent for
-// refuseNewChildP0WithoutScope.
+// issue and its parent after the write for ReadPriorityMove, and of a new issue's parent for
+// RefuseNewChildP0WithoutScope.
 type issuePriorityStanding struct {
 	own, resolved *int
 	parent, from  *string
@@ -220,7 +220,7 @@ var issuePriorityStandingQuery = `
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
 // key that no issue holds. It takes no lock: a check under a write's locks reads what those locks
-// hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
+// hold still, and a check before them (RefuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q core.Queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
@@ -245,10 +245,10 @@ const (
 	patchP0InheritedNeedsController
 )
 
-// decidePatchP0 reports why a PATCH relies on controller authority, if at all. Without the
+// DecidePatchP0 reports why a PATCH relies on controller authority, if at all. Without the
 // p0 scope, a write of the issue's own priority to 0 needs that authority first. A move or clear
-// that changes the resolved priority from 1 to 3, or none, to 0 also needs it (priorityMove.makesP0).
-// move is what the write does to what key passes down, as readPriorityMove read it.
+// that changes the resolved priority from 1 to 3, or none, to 0 also needs it (PriorityMove.makesP0).
+// move is what the write does to what key passes down, as ReadPriorityMove read it.
 //
 // The rule is decided on key alone. Each issue under key whose own priority is none, with none
 // between it and key, resolves to what key passes down, which is key's own priority where key has
@@ -257,7 +257,7 @@ const (
 // resolves to its own priority where it has one, else to what its parent after the write resolves
 // to, else to none: a root with no priority. So a move of an issue that keeps a priority of its
 // own, and a move that leaves what key resolves to at 0, refuse nothing, and a detach never does
-// (movesOrClears).
+// (MovesOrClears).
 //
 // The move or clear is checked against the written issue's project, not the source of its P0.
 func DecidePatchP0(ctx context.Context, q core.Queryer, writer core.IssueWriter, project, key string, write core.P0Write, own *int, move PriorityMove) (patchP0Decision, error) {
@@ -280,7 +280,7 @@ func DecidePatchP0(ctx context.Context, q core.Queryer, writer core.IssueWriter,
 	return decision, nil
 }
 
-// recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
+// RecheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
 // session after the wait, and a match holds the binding until the patch commits.
 func RecheckPatchP0(ctx context.Context, q core.Queryer, matches func(context.Context, core.Queryer, string, string) (bool, error), decision patchP0Decision, project, key, session string, write core.P0Write, move PriorityMove) (string, error) {
 	if decision == patchP0NoController {
@@ -309,11 +309,11 @@ func patchP0Refusal(key string, write core.P0Write, move PriorityMove, decision 
 	return core.MissingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
 }
 
-// refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
+// RefuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
-// asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
+// asks. DecidePatchP0 checks the issue's own priority and what it inherits. Where the
 // credential does not hold p0, it reads what the close does to what key passes down on q, with no
-// lock held (readPriorityMove): key's own priority, its parent and the priority it resolves to,
+// lock held (ReadPriorityMove): key's own priority, its parent and the priority it resolves to,
 // and, for a close after which key resolves through a parent, that parent's. It answers the 403
 // itself where either rule refuses, so such a close settles nothing. The checks under the owner
 // lock decide each write this read lets through: a close whose priorities move between the two
@@ -331,7 +331,7 @@ func RefuseP0BeforeSettlement(ctx context.Context, q core.Queryer, writer core.I
 	return err
 }
 
-// refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
+// RefuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
 // parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
 // is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
@@ -342,7 +342,7 @@ func RefuseP0BeforeSettlement(ctx context.Context, q core.Queryer, writer core.I
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
 // a credential that proves it and a role publication that proves the daemon's session. While the
 // setting is off, a credential such as the shared token can name the session it acts as. A create
-// that names a priority of its own is not asked: refuseP0WithoutScope judges it alone.
+// that names a priority of its own is not asked: RefuseP0WithoutScope judges it alone.
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent

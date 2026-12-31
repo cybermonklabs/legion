@@ -325,7 +325,7 @@ func (w *failAfterArmedWriter) Write(p []byte) (int, error) {
 
 // TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd checks that when compressingWriter.finish fails
 // to write the gzip trailer after a handler returns on any route:
-//   - with a live request context, compressAnswers records stream_end=write and panics with
+//   - with a live request context, CompressAnswers records stream_end=write and panics with
 //     http.ErrAbortHandler so the access log line marks aborted=true and stream_end=write;
 //   - with a cancelled request context (client closed), it marks the client's close (status=499)
 //     with no aborted and no stream_end.

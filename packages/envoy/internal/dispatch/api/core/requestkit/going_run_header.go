@@ -17,7 +17,7 @@ func AuthorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) 
 	}
 }
 
-// withinGoingRun admits it and writeRequestFields digests it: the parsed uuid's own spelling, where
+// WithinGoingRun admits it and writeRequestFields digests it: the parsed uuid's own spelling, where
 func GoingRunNamed(named []string) (string, bool) {
 	if len(named) != 1 {
 		return "", false
@@ -29,8 +29,8 @@ func GoingRunNamed(named []string) (string, bool) {
 	return parsed.String(), true
 }
 
-// goingRunRefused is a request whose run withinGoingRun refused and left to its Idempotency-Key,
-// key, which login's key row held an answer for when withinGoingRun looked: the key layer answers
+// GoingRunRefused is a request whose run WithinGoingRun refused and left to its Idempotency-Key,
+// key, which login's key row held an answer for when WithinGoingRun looked: the key layer answers
 type GoingRunRefused struct {
 	Login, Key string `json:"-" dispatch:"private"`
 }

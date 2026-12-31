@@ -410,7 +410,7 @@ func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 //     wrote; null for one no event dates (reason E).
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
-//     (acceptDelivery, api/message_delivery.go).
+//     (acceptDelivery, api/conversations/message_delivery.go).
 //   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
 //     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.

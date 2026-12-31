@@ -353,7 +353,7 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// DELETE route the rules of /api/v2 bind (apiRoute.V2Bound: neither a test hook nor a row marked
 // OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
@@ -380,8 +380,8 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. Both run under decideBrokerToken. The document socket separately restricts the
-// credentials it admits (documentSocketHandler). The server also holds the event stream relay,
+// websocket. Both run under DecideBrokerToken. The document socket separately restricts the
+// credentials it admits (DocumentSocketHandler). The server also holds the event stream relay,
 // which every events subscription reads and which starts its own listening connection on the
 // first of them, also on lifetime. lifetime is the process's own context, cancelled when the
 // server is shutting down (server.lifetime says what else it ends).
@@ -504,7 +504,7 @@ type Background struct {
 	// TimeAuth wraps a handler mounted beside the API route table that resolves a caller (the
 	// /auth routes that resolve one, the RUM forward and the GitHub proxy) so each request carries
 	// an authentication-time accumulator observed once the handler
-	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
+	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (TimeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
 	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
@@ -518,7 +518,7 @@ type Background struct {
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
 	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
-	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	// ones, until ctx ends (going.Server.RunChangePlanner). Wait joins it.
 	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
@@ -553,7 +553,7 @@ func (s *server) waitBackground() {
 // relay a test waits out before its database closes. It is also called with an empty Deps, so it
 // must stay cheap and must not dial or read the nil Store: whatever reaches the database or the
 // network starts later, from a handler, the relay's first subscriber or the hub's, or on a
-// goroutine of its own, as the event log's boot mark does (takeBootMark), for a server that has a
+// goroutine of its own, as the event log's boot mark does (TakeBootMark), for a server that has a
 // Store. The test hooks' listener is one of those: it needs Deps.TestHooks on and a Store and
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
@@ -735,15 +735,15 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	if route.StatusChangeForm {
 		handler = requestkit.AddChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
-	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
+	// The access-log line is outermost but for the authentication time (TimeAuth), the mount and
+	// the writers that answer nothing themselves - on /api/v1 the Link writer (LinkSuccessor), and
 	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
 	// refused login, an early answer the drain held - and the caller the first of them resolved.
 	// Compression sits just inside it, with nothing between them but the conditional-read layer,
 	// so every one of those answers is compressed for a caller that
 	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
 	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
-	// after it are the socket's (compressAnswers). The route and its version are put on the request
+	// after it are the socket's (CompressAnswers). The route and its version are put on the request
 	// before any of them, so every layer that refuses answers for the version, and the code behind
 	// reads the route rather than the path (withMountedRoute).
 	served := requestkit.CompressAnswers(handler)
@@ -757,7 +757,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.Clock(), s.Deps.Logger, s.Deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed once,
-	// however many layers inside resolved its caller: as its line is written (timeAuth), or, for an
+	// however many layers inside resolved its caller: as its line is written (TimeAuth), or, for an
 	// event stream, as its admission ends (observeAndClearAuthTime).
 	served = requestkit.Of(s.Server).TimeAuth(served)
 	if route.Version == core.ApiV1 {
@@ -903,7 +903,7 @@ func routeLayerTable() []routeLayer {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
-		// (withinGoingRun). A refused request whose key already holds an answer still reaches
+		// (WithinGoingRun). A refused request whose key already holds an answer still reaches
 		// the keyed layer, which answers it from that key alone and never runs its handler
 		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
 		// handler runs a write for a run this check did not admit. Inside the keyed layer the
@@ -953,7 +953,7 @@ func routeLayerTable() []routeLayer {
 		// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 		// comment's create an issue, of a project its caller does not read is marked before any layer
 		// or the handler reads it, and each read of it by its name answers as for a name no row has
-		// (withinSeenTarget).
+		// (WithinSeenTarget).
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return apiaccess2.Of(s.Server).WithinSeenTarget(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
@@ -1054,23 +1054,23 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
 // (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
 // wait with its request. A check that closes the socket while that read waits cancels it with the
-// socket's context (whileCallerResolves), and the gate answers what the check found, not the read
-// it cut (writeSocketRefusal). With no check's end held, as when the client went away, the read's
+// socket's context (WhileCallerResolves), and the gate answers what the check found, not the read
+// it cut (WriteSocketRefusal). With no check's end held, as when the client went away, the read's
 // own error stands.
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	liveUpgradeResolved(r)
 	return (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 }
 
-// awaitLiveUpgrade puts a fresh liveUpgradeResolvedKey channel on each live socket's request,
-// outside whileCallerResolves, so the checks' copy of the request carries it.
+// awaitLiveUpgrade puts a fresh LiveUpgradeResolvedKey channel on each live socket's request,
+// outside WhileCallerResolves, so the checks' copy of the request carries it.
 func awaitLiveUpgrade(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(context.WithValue(r.Context(), requestkit.LiveUpgradeResolvedKey{}, make(chan struct{}))))
 	}
 }
 
-// liveUpgradeResolved closes the liveUpgradeResolvedKey channel r carries, where it carries one.
+// liveUpgradeResolved closes the LiveUpgradeResolvedKey channel r carries, where it carries one.
 // It runs once for each upgrade (liveSocketViewer): a second close would panic.
 func liveUpgradeResolved(r *http.Request) {
 	if resolved, ok := r.Context().Value(requestkit.LiveUpgradeResolvedKey{}).(chan struct{}); ok {
@@ -1079,7 +1079,7 @@ func liveUpgradeResolved(r *http.Request) {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
+// request: transaction tracking, as TrackTransactions marks it, and every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
@@ -1156,7 +1156,7 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
+// then method), followed by the mounted caller-introspection routes (CallerIntrospectionRefusalSuffix).
 // It is built once from the rows of the route table (register), so it names every such route a
 // running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
 // of the results list is a /api/v1 route.

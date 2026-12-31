@@ -29,9 +29,9 @@ const (
 	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
 	// that priority is already 0. A move under another parent or a clear of the issue's own
 	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
-	// (api's decidePatchP0). A detach never makes an issue P0.
+	// (api's DecidePatchP0). A detach never makes an issue P0.
 	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
-	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// unless the writer's session is that parent's architect (api's RefuseNewChildP0WithoutScope).
 	// A broker credential that proves the controller session of the written issue's project can
 	// make these P0 writes without the scope, subject to the credential's project restriction.
 	// A person's own sign-in holds it. A personal token holds it only where its maker
@@ -178,7 +178,7 @@ func (c *Credential) IsPerson() bool {
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
 // may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// resolves to no project or to nothing is refused it (api/usecases/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`

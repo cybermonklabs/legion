@@ -615,7 +615,7 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
+// body was read (RefuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})

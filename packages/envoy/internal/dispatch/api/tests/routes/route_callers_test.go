@@ -41,7 +41,7 @@ import (
 // enforce: every row of the route table, with the test hooks off and on, at each version it mounts
 // at, and each socket of socketMounts, on a server whose document service serves the document
 // socket. It fails for a row or a socket that states no rule or one register cannot mount
-// (callerRuleRefusals), for a mount register makes that no declaration names, and for a row or a
+// (CallerRuleRefusals), for a mount register makes that no declaration names, and for a row or a
 // socket nothing mounts. It logs each row and each socket with its rule, and how many routes state
 // each kind of rule.
 func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
@@ -100,7 +100,7 @@ func ruleText(rule core.CallerRuleForTest) string {
 }
 
 // TestRegisterRefusesARouteWithNoCallerRule: register refuses a table that holds a route the
-// router cannot hold to a caller rule, naming it (callerRuleRefusals): a route file's declaration
+// router cannot hold to a caller rule, naming it (CallerRuleRefusals): a route file's declaration
 // and a row file's row with no rule, a bearer rule naming no code or one no bearer route gives, a
 // rule of any other kind naming a code of its own, which its kind fixes, a Legion daemon's rule
 // naming no record, a rule that reads a path value its route's path does not hold, a write into
@@ -221,7 +221,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 
 // TestEveryKindStatesTheFactsTheRouterReadsOfIt holds each kind of caller rule route_callers.go
 // declares to the facts the router reads of it (callerKindFacts.lacks), which register refuses a
-// kind without (callerRuleRefusals), and lacks to name each fact a kind's facts leave out: the auth
+// kind without (CallerRuleRefusals), and lacks to name each fact a kind's facts leave out: the auth
 // the route indexes name, a code for a kind that refuses a caller, a part of the gate that gives a
 // code the kind states, the message it is written with, the service list of a kind that refuses an
 // account outside its list, and the part of the gate that holds a caller to a list the kind names.

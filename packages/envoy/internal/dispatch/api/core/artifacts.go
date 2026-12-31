@@ -177,7 +177,7 @@ func ParseArtifactID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
-// of a document hidden from its request's caller (withinSeenDocument).
+// of a document hidden from its request's caller (WithinSeenDocument).
 func artifactNotFound() error {
 	return Errorf(apicode.ArtifactNotFound, "artifact not found")
 }

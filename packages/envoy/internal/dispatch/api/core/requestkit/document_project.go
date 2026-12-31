@@ -15,7 +15,7 @@ func ReadsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
 	return of == ProjectPathMarkedDocument || of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
+// or as a mark's target, the paths WithinSeenDocument holds: the 404 the route gives an id that
 func (s *Server) MissingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {

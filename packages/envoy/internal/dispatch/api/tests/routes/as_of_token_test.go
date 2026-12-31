@@ -254,7 +254,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 // read-only token that carries a cut are each 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the
 // socket, and no socket opens: a socket delivers the present as it changes, so it holds no past
 // answer. The token is sent through each socket's own chain (liveSocketHandler,
-// documentSocketHandler), with the socket replaced by a counter, which shows the socket never
+// DocumentSocketHandler), with the socket replaced by a counter, which shows the socket never
 // opens, and through the mounted server, which shows the refusal is what a client is answered. The
 // control is the same broker-issued token with no cut: both sockets then answer 403
 // READ_ONLY_TOKEN instead, so the cut decides which refusal the caller receives.

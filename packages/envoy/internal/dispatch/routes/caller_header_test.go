@@ -566,7 +566,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //     caller's resolution;
 //   - no answer's body differs from what the chain beneath the header wrote: its length is the
 //     bytes its access-log line counted. The header's writer is outermost, outside the line, as
-//     the Link writer of /api/v1 is (linkSuccessor), so a writer that added, dropped or changed a
+//     the Link writer of /api/v1 is (LinkSuccessor), so a writer that added, dropped or changed a
 //     body byte's count makes the two differ; a socket's upgrade has no body of the route's and is
 //     not counted.
 //

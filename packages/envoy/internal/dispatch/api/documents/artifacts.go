@@ -1624,7 +1624,7 @@ func editedDocumentRefusal(ctx context.Context, q core.Queryer, artifact model.A
 	return nil
 }
 
-// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
+// refuseRetiredUnderOwnerLock is RetiredDocumentRefusal's answer for artifact, named name by a
 func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
@@ -1660,7 +1660,7 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
+// The places that refuse an upload ask it before they compare kinds (RefuseUploadBeforeItsObject,
 func fileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil

@@ -275,11 +275,11 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // (lockArtifacts) before the read due a roomReadInterval after the upgrade, which then waits on the
 // lock (lockWaiters). The row moves the server's clock on a check at a time, through the moment the
 // next read is due and one check past it, each check returning: a read due at a check's moment
-// starts before that check returns (whileCallerResolves), and none has. Once the lock goes, the
+// starts before that check returns (WhileCallerResolves), and none has. Once the lock goes, the
 // held read answers and the read due meanwhile starts with the clock unmoved, and answers too; the
 // socket stays open, since its person still reads the project.
 //
-// Control: the loop taking the read's timer while a read is in flight (whileCallerResolves without
+// Control: the loop taking the read's timer while a read is in flight (WhileCallerResolves without
 // its roomRead == nil guard) starts a second read at the next read's moment, and the row fails at
 // its count of reads started while the first was held.
 func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {

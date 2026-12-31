@@ -1028,7 +1028,7 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 ## Key fill
 
-One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
 
@@ -1114,7 +1114,7 @@ Nobody knows who wrote a text without such a receipt, so its delivery gets the p
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
 
-Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
+Session tuple marks have a worker of their own (`usecases.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 While nobody is a limited member, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.

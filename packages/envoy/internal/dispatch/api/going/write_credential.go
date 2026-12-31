@@ -20,7 +20,7 @@ import (
 // A write that waits for a lock reads committed, so tx sees an end that another transaction stored
 // during the wait. A tx of one snapshot, as a page's continuation opens, stores nothing that a
 // person wrote. An end that tx stored itself passes: a token can revoke itself. A question that
-// leaves the process has commitAnswerBound, since the locks are held meanwhile, and none answered is
+// leaves the process has CommitAnswerBound, since the locks are held meanwhile, and none answered is
 // an outage.
 //
 // A membership confirmation that lapsed during the wait ends no sign-in: the next request renews it.

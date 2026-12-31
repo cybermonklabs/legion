@@ -23,7 +23,7 @@ import (
 
 // TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead: a create the gate
 // would have refused, let in unchecked because the refusal's record could not be written, keeps a
-// near_copy_check note that names the near copy (nearCopyCheckUnrecorded). bob makes such a create
+// near_copy_check note that names the near copy (NearCopyCheckUnrecorded). bob makes such a create
 // under a key while another transaction holds near_copy_checks, as
 // TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing makes one. The repeat with nothing
 // changed is the first answer byte for byte. Once alice keeps the near copy to herself, with its

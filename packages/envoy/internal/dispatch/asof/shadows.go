@@ -131,7 +131,7 @@ func templateOf(s shadow) shadowTemplate {
 //     version the review's carry followed, or nothing, and a carry was a carry from its insert,
 //     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
-//     accept of a suggestion (api/comment_actions.go).
+//     accept of a suggestion (api/core/requestkit/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
@@ -414,7 +414,7 @@ var MachineryTables = map[string]string{
 		"It holds no Dispatch content.",
 	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
 		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
-		"binds that rule, at the present and at a cut (api/core/search.go, searchOwnedReadable), and reads who may see what as " +
+		"binds that rule, at the present and at a cut (api/search/searchkit/search.go, searchOwnedReadable), and reads who may see what as " +
 		"it stands now. It holds no Dispatch content.",
 }
 

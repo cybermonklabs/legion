@@ -18,7 +18,7 @@ import (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on events.EventsChannel, at most once each core.SearchItemsWorkerGap,
+// then on each signal of wake, a wake on events.EventsChannel, at most once each searchkit.SearchItemsWorkerGap,
 // until ctx ends. A statement that queued a row notifies that channel at its commit (migration
 // 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
 // events.LogWaker signals it with no notification for as long as the queue holds a row. So the
@@ -44,7 +44,7 @@ import (
 // It takes no lease of the lease pool. Each batch tries for a lease of its own transaction, and a
 // pass that finds another process's batch holding it ends without waiting. No notification says that
 // the other batch ended, or that its process stopped and left its rows, so the refused worker passes
-// again after core.SearchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
+// again after searchkit.SearchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
 // lease. With the lease, a batch takes the one advisory lock every writer of search_items and of its
 // counts takes before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction
 // that takes that lock without the lease: a batch of the BM25 counts fill or of the search word
@@ -55,8 +55,8 @@ import (
 // this process, and the pass goes on with the rows of other items. The list has one wait, and until it
 // ends no batch takes a row of a listed item, one that a new write queued included. The wait starts
 // again where the limit ends an item after the last one was over, whether the item was on the list or
-// joins it. Each is twice as long as the one before, from core.SearchItemsWorkerRetry up to
-// core.SearchItemsWorkerRetryMax, until the list is empty.
+// joins it. Each is twice as long as the one before, from searchkit.SearchItemsWorkerRetry up to
+// searchkit.SearchItemsWorkerRetryMax, until the list is empty.
 //
 // After the wait a pass retries the list, between two full batches too. The limit ends at most one try
 // in a retry: the pass tries the items one at a time, the one listed first before the others, and stops

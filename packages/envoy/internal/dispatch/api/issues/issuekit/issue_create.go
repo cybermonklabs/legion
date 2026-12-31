@@ -70,7 +70,7 @@ type CreateIssueInput struct {
 	waits     core.IssueWaitsInput
 	// Advances is the priorities the new issue advances, a list of priority ids. A create
 	// carries the whole list and no revision, and is never refused for it: the issue holds no
-	// relation yet, so there is no read to be answering (refuseAdvancesRevision).
+	// relation yet, so there is no read to be answering (RefuseAdvancesRevision).
 	Advances   []string        `json:"advances"`
 	External   string          `json:"external"`
 	Force      bool            `json:"force"`
@@ -399,7 +399,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		// seed, its version, its task count off the tree the seed stored,
 		// and its references. documentReadBack is the rendering the seed stored, read back by its own
 		// parse, which the advice's blocks read in place of parsing the same markdown again
-		// (documentBlocksFor).
+		// (DocumentBlocksFor).
 		seedCtx := documentCtx
 		if gate != nil {
 			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
@@ -436,7 +436,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		parentRef = &parentKey
 	}
 	// A new issue is in triage (the column's default), and its row - its labels and its parent -
-	// is not written yet (writeAdviceBefore).
+	// is not written yet (WriteAdviceBefore).
 	advice := documentkit.Of(s.Server).WriteAdviceBefore(
 		r.Context(), tx, core.RouteName(r.Context()), key, actor, model.IssueStatusTriage,
 		documentkit.AdviceIssueRow{Project: input.Project, Parent: parentRef, Labels: labels}, documentkit.AdviceAsks{},
@@ -644,7 +644,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
 	// access-log line's related_check_ms holds the work above since then and the check's
 	// related_checks row write; its wait on its meaning half ends once the gate's time and that
-	// time have together taken the write's search budget (writeMeaningDeadline).
+	// time have together taken the write's search budget (WriteMeaningDeadline).
 	var gateTook time.Duration
 	if nearCopyStep.MS != nil {
 		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
@@ -746,7 +746,7 @@ type nearCopyOutcome struct {
 	// NearCopyCheck is advice.suggestions.near_copy_check: why the create went in unchecked,
 	// empty when the gate answered.
 	NearCopyCheck string
-	// Check is the gate's answer as its near_copy_checks row records it (recordNearCopyCheck),
+	// Check is the gate's answer as its near_copy_checks row records it (RecordNearCopyCheck),
 	// nil for a create the gate never ran for.
 	Check *graphkit.NearCopyCheck
 	Step  accesslog.CreateStep

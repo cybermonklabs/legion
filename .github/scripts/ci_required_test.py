@@ -812,7 +812,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')

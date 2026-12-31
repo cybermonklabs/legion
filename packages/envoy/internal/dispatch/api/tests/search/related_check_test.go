@@ -665,7 +665,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 }
 
 // An edit's ask blocks are all checked under one allowance of the edit's own, and that
-// context ends with the check's own cause (relatedBounds): a keyword stage held past it answers
+// context ends with the check's own cause (RelatedBounds): a keyword stage held past it answers
 // every block that its check was not made for time, and records each as timeout. Were the cause
 // left off, each block's check would read its context's end as the request that ran it going away
 // and record cancelled, which the records route does not count as skipped for time.

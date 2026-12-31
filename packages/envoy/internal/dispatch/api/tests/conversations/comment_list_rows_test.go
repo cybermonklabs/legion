@@ -145,7 +145,7 @@ func abbreviate(answer []byte) string {
 // block changes with no write of the reply, so every build reads that block again. The texts hold
 // characters the list's encoder escapes, which an encoder of the kept rows that wrote them as they
 // are would not. The watermark's table truncated, as a restore truncates it, gives it new storage
-// (commentListStamp), so the next read builds the list whole.
+// (CommentListStamp), so the next read builds the list whole.
 func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTL")
@@ -508,7 +508,7 @@ func requireListAsReadWhole(t *testing.T, world *testserver.AsOfThreadWorld, lis
 // A database restored under a running server takes a list's history back, and the writes since
 // raise its watermark again, up to the kept one or past it: their marks then sit at or below the
 // kept watermark, where a build from the kept list does not look. The restore gave the list's
-// tables new storage (commentListStamp), so the next read builds the list whole and answers what
+// tables new storage (CommentListStamp), so the next read builds the list whole and answers what
 // the database holds, on an issue's list and on a project document's.
 func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.T) {
 	t.Parallel()
@@ -553,7 +553,7 @@ func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.
 
 // The writes after a restore can bring both counters an issue's list validator stands on, its
 // watermark and the issue's last_seq, to the values a kept answer was read at, with other
-// comments. The storage the restore rewrote is hashed beside them (commentListETag), so the
+// comments. The storage the restore rewrote is hashed beside them (CommentListETag), so the
 // validator given before the restore is not answered 304, and the answer kept under it is not
 // written: the read answers what the database holds.
 func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt(t *testing.T) {
@@ -723,7 +723,7 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 // row again, which the lists' stamp reads (commentListStorageSQL), so a read after it is enabled
 // again as the migration made it builds the list whole and answers without the deleted comment.
 // While the trigger stays disabled, writes move nothing the stamp holds, so no storage stands then
-// (commentListStamp.settle): a second delete in that state still gets the whole list, never a 304
+// (CommentListStamp.settle): a second delete in that state still gets the whole list, never a 304
 // to the validator before it.
 func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 	t.Parallel()
@@ -762,7 +762,7 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 
 // A trigger the lists' stamp expects that is missing, or that fires in ordinary sessions only as a
 // data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL), leaves the stamp no
-// storage, and writes may then move no watermark (commentListStamp.settle): every read builds the
+// storage, and writes may then move no watermark (CommentListStamp.settle): every read builds the
 // list whole, under a validator no other read is given, and neither the list nor its answer is
 // kept for a read that could not take them. In each state a comment is then deleted and another
 // edited under session_replication_role = replica, which the second state's trigger passes, and

@@ -22,7 +22,7 @@ func (s *Server) MeaningSlotWaitBound() time.Duration {
 	return cmp.Or(s.SlotWait, core.MeaningSlotWait)
 }
 
-// meaningSearchSlots is the process's one meaningSlots, which every route and direct server
+// meaningSearchSlots is the process's one MeaningSlots, which every route and direct server
 // caller shares; the first call makes it.
 func (s *Server) MeaningSearchSlots() core.MeaningSlots {
 	s.MeaningSlotsOnce.Do(func() {

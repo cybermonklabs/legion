@@ -533,7 +533,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 // INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
+// one every early answer waits behind (DrainBeforeAnswer), here an upload to a closed issue and a
 // message pressed by another login, and the keyed layer's reading of a repeat found in flight.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
@@ -645,7 +645,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 // INFRA-258. A client that asks to be told to continue before it
 // sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
 // sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
-// reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat
+// reads such a body: the drain leaves it (DrainBeforeAnswer), and the keyed layer answers a repeat
 // found in flight at once rather than reading it to judge its digest. A read would have net/http
 // send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {

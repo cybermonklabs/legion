@@ -169,7 +169,7 @@ func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key s
 }
 
 // TestACheckedAdmissionTakesTheDependencyLock: the daemon's checked admission reads the issue's
-// blockers (checkIssueAdmission) under the dependency locks, so it queues behind a transaction that
+// blockers (CheckIssueAdmission) under the dependency locks, so it queues behind a transaction that
 // holds the deployment's dependency lock and is admitted once that commits.
 func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -185,7 +185,7 @@ func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 }
 
 // TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission is the race the dependency lock of
-// a reopen guards. The checked admission of X reads its blocker B as done (checkIssueAdmission);
+// a reopen guards. The checked admission of X reads its blocker B as done (CheckIssueAdmission);
 // before the admission commits, B's reopen is sent. Nothing else orders the two under READ
 // COMMITTED: each locks its own issue's owner and row. A reopen that took no dependency lock would
 // commit first, and the admission would then commit X in_progress on a blocker no longer met.

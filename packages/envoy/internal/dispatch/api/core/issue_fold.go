@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueFold is carried from the PATCH input to the existing status decision and issue.closed.
+// IssueFold is carried from the PATCH input to the existing status decision and issue.closed.
 type IssueFold struct {
 	Target      string `json:"-" dispatch:"private"`
 	Reason      string `json:"-" dispatch:"private"`

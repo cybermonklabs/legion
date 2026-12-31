@@ -18,7 +18,7 @@ import (
 )
 
 // TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument: the guard the test binary puts around
-// every /api/v2 route (heldV2Answers) keeps each refusal body a route in the problem form answers,
+// every /api/v2 route (HeldV2Answers) keeps each refusal body a route in the problem form answers,
 // and the check that ends the run (takeHeldV2Refusals) fails on a body that holds to no schema the
 // route's operation declares at its status, naming the route, its status and its code, and passes
 // a body that holds to one. A route in the plain form is not held, so its body is kept nowhere.

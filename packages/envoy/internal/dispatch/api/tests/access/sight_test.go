@@ -150,7 +150,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == core.SightPathForTest && api.ServerHeldByTheHiddenTargetCheckForTest(fixture.Rig.Served, route):
-						// The hidden-target check outside the gate (withinSeenTarget) is the one check
+						// The hidden-target check outside the gate (WithinSeenTarget) is the one check
 						if runs != 0 && !marked || testserver.RefusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -170,7 +170,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case hiddenPrivate && login == apitest.SightOutsider && (route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest) &&
 						testserver.DocumentPathOf(route) == core.ProjectPathArtifactForTest && !strings.Contains(route.Pattern, "{kind}"):
-						// route the gate does not hold (withinSeenDocument) answers a document it
+						// route the gate does not hold (WithinSeenDocument) answers a document it
 						byID := requestkit.ReadsDocumentByIDForTest(route, usecases.DocumentRowOfForTest(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the document check's answer of a missing document",
@@ -312,7 +312,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 // TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: on a write the gate judges, sightOutsider's
 // rename of HIDDEN's issue with a body the route's decoder refuses (a number where the title goes)
 // is answered the gate's 404, as the same rename of an issue nobody holds is, and not the
-// decoder's 400. A comment's create is judged by the hidden-target check alone (withinSeenTarget),
+// decoder's 400. A comment's create is judged by the hidden-target check alone (WithinSeenTarget),
 // which hands the same kind of undecodable comment on HIDDEN's issue on marked, so the decoder's
 // 400 answers it as it answers the comment on an issue nobody holds: one answer for both. Neither
 // refusal claims its idempotency key: the key, sent again with a body the route takes on SEEN's
@@ -403,7 +403,7 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	}
 }
 
-// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of sightClassRefusals to the made-up
+// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of SightClassRefusals to the made-up
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()

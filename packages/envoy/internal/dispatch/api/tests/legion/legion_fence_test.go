@@ -55,7 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar, one row each, on a
+// TestTheLegionEpochHeaderParses holds ParseLegionEpoch to the header's grammar, one row each, on a
 // write of the FENCEA daemon: each request is read off the wire by net/http (http.ReadRequest), so
 // a value is what net/http's own trim of a field line leaves. FENCEA/1, FENCEA/2 with a space
 // before and after it, and FENCEA/9223372036854775807 take; no field line is a write that names no
@@ -1229,7 +1229,7 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 // replay that counts nothing, and the GET answers 3. A read counts nothing of either counter.
 //
 // The read holds a private project to the callers that see it, by the request's one read of what
-// its caller sees (the sight gate, SightPath, and getLegionFence): its owner at a browser and a
+// its caller sees (the sight gate, SightPath, and GetLegionFence): its owner at a browser and a
 // token of the owner that lists it read its fence; another person at a browser, a token of the
 // owner that lists another project, and another project's daemon are each answered 404
 // PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
@@ -1689,7 +1689,7 @@ func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
 // TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence: an epoch-2 write of FENCEA's daemon
 // passes the first check at fence 2 and is held there (AfterFenceCheck); FENCEA's fence is raised
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
-// of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
+// of LegionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
 // check="transaction", which the first check's refusal does not add to its own line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -1857,7 +1857,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     pass the gate, which a raise from 4 to 5 holds (AfterRaiseGate), before the server's fake
 //     clock moves to their bound; the related-check record's first attempt then begins on that
 //     expired context and fails before any statement. Each of the two records is retried in the
-//     background (retryRecord; persistSuggestions logs its failure and is not retried); released,
+//     background (RetryRecord; persistSuggestions logs its failure and is not retried); released,
 //     the raise commits 5, and each retry, which takes the create's fence step over, reads 5 and is
 //     refused: no row of either commits after the raise returned.
 //
@@ -2186,7 +2186,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 
 // TestAKeyedDaemonWriteKeepsItsCommitMark: with FENCEA's fence at 2, a keyed
 // write of FENCEA's daemon at FENCEA/2 at /api/v2 is stored, and its key is marked committed in its
-// own transaction (markRequestKeyCommitted, the commit mark the transaction takes after the fence's
+// own transaction (MarkRequestKeyCommitted, the commit mark the transaction takes after the fence's
 // step) with its answer kept; a repeat under the key is answered that answer, a replay, and runs no
 // transaction.
 func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {

@@ -23,7 +23,7 @@ func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
 	return core.ProjectPathNoneForAPI
 }
 
-// withinSeenDocument holds a route the sight gate admits every full member to while no statement
+// WithinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
 	if route.Sight != core.SightUntilPrivateForAPI && route.Sight != core.SightOpenOnlyForAPI || of == core.ProjectPathNoneForAPI {
@@ -38,7 +38,7 @@ func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
-// hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
+// HiddenDocumentAnswer is what route answers a request WithinSeenDocument finds naming a document
 func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathForAPI, handler http.HandlerFunc) http.HandlerFunc {
 	missing := requestkit.Of(s.Server).MissingDocumentAnswer(route)
 	if !requestkit.ReadsDocumentByID(route, of) {

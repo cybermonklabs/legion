@@ -36,7 +36,7 @@ import (
 //
 // Its controls are the ask create's node write skipped (asks/open.go): held at the ask's node, the
 // path then waits at the author follow's node write rather than its own, or at none; the session
-// reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
+// reply's node write moved after its row (api/conversations/message_delivery.go insertSessionReply): held at the
 // reply's node, the path then already holds the lock its row takes, and held at its row, it holds
 // no lock of its node; the removal's gone statement moved after the row's delete
 // (api/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved

@@ -391,7 +391,7 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
+// (markHiddenMarkTargets, by the rule WithinSeenDocument and WithinSeenTarget state).
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
@@ -432,7 +432,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
+// checks in front of it (WithinSeenDocument, WithinSeenTarget), so this reads nothing for it, nor
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
 		return r, nil

@@ -63,8 +63,8 @@ import (
 // the statement on the issue list, which reads no 57014 of its own, and on each route that reads a
 // 57014 as its own statement bound, which are the references read's closure (issueClosure), the
 // references list's read of its excerpts' whole texts (graphExcerptBlockTexts), search
-// (core.SearchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
-// write advice (core.ReadOnSavepoint) and a document's removal under the bound of one server
+// (searchkit.SearchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
+// write advice (documentkit.ReadOnSavepoint) and a document's removal under the bound of one server
 // transaction (stoppedBeforeCommit). On each route that reads its own bound, a live request whose
 // statement is held the same way past that bound still answers the bound; the references list
 // answers its excerpt with the task form's empty comment drawn, as it draws it when no whole text
@@ -112,7 +112,7 @@ import (
 // request's 57014 and the abort handler marking no line (accesslog.MarkClientEnded), and the
 // closure's line reads 500 with an error line; the abort handler marking no line, and the
 // issue-state read's line reads 200. Write advice has no control: a client's close ends the advice
-// read, and core.ReadOnSavepoint's end then runs on the ended context, which pgx refuses before it
+// read, and documentkit.ReadOnSavepoint's end then runs on the ended context, which pgx refuses before it
 // sends it, so no 57014 reaches its reading.
 func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
@@ -615,7 +615,7 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 //
 // Control: a live socket's context without its mark (accesslog.EndsWithItsClient in liveSocket)
 // closes the connection of the subscription's read, and a check's context without it
-// (whileCallerResolves) closes that of the project read.
+// (WhileCallerResolves) closes that of the project read.
 func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 	t.Parallel()
 	type socket struct {

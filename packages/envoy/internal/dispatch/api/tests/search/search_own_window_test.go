@@ -314,7 +314,7 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget holds the own-window budget to the windows
 // the reader may see (searchOwnWindowLeg's walk): in the private-node fixture, the public document
 // gets one more window, over its first block alone and near the query, and as many windows over
-// the block its author keeps to herself as the document budget (searchOwnWindowDocumentWindows),
+// the block its author keeps to herself as the document budget (SearchOwnWindowDocumentWindows),
 // so all its windows pass the budget and its visible ones do not. For the second person the
 // document ranks and names its block exactly as it does with those hidden windows removed, so a
 // hidden block's size changes nothing that reader's search answers. For the author, who may see

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryMutatingRouteIsClassed: undecidableWrites, the walk register refuses a route table by,
+// TestEveryMutatingRouteIsClassed: UndecidableWrites, the walk register refuses a route table by,
 // names a mutating row with no class and a row classed as a project's write whose address names
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {

@@ -108,7 +108,7 @@ func (s *Server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
+	// (WithinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}

@@ -141,7 +141,7 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
 	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
-	// two paths (servedDeclarations) and register starts the hooks' fan-out (startTestHooks). It is
+	// two paths (ServedDeclarations) and register starts the hooks' fan-out (StartTestHooks). It is
 	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
 	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
@@ -159,18 +159,18 @@ type Deps struct {
 	// hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves). Each closes at the first check that refuses the caller.
+	// (WhileCallerResolves). Each closes at the first check that refuses the caller.
 	//
 	// It is also how old a write's last credential resolution may be when more of its body comes
-	// (lateBodyAsk), before its first storing write takes a connection after a GitHub read or
-	// archive check, or, on a broker token, before that write commits (withWriteCredentialCheck). A
+	// (LateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (WithWriteCredentialCheck). A
 	// credential that no longer resolves refuses the write.
 	//
 	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
 	// and no introspection. A late body on a person's pod's token still reads its session's move
-	// (session_moves) each time (callerResolvesAgain). How soon a revoked credential's sockets
-	// close is said at defaultCredentialCheck for a broker token, and at defaultSocketCheckBound
+	// (session_moves) each time (CallerResolvesAgain). How soon a revoked credential's sockets
+	// close is said at defaultCredentialCheck for a broker token, and at DefaultSocketCheckBound
 	// for a sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
@@ -280,13 +280,13 @@ type Deps struct {
 	// answers every map 404.
 	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the check on which a socket
-	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
+	// resolves its caller again (WhileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
-	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
+	// window's expiry or the freshness verdict's crossing (register's HubClockOf), the bound on
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
+	// window, the related-item check's allowance (RelatedBounds), an agent view's wait for its
 	// replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
@@ -298,13 +298,13 @@ type Deps struct {
 	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
-	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
-	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
+	// settlement and release bookkeeping bounds (ClaimRequestKey, SettleRequestKey,
+	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, RenewRequestKeyLease),
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
-	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (duplicateGate,
+	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -459,7 +459,7 @@ const SearchBusyRetryAfterSeconds = 1
 // set server.slotWait (meaningSlotWaitBound).
 const MeaningSlotWait = 2 * time.Second
 
-// meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
+// MeaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
 // waits up to meaningSlotWaitBound for a shared slot, and searches by keywords alone when none
 // came free (runKeywordBusy). A search of the present whose kinds run no meaning arm takes a
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
@@ -470,18 +470,18 @@ type MeaningSlots struct {
 	RelatedWork *semaphore.Weighted `json:"-" dispatch:"private"`
 }
 
-// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
+// ErrMeaningSlotsBusy is WaitInteractive's answer when no shared slot came free within its wait
 // while the search's own context still ran.
 var ErrMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
 
-// tryInteractive takes a shared slot for an interactive search if one is free now.
+// TryInteractive takes a shared slot for an interactive search if one is free now.
 func (s MeaningSlots) TryInteractive() bool {
 	return s.Shared.TryAcquire(1)
 }
 
-// waitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
-// interactive search that found none free (tryInteractive). It answers nil with the slot held,
-// errMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
+// WaitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
+// interactive search that found none free (TryInteractive). It answers nil with the slot held,
+// ErrMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
 // held, when ctx ended first.
 func (s MeaningSlots) WaitInteractive(ctx context.Context, wait time.Duration) error {
 	bounded, cancel := context.WithTimeout(ctx, wait)
@@ -495,7 +495,7 @@ func (s MeaningSlots) WaitInteractive(ctx context.Context, wait time.Duration) e
 	return nil
 }
 
-// waitForAnswerer gives the question answerer a shared slot within its own deadline.
+// WaitForAnswerer gives the question answerer a shared slot within its own deadline.
 func (s MeaningSlots) WaitForAnswerer(ctx context.Context) error {
 	return s.Shared.Acquire(ctx, 1)
 }
@@ -514,7 +514,7 @@ const LiveSocketPattern = accesslog.LiveSocketRoute
 // process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
-// errCredentialExpired is the cause whileCallerResolves cancels a socket's context with once the
+// errCredentialExpired is the cause WhileCallerResolves cancels a socket's context with once the
 // credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
 // off the cause and sends the document socket's peer that close frame, and the live socket reads
 // the cause itself (liveSocket.write).
@@ -633,7 +633,7 @@ const (
 	// credentialServiceToken is a bearer shaped as a JWT, where Dispatch verifies service-account
 	// tokens (Deps.OIDC).
 	CredentialServiceToken
-	// credentialPersonalToken is every other bearer, which only a personal token can be
+	// CredentialPersonalToken is every other bearer, which only a personal token can be
 	// (personalTokenActor).
 	CredentialPersonalToken
 )
@@ -674,7 +674,7 @@ func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
 // approve, p0, settings and issue-create), the shared agent token holds none, and a verified
 // service-account token of the one bare issuer URL holds none with ServiceAccount set — and the
 // cookie's is on the dashboard's hottest path, so allocating any of them per request would be
-// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the
+// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, ActScopes copies the
 // slice header onto the act it records, and tokenScopes builds a set of its own.
 var (
 	ScopelessCredential      = &model.Credential{}
@@ -712,7 +712,7 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 	return issuer, claims, extra, nil
 }
 
-// serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
+// ServiceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
 // an operator the token was verified and refused rather than simply unknown. A
@@ -815,7 +815,7 @@ func ActorNamesWriter(supplied *model.Actor) bool {
 	return supplied != nil && (strings.TrimSpace(supplied.ID) != "" || strings.TrimSpace(supplied.Kind) != "")
 }
 
-// actScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
+// ActScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
 // reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
@@ -951,7 +951,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // SIGNIN_UNAVAILABLE for a person whose lapsed confirmation the sign-in issuer could not renew,
 // with the code and message identity.Refusal gives each, as identity.WriteError renders them;
 // anything else as writeHandlerError does. Only identity's own sentinels reach identity.Refusal,
-// so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
+// so a service-account token's issuer outage (ServiceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
@@ -1373,7 +1373,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 // names the id in the message: "ask", "comment", "message", and the kinds apiform.IDPathProblem words as
 // whole uuids.
 //
-// The value it reads is the one the prefix layer left (resolveIDPrefixes): an id written as a
+// The value it reads is the one the prefix layer left (ResolveIDPrefixes): an id written as a
 // unique prefix is already the whole id by the time this runs, and what reaches here is an id
 // nothing carries or a value that is no id at all. So the refusal states the rule a caller can
 // act on - a whole uuid, or a prefix of it long enough to name one item - rather than telling
@@ -1424,7 +1424,7 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 }
 
 // decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
-// value cannot say, such as whether a member was there at all (replaceFieldsRefusal); it answers
+// value cannot say, such as whether a member was there at all (ReplaceFieldsRefusal); it answers
 // them.
 func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
@@ -1456,7 +1456,7 @@ func ReadJSONBody(r *http.Request, value any, limit int64, tooLarge *apicode.Ref
 // markdown round trips of both versions (decodeRoundTrip at /api/v1, and at /api/v2 the decoder,
 // since both rows' bodies say TextChecked), the inline one refusing its text's U+0000 as the
 // upload refuses its content's (postMarkdownRoundTrip) and the file one its bytes' as the upload
-// refuses its file part's (documentTextRefusal). Each of the four ignores a U+0000 in a member its
+// refuses its file part's (DocumentTextRefusal). Each of the four ignores a U+0000 in a member its
 // body does not declare. A body that checks its own members (routing.JSONBodyValidator: an issue write's
 // dependency list) checks them once its first JSON value decodes and before bytes after that value
 // are refused, as the decode's own type faults are.
@@ -1698,7 +1698,7 @@ func (s *Server) ReadyPool() (*store.Pool, error) {
 }
 
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is
-// the lock requireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
+// the lock RequireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
 // issue still takes: a message, its deliveries and the agent's reply to one. The read is the
 // statement after the lock, sent with it, so it sees a close the lock's previous holder
 // committed while this one waited (store.LockOwnerAndRead).
@@ -1728,7 +1728,7 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 	return status, open, nil
 }
 
-// closedWrite says, of one write that takes the owner's lock through ownerStatus, whether a
+// ClosedWrite says, of one write that takes the owner's lock through ownerStatus, whether a
 // closed issue takes it. A closed issue still takes a comment that is not a suggestion, a
 // message, their deliveries and an agent's reply to one (takenWhenClosed); every other write that
 // asks here -- an ask, a suggestion, an upload, a document edit and a named version (before the
@@ -1750,10 +1750,10 @@ const (
 var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
-// a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
+// a closed owner: the locked checks (RequireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
 // (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
-// makes: closedWrite names the writes that decide for themselves. open is what the owner's row
+// makes: ClosedWrite names the writes that decide for themselves. open is what the owner's row
 // read (ownerStatus, issueStatus): an issue is open until it closed, and a project document
 // always is.
 func RefuseClosed(open bool, write ClosedWrite) error {
