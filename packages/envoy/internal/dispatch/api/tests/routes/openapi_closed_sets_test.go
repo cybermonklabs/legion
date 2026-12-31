@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -38,6 +39,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":           "how a definition's agent stands",
+	"DefinitionAnswerRead.state":      "how a definition's agent stands",
 	"IssueClaimLiveness.holder_state": "a claim holder's liveness",
 	"IssueListItemV2.route_status":    "how far a route reaches",
 	"IssuePullRequestV2.state":        "a pull request's state",
@@ -72,6 +74,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 // one of them lists that set, lists values that are none of the set's, or is named here. A member
 // lists null only where the server takes a null. The sets are also read against each check in the
 // table below, since a check with a list of its own would refuse a value that the document offers.
+// The /api/v1 document is not read: it lists a set only where the field's tag ends in ",v1".
 func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	t.Parallel()
 	type check struct {
@@ -95,7 +98,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 				return err == nil
 			}},
 			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {
-				_, err := api.ParseInboxScopeFiltersForTest(api.InboxScopeFiltersForTest{Urgency: []string{value}})
+				_, err := inbox.ParseInboxScopeFiltersForTest(inbox.InboxScopeFiltersForTest{Urgency: []string{value}})
 				return err == nil
 			}},
 		}},
