@@ -1,5 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import type { KeymapAction } from "./keymap";
+
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
 export interface CaretPlace {
@@ -14,9 +16,13 @@ export function caretPlace(): CaretPlace {
   };
 }
 
+interface Opening extends CaretPlace {
+  readonly actions: KeymapAction[];
+}
+
 interface Said {
   readonly entered: boolean;
-  readonly openedAt: CaretPlace | undefined;
+  readonly openedAt: Opening | undefined;
   readonly sendsTo: string | undefined;
   readonly text: string;
 }

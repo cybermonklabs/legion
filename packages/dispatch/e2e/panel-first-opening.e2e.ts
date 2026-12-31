@@ -406,7 +406,7 @@ test("a refused script of Search leaves the page and the comment that a person t
     await page.route(DIALOGS, async (route) => {
       asked.resolve();
       await refused.promise;
-      await route.fulfill({ status: 404 });
+      await route.abort();
     });
     await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
     await issueRead(page, `/issues/${issue.key}/conversation`);
@@ -414,9 +414,9 @@ test("a refused script of Search leaves the page and the comment that a person t
     await comment.click();
     await page.keyboard.type("A comment that ");
     await asked.promise;
-    const came = page.waitForResponse(DIALOGS);
+    const failed = page.waitForEvent("requestfailed", (request) => DIALOGS.test(request.url()));
     refused.resolve();
-    await (await came).finished();
+    await failed;
     await page.keyboard.type("no script takes away");
     await nextFrames(page);
     await expect(comment).toBeFocused();
@@ -430,6 +430,37 @@ test("a refused script of Search leaves the page and the comment that a person t
     await expect(comment).toBeFocused();
     await expect(comment).toHaveValue("A comment that no script takes away");
     expect(loads, "the page loaded itself again").toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue is read, and Search is opened on it before and after its script comes.
+test("Search opened on an issue before its script has come lists the commands that the next opening lists @webkit @firefox", async ({
+  browser,
+}) => {
+  const issue = await createIssue({ project: "CORE", title: "Commands of an issue" });
+  await seedCommentThread(issue.key, "A row for the page's focus.", "A reply.");
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const dialogs = await holdPanels(page, DIALOGS);
+    await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
+    await issueRead(page, `/issues/${issue.key}/conversation`);
+    await expectOpeningLanded(page);
+    await focusThePage(page);
+    await dialogs.asked;
+    const commands = bar(page).getByRole("group", { name: "Actions" }).getByRole("option");
+    await page.keyboard.press("/");
+    await expect(bar(page).getByText("Loading…")).toBeVisible();
+    dialogs.release();
+    await expect(commands.filter({ hasText: "Pin or unpin the issue" })).toBeVisible();
+    const first = await commands.allTextContents();
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+    await page.keyboard.press("/");
+    await expect(commands).toHaveText(first);
   } finally {
     await context.close();
   }

@@ -483,7 +483,7 @@ function PaletteDialog({
   const scope = useBarScope(query, early?.openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const [actions] = useState(() => appKeymap.actions());
+  const [actions] = useState(() => early?.openedAt?.actions ?? appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   useTakeCaret(early, inputRef);
   useKeymap(DIALOG_SCOPE, [

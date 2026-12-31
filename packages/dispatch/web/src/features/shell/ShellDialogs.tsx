@@ -8,7 +8,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { caretPlace, NOTHING_SAID, useEarlyWords } from "./early-words";
-import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
+import { appKeymap, DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,
@@ -35,7 +35,10 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
-    say(open ? { ...NOTHING_SAID, openedAt: caretPlace() } : NOTHING_SAID);
+    say({
+      ...NOTHING_SAID,
+      openedAt: open ? { ...caretPlace(), actions: appKeymap.actions() } : undefined,
+    });
   }
   const { pathname, search } = useLocation();
   const project = useProjectHere(pathname, search);

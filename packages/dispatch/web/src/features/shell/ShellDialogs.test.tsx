@@ -98,7 +98,14 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
       palette: false,
       run: () => setSearching(true),
     },
-    { effect: "moves nothing", id: "priority-1", keys: "1", label: "Priority 1", run: onOne },
+    {
+      effect: "moves nothing",
+      id: "priority-1",
+      keys: "1",
+      label: "Priority 1",
+      run: onOne,
+      when: () => !(document.activeElement instanceof HTMLInputElement),
+    },
   ]);
   return (
     <>
@@ -624,6 +631,25 @@ test("Search: Enter before its code has come makes no issue and sends nothing to
     send.mockRestore();
     settings.mockRestore();
   }
+});
+
+test("Search: opened before its code has come, it lists and runs the commands that need the focus outside a field, as the next opening does", async () => {
+  const { ones, row, user } = openPage("Search");
+  const listed = () => screen.getAllByRole("option").map((option) => option.textContent);
+  await user.keyboard("/");
+  await arrives();
+  const first = listed();
+  await user.keyboard("{Escape}/");
+  expect(first).toEqual(listed());
+  await user.keyboard("{Escape}");
+
+  resetDialogParts();
+  code = Promise.withResolvers();
+  await user.keyboard("/priority");
+  await arrives();
+  await user.keyboard("{Enter}");
+  expect(ones(), "the command did not run").toBe(1);
+  expect(row).toHaveFocus();
 });
 
 test("Search: opened from a block before its code has come, it can still act on that block", async () => {
