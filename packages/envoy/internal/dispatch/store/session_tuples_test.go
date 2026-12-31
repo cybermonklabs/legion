@@ -22,7 +22,7 @@ func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	database := openTestStore(t)
 	classes := graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
-	prepareSessionTuplesStore(t, database, classes)
+	prepareSessionTuplesStore(t, database, classes, nil)
 	return database, classes
 }
 
@@ -34,16 +34,20 @@ func sessionTuplesFixture(t *testing.T) func(*testing.T) (*Store, RowSecurityLis
 		database := openTestStore(t)
 		classes := graphPropagationClasses()
 		installRenderedPropagation(t, database, statements, graphRowSecurityTables)
-		prepareSessionTuplesStore(t, database, classes)
+		prepareSessionTuplesStore(t, database, classes, nil)
 		return database, classes
 	}
 }
 
-func prepareSessionTuplesStore(t *testing.T, database *Store, classes RowSecurityList) {
+func prepareSessionTuplesStore(t *testing.T, database *Store, classes RowSecurityList, projectCreatedAt *time.Time) {
 	t.Helper()
 	setSessionHistory(t, database, "-infinity")
 	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
+		values := map[string]any{"key": project}
+		if projectCreatedAt != nil {
+			values["created_at"] = *projectCreatedAt
+		}
+		plant(t, database, "projects", values)
 	}
 	applySessionTuplesControl(t, database, classes)
 }
@@ -112,7 +116,7 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 	}
 }
 
-func largeSessionTupleTemplate(t *testing.T) string {
+func largeSessionTupleTemplate(t *testing.T, projectCreatedAt *time.Time) string {
 	t.Helper()
 	started := time.Now()
 	database := openTestStore(t)
@@ -121,7 +125,7 @@ func largeSessionTupleTemplate(t *testing.T) string {
 	statements := renderTestPropagation(t, classes, graphRowSecurityTables)
 	t.Logf("large session seed phase rendered propagation at %s", time.Since(started))
 	installRenderedPropagation(t, database, statements, graphRowSecurityTables)
-	prepareSessionTuplesStore(t, database, classes)
+	prepareSessionTuplesStore(t, database, classes, projectCreatedAt)
 	t.Logf("large session seed phase installed propagation and prepared fixture at %s", time.Since(started))
 	sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
 	t.Logf("large session seed phase seeded tuples at %s", time.Since(started))
@@ -132,7 +136,7 @@ func largeSessionTupleTemplate(t *testing.T) string {
 }
 
 func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
-	template := largeSessionTupleTemplate(t)
+	template := largeSessionTupleTemplate(t, nil)
 	admin := adminDatabaseURL(t)
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {

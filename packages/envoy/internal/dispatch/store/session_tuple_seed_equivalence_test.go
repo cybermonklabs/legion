@@ -8,8 +8,12 @@ import (
 )
 
 func TestLargeSessionTupleSeedIsEquivalentAcrossTheFill(t *testing.T) {
-	old, _ := openSessionTuplesStore(t)
-	copied := openTemplateCopy(t, adminDatabaseURL(t), largeSessionTupleTemplate(t))
+	old := openTestStore(t)
+	projectCreatedAt := databaseNow(t, old.Pool)
+	classes := graphPropagationClasses()
+	installPropagation(t, old, classes, graphRowSecurityTables...)
+	prepareSessionTuplesStore(t, old, classes, &projectCreatedAt)
+	copied := openTemplateCopy(t, adminDatabaseURL(t), largeSessionTupleTemplate(t, &projectCreatedAt))
 	fillAt := databaseNow(t, old.Pool)
 	const markFilled = `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', $1::timestamptz, $1::timestamptz)`
 	changeRow(t, old, markFilled, fillAt)
@@ -34,6 +38,12 @@ func TestLargeSessionTupleSeedIsEquivalentAcrossTheFill(t *testing.T) {
 	omitted := read(copied, tuples+` limit 13999`)
 	if len(want) != 14000 || len(got) != 14000 || len(omitted) != 13999 || slices.Equal(want, omitted) {
 		t.Fatalf("the omitted-tuple control needs 14000 seeded rows per fixture and 13999 after omission, got %d, %d and %d", len(want), len(got), len(omitted))
+	}
+	const projects = `select to_jsonb(p)::text from public.projects p order by 1`
+	const shiftedProjects = `select (to_jsonb(p) || jsonb_build_object('created_at', p.created_at + interval '1 microsecond'))::text from public.projects p order by 1`
+	exact, shifted := read(old, projects), read(copied, shiftedProjects)
+	if len(exact) != 2 || len(shifted) != 2 || slices.Equal(exact, shifted) {
+		t.Fatal("the comparison must detect a changed project creation timestamp")
 	}
 	const inventory = `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname = 'public' order by 1`
 	tables := read(old, inventory)
