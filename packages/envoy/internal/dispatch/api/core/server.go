@@ -664,12 +664,17 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-			s.CredentialResolved(r)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -945,7 +950,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -957,6 +973,17 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)

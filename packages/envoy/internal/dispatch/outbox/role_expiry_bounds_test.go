@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *testing.T) {
@@ -116,6 +118,7 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			role := incompressibleRole(t, tc.bytes)
+			rig.claimRegisteredAt(t, role, "ses_long_role_gone", roleresolution.GoneHorizon+time.Minute)
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			outbox.scan(ctx, unfenced{})

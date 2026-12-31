@@ -253,6 +253,7 @@ go_tagged_test(
 
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_broker_wake_test": ["TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep"],
     "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",

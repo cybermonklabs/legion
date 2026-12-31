@@ -70,7 +70,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		for update
 	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
+		return relayAttemptState{missing: true}, nil
 	}
 	if err != nil {
 		return relayAttemptState{}, err
@@ -177,7 +177,7 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, m.S.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := m.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.Message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
@@ -278,20 +278,23 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	return m.settled(row), err
 }
 
-func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (string, *string, error) {
-	var state string
-	var failure *string
-	err := tx.QueryRow(ctx, `
-		select state, error from message_deliveries
+func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
+	if err := lockMessageAttemptTx(ctx, tx, m.Intent.PostID, m.Intent.Attempt); err != nil {
+		return settledAttempt{}, false, err
+	}
+	var mine bool
+	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
+		from message_deliveries
 		where message_id = $1 and attempt = $2
-	`, m.Intent.PostID, claim.attempt).Scan(&state, &failure)
-	return state, failure, err
+	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
+	return m.settled(row), mine, err
 }
 
 func (m *MessageRelay) settled(row model.MessageDelivery) settledAttempt {
 	return settledAttempt{
-		state: row.State, sessionID: row.SessionID, createdAt: row.CreatedAt,
-		receipt: messageDeliveryReceipt(m.Message, m.Actor, row, m.title), reached: true,
+		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: row.SessionID,
+		createdAt: row.CreatedAt, receipt: messageDeliveryReceipt(m.Message, m.Actor, row, m.title), reached: true,
 	}
 }
 
