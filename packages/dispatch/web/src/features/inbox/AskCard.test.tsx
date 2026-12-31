@@ -2820,6 +2820,62 @@ test("the approval's foot holds Send request for changes while a picture pasted 
   }
 });
 
+test("Send request for changes stays held for a picture that still uploads after the reader left the item and came back", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-held-on-return" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  const reason = "Step 4 needs the staging number.";
+  let again: DrawnCard | undefined;
+  try {
+    const scope = within(first.view.container);
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = await scope.findByRole("textbox", { name: "Reason (required)" });
+    await user.click(box);
+    await user.paste(reason);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    first.view.unmount();
+
+    again = renderCard(
+      approvalNoteCard(open, () => {}),
+      first.queryClient
+    );
+    const back = within(again.view.container);
+    const send = await back.findByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    act(() => send.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${reason} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    const reasonBox = back.getByRole("textbox", { name: "Reason (required)" });
+    await waitFor(() => expect(reasonBox).toHaveValue(withPicture));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: withPicture,
+    });
+  } finally {
+    again?.view.unmount();
+    land();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("Cancel of Request changes hands the focus back to Request changes and keeps the reason", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-cancel-changes" };
