@@ -94,7 +94,23 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
         constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
           super((entries, observer) => {
             reports += entries.length;
-            callback(entries, observer);
+            const cardsNow = [...document.querySelectorAll('li[data-turn^="ask:"]')];
+            const swapped = entries.map((entry) => {
+              const swap =
+                options?.rootMargin === "400px 0px" &&
+                (cardsNow[0]?.contains(entry.target) || cardsNow.at(-1)?.contains(entry.target));
+              if (!swap) return entry;
+              return {
+                boundingClientRect: entry.boundingClientRect,
+                intersectionRatio: entry.isIntersecting ? 0 : 1,
+                intersectionRect: entry.intersectionRect,
+                isIntersecting: !entry.isIntersecting,
+                rootBounds: entry.rootBounds,
+                target: entry.target,
+                time: entry.time,
+              };
+            });
+            callback(swapped, observer);
           }, options);
         }
         observe(target: Element) {
