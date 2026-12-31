@@ -208,28 +208,19 @@ func (c *Client) Publish(ctx context.Context, r listenerwire.PublishRequest) err
 	return err
 }
 
-// SessionsQuery narrows a read of the sessions. No IDs asks for every session, and one read takes
-// at most listenerwire.MaxSessionQueryIDs of them. Unresponsive asks for the sessions that are past
-// the live window but not gone beside the live ones.
-type SessionsQuery struct {
-	IDs          []string
-	Unresponsive bool
+// Sessions reads the sessions the listener holds a registration for: GET /v1/sessions with
+// q.Values() as its query. Nil IDs asks for every session and an empty IDs for none; one read takes
+// at most listenerwire.MaxSessionQueryIDs of them. IncludeUnresponsive asks for the sessions that
+// are past the live window but not gone beside the live ones.
+func (c *Client) Sessions(ctx context.Context, q listenerwire.SessionsQuery) ([]listenerwire.SessionInfo, error) {
+	return list[listenerwire.SessionInfo](ctx, c, sessionsPath(q))
 }
 
-// Sessions reads the sessions the listener holds a registration for.
-func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]listenerwire.SessionInfo, error) {
-	query := url.Values{}
-	if len(q.IDs) > 0 {
-		query.Set("ids", strings.Join(q.IDs, ","))
+func sessionsPath(q listenerwire.SessionsQuery) string {
+	if query := q.Values().Encode(); query != "" {
+		return "/v1/sessions?" + query
 	}
-	if q.Unresponsive {
-		query.Set("include", "unresponsive")
-	}
-	path := "/v1/sessions"
-	if len(query) > 0 {
-		path += "?" + query.Encode()
-	}
-	return list[listenerwire.SessionInfo](ctx, c, path)
+	return "/v1/sessions"
 }
 
 // Role reads who holds a role. A role with no live holder is a *Refusal with status 404, whose body,

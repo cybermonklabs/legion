@@ -38,11 +38,7 @@ func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
 // the selectors keep; an answer without a readable total is INVALID_SESSION_TOTAL. Without a
 // Limit, the answer is the whole matching array, with no total.
 func (c *Caller) Sessions(ctx context.Context, q listenerwire.SessionsQuery) (Result[[]listenerwire.SessionInfo], error) {
-	path := "/v1/sessions"
-	if query := q.Values().Encode(); query != "" {
-		path += "?" + query
-	}
-	result, err := call[[]listenerwire.SessionInfo](ctx, c, http.MethodGet, path, nil, "")
+	result, err := call[[]listenerwire.SessionInfo](ctx, c, http.MethodGet, sessionsPath(q), nil, "")
 	if err != nil || q.Limit == 0 {
 		return result, err
 	}
