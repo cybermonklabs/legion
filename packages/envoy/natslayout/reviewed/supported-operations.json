@@ -211,6 +211,12 @@
     "subject": "$KV.envoy_presence.s1.k1",
     "crosses": true
   },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence._listeners",
+    "crosses": true
+  },
   { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
   {
     "kind": "listener",
