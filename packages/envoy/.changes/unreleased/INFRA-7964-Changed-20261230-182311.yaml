@@ -21,10 +21,7 @@ body: >-
   the id 9223372036854775807, a row that legion-envoy-v67.4.1 reads as met after a roll back, and
   deletes the repository's other rows there, the rulesets that release stored. Each such delivery
   adds one event of the new kind `ruleset_changed` to each woken repository's
-  `GET /api/v2/merge-window/decisions`. For one release,
-  the facts this release stores hold with their rules policy_at, the time of the repository's
-  latest row in merge_window_readiness_policy_fences, without which legion-envoy-v67.4.1 takes no
-  rules as current while that table has a row.
+  `GET /api/v2/merge-window/decisions`.
 time: 2026-12-30T18:23:11Z
 custom:
   Issue: INFRA-7964
