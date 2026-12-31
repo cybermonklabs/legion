@@ -392,8 +392,18 @@ func TestAnAdoptedPullHandsOnTheDeliveriesOfItsConsumerMadeAgain(t *testing.T) {
 				}
 				want = publishStored(t, r.owner, r.filters[0], "second")
 				requireNext(t, pull, want, "the message the adopted pull's own request takes")
+				waitForAckFloor(t, r.adopter, r.session, first)
 			} else {
-				waitForWaiting(t, r.adopter, r.session, 0)
+				testwait.Until(t, "the server's 408 at the end of the adopted pull's own request", func() (string, bool) {
+					pull.mu.Lock()
+					defer pull.mu.Unlock()
+					for _, msg := range pull.queue {
+						if status, _ := pullStatus(msg); status == pullStatusExpired {
+							return "the pull holds it", true
+						}
+					}
+					return fmt.Sprintf("the pull holds %d answers, none of them a 408", len(pull.queue)), false
+				})
 			}
 
 			again, err := r.lost.RestartAtFloorDroppingUnfollowed(ctx, r.session, r.filters)
