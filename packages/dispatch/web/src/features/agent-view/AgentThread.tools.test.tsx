@@ -933,6 +933,12 @@ describe("the tool calls of programs that answer ACP", () => {
       'To-do · "Reading the code" done · "Write the test" in progress · "Run it" added',
       'To-do · "Write the test" done · "Run it" removed',
     ],
+    "a to-do list that goes on in the next turn": [
+      "To-do list: 0 of 2 done · done · 0s",
+      "Read the code: in progress",
+      "To-do list: 1 of 2 done · done · 0s",
+      "Read the code: completed",
+    ],
     "an edit that adds a line in two places": [
       "Edit list.txt · done · 0s",
       "/work/list.txt+2 −0",

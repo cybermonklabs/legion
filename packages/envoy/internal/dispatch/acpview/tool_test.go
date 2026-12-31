@@ -48,8 +48,8 @@ func TestTheFramesOfToolCalls(t *testing.T) {
 					l.say(programSession, compact(t, line))
 				}
 			}
-			if l.runningTurn() != "" {
-				l.say(programSession, turnEnded("t1", "end_turn"))
+			if turn := l.runningTurn(); turn != "" {
+				l.say(programSession, turnEnded(turn, "end_turn"))
 			}
 			var got []string
 			for _, frame := range watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames {

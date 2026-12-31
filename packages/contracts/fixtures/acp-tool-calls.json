@@ -2285,6 +2285,123 @@
       ]
     },
     {
+      "name": "a to-do list that goes on in the next turn",
+      "lines": [
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Read the code",
+              "priority": "medium",
+              "status": "in_progress"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "turn_complete",
+          "stopReason": "end_turn"
+        },
+        {
+          "sessionUpdate": "_turn_started",
+          "turn": "t2"
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Read the code",
+              "priority": "medium",
+              "status": "completed"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        }
+      ],
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000003,
+          "message": {
+            "id": "a:2",
+            "role": "assistant",
+            "at": 1798605000020,
+            "historyTie": "000000000000000000000000000000000000000002A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "plan:2",
+                "toolName": "todo",
+                "argsText": "",
+                "title": "To-do list: 0 of 2 done",
+                "kind": "plan",
+                "startedAt": 1798605000020
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000002,
+          "result": {
+            "toolCallId": "plan:2",
+            "toolName": "todo",
+            "at": 1798605000020,
+            "output": "Read the code: in progress\nWrite the test: pending",
+            "isError": false,
+            "endedAt": 1798605000020
+          }
+        },
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000006,
+          "message": {
+            "id": "a:5",
+            "role": "assistant",
+            "at": 1798605000050,
+            "historyTie": "000000000000000000000000000000000000000005A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "plan:5",
+                "toolName": "todo",
+                "argsText": "",
+                "title": "To-do list: 1 of 2 done",
+                "kind": "plan",
+                "startedAt": 1798605000050
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000005,
+          "result": {
+            "toolCallId": "plan:5",
+            "toolName": "todo",
+            "at": 1798605000050,
+            "output": "Read the code: completed\nWrite the test: pending",
+            "isError": false,
+            "endedAt": 1798605000050
+          }
+        }
+      ]
+    },
+    {
       "name": "a command that a stop ended",
       "lines": [
         {

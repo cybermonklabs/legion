@@ -919,7 +919,7 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 		kept += r.size
 	}
 	view.mu.Unlock()
-	if kept > 1<<20 {
+	if kept > 1<<18 {
 		t.Errorf("the view keeps %d bytes of %d subagents and refusals", kept, many)
 	}
 	l.say(programSession, `{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"kid0","recipientSessionId":"`+programSession+`","content":[{"type":"text","text":"I am back."}]}`,
@@ -1042,6 +1042,10 @@ func TestLinesWithoutATimeStandWhereTheyCame(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
+			if known > 0 {
+				l.load(said("first", "The next line has a time."))
+				l.loadAt(l.start-2000, `{"sessionUpdate":"usage_update","used":1,"size":2}`)
+			}
 			for i := range 12 {
 				l.load(person(fmt.Sprint("a", i), "Before the restart."))
 			}
