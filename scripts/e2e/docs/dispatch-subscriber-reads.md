@@ -42,7 +42,7 @@ Each item below names an input and its default, then what it means.
 
   a loopback PostgreSQL with `pgvector` and `pg_textsearch` preloaded, as Dispatch's migrations need;
   the run creates a database of its own there and drops it on any exit;
-  a DSN with an `sslpassword` is refused, since `psql` would get it as an argument
+  a DSN with an `sslpassword` is refused, since the run passes it through `pg-url.sh` to `psql`, and `pg-url.sh` takes none
 
 - `LISTENER_BIN` — unset
 

@@ -30,6 +30,7 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
+  type Guess,
   goingOut,
   holdsNoWords,
   inPlace,
@@ -148,8 +149,8 @@ function landedBefore(error: unknown): boolean {
   return isKeyCommitted(error) || error instanceof AnswerNotKeptError;
 }
 
-function savedAs(written: FrozenWrite): Partial<Line> {
-  return { savedNegative: written.negative, savedText: written.text };
+function savedAs(written: LineWords): Partial<Line> {
+  return { guess: undefined, savedNegative: written.negative, savedText: written.text };
 }
 
 function savedIn(line: Line, row: TreeRow): Partial<Line> {
@@ -164,6 +165,7 @@ function savedIn(line: Line, row: TreeRow): Partial<Line> {
   };
   return {
     ...(clashed === undefined ? {} : { clashed: { ...held("negative"), ...held("text") } }),
+    guess: undefined,
     savedNegative: saved.negative,
     savedText: saved.text,
   };
@@ -186,21 +188,17 @@ function isPosted(stored: StoredNode): boolean {
   return stored.kind === "comment" || stored.kind === "ask";
 }
 
-function unproven(line: Partial<LineWords>, saved: LineWords): Partial<Line> {
-  const { negative = saved.negative, text = saved.text } = line;
-  return {
-    ...(text.trim() === saved.text.trim() ? {} : { savedText: "" }),
-    ...((negative ?? "").trim() === (saved.negative ?? "").trim() ? {} : { savedNegative: "" }),
-  };
+function typingWait({ typedAt }: Line): number {
+  if (typedAt === undefined) return 0;
+  return Math.max(0, Math.min(NEW_POST_PAUSE_MS, typedAt + NEW_POST_PAUSE_MS - Date.now()));
 }
 
-function withSavedOf(line: Line, own: Line | undefined): Line {
-  if (own?.stored === undefined) return line;
-  const saved = {
-    ...(line.savedText === "" ? { savedText: own.savedText } : {}),
-    ...(line.savedNegative === "" ? { savedNegative: own.savedNegative } : {}),
+function typedOver(guess: Guess, change: Partial<Line>): Guess {
+  const fields = {
+    ...(change.negative === undefined ? {} : { negative: true as const }),
+    ...(change.text === undefined ? {} : { text: true as const }),
   };
-  return Object.keys(saved).length === 0 ? line : { ...line, ...saved };
+  return { ...guess, typedOver: { ...guess.typedOver, ...fields } };
 }
 
 function isOlder({ node }: TreeRow, revision: string | undefined): boolean {
@@ -262,8 +260,9 @@ function createStore(login: string, issueKey: string): HeldStore {
   const waits = new Map<string, ReadWait>();
   const storedAt = new Map<string, number>();
   const replaced = new Map<string, readonly LineWords[]>();
-  const guesses = new Map<string, LineWords>();
-  const theirs = new Set<string>();
+  const theirs = new Set(
+    shown.lines.filter(({ typedAt }) => typedAt !== undefined).map(({ key }) => key)
+  );
   const leaving = new Map<string, ReadonlySet<unknown>>();
 
   const lines = () => shown.lines;
@@ -304,7 +303,6 @@ function createStore(login: string, issueKey: string): HeldStore {
     waits.clear();
     storedAt.clear();
     replaced.clear();
-    guesses.clear();
     theirs.clear();
     leaving.clear();
     show({ ...shown, lines: [] });
@@ -331,8 +329,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     }
     waits.set(key, { again: false, readAt: page()?.readAt ?? 0 });
     tookAsStored(key);
-    guesses.set(key, wordsOf(last));
-    return { ...asStoredRow(line, node), ...unproven(line, last) };
+    return asStoredRow(line, node, last);
   };
 
   const putAwayHere = (
@@ -341,7 +338,6 @@ function createStore(login: string, issueKey: string): HeldStore {
   ): { readonly isSaved: boolean; readonly line: Line } | undefined => {
     const { key } = line;
     stopTimersOf(key);
-    guesses.delete(key);
     putAway.delete(key);
     const node = isNeeded(key) ? (made ?? nodeOf(line)) : undefined;
     if (node !== undefined) return { isSaved: true, line: takenAsSaved(line, node, last) };
@@ -372,14 +368,9 @@ function createStore(login: string, issueKey: string): HeldStore {
     for (const line of kept) {
       const own = lineOf(line.key);
       if (own === line) continue;
-      guesses.delete(line.key);
       if (isUnreadSave(line, own)) {
         waits.set(line.key, { again: false, readAt: page()?.readAt ?? 0 });
         page()?.readAgain();
-      }
-      if (line.typedAt !== own?.typedAt) {
-        window.clearTimeout(pauses.get(line.key));
-        pauses.delete(line.key);
       }
       if (own !== undefined && sameWords(line, own)) continue;
       theirs.add(line.key);
@@ -395,7 +386,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const isAsKnown = (line: Line) => JSON.stringify(known.get(line.key)) === JSON.stringify(line);
     const kept = linesOfKept(raw).map((line) => {
       const own = lineOf(line.key);
-      return isAsKnown(line) && own !== undefined ? own : withSavedOf(line, own);
+      return isAsKnown(line) && own !== undefined ? own : line;
     });
     tookFromOthers(kept);
     const away = new Set(putAway);
@@ -460,23 +451,22 @@ function createStore(login: string, issueKey: string): HeldStore {
     putAway.delete(key);
     theirs.delete(key);
     stopAsking(key);
-    const guess = guesses.get(key);
-    if (guess !== undefined && !waits.has(key)) guesses.delete(key);
-    patch(key, {
+    patch(key, ({ guess }) => ({
       ...change,
-      ...(guess === undefined ? {} : unproven(change, guess)),
+      ...(guess === undefined ? {} : { guess: typedOver(guess, change) }),
       typedAt: Date.now(),
-    });
+    }));
   };
 
-  const proveGuess = (key: string) => {
-    const guess = guesses.get(key);
-    const line = lineOf(key);
-    if (guess === undefined || line?.stored === undefined) return;
-    const row = treeOf().rows.get(storedRowId(line.stored));
-    const isProven = row !== undefined && rowHolds(row, guess);
-    if (isProven) patch(key, { savedNegative: guess.negative, savedText: guess.text });
-    if (isProven || !sameWords(asSaved(line), guess)) guesses.delete(key);
+  const proveGuess = ({ guess, key, stored }: Line) => {
+    const row = stored === undefined ? undefined : treeOf().rows.get(storedRowId(stored));
+    if (guess === undefined || row === undefined || !rowHolds(row, guess)) return;
+    patch(key, (line) => ({
+      ...(line.edit === undefined && sameWords(line, guess) ? { failed: undefined } : {}),
+      guess: undefined,
+      savedNegative: guess.negative,
+      savedText: guess.text,
+    }));
   };
 
   const flight = (key: string, on: boolean) => {
@@ -548,9 +538,10 @@ function createStore(login: string, issueKey: string): HeldStore {
       patch(line.key, { failed: TREE_WORDS.notes.unsaved });
       return undefined;
     }
+    const before = { negative: line.savedNegative, text: line.savedText ?? "" };
     const over =
       held === undefined
-        ? [{ negative: line.savedNegative, text: line.savedText ?? "" }]
+        ? [...(line.guess === undefined ? [] : [wordsOf(line.guess)]), before]
         : [...held.over, { negative: held.negative, text: held.text }];
     const edit = {
       ...words,
@@ -579,7 +570,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const { stored } = line;
     const row = treeOf().rows.get(storedRowId(stored));
     if (row === undefined) return false;
-    const saved = { negative: line.savedNegative, text: line.savedText ?? line.text };
+    const saved = line.savedText === undefined ? wordsOf(line) : asSaved(line);
     const revised =
       isPosted(stored) || (stored.revision !== undefined && row.node.revision === stored.revision);
     return !(revised && rowHolds(row, saved));
@@ -590,7 +581,6 @@ function createStore(login: string, issueKey: string): HeldStore {
     for (const key of keys) {
       storedAt.delete(key);
       replaced.delete(key);
-      guesses.delete(key);
       leaving.delete(key);
     }
     commit((before) => {
@@ -692,6 +682,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     };
     const { revision } = row.node;
     patch(line.key, ({ stored }) => ({
+      ...(line.guess === undefined ? {} : savedAs(line.guess)),
       edit: undefined,
       clashed: Object.keys(moved).length === 0 ? wordsOf(line) : { ...line.clashed, ...moved },
       failed: TREE_WORDS.notes.textChanged,
@@ -703,19 +694,36 @@ function createStore(login: string, issueKey: string): HeldStore {
     return false;
   };
 
+  const saveAtRead = (key: string) => {
+    waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
+    page()?.readAgain();
+  };
+
+  const stopPause = (key: string) => {
+    window.clearTimeout(pauses.get(key));
+    pauses.delete(key);
+  };
+
+  const saveWhenSilent = (key: string, ms: number) => {
+    stopPause(key);
+    const atEnd = () => {
+      pauses.delete(key);
+      if (theirs.has(key)) save(key);
+    };
+    pauses.set(key, window.setTimeout(atEnd, ms));
+  };
+
   const save = (key: string, resumed = false): void => {
     if (ended || holdsDatePicker(key)) return;
     sync();
     const line = lineOf(key);
     if (line === undefined || putAway.has(key) || line.text.trim() === "") return;
+    const waitMs = theirs.has(key) ? typingWait(line) : pauseLeft(line);
     const frozen = line.stored === undefined ? line.create : line.edit;
-    if (!resumed || frozen === undefined) {
-      if (theirs.has(key) && line.stored !== undefined) return;
-      const left = pauseLeft(line);
-      if (left > 0) {
-        if (!pauses.has(key)) startPause(key, left);
-        return;
-      }
+    if (waitMs > 0 && (frozen === undefined || !resumed)) {
+      if (theirs.has(key)) saveWhenSilent(key, waitMs);
+      else if (!pauses.has(key)) startPause(key, waitMs);
+      return;
     }
     if (onlyAKind(line.text) && line.stored === undefined) return;
     if (needsFailsWhen(line)) {
@@ -740,12 +748,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       waits.set(key, { ...wait, again: true });
       return;
     }
+    if (!resumed && line.guess !== undefined) {
+      saveAtRead(key);
+      return;
+    }
     window.clearTimeout(retries.get(key)?.timer);
     const creating = line.stored === undefined;
     const edit = creating ? undefined : editOf(line, resumed);
     if (edit !== undefined && !resumed && isMoved(line, edit)) {
-      waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
-      page()?.readAgain();
+      saveAtRead(key);
       return;
     }
     const readSince = resumed && edit?.readAt !== page()?.readAt;
@@ -774,8 +785,8 @@ function createStore(login: string, issueKey: string): HeldStore {
   const putBack = (key: string) => {
     const line = lineOf(key);
     if (line?.stored === undefined || line.text.trim() !== "" || theirs.has(key)) return;
-    const text = line.savedText ?? "";
-    const more = saysMore(line, { negative: line.savedNegative, text: "" });
+    const { negative, text } = asSaved(line);
+    const more = saysMore(line, { negative, text: "" });
     const { edit, refused } = line;
     const unanswered = edit !== undefined && !flying.has(key);
     patch(key, {
@@ -787,7 +798,7 @@ function createStore(login: string, issueKey: string): HeldStore {
             ...(unanswered
               ? {}
               : { edit: undefined, failed: undefined, putBack: edit?.key ?? line.putBack }),
-            negative: line.savedNegative,
+            negative,
           }),
     });
   };
@@ -910,7 +921,9 @@ function createStore(login: string, issueKey: string): HeldStore {
     const isPutBack = !creating && line?.putBack === frozen.key;
     if (held?.key !== frozen.key && !isPutBack) {
       if (made !== undefined && made.id === line?.stored?.id) page()?.onCreated?.(key, made);
+      const isLeft = line?.stored !== undefined && unsaved(line) && !isLive(key);
       if (askedAgain && line?.edit === undefined) save(key);
+      else if (askedAgain || isLeft) saveAtRead(key);
       return;
     }
     if ("error" in answer) {
@@ -974,7 +987,6 @@ function createStore(login: string, issueKey: string): HeldStore {
     clashOnLeave.delete(key);
     storedAt.delete(key);
     replaced.delete(key);
-    guesses.delete(key);
     leaving.delete(key);
     window.clearTimeout(pauses.get(key));
     window.clearTimeout(retries.get(key)?.timer);
@@ -1003,8 +1015,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const startPause = (key: string, ms: number) => {
-    window.clearTimeout(pauses.get(key));
-    pauses.delete(key);
+    stopPause(key);
     if (pages.size === 0 || holdsDatePicker(key)) return;
     const atEnd = () => {
       pauses.delete(key);
@@ -1019,8 +1030,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const restartPause = (key: string) => {
-    window.clearTimeout(pauses.get(key));
-    pauses.delete(key);
+    stopPause(key);
     const line = lineOf(key);
     if (line !== undefined && savesAtPause(line)) startPause(key, pauseOf(line));
   };
@@ -1034,6 +1044,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const treeRead = (readAt: number) => {
     if (pages.size === 0 || ended) return;
+    sync();
     takeUpEarlier();
     for (const [key, words] of replaced) {
       const stored = lineOf(key)?.stored;
@@ -1057,6 +1068,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         patch(line.key, {
           clashed: undefined,
           failed: undefined,
+          guess: undefined,
           savedNegative: line.negative,
           savedText: line.text,
           stored: { id: line.stored.id, kind: line.stored.kind },
@@ -1068,10 +1080,10 @@ function createStore(login: string, issueKey: string): HeldStore {
     for (const [key, retry] of retries) {
       if (retry.freshAt !== undefined && readAt >= retry.freshAt) endIfStored(key);
     }
+    for (const line of lines()) proveGuess(line);
     for (const [key, wait] of waits) {
       if (wait.readAt === readAt || isFromBefore(key, wait.madeAt)) continue;
       waits.delete(key);
-      proveGuess(key);
       const line = lineOf(key);
       if (line?.stored !== undefined) {
         if (!isLive(key)) putBack(key);
@@ -1092,6 +1104,14 @@ function createStore(login: string, issueKey: string): HeldStore {
       for (const each of below) {
         if (each.stored === undefined && !isLive(each.key)) save(each.key);
       }
+    }
+  };
+
+  const leaveAll = () => {
+    if (ended) return;
+    sync();
+    for (const { key, typedAt } of lines()) {
+      if (typedAt !== undefined && !theirs.has(key)) patch(key, { typedAt: undefined });
     }
   };
 
@@ -1118,12 +1138,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       }
       if (waits.size > 0) held.current.readAgain();
       for (const line of lines()) {
-        const left = line.stored === undefined || !isLive(line.key) ? 0 : pauseLeft(line);
-        if (left > 0 && savesAtPause(line)) startPause(line.key, left);
+        const { key, stored } = line;
+        if (stored === undefined || !isLive(key) || !savesAtPause(line) || !unsaved(line)) continue;
+        if (theirs.has(key)) saveWhenSilent(key, Math.max(typingWait(line), pauseOf(line)));
+        else startPause(key, pauseOf(line));
       }
     }
     return () => {
       if (!pages.delete(held) || pages.size > 0) return;
+      leaveAll();
       lastLive = held.current.live;
       lastTree = held.current.treeNow.current;
       lastReadAt = held.current.readAt;
@@ -1136,6 +1159,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (event.key === null || event.key === entry) sync();
   };
   window.addEventListener("storage", onStorage);
+  window.addEventListener("pagehide", leaveAll);
 
   return {
     attach,
@@ -1145,10 +1169,11 @@ function createStore(login: string, issueKey: string): HeldStore {
       ended = true;
       pages.clear();
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pagehide", leaveAll);
     },
     ended: () => ended,
     leave: (key) => {
-      window.clearTimeout(pauses.get(key));
+      stopPause(key);
       sync();
       theirs.delete(key);
       if (putAway.has(key) && !flying.has(key)) {

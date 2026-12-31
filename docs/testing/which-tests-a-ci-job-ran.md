@@ -11,8 +11,9 @@ For that path the check runs `//:changelog_fragments_test`, and neither the pack
 Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 Changing a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
-For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
+For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/atefake`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
+A change of `go.work` runs them in each of those modules but `servetest`, whose Go does not come from that file.
 The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
@@ -24,7 +25,8 @@ An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
 To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
-The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
+The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
+A pull request from a branch of this repository, other than Dependabot's, has no parts: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
@@ -66,7 +68,7 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.

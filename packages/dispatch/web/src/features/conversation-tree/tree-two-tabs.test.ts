@@ -12,7 +12,14 @@ import {
   resetTreeLineStores,
   treeLineStore,
 } from "./tree-line-store";
-import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import {
+  type Line,
+  type LineKind,
+  rowLine,
+  type StoredNode,
+  storedRowId,
+  unsaved,
+} from "./tree-lines";
 
 const STORED = {
   check: "check",
@@ -288,10 +295,8 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const act = async (step: Step) => {
     const [what, where] = step.split(" ") as [string, keyof typeof tabs | undefined];
     if (where === undefined) {
-      if (what === "wait") {
-        if (kind === "post") half = undefined;
-        await pass(2_500);
-      } else await settle(what as Outcome);
+      if (what === "wait") await pass(2_500);
+      else await settle(what as Outcome);
       return;
     }
     const tab = tabs[where];
@@ -307,6 +312,11 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       half = undefined;
       tab.close();
       tabs[where] = openTab();
+      const line = tabs[where].line();
+      const isWaiting = line?.edit === undefined && line?.failed === undefined;
+      if (line !== undefined && (line.stored === undefined || (isWaiting && unsaved(line)))) {
+        tabs[where].show(line.key);
+      }
     } else if (what === "leave") leave(tab);
     else if (what === "delete") remove(tab);
     else if (what === "hear") tab.hear();
@@ -336,7 +346,8 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       await turns();
     }
     if (sentHalf) return "words still being typed were sent";
-    const shown = both().flatMap((tab) => tab.kept.snapshot().lines.map(({ text }) => text));
+    const lines = both().flatMap((tab) => tab.kept.snapshot().lines);
+    const shown = lines.map(({ text }) => text);
     const stored = [...rows.values()].map(({ text }) => text);
     if (sendsAtDelete !== undefined) {
       if (sends > sendsAtDelete) return "a deleted row was sent again";
@@ -349,8 +360,10 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       was.filter((text) => text !== STORED_WORDS && !typedAgain.has(text))
     );
     if (new Set(over).size < over.length) return "words written over were written again";
-    if (last === undefined || [...stored, ...shown].includes(last)) return undefined;
-    return "the last words typed are gone";
+    if (last === undefined || stored.includes(last)) return undefined;
+    if (!shown.includes(last)) return "the last words typed are gone";
+    const isNoted = lines.some(({ failed, text }) => text === last && failed !== undefined);
+    return isNoted ? undefined : "the last words typed are not saved, and no note says so";
   } finally {
     for (const { close } of both()) close();
     send.mockRestore();

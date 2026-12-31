@@ -1,0 +1,205 @@
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import { act, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
+import { answerRequests } from "../../__tests__/network";
+import type { WriteRequest } from "../../api/client";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
+import "../writes/kinds";
+import { KEY, onShortWait, READER } from "./tree-fixtures";
+import { POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { readLines } from "./tree-lines";
+import {
+  changed,
+  EDITS,
+  editRow,
+  fieldOf,
+  noteOf,
+  openTree,
+  POST,
+  rest,
+  stores,
+  textOf,
+  withServer,
+} from "./tree-row-edit-fixtures";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+afterEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  resetTreeLineStores();
+});
+
+const SHORT_PAUSE_MS = 100;
+
+test("one Ctrl+Z after the words of a saved post were saved at each pause and when the row was left puts back the words from before the row was opened, and the next one those of the opening before", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
+    withServer(async (server) => {
+      const before = textOf(server, POST);
+      const tree = await openTree();
+      await editRow(tree, POST);
+      await tree.user.paste(" One.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      await editRow(tree, POST);
+      for (const [words, stored] of [
+        [" Two.", "One. Two."],
+        [" Three.", "One. Two. Three."],
+      ] as const) {
+        await tree.user.paste(words);
+        await waitFor(() => expect(textOf(server, POST)).toBe(`${before} ${stored}`));
+        await rest(50);
+      }
+      await tree.user.paste(" Four.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, POST)).toBe(`${before} One. Two. Three. Four.`);
+      for (const words of [`${before} One.`, before]) {
+        act(() => tree.row(POST).focus());
+        await tree.user.keyboard("{Control>}z{/Control}");
+        await waitFor(() => expect(textOf(server, POST)).toBe(words));
+        await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      }
+      expect(noteOf(tree.row(POST))).toBe("");
+    })
+  ));
+
+test("an edit of a saved post whose words went back to those from before at the next pause leaves nothing for Ctrl+Z", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
+    withServer(async (server) => {
+      const before = textOf(server, POST);
+      const tree = await openTree();
+      const field = await editRow(tree, POST);
+      await tree.user.type(field, "!");
+      await waitFor(() => expect(textOf(server, POST)).toBe(`${before}!`));
+      await rest(50);
+      await tree.user.keyboard("{Backspace}");
+      await waitFor(() => expect(textOf(server, POST)).toBe(before));
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      const sent = server.sent.length;
+      act(() => tree.row(POST).focus());
+      await tree.user.keyboard("{Control>}z{/Control}");
+      await rest(50);
+      expect(server.sent).toHaveLength(sent);
+      expect(noteOf(tree.row(POST))).toBe("");
+    })
+  ));
+
+async function withHeldPauses(body: (endPauses: () => void) => Promise<void>): Promise<void> {
+  const held = new Map<unknown, () => void>();
+  const { clearTimeout: clear, setTimeout: arm } = window;
+  window.setTimeout = ((run: () => void, ms?: number) => {
+    const timer = arm.call(window, run, ms);
+    if (ms === POST_PAUSE_MS) held.set(timer, run);
+    return timer;
+  }) as typeof window.setTimeout;
+  window.clearTimeout = ((timer?: number) => {
+    held.delete(timer);
+    clear.call(window, timer);
+  }) as typeof window.clearTimeout;
+  try {
+    await body(() => {
+      const pauses = [...held];
+      for (const [timer] of pauses) window.clearTimeout(timer as number);
+      act(() => {
+        for (const [, run] of pauses) run();
+      });
+    });
+  } finally {
+    Object.assign(window, { clearTimeout: clear, setTimeout: arm });
+  }
+}
+
+test("a saved post sends nothing at its pause while its calendar is open", async () => {
+  await withHeldPauses((endPauses) =>
+    withServer(async (server) => {
+      answerRequests(
+        http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
+        http.get("/api/v2/users", () =>
+          Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        )
+      );
+      const before = textOf(server, POST);
+      const tree = await openTree();
+      const field = await editRow(tree, POST);
+      await tree.user.paste(" Due ");
+      await tree.user.keyboard("@date");
+      await tree.user.keyboard("{Enter}");
+      const calendar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[aria-label="Pick a date"]');
+        if (found === null) throw new Error("Enter opened no calendar");
+        return found;
+      });
+      endPauses();
+      await rest(20);
+      expect(server.sent, "half of the words went out behind the calendar").toEqual([]);
+      expect(fieldOf(tree.row(POST))).toBe(field);
+      await tree.user.type(within(calendar).getByLabelText("Date", { exact: true }), "2027-01-04");
+      await tree.user.click(within(calendar).getByRole("button", { name: "Insert date" }));
+      await waitFor(() => expect(document.querySelector('[aria-label="Pick a date"]')).toBeNull());
+      endPauses();
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      expect(textOf(server, POST)).toStartWith(`${before} Due `);
+      expect(textOf(server, POST)).not.toContain("@date");
+    })
+  );
+});
+
+for (const { kind, row: id } of EDITS.slice(0, 2)) {
+  test(`the words of a saved ${kind} put back after an edit that got no answer add no Ctrl+Z of their own: one Ctrl+Z takes back the edit before that`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      server.reply = () => Promise.reject(new SendStoppedError());
+      await tree.user.type(await editRow(tree, id), " Not this.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(noteOf(tree.row(id))).not.toBe(""));
+      const field = await editRow(tree, id);
+      await tree.user.clear(field);
+      await tree.user.paste(`${before} Mine.`);
+      server.reply = stores;
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, id)).toBe(`${before} Mine.`);
+      act(() => tree.row(id).focus());
+      await tree.user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(textOf(server, id)).toBe(before), { timeout: 1_000 });
+    }));
+}
+
+for (const { kind, row: id } of EDITS) {
+  test(`the late answer of an edit of a saved ${kind} does not take newer words of the row away until the next read`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const answer = Promise.withResolvers<unknown>();
+      server.reply = () => answer.promise;
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      const request = server.sent[0]?.request as WriteRequest;
+      const mine = await stores(server, request);
+      expect(textOf(server, id)).toBe(`${before} Mine.`);
+      changed(server, id, "Somebody's newer words.");
+      await act(() => tree.client.invalidateQueries());
+
+      const reads = Promise.withResolvers<void>();
+      server.reads = reads.promise;
+      answer.resolve(mine);
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      await rest(20);
+      expect(tree.row(id).textContent).toContain("Somebody's newer words.");
+      expect(tree.row(id).textContent).not.toContain("Mine.");
+      reads.resolve();
+      await rest(20);
+      expect(tree.row(id).textContent).toContain("Somebody's newer words.");
+      expect(server.sent).toHaveLength(1);
+    }));
+}
