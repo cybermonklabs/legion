@@ -1,0 +1,14 @@
+# nats-people-batch-waits-for-a-lock: one locked row holds up each sign-in of its batch.
+# package: ./internal/cipher/logindb/
+# must fail: TestARowThatIsLockedKeepsNobodyElseOut
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -49,7 +49,7 @@
+ 	return finish(pool.SendBatch(asking, together(w)), w)
+ }
+ 
+-const boundTheLocks = `select set_config('lock_timeout', '50ms', true)`
++const boundTheLocks = `select set_config('lock_timeout', '0', true)`
+ 
+ // Writes has the writes that wait for a connection at the same moment go out in one transaction, so that
+ // they wait for the disk one time together. No timer holds a write back: one that finds no batch under way

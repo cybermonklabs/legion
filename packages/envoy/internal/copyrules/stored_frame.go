@@ -74,6 +74,13 @@ func (f StoredFrame) Role() string { return f.role }
 // Marked reports whether a service copy takes its role from the envelope's mark.
 func (f StoredFrame) Marked() bool { return f.marked }
 
+// WithoutRole returns the admitted frame with no role, for a reader that takes none from the
+// envelope's topic or mark on this subject.
+func (f StoredFrame) WithoutRole() StoredFrame {
+	f.role, f.lane, f.marked = "", "", false
+	return f
+}
+
 // RoleFrame returns the admitted frame's raw fields and their decoding result.
 func (f StoredFrame) RoleFrame() (roleframe.Frame, error) { return f.frame, f.err }
 

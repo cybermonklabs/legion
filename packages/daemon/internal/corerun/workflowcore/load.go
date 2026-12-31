@@ -31,6 +31,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue == nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the record holds no such issue", subject)
 	}
+	noteLoaded(ctx, *issue)
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return workflow.State{}, err

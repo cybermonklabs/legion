@@ -19,9 +19,10 @@ func SetSweepMaxBatches(t *testing.T, n int) {
 }
 
 const (
+	HideLostProjects   = hideLostProjects
 	LossPlans          = lossPlans
 	SweepPlans         = sweepPlans
-	SweepRefreshDelete = sweepRefreshDelete
+	SweepRefreshPage   = sweepRefreshPage
 	UnwrittenEndsQuery = unwrittenEnds
 )
 

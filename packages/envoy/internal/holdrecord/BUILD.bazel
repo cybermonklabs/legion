@@ -47,6 +47,7 @@ go_test(
         "table_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//packages/envoy/cmd/cipher-refgen:testdata/refusals.json"],
     embed = [":holdrecord"],
     services = ["postgres"],
     tags = ["resources:memory:1400"],  # keep

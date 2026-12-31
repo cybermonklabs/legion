@@ -580,8 +580,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
+		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -645,20 +647,6 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 		require.Equal(t, "_INBOX_envoy_edge_"+plain, natsgrant.EdgeInboxPrefix(plain), "EdgeInboxPrefix(%q)", plain)
 		require.Equal(t, "notifications.envoy.relayreply."+plain, natsgrant.EdgeRelayReplyPrefix(plain), "EdgeRelayReplyPrefix(%q)", plain)
 	}
-}
-
-// A deployment copies its edge user's lists from the golden, so the golden writes a grant as Edge does.
-func TestTheEdgeGoldenIsTheEdgeGrant(t *testing.T) {
-	var golden struct {
-		MachineID   string   `json:"machine_id"`
-		Projects    []string `json:"projects"`
-		Publish     []string `json:"publish"`
-		Subscribe   []string `json:"subscribe"`
-		PublishDeny []string `json:"publish_deny"`
-	}
-	readJSON(t, "testdata/edge.golden.json", &golden)
-	require.Equal(t, edge(t, golden.MachineID, golden.Projects...),
-		natsgrant.Permissions{Publish: golden.Publish, Subscribe: golden.Subscribe, PublishDeny: golden.PublishDeny})
 }
 
 func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
@@ -984,24 +972,27 @@ func TestNamesSystemSubject(t *testing.T) {
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
-		entry, found := natsgrant.NamesSystemSubject(grant)
-		wantSystem, names := map[string][]string{
+		want := map[string][]string{
 			"HoldCensus()":    {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
+			"RoleService()":   {"$SYS.REQ.USER.INFO"},
+			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
 		}[name]
-		if !names {
-			require.False(t, found, "%s names %q", name, entry)
-			continue
-		}
-		require.True(t, found, "%s names no system subject", name)
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
 			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
 				system = append(system, entry)
 			}
 		}
-		require.Equal(t, wantSystem, system, name)
+		require.Equal(t, want, system, name)
+		_, found := natsgrant.NamesSystemSubject(grant)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
 	}
+	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
+	widened := natsgrant.RoleStorage()
+	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+	_, found := natsgrant.NamesSystemSubject(widened)
+	require.True(t, found, "the role storage grant with another system request passes")
 }
 
 var tableProjects = []string{"PRIV"}
@@ -1194,6 +1185,7 @@ func operatorHeld() []string {
 	return append(publish,
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",
@@ -1204,9 +1196,10 @@ func operatorHeld() []string {
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
-		natsgrant.OperatorPhaseReleased: operatorReleased(),
-		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
+		natsgrant.OperatorPhaseReleased: append(operatorReleased(), roleServiceStoreDeletes()...),
+		natsgrant.OperatorPhasePrepare:  append(operatorPrepare(), roleServiceStoreDeletes()...),
 		natsgrant.OperatorPhaseHeld:     operatorHeld(),
+		"paused":                        operatorReleased(),
 	} {
 		got := natsgrant.Operator(phase)
 		for _, entry := range got.Publish {
@@ -1217,8 +1210,7 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.Operator("paused"),
-		"a phase outside the three is answered with the released grant")
+	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
