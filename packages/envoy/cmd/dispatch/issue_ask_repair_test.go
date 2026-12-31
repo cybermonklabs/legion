@@ -198,7 +198,7 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	if root, _ := first.createIssueIn(t, "ACME", "The root of The Spec", "# The Spec\n\nThe design of the written account.\n"); root != "ACME-1" {
 		t.Fatalf("the first issue of ACME is %s, want ACME-1", root)
 	}
-	uploaded := first.call(t, http.MethodPost, "/api/v1/issues/ACME-1/artifacts",
+	uploaded := first.call(t, http.MethodPost, "/api/v2/issues/ACME-1/artifacts",
 		`{"name":"terms.md","content":"# Terms\n\n- **session**: One conversation of an agent, with its id, in which the agent does its work.\n"}`,
 		http.StatusCreated)
 	var terms struct {
@@ -209,7 +209,7 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	if err := json.Unmarshal(uploaded, &terms); err != nil || terms.Artifact.ID == "" {
 		t.Fatalf("upload terms.md: %s (%v), want the document's id", uploaded, err)
 	}
-	first.call(t, http.MethodPost, "/api/v1/artifacts/"+terms.Artifact.ID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	first.call(t, http.MethodPost, "/api/v2/artifacts/"+terms.Artifact.ID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	second := first.withdrawnSpecUnderTheRoot(t, "Defines session again", "# Spec\n\n## Terms\n\n- **session**: The record of one agent process in Envoy.\n")
 	clean := first.withdrawnSpecUnderTheRoot(t, "Defines lease", "# Spec\n\n## Terms\n\n- **lease**: The right of one session to one work unit for a time.\n")
 	first.Terminate(t)
@@ -251,7 +251,7 @@ func (p *dispatchProcess) withdrawnRequestUnderTheRoot(t *testing.T, title, stat
 func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec string) withdrawnRequest {
 	t.Helper()
 	key, artifactID := p.createIssueIn(t, "ACME", title, spec)
-	answer := p.send(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+	answer := p.send(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests",
 		`{"actor":{"kind":"session","id":"session-0123456789abcdef"}}`,
 		http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
 	var opened struct {

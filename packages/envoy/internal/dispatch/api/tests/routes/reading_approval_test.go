@@ -189,7 +189,7 @@ func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store,
 	first, latest := fixture.Approval.Version+1, fixture.Approval.Version+versions
 	var advice *testserver.TestWriteAdvice
 	if upload {
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+fixture.IssueKey+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": "spec.md", "content": write.upload(t, testserver.DocumentMarkdown(t, handler, fixture.ArtifactID)),
 			"precondition": apitest.UploadBase(t, handler, fixture.ArtifactID),
 		})
@@ -233,7 +233,7 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 				at = *got.Approval.Version
 			}
 		}
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers the approval %s at version %d with the latest version %d, so the current version is not approved: the carry reached version %d, and the person must approve version %d again",
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers the approval %s at version %d with the latest version %d, so the current version is not approved: the carry reached version %d, and the person must approve version %d again",
 			what, fixture.ArtifactID, state, at, latest, reached, latest)
 	}
 	if got.Approval.LatestVersion != written {

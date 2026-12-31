@@ -76,7 +76,7 @@ func seedMeInbox(t *testing.T) http.Handler {
 	}
 	gated := issue(map[string]any{"title": "Gated", "spec": "The spec.\n", "assignee": "alice"})
 	document, _ := gated["primary_artifact_id"].(string)
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); response.Code != http.StatusCreated {
+	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}
 	threads := issue(map[string]any{"title": "Threads"})

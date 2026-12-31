@@ -150,7 +150,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	document := testserver.CreateProjectDocument(t, handler, run.project, "Design notes",
 		"# Design notes\n\nA project passage citing dispatch://"+run.issue+".\n")
 	run.projectID = document.ID
-	owned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	owned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"body": "A remark the document owns.",
 	}, "alice")
 	if owned.Code != http.StatusCreated {
@@ -1027,7 +1027,7 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if quote.id == "" || moving.id == "" || moving.parent != quote.id {
 		t.Fatalf("the mover document holds %+v, want the paragraph %q inside a quote", before, moverLine)
 	}
-	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v1/artifacts/"+run.moverID+"/edits", map[string]any{
+	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v2/artifacts/"+run.moverID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": moving.id, "after": "block:" + quote.id}},
 	}, "alice")
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {

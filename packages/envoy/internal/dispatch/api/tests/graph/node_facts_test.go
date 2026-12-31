@@ -95,27 +95,27 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	upload := func(name, mime string, content []byte) model.Artifact {
 		return apitest.DecodeBody[struct {
 			Artifact model.Artifact `json:"artifact"`
-		}](t, apitest.Created(t, "upload "+name, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+child.Key+"/artifacts", map[string]string{"name": name}, name, mime, content, "alice"))).Artifact
+		}](t, apitest.Created(t, "upload "+name, apitest.MultipartRequest(t, handler, "/api/v2/issues/"+child.Key+"/artifacts", map[string]string{"name": name}, name, mime, content, "alice"))).Artifact
 	}
 	file, image := upload("notes.txt", "text/plain", []byte("plain notes\n")), upload("shot.png", "image/png", apitest.PngBytes("pixels"))
 
 	specV2 := testserver.EditSpec(t, handler, child.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Third paragraph."}})
 	approval := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, apitest.Created(t, "request approval of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/approval-requests", map[string]any{
+	}](t, apitest.Created(t, "request approval of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/approval-requests", map[string]any{
 		"actor": apitest.SessionActor(),
 	}))).Ask
 
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n")
-	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/CORE/artifacts", map[string]any{
 		"name": "Design notes", "content": "# Design\n\nRevised.\n",
 		"precondition": apitest.UploadBase(t, handler, design.ID),
 	}, "alice"))
 	designRef := "dispatch://CORE/artifact/" + design.Slug
-	designComment := apitest.DecodeBody[model.Comment](t, apitest.Created(t, "comment on the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/comments", map[string]any{
+	designComment := apitest.DecodeBody[model.Comment](t, apitest.Created(t, "comment on the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/comments", map[string]any{
 		"body": "Looks right.",
 	}, "alice")))
-	designAsk := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "ask on the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/asks", map[string]any{
+	designAsk := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "ask on the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/asks", map[string]any{
 		"question": "Ship the design?",
 	}, "alice")))
 

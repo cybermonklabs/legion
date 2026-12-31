@@ -125,7 +125,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 		}), http.StatusOK)
 	f.Wait(t)
 
-	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v1/issues/"+f.Issue.Key, "review.md", "# Review\n\nThe selected branch.\n").Artifact
+	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v2/issues/"+f.Issue.Key, "review.md", "# Review\n\nThe selected branch.\n").Artifact
 	apitest.RequestApproval(t, f.Tour.Handler, document.ID)
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, apitest.DrivePerson, "approved", "The **reviewed** branch is ready.")
 }
@@ -147,31 +147,31 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		t.Fatalf("read a component of the drive project: %v", err)
 	}
 	w.Values["componentRef"] = url.QueryEscape("dispatch://" + apitest.DriveProject + "/component/" + component)
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "plan.md",
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v2/issues/"+issue, "plan.md",
 		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
 			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "notes.md", apitest.NotesWithAnAskBlock)
-	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v2/issues/"+issue, "notes.md", apitest.NotesWithAnAskBlock)
+	notesAsk := w.askBlock(t, "/api/v2/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",
 		map[string]any{"selected": []string{"The first"}, "text": "The **first** note, as it was written.", "expected_edited_at": nil},
 		http.StatusOK)
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/projects/"+apitest.DriveProject, "guide.md", apitest.GuideWithAnAskBlock)
-	guideBlockAsk := w.askBlock(t, "/api/v1/artifacts/"+w.Values["guide"]+"/asks", "guide-ask")
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v2/projects/"+apitest.DriveProject, "guide.md", apitest.GuideWithAnAskBlock)
+	guideBlockAsk := w.askBlock(t, "/api/v2/artifacts/"+w.Values["guide"]+"/asks", "guide-ask")
 	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
 		http.StatusOK)
 	EditSpec(t, w.Rig.Handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": "The drive runs as the **guide** at dispatch://" +
 		apitest.DriveProject + "/artifact/" + w.Values["guideSlug"] + " says.\n\n" + apitest.SpecAskBlock}})
-	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
+	specAsk := w.askBlock(t, "/api/v2/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
 	w.seedDecisions(t)
 
-	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
+	write("a review asking for changes, with its reason", http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
-	write("the approval that follows it, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
+	write("the approval that follows it, with its reason", http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The rollback step is *written* now."}, http.StatusCreated)
 
-	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
+	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The notes read **complete** to me."}, http.StatusCreated)
 	apitest.CorrectedTitle(t, w.Rig.Handler, notes, "The drive's notes")
 
@@ -233,9 +233,9 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.Values["resultRef"] = url.QueryEscape("dispatch://result/" + apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID)
 
 	guideComment := apitest.DecodeBody[model.Comment](t, write("a comment whose head a reference excerpts", http.MethodPost,
-		"/api/v1/artifacts/"+w.Values["guide"]+"/comments",
+		"/api/v2/artifacts/"+w.Values["guide"]+"/comments",
 		map[string]any{"body": "The guide names the **open ask** the issue page lists."}, http.StatusCreated))
-	write("a reply answering the guide comment's block", http.MethodPost, "/api/v1/artifacts/"+w.Values["guide"]+"/comments",
+	write("a reply answering the guide comment's block", http.MethodPost, "/api/v2/artifacts/"+w.Values["guide"]+"/comments",
 		map[string]any{"body": "Answering the guide comment's **block**.", "reply_to": guideComment.ID, "reply_to_block": "b1"},
 		http.StatusCreated)
 
@@ -284,7 +284,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{}, http.StatusOK)
 
 	guideAsk := apitest.DecodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
-		"/api/v1/artifacts/"+w.Values["guide"]+"/asks", map[string]any{
+		"/api/v2/artifacts/"+w.Values["guide"]+"/asks", map[string]any{
 			"question": "Does the **guide** say how the drive runs?",
 			"options": []map[string]string{
 				{"label": "Yes, `it does`", "description": "The guide's *first* section says so."},
@@ -305,13 +305,13 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": guideEdited.Ask.EditedAt,
 	}, http.StatusOK)
 	guideThread := apitest.DecodeBody[model.Comment](t, write("a comment in the guide ask's thread", http.MethodPost,
-		"/api/v1/artifacts/"+w.Values["guide"]+"/comments",
+		"/api/v2/artifacts/"+w.Values["guide"]+"/comments",
 		map[string]any{"body": "A note in the **guide ask's** thread.", "ask_id": guideAsk.ID}, http.StatusCreated))
-	write("a reply answering that comment's block", http.MethodPost, "/api/v1/artifacts/"+w.Values["guide"]+"/comments",
+	write("a reply answering that comment's block", http.MethodPost, "/api/v2/artifacts/"+w.Values["guide"]+"/comments",
 		map[string]any{"body": "Answering the thread note's **block**.", "reply_to": guideThread.ID, "reply_to_block": "b1"},
 		http.StatusCreated)
 	guideDeclined := apitest.DecodeBody[model.Ask](t, write("an ask on the guide to decline", http.MethodPost,
-		"/api/v1/artifacts/"+w.Values["guide"]+"/asks",
+		"/api/v2/artifacts/"+w.Values["guide"]+"/asks",
 		map[string]any{"question": "Shall the **guide** be split?"}, http.StatusCreated))
 	write("the decline of the guide's ask, with its note", http.MethodPost, "/api/v1/asks/"+guideDeclined.ID+"/decline",
 		map[string]any{"note": "The guide stands as **one** document."}, http.StatusOK)
@@ -346,7 +346,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "Her **note** in the ask's thread.", "ask_id": hers.ID}, http.StatusCreated)
 
-	write("the guide's approval, with its reason", http.MethodPost, "/api/v1/artifacts/"+w.Values["guide"]+"/reviews",
+	write("the guide's approval, with its reason", http.MethodPost, "/api/v2/artifacts/"+w.Values["guide"]+"/reviews",
 		map[string]any{"state": "approved", "reason": "The guide reads **well** enough."}, http.StatusCreated)
 
 	openThread := apitest.DecodeBody[model.Comment](t, write("a comment in the open ask's thread", http.MethodPost,
@@ -359,7 +359,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	guideRef := "dispatch://" + apitest.DriveProject + "/artifact/" + w.Values["guideSlug"]
 	write("a comment of the issue naming the project's guide", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **guide** at " + guideRef + " says how the drive runs."}, http.StatusCreated)
-	write("a comment of the guide naming the issue", http.MethodPost, "/api/v1/artifacts/"+w.Values["guide"]+"/comments",
+	write("a comment of the guide naming the issue", http.MethodPost, "/api/v2/artifacts/"+w.Values["guide"]+"/comments",
 		map[string]any{"body": "The **drive issue** at dispatch://" + issue + " reads every row."}, http.StatusCreated)
 	write("a comment naming the spec whole, which the spec's backlinks answer", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments",
@@ -396,12 +396,12 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	spec := "dispatch://" + issue + "/spec"
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
 			"findings": []string{"A second region *doubles* the cost."},
 		}, http.StatusCreated))
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
@@ -426,7 +426,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 			" decides, from dispatch://" + issue + "/spec#b-r1@v1."}, http.StatusOK)
 
 	write("the primary document's approval-gate reason", http.MethodPost,
-		"/api/v1/artifacts/"+w.Values["spec"]+"/reviews",
+		"/api/v2/artifacts/"+w.Values["spec"]+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "Read the **original wording** before approval."},
 		http.StatusCreated)
 }
@@ -525,7 +525,7 @@ func (w *DriveWorld) askBlock(t *testing.T, target, blockID string) string {
 		"the settlement to write the ask of block "+blockID+" (the blocks the asks of "+target+" name)",
 		func() ([]string, bool) {
 			blocks, found := []string{}, ""
-			for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, w.Rig.Handler, http.MethodGet, target, nil, "alice")) {
+			for _, ask := range apitest.EveryRow[model.Ask](t, w.Rig.Handler, target, "alice") {
 				if ask.BlockID == nil {
 					continue
 				}

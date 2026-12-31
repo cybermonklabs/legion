@@ -231,7 +231,7 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 	commentOn := func(place testserver.DocumentPlace) string {
 		t.Helper()
-		written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+place.Document+"/comments",
+		written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+place.Document+"/comments",
 			map[string]any{"body": "A note on the handbook of " + place.Project + "."}, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "comment on "+place.Project+"'s handbook", written, http.StatusCreated)
 		return apitest.DecodeBody[model.Comment](t, written).ID
@@ -496,7 +496,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("the open stream must stop showing drafts at revocation, got %q", body)
 	}
 	apitest.WantStatus(t, "the removed person cannot read the document",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+rig.Private.Document, nil, apitest.ListedPerson), http.StatusNotFound)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+rig.Private.Document, nil, apitest.ListedPerson), http.StatusNotFound)
 	for _, url := range []string{target + "/stream", target} {
 		apitest.WantStatus(t, "the removed person cannot read "+url,
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, url, nil, apitest.ListedPerson), http.StatusNotFound)

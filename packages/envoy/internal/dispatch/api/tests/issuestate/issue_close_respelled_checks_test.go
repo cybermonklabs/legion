@@ -105,7 +105,7 @@ func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, ver
 
 func (rig *closeWordsRig) upload(t *testing.T, issue, markdown string) int {
 	t.Helper()
-	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", markdown).Version.Number
+	return apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "verification.md", markdown).Version.Number
 }
 
 func (rig *closeWordsRig) evict(t *testing.T, document string) {

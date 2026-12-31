@@ -34,11 +34,11 @@ func nameBoundTargets(issueKey, session string) []nameBoundTarget {
 		return apitest.MultipartRequest(t, handler, base, map[string]string{"name": name}, "photo.png", "image/png", apitest.PngBytes("photo"), "alice")
 	}
 	return []nameBoundTarget{
-		{"an issue's document, JSON", "/api/v1/issues/" + issueKey + "/artifacts", issueKey, document},
-		{"an issue's file, multipart", "/api/v1/issues/" + issueKey + "/artifacts", issueKey, file},
-		{"a project's document, JSON", "/api/v1/projects/CORE/artifacts", "CORE", document},
-		{"a project's file, multipart", "/api/v1/projects/CORE/artifacts", "CORE", file},
-		{"an agent's conversation's picture, multipart", "/api/v1/agents/" + session + "/artifacts", "agent/" + session, picture},
+		{"an issue's document, JSON", "/api/v2/issues/" + issueKey + "/artifacts", issueKey, document},
+		{"an issue's file, multipart", "/api/v2/issues/" + issueKey + "/artifacts", issueKey, file},
+		{"a project's document, JSON", "/api/v2/projects/CORE/artifacts", "CORE", document},
+		{"a project's file, multipart", "/api/v2/projects/CORE/artifacts", "CORE", file},
+		{"an agent's conversation's picture, multipart", "/api/v2/agents/" + session + "/artifacts", "agent/" + session, picture},
 	}
 }
 
@@ -80,8 +80,8 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			if len(artifact.RefKey) != core.MaxNewArtifactKeyBytesForTest {
 				t.Fatalf("the reference key is %d bytes, want the bound %d", len(artifact.RefKey), core.MaxNewArtifactKeyBytesForTest)
 			}
-			if read := apitest.DispatchRequest(t, handler, http.MethodGet, target.base+"/"+artifact.Slug, nil, "alice"); read.Code != http.StatusOK || apitest.DecodeBody[model.Artifact](t, read).ID != artifact.ID {
-				t.Fatalf("read the artifact at the bound by its slug: status=%d body=%.400s", read.Code, read.Body.String())
+			if read := apitest.EveryRow[model.Artifact](t, handler, target.base+"?slug="+artifact.Slug, "alice"); len(read) != 1 || read[0].ID != artifact.ID {
+				t.Fatalf("the slug of the artifact at the bound lists %.400v, want %s alone", read, artifact.ID)
 			}
 			again := target.upload(t, handler, target.base, atBound)
 			if again.Code != http.StatusCreated {

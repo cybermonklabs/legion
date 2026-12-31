@@ -301,7 +301,7 @@ type uploadedExcerptDoc struct {
 
 func uploadExcerptDoc(t *testing.T, p *dispatchProcess, issueKey, name, content string) uploadedExcerptDoc {
 	t.Helper()
-	ownerPath := "/api/v1/issues/" + issueKey + "/artifacts"
+	ownerPath := "/api/v2/issues/" + issueKey + "/artifacts"
 	body := excerptUploadBody(t, p, ownerPath, name, content)
 	answer := p.send(t, http.MethodPost, ownerPath, body, asUser(dispatchTestLogin))
 	return decodeExcerptUpload(t, issueKey, name, answer)
@@ -341,7 +341,7 @@ func decodeExcerptUpload(t *testing.T, issueKey, name string, answer httpAnswer)
 func editExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
 	t.Helper()
 	body := jsonBody(t, map[string]any{"ops": ops, "summary": summary})
-	answer := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, http.StatusOK)
+	answer := p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, http.StatusOK)
 	return decodeExcerptEdit(t, artifactID, summary, answer)
 }
 
@@ -373,14 +373,13 @@ type orderedBlock struct {
 func readDocumentBlocks(t *testing.T, p *dispatchProcess, artifactID string) (map[string]orderedBlock, map[string]orderedBlock) {
 	t.Helper()
 	var textResp struct {
-		Markdown string `json:"markdown"`
+		Markdown string                `json:"markdown"`
+		Blocks   []model.ArtifactBlock `json:"blocks"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/text", &textResp)
-	var blocks []model.ArtifactBlock
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/blocks", &blocks)
-	byID := make(map[string]orderedBlock, len(blocks))
-	byText := make(map[string]orderedBlock, len(blocks))
-	for i, b := range blocks {
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"?include=text,blocks", &textResp)
+	byID := make(map[string]orderedBlock, len(textResp.Blocks))
+	byText := make(map[string]orderedBlock, len(textResp.Blocks))
+	for i, b := range textResp.Blocks {
 		var slice string
 		if b.From >= 0 && b.To <= len(textResp.Markdown) && b.From <= b.To {
 			slice = textResp.Markdown[b.From:b.To]
@@ -1688,7 +1687,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	uploadBoth := func(sharedMD, twinMD string) {
 		t.Helper()
 		const name = "roll.md"
-		path := "/api/v1/issues/" + holderKey + "/artifacts"
+		path := "/api/v2/issues/" + holderKey + "/artifacts"
 		sharedBody := excerptUploadBody(t, curr, path, name, sharedMD)
 		twinBody := excerptUploadBody(t, twin.process, path, name, twinMD)
 		sharedAnswer, twinAnswer := postBoth(curr, path, path, sharedBody, twinBody)
@@ -1698,8 +1697,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	editBoth := func(writer *dispatchProcess, ops []map[string]any, summary string) (int, int) {
 		t.Helper()
 		body := jsonBody(t, map[string]any{"ops": ops, "summary": summary})
-		sharedPath := "/api/v1/artifacts/" + rollDoc.ID + "/edits"
-		twinPath := "/api/v1/artifacts/" + twinDoc.ID + "/edits"
+		sharedPath := "/api/v2/artifacts/" + rollDoc.ID + "/edits"
+		twinPath := "/api/v2/artifacts/" + twinDoc.ID + "/edits"
 		sharedAnswer, twinAnswer := postBoth(writer, sharedPath, twinPath, body, body)
 		if sharedAnswer.status != http.StatusOK || twinAnswer.status != http.StatusOK {
 			t.Fatalf("edit both (%s): shared %s; twin %s; want 200 from each", summary, sharedAnswer, twinAnswer)

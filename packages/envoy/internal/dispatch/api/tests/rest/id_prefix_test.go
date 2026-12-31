@@ -115,7 +115,7 @@ func idPrefixRoutes() []idPrefixRoute {
 		},
 		{
 			kind: "artifact",
-			path: func(id string) string { return "/api/v1/artifacts/" + id },
+			path: func(id string) string { return "/api/v2/artifacts/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					ID string `json:"id"`
@@ -242,7 +242,7 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 	want := strings.Repeat("x", 151) + "…"
 	for _, route := range []struct{ kind, path string }{
 		{"comment", "/api/v1/comments/c0000003"},
-		{"artifact", "/api/v1/artifacts/f0000003"},
+		{"artifact", "/api/v2/artifacts/f0000003"},
 		{"block", "/api/v2/artifacts/f0000001/blocks/cd34ab12"},
 	} {
 		shared := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, route.path, nil, "alice")

@@ -48,13 +48,9 @@ func personOneAskReadNames(t *testing.T, handler http.Handler, askID string) str
 	}](t, read).Ask.WaitingOnPerson
 }
 
-func personAnAskListNames(t *testing.T, handler http.Handler, target, askID string) string {
+func personAnAskListNames(t *testing.T, target string, asks []model.Ask, askID string) string {
 	t.Helper()
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", target, listed.Code, listed.Body.String())
-	}
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, listed) {
+	for _, ask := range asks {
 		if ask.ID == askID {
 			return ask.WaitingOnPerson
 		}
@@ -140,10 +136,10 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	onNobodysIssue := apitest.CreateIssueAsk(t, handler, nobodysIssue, "On nobody's issue")
 	mixedCase := apitest.CreateIssueAsk(t, handler, mixedCaseIssue, "On the loudly assigned issue")
 	writeInThread("/api/v1/issues/"+mixedCaseIssue, mixedCase)
-	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Handed to alice on a document")
-	writeInThread("/api/v1/artifacts/"+document.ID, documentAsk)
+	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "Handed to alice on a document")
+	writeInThread("/api/v2/artifacts/"+document.ID, documentAsk)
 	apitest.HandAskOn(t, handler, documentAsk, "alice", "alice")
-	documentUnhanded := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "On a document without an explicit recipient")
+	documentUnhanded := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "On a document without an explicit recipient")
 	handedToTheDefault := apitest.CreateIssueAsk(t, handler, nobodysIssue, "Handed to the project's own default")
 	if moved := apitest.HandAskOn(t, handler, handedToTheDefault, "alice", "bob"); moved.AskedOf == nil || *moved.AskedOf != "alice" {
 		t.Fatalf("handing a question to the person its project defaults to stored %v, want alice stored",
@@ -283,14 +279,15 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	})
 
 	t.Run("every read names the person the project defaults to", func(t *testing.T) {
+		issueAsks, documentAsks := "/api/v1/issues/"+decisionsIssue.Key+"/asks", "/api/v2/artifacts/"+document.ID+"/asks"
 		for read, named := range map[string]string{
 			"the Inbox read":              personTheInboxNames(t, handler, blockQuestion),
 			"the author's open questions": testserver.AuthorOpenAsks(t, handler, author)[blockQuestion].WaitingOnPerson,
 			"the single ask read":         personOneAskReadNames(t, handler, blockQuestion),
-			"the issue's ask list":        personAnAskListNames(t, handler, "/api/v1/issues/"+decisionsIssue.Key+"/asks", blockQuestion),
-			"the decisions read":          personTheDecisionsReadNames(t, handler, decisionsIssue.Key, blockQuestion),
-			"the document's ask list": personAnAskListNames(t, handler,
-				"/api/v1/artifacts/"+document.ID+"/asks", documentUnhanded),
+			"the issue's ask list": personAnAskListNames(t, issueAsks, apitest.DecodeBody[[]model.Ask](t,
+				apitest.WantStatus(t, "read "+issueAsks, apitest.DispatchRequest(t, handler, http.MethodGet, issueAsks, nil, "alice"), http.StatusOK)), blockQuestion),
+			"the decisions read":      personTheDecisionsReadNames(t, handler, decisionsIssue.Key, blockQuestion),
+			"the document's ask list": personAnAskListNames(t, documentAsks, apitest.EveryRow[model.Ask](t, handler, documentAsks, "alice"), documentUnhanded),
 		} {
 			if named != "alice" {
 				t.Fatalf("%s says the question waits on %q, want alice, the default of its project", read, named)

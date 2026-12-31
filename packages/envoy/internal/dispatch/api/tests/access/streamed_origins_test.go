@@ -21,6 +21,7 @@ import (
 const (
 	streamedIssues    = "/api/v1/issues?project=" + apitest.BrokerTestProject
 	streamedDocuments = "/api/v1/projects/" + apitest.BrokerTestProject + "/artifacts"
+	documentUploads   = "/api/v2/projects/" + apitest.BrokerTestProject + "/artifacts"
 	agentOfGauge      = "session-of-gauge-0001"
 	gaugeTitle        = "gauge reading"
 	unansweredBlock   = "a block of a list leaves without the origins of agents"
@@ -52,7 +53,7 @@ func (w *sentBlocks) FlushError() error {
 
 func (rig *originRig) fillStreamedLists(t *testing.T) {
 	t.Helper()
-	apitest.RequireTaken(t, "write the log", rig.as(t, agentOfOpen, http.MethodPost, streamedDocuments,
+	apitest.RequireTaken(t, "write the log", rig.as(t, agentOfOpen, http.MethodPost, documentUploads,
 		map[string]any{"name": "log.md", "content": "# The log\n"}), http.StatusCreated)
 	apitest.SeedExec(t, rig.Database, "the private project of the gauge's agent",
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfGauge, apitest.PrivateTestProject)
@@ -64,7 +65,7 @@ func (rig *originRig) fillStreamedLists(t *testing.T) {
 	`, apitest.BrokerTestProject, agentOfGauge, gaugeTitle)
 	for index := range 56 {
 		session := pagedAgents[index%len(pagedAgents)]
-		apitest.RequireTaken(t, "write a document", rig.as(t, session, http.MethodPost, streamedDocuments,
+		apitest.RequireTaken(t, "write a document", rig.as(t, session, http.MethodPost, documentUploads,
 			map[string]any{"name": fmt.Sprintf("tide-%02d.md", index), "content": "# The tide\n"}), http.StatusCreated)
 		if index >= 8 {
 			session = agentOfBoth

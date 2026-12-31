@@ -437,7 +437,8 @@ func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 		id, apitest.IdPrefixAuthor)
 	fault := testserver.FormFaults[0]
 	apitest.SeedExec(t, form.Database, "a broken version of the spec", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, fault.Document(fault.Broken))
-	rows.Record(t, "v1/spec-form", "SPEC_FORM", 409, apitest.ReviewFormVersion(t, form.Handler, id, 1, "approved"))
+	rows.Record(t, "v1/spec-form", "SPEC_FORM", 409, apitest.DispatchRequest(t, form.Handler, http.MethodPost,
+		"/api/v1/artifacts/"+id+"/versions/1/reviews", map[string]any{"state": "approved"}, "alice"))
 }
 
 const (
@@ -553,7 +554,7 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 		Store: database,
 	})
 	issue := testserver.IssueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
-	apitest.UploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, linked, "/api/v2/issues/"+issue, "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
 	rows.Record(t, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
 		testserver.RecordResult(t, linked, issue, apitest.ResultBody("k1", "pass", commit, nil)))
@@ -749,7 +750,7 @@ func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, databas
 			}, "alice"))
 	}
 
-	requireRefusalSetup(t, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "diagram.png"},
+	requireRefusalSetup(t, apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "diagram.png"},
 		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice"), http.StatusCreated)
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/file-upload-precondition", "PRECONDITION_FAILED", http.StatusConflict,

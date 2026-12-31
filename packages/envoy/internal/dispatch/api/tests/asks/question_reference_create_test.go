@@ -102,7 +102,7 @@ func TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec(t *te
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "An approval request citing a question")
 
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 		"actor": apitest.SessionActor(), "summary": "It settles #q1.",
 	})
 	if requested.Code != http.StatusCreated {
@@ -139,7 +139,7 @@ func sameEditQuestions(t *testing.T, title string) (http.Handler, *store.Store, 
 	t.Helper()
 	handler, database, documentService := testserver.BlockAskHandlerWithDocuments(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "" +
 			":::ask{#q2}\nWhich way?\n:::\n\n:::ask{#q3}\nDoes #q2 settle this?\n:::\n"}},

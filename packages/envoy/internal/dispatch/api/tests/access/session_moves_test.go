@@ -764,7 +764,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	apitest.RequireTaken(t, "the box session opens a question", asked, http.StatusCreated)
 	question := apitest.DecodeBody[model.Ask](t, asked).ID
 	doc := testserver.CreateIssueDocument(t, rig.Handler, issue.Key, "review.md", "# Review\n\nReview this passage.\n")
-	approval := box(http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/approval-requests", map[string]any{})
+	approval := box(http.MethodPost, "/api/v2/artifacts/"+doc.ID+"/approval-requests", map[string]any{})
 	apitest.RequireTaken(t, "the box session asks for approval", approval, http.StatusCreated)
 	approvalID := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`

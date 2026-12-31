@@ -186,7 +186,7 @@ func (rig seenRig) threads(t *testing.T, project string) map[string]string {
 	return map[string]string{
 		"an ask":                       ask,
 		"a comment on an issue":        rig.comments(t, "/api/v1/issues/"+issue+"/comments", word, map[string]any{}),
-		"a comment on a document":      rig.comments(t, "/api/v1/artifacts/"+document+"/comments", word, map[string]any{}),
+		"a comment on a document":      rig.comments(t, "/api/v2/artifacts/"+document+"/comments", word, map[string]any{}),
 		"a message on an issue":        rig.issueMessage(t, issue, word),
 		"a direct message to an agent": rig.direct(t, project),
 	}
@@ -642,7 +642,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	direct, file := rig.direct(t, countsPrivateProject), rig.sessionFile(t, countsPrivateProject)
 	reply := rig.replyTo(t, direct)
 	comment := rig.comments(t, "/api/v1/issues/"+private+"/comments", word, map[string]any{})
-	remark := rig.comments(t, "/api/v1/artifacts/"+document+"/comments", word, map[string]any{})
+	remark := rig.comments(t, "/api/v2/artifacts/"+document+"/comments", word, map[string]any{})
 	message := rig.issueMessage(t, private, word)
 	read := map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
 	targets := map[string]struct {

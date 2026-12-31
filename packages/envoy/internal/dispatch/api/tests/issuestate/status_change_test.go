@@ -1607,7 +1607,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		}
 		settle("the spec")
 		testserver.AwaitSettled(t, database, spec)
-		notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+named, "notes.md", reopenNotes).Artifact
+		notes := apitest.UploadDocument(t, handler, "/api/v2/issues/"+named, "notes.md", reopenNotes).Artifact
 		settle("the notes")
 		apitest.AwaitIndexedAskBlock(t, handler, notes.ID, "reopen-decision", "Ship the notes?")
 		anchored := apitest.CreateThreadComment(t, handler, named, map[string]any{

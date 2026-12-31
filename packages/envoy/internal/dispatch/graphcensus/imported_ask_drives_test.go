@@ -85,7 +85,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			choices = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "choices.md", "content": "::::decision{#" + choiceBlock + "}\nThe writers take the node store.\n::::\n",
 				"actor": sessionActor("ses_decider"),
 			}, "", http.StatusCreated)).Artifact.ID
@@ -108,8 +108,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+choices+"/blocks/"+choiceBlock+"/keep",
-				map[string]any{"text_sha256": choiceSum}, "alice", http.StatusOK)
+			r.request(t, http.MethodPut, "/api/v2/artifacts/"+choices+"/decisions/"+choiceBlock+"/state",
+				map[string]any{"state": "kept", "text_sha256": choiceSum}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{refs.BlockNodeKind, refs.TupleKeptBy}:      {"keep"},
@@ -119,7 +119,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
 		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
 				"content": strings.Repeat("A paragraph past the bound.\n\n", 2001) +
 					"::::decision{#" + longBlock + "}\nThe long document takes the node store.\n::::\n",
@@ -136,7 +136,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			copied = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "copy.md", "content": ":::ask{#sizing-ask}\nWhich store do the writers take?\n:::\n",
 			}, "alice", http.StatusCreated)).Artifact.ID
 		},
@@ -158,7 +158,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			invalid = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "invalid.md", "actor": sessionActor("ses_invalid"),
 				"content": ":::ask{#" + invalidBlock + "}\nWhich way does the sizing go?\n:::\n",
 			}, "", http.StatusCreated)).Artifact.ID
@@ -178,7 +178,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			carried = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "carry.md", "content": "# Carry\n\nContext.\n",
 			}, "alice", http.StatusCreated)).Artifact.ID
 			if _, err := r.database.Pool.Exec(ctx, `
@@ -187,7 +187,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			`, carried); err != nil {
 				t.Fatalf("approve version 1 of carry.md as pat: %v", err)
 			}
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+carried+"/edits", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+carried+"/edits", map[string]any{
 				"actor": sessionActor("ses_carrier"),
 				"ops":   []map[string]any{{"op": "replace", "find": "Context.", "with": "Context, edited."}},
 			}, "", http.StatusOK)
@@ -195,7 +195,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 				Ask struct {
 					ID string `json:"id"`
 				} `json:"ask"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/artifacts/"+carried+"/approval-requests",
+			}](t, r.request(t, http.MethodPost, "/api/v2/artifacts/"+carried+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_carrier")}, "", http.StatusCreated)).Ask.ID
 			tx, err := r.database.Pool.Begin(ctx)
 			if err != nil {
@@ -229,7 +229,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			removal = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "removal.md", "actor": sessionActor("ses_removed"), "content": removalText,
 			}, "", http.StatusCreated)).Artifact.ID
 			removedAsk = r.settledAsk(t, removal, removedBlock)
@@ -237,8 +237,9 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 				map[string]any{"text": "This one.", "expected_edited_at": nil}, "alice", http.StatusOK)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+removal+"/edits", map[string]any{
-				"ops": []map[string]any{{"op": "delete", "block": removedBlock}},
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+removal+"/edits", map[string]any{
+				"ops":          []map[string]any{{"op": "delete", "block": removedBlock}},
+				"precondition": r.uploadBase(t, removal),
 			}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
@@ -251,13 +252,13 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			unchanged = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "same.md", "content": "# Same\n\nA text the upload writes again.\n",
 			}, "alice", http.StatusCreated)).Artifact.ID
 			unchangedBase = r.uploadBase(t, unchanged)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "same.md", "content": "# Same\n\nA text the upload writes again.\n", "precondition": unchangedBase,
 			}, "alice", http.StatusCreated)
 			r.awaitTrue(t, "the upload writing version 2 of same.md", `
@@ -269,7 +270,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Name: "docs/ask_blocks.go#planRemovalRetractions", Database: r.database,
 		Sites: []string{"docs/ask_blocks.go#planRemovalRetractions"},
 		Ready: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "removal.md", "content": removalText, "precondition": r.uploadBase(t, removal),
 			}, "alice", http.StatusCreated)
 		},

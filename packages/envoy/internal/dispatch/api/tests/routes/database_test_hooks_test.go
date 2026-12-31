@@ -496,12 +496,12 @@ func documentWithComment(t *testing.T, handler http.Handler, project string) str
 		Artifact struct {
 			ID string `json:"id"`
 		} `json:"artifact"`
-	}](t, apitest.WriteAs(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	}](t, apitest.WriteAs(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, http.StatusCreated))
 	if uploaded.Artifact.ID == "" {
 		t.Fatalf("the upload of notes.md to %s answered no artifact id", project)
 	}
-	apitest.WriteAs(t, handler, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/comments",
+	apitest.WriteAs(t, handler, http.MethodPost, "/api/v2/artifacts/"+uploaded.Artifact.ID+"/comments",
 		map[string]any{"body": "A remark on the notes."}, http.StatusCreated)
 	return uploaded.Artifact.ID
 }

@@ -199,7 +199,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
 		values ($1, gen_random_uuid(), 1, '{"kind":"user","id":"alice"}', 'refused', $2, $3, 1)`,
 		own.Issue, apicode.CloseDefectOpen.Name(), own.Issue+" stays open: its defects "+failed+" still need tasks.")
-	gone := apitest.UploadDocument(t, rig.Handler, issue, "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
+	gone := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+own.Issue, "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
 	testserver.AwaitSettled(t, rig.Database, gone.ID)
 	apitest.MarkDeleted(t, rig.Database, gone.ID, 1)
 	goneBlock := refs.BlockRef("dispatch://"+own.Issue+"/artifact/"+gone.Slug, "gone_ask")
@@ -401,7 +401,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a report whose key asks for the launch it reports", Gate: "issues.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a daemon's check of a prepared pull request", Gate: "legion.(*Server).preparedPullBasis", Status: http.StatusOK, Send: asDaemon(http.MethodPost, workflow+apitest.PreparedPullRoute, apitest.PreparedPullBody(own.Issue))},
 		{What: "a session's read of an issue's workflow", Gate: "core.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
-		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.ReadableIssues", Status: http.StatusBadRequest, Send: createsStaged(asPerson(http.MethodPost, issue+"/artifacts",
+		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.ReadableIssues", Status: http.StatusBadRequest, Send: createsStaged(asPerson(http.MethodPost, "/api/v2/issues/"+own.Issue+"/artifacts",
 			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"}))},
 		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "issues.(*Server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
 		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
@@ -493,7 +493,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 	}})
 	ask := f.OpenAsk(t, f.Issue)
 	issue := "/api/v1/issues/" + f.Issue
-	created := f.Send(t, http.MethodPost, issue+"/artifacts", map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
+	created := f.Send(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/artifacts", map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a readable draft", created, http.StatusCreated)
 	document := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	send := func(method, path string, body any) func() *httptest.ResponseRecorder {

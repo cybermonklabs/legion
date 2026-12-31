@@ -609,10 +609,10 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASCD", "Stow the rigging", "The stowage notes.")
-	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The marlinspike lies aft.\n").ID
+	document := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "rigging.md", "The marlinspike lies aft.\n").ID
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
+	apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
 	w.Fill(t, cut)
 	const added = 1000
 	scans := map[string][]string{
@@ -640,7 +640,7 @@ func TestASearchAtACutReadsTheTextOfEachHitOnce(t *testing.T) {
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASTX", "Stow the rigging", "The stowage notes.")
 	var hits []string
 	for index := range 10 {
-		document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
+		document := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
 		hits = append(hits, "document "+document)
 	}
 	cut := w.Cut(t)

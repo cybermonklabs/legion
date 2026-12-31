@@ -83,8 +83,8 @@ func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T)
 	if runbook.Name != runbookName || runbookBlock == "" {
 		t.Fatalf("the project document is named %q and lists the block %q for its step, want %q and a block", runbook.Name, runbookBlock, runbookName)
 	}
-	documentComment := commentAs(t, handler, "/api/v1/artifacts/"+runbook.ID, "Bob's comment on the runbook.", "bob")
-	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+runbook.ID+"/asks", map[string]any{
+	documentComment := commentAs(t, handler, "/api/v2/artifacts/"+runbook.ID, "Bob's comment on the runbook.", "bob")
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+runbook.ID+"/asks", map[string]any{
 		"actor": apitest.SessionActor(), "question": "Is step one right?", "options": []map[string]string{{"label": "Yes"}},
 	})
 	if asked.Code != http.StatusCreated {
@@ -180,7 +180,7 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 		t.Fatalf("the ask holds the option parts %v, want one", option)
 	}
 	runbook := testserver.CreateProjectDocument(t, handler, "CITE", "runbook.md", "# Runbook\n\nStep one.\n")
-	documentComment := commentAs(t, handler, "/api/v1/artifacts/"+runbook.ID, "Bob's comment on the runbook.", "bob")
+	documentComment := commentAs(t, handler, "/api/v2/artifacts/"+runbook.ID, "Bob's comment on the runbook.", "bob")
 
 	write := func(what, statement string, arguments ...any) {
 		t.Helper()
@@ -270,8 +270,8 @@ func TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName(t *t
 	for _, name := range names {
 		document := testserver.CreateProjectDocument(t, handler, "CITE", name, "# A document\n\nStep one.\n")
 		documentRef := "dispatch://CITE/artifact/" + document.Slug
-		comment := commentAs(t, handler, "/api/v1/artifacts/"+document.ID, "Bob's comment on "+name+".", "bob")
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		comment := commentAs(t, handler, "/api/v2/artifacts/"+document.ID, "Bob's comment on "+name+".", "bob")
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 			"actor": apitest.SessionActor(), "question": "Is " + name + " right?", "options": []map[string]string{{"label": "Yes"}},
 		})
 		if asked.Code != http.StatusCreated {

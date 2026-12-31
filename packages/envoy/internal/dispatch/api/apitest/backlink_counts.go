@@ -77,18 +77,14 @@ func RequireIssueBacklinkCount(t *testing.T, handler http.Handler, key string, w
 
 func RequireArtifactEventNames(t *testing.T, handler http.Handler, path, artifactID string, want []model.ChangedReference) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read events: status=%d body=%s", response.Code, response.Body.String())
-	}
 	newest := ReferenceWriteEvent{}
-	for _, event := range DecodeBody[[]ReferenceWriteEvent](t, response) {
+	for _, event := range EveryRow[ReferenceWriteEvent](t, handler, path, "alice") {
 		if (event.Type == "artifact.version" || event.Type == "artifact.created") && event.Seq >= newest.Seq {
 			newest = event
 		}
 	}
 	if newest.Type == "" {
-		t.Fatalf("no artifact event for %q in %s", artifactID, response.Body.String())
+		t.Fatalf("no artifact event for %q in GET %s", artifactID, path)
 	}
 	if !reflect.DeepEqual(newest.Payload.ReferencesChanged, want) {
 		t.Fatalf("%s references_changed = %#v, want %#v", newest.Type, newest.Payload.ReferencesChanged, want)

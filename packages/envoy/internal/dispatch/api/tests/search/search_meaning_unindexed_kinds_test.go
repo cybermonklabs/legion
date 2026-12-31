@@ -61,7 +61,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	w.embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.8, 2)
 	comment := w.Comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.95, 3))
-	notes := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
+	notes := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", notes.ID, apitest.AngledVector(0.95, 4))
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass")
@@ -250,7 +250,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SlotWait: busySlotWait}}, "ASBB", "Survey gear", "Body text.")
 	w.embedder.Vectors[query] = apitest.QueryVector()
 	comment := w.Comment(t, "The theodolite needs recalibration before the survey.")
-	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
 	message := w.Message(t, "The tripod legs need tightening.")
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
@@ -390,7 +390,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")
-	owner := "/api/v1/issues/" + w.issue
+	owner := "/api/v2/issues/" + w.issue
 	revised := apitest.AsOfUpload(t, w.handler, owner, "revised.md", "# Revised\n\nThe first draft of the tide table.\n")
 	kept := apitest.AsOfUpload(t, w.handler, owner, "kept.md", "# Kept\n\nThe only draft of the current chart.\n")
 	mark := w.Cut(t)

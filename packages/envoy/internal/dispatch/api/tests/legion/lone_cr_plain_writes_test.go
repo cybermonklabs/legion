@@ -69,7 +69,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	resultIssue := func(t *testing.T) string {
 		t.Helper()
 		key := issue(t)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+key, "verification.md", apitest.TwoChecks)
 		return key
 	}
 	record := func(t *testing.T, prefix, key string, fields map[string]any) *httptest.ResponseRecorder {
@@ -211,7 +211,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	riskTexts := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
+			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", map[string]any{
 				"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
 			}, "invoke the pre-mortem"))
 			risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
@@ -319,7 +319,7 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 		t.Run(prefix, func(t *testing.T) {
 			projects++
 			key := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("CP%c%c", 'A'+projects/26, 'A'+projects%26), "A screenshot's reference", "A spec\n").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+key, "verification.md", apitest.TwoChecks)
 			shot := "dispatch://" + key + "/artifact/" + apitest.UploadImage(t, handler, key, "shot.png", "pixels").Artifact.Slug
 			for _, entry := range []struct {
 				sent  string

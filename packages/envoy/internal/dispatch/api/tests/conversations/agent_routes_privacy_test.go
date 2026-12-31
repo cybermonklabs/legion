@@ -95,7 +95,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.cursor = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "read the first cursor", first, http.StatusOK)).Cursor
 
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
-		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
+		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v2/agents/"+agent+"/artifacts",
 			map[string]string{"name": word + ".txt"}, word+".txt", "text/plain", []byte(word+" text"), "alice")
 		f.files[agent] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": word + " message", "delivery": "btw"}, "alice")

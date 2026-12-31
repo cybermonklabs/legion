@@ -460,7 +460,7 @@ func TestADocumentsCommentListAnswersItsOwnNotModified(t *testing.T) {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	document := testserver.CreateProjectDocument(t, handler, "DOCW", "Design notes", "# Design notes\n")
-	target := "/api/v1/artifacts/" + document.ID + "/comments"
+	target := "/api/v2/artifacts/" + document.ID + "/comments"
 
 	etag := testserver.CommentListValidator(t, handler, target, "GET "+target)
 	testserver.RequireListVary(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), "the 200 of GET "+target)

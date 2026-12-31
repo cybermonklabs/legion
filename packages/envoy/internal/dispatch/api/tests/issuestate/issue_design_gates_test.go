@@ -54,7 +54,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a publish replaces the issue's whole set", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Replaced set", &spec)
-		criteria := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+		criteria := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 
 		both := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
@@ -160,7 +160,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("%s, whose gates record nothing, reads design_gates %#v, want []: a missing list would say the read never asked", issue.Key, none)
 		}
 
-		criteria := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+		criteria := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
@@ -176,7 +176,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a Verification document no gate records", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Approved verification", &spec)
-		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
+		verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		approved := apitest.ApproveAdviceDocument(t, handler, verification.Artifact.ID)
 
 		superseded := testserver.SupersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
@@ -185,8 +185,8 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a plan a plan review approved, which no gate records", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Approved plan", &spec)
-		plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne task.\n")
-		recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
+		plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nOne task.\n")
+		recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 			map[string]any{"actor": apitest.SessionActor(), "version": plan.Version.Number})
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
@@ -331,7 +331,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEHOLD")
 		apitest.PublishGatedSteps(t, handler, "GATEHOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
-		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
+		verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		gates := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},
@@ -356,7 +356,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEPATCH")
 		apitest.PublishGatedSteps(t, handler, "GATEPATCH", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEPATCH", "Gated through the /api/v2 write", &spec)
-		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
+		verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
 			"design_gates": []map[string]any{
 				{"step": model.GatedStepCriteria, "artifact_id": verification.Artifact.ID, "holds": true},
@@ -399,7 +399,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEOLD")
 		apitest.PublishGatedSteps(t, handler, "GATEOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
-		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
+		verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},

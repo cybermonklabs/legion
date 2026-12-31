@@ -175,7 +175,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	kept := w.Comment(t, "The beacon tower stands on the point.")
 	changed := w.Comment(t, "The ferry leaves at dawn.")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass", "Steel")
-	notes := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
+	notes := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	tugboat := w.Comment(t, "The tugboat idles.")
 	var tugboatWritten time.Time
 	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
@@ -196,7 +196,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	w.Edit(t, "/api/v1/comments/"+changed, "The hovercraft leaves at dusk.")
 	added := w.Comment(t, "The zeppelin arrives on Tuesday.")
 	apitest.AnswerSearchAsk(t, w.handler, ask, map[string]any{"text": "Keep the quadrant instead."})
-	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides and the gazetteer.\n")
+	apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides and the gazetteer.\n")
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"status": "backlog"}, "alice")
 	w.Edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier at noon.")
 	w.Settle(t)
@@ -646,7 +646,7 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	}
 	upload := func(text string) string {
 		t.Helper()
-		return apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "# Rigging\n\n"+text+"\n").ID
+		return apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "rigging.md", "# Rigging\n\n"+text+"\n").ID
 	}
 	restate("backlog")
 	document := upload("The marlinspike lies aft.")

@@ -43,7 +43,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.CreateTestProject(t, handler, "ACME", "KERNEL")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
 	long := "The rig drove the command against a local Dispatch and the refusal named the flag it wanted, which is the whole of the case."
 	for _, row := range []struct {
@@ -264,7 +264,7 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 		ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"},
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
 	for _, row := range []struct{ name, observed, want string }{
 		{"the canonical address's host", "Opened dispatch.example/runs/7 again.", "Opened … again."},
@@ -293,7 +293,7 @@ func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.CreateTestProject(t, handler, "ACME")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
 	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"run":              "go test -run TestResultLine ./... # RESK-1",
@@ -314,7 +314,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	target := "/api/v1/issues/" + issue.Key + "/results/dry-run"
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"run":              "go test ./... # RESK-1",
@@ -375,7 +375,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	handler, database, rig, _ := testserver.ResultsGitHubCI(t)
 	issue := testserver.IssueInRepository(t, handler, "RESCQ", "acme/widgets", "CI line")
 	words := "logs.example-tailnet.ts.net/runs shows " + issue.Key + "'s build passing at the head."
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		":::check{#c1 "+apitest.CiCheckKept+"}\n"+words+"\n:::\n")
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	apitest.DeliverCIRuns(t, rig, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(31, apitest.CiCheckRun, "success")})
@@ -400,7 +400,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESCQ", "CI run name", "A spec\n")
 	withControl := `negative_control="` + apitest.CiCheckNegativeControl + `" `
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("c1", withControl+`ci_check="e2e `+issue.Key+`"`)+"\n"+
 			apitest.CiCheckBlock("c2", withControl+`ci_check="`+issue.Key+`"`)+"\n"+
 			apitest.CiCheckBlock("c3", withControl+`ci_check="unit_tests (test_build.py, 0)"`)+"\n"+
@@ -435,7 +435,7 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 	handler, database, rig, _ := testserver.ResultsGitHubCI(t)
 	issue := testserver.IssueInRepository(t, handler, "RESCQ", "acme/widgets", "CI verdict line")
 	const run = "unit_tests (test_build.py, 0)"
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+run+`"`))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	apitest.DeliverCIRuns(t, rig, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(31, run, "success")})
@@ -550,13 +550,13 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	for index, host := range hostTexts {
 		fmt.Fprintf(&document, ":::check{#c%d %s}\n%s\n:::\n\n", index+1, apitest.CiCheckKept, host.text)
 	}
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+ciIssue.Key, "verification.md", document.String())
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", ciIssue.Key)
 	apitest.DeliverCIRuns(t, rig, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(31, apitest.CiCheckRun, "success")})
 	read := apitest.ReadResults(t, handler, ciIssue.Key)
 
 	issue := apitest.CreateInteractionIssue(t, handler, "RESW", "Hosts", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	recordedPrefix := "- Check k1 (before_merge): pass at " + apitest.HeadCommit + ", recorded by implementer. "
 	recordedLine := func(observed string) string {
 		t.Helper()

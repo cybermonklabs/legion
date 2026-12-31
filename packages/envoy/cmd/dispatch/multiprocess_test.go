@@ -3500,7 +3500,7 @@ func TestADocumentWriteOnOneProcessReachesTheOpenEditorOnTheOther(t *testing.T) 
 
 	editor := pair.a.openEditor(t, artifactID, "before\n")
 	wrote := time.Now()
-	pair.b.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	pair.b.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if err := editor.WaitForText(markdown, "after\n", 10*time.Second); err != nil {
 		t.Fatalf("the editor on A never saw B's write: %v; %s\nA:\n%s", err, pair.roomCloses(t, artifactID), pair.a.Output.String())
@@ -4498,7 +4498,7 @@ func asAgent() http.Header {
 }
 
 func editPath(artifactID string) string {
-	return "/api/v1/artifacts/" + artifactID + "/edits"
+	return "/api/v2/artifacts/" + artifactID + "/edits"
 }
 
 func editBody(t *testing.T, find, with, token string, agent bool) string {
@@ -4523,7 +4523,7 @@ func editBody(t *testing.T, find, with, token string, agent bool) string {
 
 func (p *dispatchProcess) textAndToken(t *testing.T, artifactID string) (string, string) {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	var document struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`
@@ -5337,25 +5337,19 @@ func requireAskWithdrawn(t *testing.T, p *dispatchProcess, issueKey, askID, when
 
 func (p *dispatchProcess) newestVersionNumber(t *testing.T, artifactID string) int {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID, "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID, "", http.StatusOK)
 	var artifact struct {
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
+		LatestVersion int `json:"latest_version"`
 	}
 	if err := json.Unmarshal(answer, &artifact); err != nil {
 		t.Fatalf("decode the document: %v: %s", err, answer)
 	}
-	newest := 0
-	for _, version := range artifact.Versions {
-		newest = max(newest, version.Number)
-	}
-	return newest
+	return artifact.LatestVersion
 }
 
 func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, number int) string {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
@@ -5922,7 +5916,7 @@ func corruptHistory(t *testing.T, pair *dispatchPair, artifactID string) {
 }
 
 func rebuildPath(artifactID string) string {
-	return "/api/v1/artifacts/" + artifactID + "/rebuild"
+	return "/api/v2/artifacts/" + artifactID + "/rebuilds"
 }
 
 func (p *dispatchPair) resumedBetween(t *testing.T, artifactID string, from, to time.Time) []string {

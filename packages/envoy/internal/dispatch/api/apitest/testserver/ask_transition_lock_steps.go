@@ -91,7 +91,7 @@ func (r *StoreWriterRig) IssueReopenRestoring() apitest.StoreWriter {
 
 func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest.StoreWriter {
 	const name = "lock-steps-choices.md"
-	apitest.RequireAgentWrite(t, "upload the agent's decision", apitest.SessionRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "upload the agent's decision", apitest.SessionRequest(t, r.Handler, http.MethodPost, "/api/v2/issues/"+r.Issue+"/artifacts", map[string]any{
 		"name": name, "content": "::::decision{#d1}\nThe lock steps hold REST first.\n::::\n", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	choices := apitest.ReadDecisionDocument(t, r.Database, r.Issue, model.ArtifactSlug(name))
@@ -125,8 +125,8 @@ func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest
 			return apitest.StoreWriterRun{
 				Made: graphstore.PersonNode(login, model.Actor{Kind: "user", ID: login}, time.Now().UTC(), graphstore.NoEvent),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep",
-						map[string]any{"text_sha256": decision.TextSHA256}, login), http.StatusOK)
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPut, "/api/v2/artifacts/"+choices.Id+"/decisions/d1/state",
+						map[string]any{"state": "kept", "text_sha256": decision.TextSHA256}, login), http.StatusOK)
 				},
 			}
 		},

@@ -51,7 +51,7 @@ func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				return "", false
 			})
 			testserver.AwaitSettled(t, rig.Database, handbook.Document)
-			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+handbook.Document+"/comments",
+			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+handbook.Document+"/comments",
 				map[string]any{"body": "A note on the handbook."}, apitest.BrokerTestPerson)
 			apitest.RequireTaken(t, "comment on "+apitest.PrivateTestProject+"'s handbook", written, http.StatusCreated)
 			path := route.path(apitest.DecodeBody[model.Comment](t, written).ID)

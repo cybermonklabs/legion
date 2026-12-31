@@ -237,7 +237,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		where e.embedding is null or e.embedded_hash is distinct from k.hash or coalesce(e.project_key,'') <> k.project
 	)`, kinds, ids, hashes, projects)
 
-	older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	older.call(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 		`{"name":"verification.md","content":":::check{#upkeep surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"}`, http.StatusCreated)
 	for n := range 2 {
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
@@ -1092,7 +1092,7 @@ func upkeepTitle(t *testing.T, p *dispatchProcess, key, title string) {
 
 func upkeepVersion(t *testing.T, p *dispatchProcess, key, body string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", fmt.Sprintf(`{"name":"spec.md","content":%q}`, body), http.StatusCreated)
+	p.call(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", fmt.Sprintf(`{"name":"spec.md","content":%q}`, body), http.StatusCreated)
 }
 
 func recordUpkeepHandoff(t *testing.T, p *dispatchProcess, key string) {

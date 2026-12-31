@@ -92,12 +92,12 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 		message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + apitest.ProjectAccessWord + " arrived."}, "alice")
 		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A note on the " + apitest.ProjectAccessWord + "."}, "alice")
 		document := CreateProjectDocument(t, handler, project, "Handbook", "# Handbook\n\nThe "+apitest.ProjectAccessWord+" handbook.\n")
-		documentComment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+		documentComment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 			map[string]any{"body": "On the " + apitest.ProjectAccessWord + " handbook."}, "alice")
 		if documentComment.Code != http.StatusCreated {
 			t.Fatalf("comment on %s's handbook: status=%d body=%s", project, documentComment.Code, documentComment.Body.String())
 		}
-		documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks",
+		documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks",
 			map[string]any{"question": "Is the " + apitest.ProjectAccessWord + " handbook current?"}, "alice")
 		if documentAsk.Code != http.StatusCreated {
 			t.Fatalf("ask on %s's handbook: status=%d body=%s", project, documentAsk.Code, documentAsk.Body.String())

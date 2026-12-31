@@ -416,7 +416,7 @@ func TestAConversionOfADocumentThatIsAbsentDeletedOrRetiredWritesNothing(t *test
 	rig := testserver.NewPremortemRig(t)
 	deleted := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "Deleted pre-mortem")
 	apitest.MarkDeleted(t, rig.Database, deleted.ID, 1)
-	retired := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "retired-premortem.md", rig.Capture.Document.Markdown).Artifact
+	retired := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "retired-premortem.md", rig.Capture.Document.Markdown).Artifact
 	apitest.RetireTestDocument(t, rig.Database, retired.ID)
 	before, eventsBefore := rig.StoreCounts(), apitest.EventTypeRows(t, rig.Database)
 	project := strings.Split(rig.Issue, "-")[0]

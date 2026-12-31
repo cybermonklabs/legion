@@ -704,13 +704,15 @@ func runtimeSeedResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 	for _, number := range numbers {
 		issue, _ := h.issueOf(number)
 		key := fmt.Sprintf("ACME-%d", issue)
-		var documents []struct{ ID, Name string }
-		body := h.process.call(t, "GET", "/api/v1/issues/"+key+"/artifacts", "", 200)
+		var documents struct {
+			Items []struct{ ID, Name string }
+		}
+		body := h.process.call(t, "GET", "/api/v2/issues/"+key+"/artifacts", "", 200)
 		if err := json.Unmarshal(body, &documents); err != nil {
 			t.Fatalf("read %s's uploaded verification document: %v", key, err)
 		}
 		var artifact string
-		for _, document := range documents {
+		for _, document := range documents.Items {
 			if document.Name == "verification.md" {
 				if artifact != "" {
 					t.Fatalf("%s has more than one verification.md", key)

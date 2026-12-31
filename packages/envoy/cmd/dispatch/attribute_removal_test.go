@@ -54,7 +54,7 @@ func declinedRemovalAsk(name string) string {
 
 func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, content string) httpAnswer {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/issues/" + issue + "/artifacts"
 	body := map[string]any{"name": name, "content": content}
 	if base := p.uploadBase(t, artifacts, name); base != nil {
 		body["precondition"] = base
@@ -84,7 +84,7 @@ func documentName(t *testing.T, p *dispatchProcess, artifactID string) string {
 	var artifact struct {
 		Name string `json:"name"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
 	return artifact.Name
 }
 
@@ -96,12 +96,14 @@ type newestReview struct {
 
 func newestReviewOf(t *testing.T, p *dispatchProcess, artifactID string) newestReview {
 	t.Helper()
-	var reviews []newestReview
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
-	if len(reviews) == 0 {
+	var reviews struct {
+		Items []newestReview `json:"items"`
+	}
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID+"/reviews", &reviews)
+	if len(reviews.Items) == 0 {
 		t.Fatalf("document %s has no review", artifactID)
 	}
-	return reviews[0]
+	return reviews.Items[0]
 }
 
 type approvedDocument struct {
@@ -114,7 +116,7 @@ type approvedDocument struct {
 func approveAndCapture(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, issue, artifactID, label string) approvedDocument {
 	t.Helper()
 	settledDocument(t, ctx, p, database, artifactID)
-	review := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	review := p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	number, markdown := latestMarkdown(t, p, artifactID)
 	return approvedDocument{name: label, issue: issue, id: artifactID, version: number, markdown: markdown, review: string(review)}
 }
@@ -174,7 +176,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	issue, first := createCensusIssue(t, previous, "RMV", "The removal", removalDocument("one")+"\n"+declinedRemovalAsk("one"))
 	sourceDocument := uploadedID(t, uploadDocument(t, previous, issue, "source.md", "# Source\n\n:::ask{#shared urgency=\"med\" multiple=\"false\"}\nShare the source?\n\n- Share: Now.\n- Keep: Later.\n:::\n"))
 	blockAskOf(t, previous, issue, "shared")
-	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+first+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
+	previous.call(t, http.MethodPost, "/api/v2/artifacts/"+first+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
 		"op": "insert", "after": "end", "markdown": ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nShare the source?\n\n- Share: Now.\n- Keep: Later.\n:::\n",
 	}}}), http.StatusOK)
 	answerAsk(t, previous, blockAskOf(t, previous, issue, "decided-one"), "Ship", "Ship one now.")
@@ -196,7 +198,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		answerAsk(t, previous, blockAskOf(t, previous, issue, "decided-"+name), "Ship", "Ship "+name+" now.")
 		blockAskOf(t, previous, issue, "pending-"+name)
 	}
-	projectUpload := previous.send(t, http.MethodPost, "/api/v1/projects/RMV/artifacts", encodeJSON(t, map[string]string{
+	projectUpload := previous.send(t, http.MethodPost, "/api/v2/projects/RMV/artifacts", encodeJSON(t, map[string]string{
 		"name": "project-notes.md", "content": "# Project notes\n\n:::ask{#project-open urgency=\"med\" multiple=\"false\"}\nIs it open?\n\n- Yes: It is.\n- No: It is not.\n:::\n",
 	}), asUser(dispatchTestLogin))
 	if projectUpload.status != http.StatusCreated {
@@ -231,7 +233,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			t.Fatalf("the base release's %s holds the copy %q, want it open, naming its source ask %s and that ask's document", read.what, copied, lonelyAskID)
 		}
 	}
-	sixthRequest := openedRequestID(t, asAgentSession(t, previous, http.MethodPost, "/api/v1/artifacts/"+sixth+"/approval-requests", map[string]any{}, http.StatusCreated))
+	sixthRequest := openedRequestID(t, asAgentSession(t, previous, http.MethodPost, "/api/v2/artifacts/"+sixth+"/approval-requests", map[string]any{}, http.StatusCreated))
 	if request := approvalRequestOf(t, previous, sixthRequest); !request.waitsOnThePersonAt(sixthBase) {
 		t.Fatalf("the sixth document's request reads %s through the base release, want it waiting on the person at version %d", request, sixthBase)
 	}
@@ -266,9 +268,9 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			what, document string
 			paths          []string
 		}{
-			{"the first document", first, []string{"/api/v1/artifacts/" + first + "/text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(first) + "/text"}},
-			{"the second document", second, []string{"/api/v1/artifacts/" + second + "/text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(second) + "/text"}},
-			{"the project document", projectDocument, []string{"/api/v1/artifacts/" + projectDocument + "/text", "/api/v1/projects/RMV/artifacts/" + slugOf(projectDocument) + "/text"}},
+			{"the first document", first, []string{"/api/v2/artifacts/" + first + "?include=text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(first) + "/text"}},
+			{"the second document", second, []string{"/api/v2/artifacts/" + second + "?include=text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(second) + "/text"}},
+			{"the project document", projectDocument, []string{"/api/v2/artifacts/" + projectDocument + "?include=text", "/api/v1/projects/RMV/artifacts/" + slugOf(projectDocument) + "/text"}},
 		} {
 			_, stored := latestMarkdown(t, current, read.document)
 			if !askServerAttribute.MatchString(stored) {
@@ -288,7 +290,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 	})
 	t.Run("the asks member answers each ask block from the ask node", func(t *testing.T) {
-		served := servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text")
+		served := servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text")
 		t.Logf("the first document's asks: %s", encodeJSON(t, served.Asks))
 		sourceAsk := blockAskOf(t, current, issue, "shared")
 		for _, want := range []struct {
@@ -327,7 +329,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			var version struct {
 				Markdown string `json:"markdown"`
 			}
-			readJSON(t, current, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document.id, document.version), &version)
+			readJSON(t, current, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", document.id, document.version), &version)
 			if version.Markdown != stored || !askServerAttribute.MatchString(stored) {
 				t.Errorf("%s's version %d reads\n%s\nwant its stored bytes, which hold the attributes the base release wrote:\n%s", document.name, document.version, version.Markdown, stored)
 			}
@@ -348,7 +350,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			}
 		}
 		answered, resolved := 0, 0
-		for _, entry := range servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text").Asks {
+		for _, entry := range servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text").Asks {
 			quotedID, _ := json.Marshal(entry.BlockID)
 			switch entry.State {
 			case asks.StateResolved:
@@ -383,7 +385,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			t.Fatalf("dispatch artifact --force refused the text dispatch doc-read printed: %s", uploaded)
 		}
 		settledDocument(t, ctx, current, database, first)
-		if served := servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text"); served.Markdown != markdown {
+		if served := servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text"); served.Markdown != markdown {
 			t.Errorf("the first document after the upload of the text doc-read printed reads\n%s\nwant that text:\n%s", served.Markdown, markdown)
 		}
 	})
@@ -448,7 +450,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	fourthAsk := blockAskOf(t, current, issue, "fourth-ask")
 	settledDocument(t, ctx, current, database, fourth)
 	fourthNamed, _ := latestMarkdown(t, current, fourth)
-	fourthRequest := openedRequestID(t, asAgentSession(t, current, http.MethodPost, "/api/v1/artifacts/"+fourth+"/approval-requests", map[string]any{}, http.StatusCreated))
+	fourthRequest := openedRequestID(t, asAgentSession(t, current, http.MethodPost, "/api/v2/artifacts/"+fourth+"/approval-requests", map[string]any{}, http.StatusCreated))
 	if request := approvalRequestOf(t, current, fourthRequest); !request.waitsOnThePersonAt(fourthNamed) {
 		t.Fatalf("the fourth document's request reads %s, want it waiting on the person at version %d", request, fourthNamed)
 	}
@@ -462,7 +464,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if edits := approvalRequestEdits(t, ctx, database, fourthRequest); len(edits) != 1 || !edits[0].quiet || edits[0].notify {
 		t.Errorf("the fourth document's request moved to the answer's version with the ask.edited events %+v, want one that is quiet and notifies nobody", edits)
 	}
-	current.call(t, http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", fourth, fourthAnswered), `{"state":"approved"}`, http.StatusCreated)
+	current.call(t, http.MethodPost, "/api/v2/artifacts/"+fourth+"/reviews", fmt.Sprintf(`{"state":"approved","version":%d}`, fourthAnswered), http.StatusCreated)
 	if approval, request := approvalOf(t, current, fourth), approvalRequestOf(t, current, fourthRequest); !approval.approvedLatest() || approval.LatestVersion != fourthAnswered || request.State != "answered" {
 		t.Errorf("the fourth document reads %s and its request %s once the person approved through it, want approved at version %d, its latest, and the request answered", approvalState(approval), request, fourthAnswered)
 	}
@@ -479,7 +481,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 				number, what, fifthCopy.block, copyOpenerOf(rendering), approvalState(approval), carried, prefix)
 		}
 	}
-	served := servedTextOf(t, current, "/api/v1/artifacts/"+fifth+"/text")
+	served := servedTextOf(t, current, "/api/v2/artifacts/"+fifth+"?include=text")
 	if uploaded := agentReplace(t, current, issue, fifth, served.Markdown); strings.Contains(string(uploaded.body), "superseded_approval") {
 		t.Errorf("the agent's upload of the fifth document's served text reports a superseded approval: %s", uploaded.body)
 	}
@@ -646,7 +648,7 @@ func requireNoAnswerWords(t *testing.T, what, markdown string) {
 
 func agentReplace(t *testing.T, p *dispatchProcess, issue, artifactID, content string) httpAnswer {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/issues/" + issue + "/artifacts"
 	name := documentName(t, p, artifactID)
 	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": restoreSession}}
 	if base := p.uploadBase(t, artifacts, name); base != nil {

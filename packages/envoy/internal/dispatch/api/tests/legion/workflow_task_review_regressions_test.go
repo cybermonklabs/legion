@@ -1277,7 +1277,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	document := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", sourceText)
 	edit := func(writer testserver.TourCaller, text string) model.Version {
 		t.Helper()
-		path := "/api/v1/artifacts/" + document.ID + "/edits"
+		path := "/api/v2/artifacts/" + document.ID + "/edits"
 		response := source.Serve(writer.Broker.Presenting(t, http.MethodPost, path, writer.Token, map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
 		}))
@@ -1310,7 +1310,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	const noteName = "architect-note.md"
 	const noteText = "An architect's note on the public source."
 	v1Issue := "/api/v1/issues/" + source.Issue.Key
-	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, v1Issue+"/artifacts", foreignWriter.Token,
+	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, "/api/v2/issues/"+source.Issue.Key+"/artifacts", foreignWriter.Token,
 		map[string]string{"name": noteName, "content": noteText}))
 	note := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
 	if note.ID == "" || note.ID == document.ID || note.Name != noteName || note.Kind != "doc" ||

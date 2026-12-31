@@ -191,7 +191,7 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 		apitest.RequireTaken(t, "make "+name+" of "+owner, response, http.StatusCreated)
 		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact.ID
 	}
-	open := "/api/v1/issues/" + matrixDocumentIssue(matrixDocumentsOpen)
+	open := "/api/v2/issues/" + matrixDocumentIssue(matrixDocumentsOpen)
 	for _, made := range []struct{ name, content string }{
 		{matrixEdited, "# Edited\n\nalpha bravo charlie\n"},
 		{matrixRetired, "# Retired\n\nWords the retirement keeps.\n"},
@@ -213,9 +213,9 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 	closed := "/api/v1/issues/" + matrixDocumentIssue(matrixDocumentsClosed)
 	ids[matrixClosedDocument] = document(closed, matrixClosedDocument, "# Closed\n\nWords of a closed issue.\n")
 	ids["the closed issue's "+matrixPlan] = document(closed, matrixPlan, "# Plan\n\nThe closed issue's plan.\n")
-	ids[matrixProjectDocument] = document("/api/v1/projects/"+matrixDocuments, matrixProjectDocument, "# Project\n\nThe project's own words.\n")
-	ids[matrixPrivateDocument] = document("/api/v1/issues/"+private.Key, matrixPrivateDocument, "# Private\n\nWords of a private project.\n")
-	ids["the hidden terms"] = document("/api/v1/issues/"+private.Key, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+	ids[matrixProjectDocument] = document("/api/v2/projects/"+matrixDocuments, matrixProjectDocument, "# Project\n\nThe project's own words.\n")
+	ids[matrixPrivateDocument] = document("/api/v2/issues/"+private.Key, matrixPrivateDocument, "# Private\n\nWords of a private project.\n")
+	ids["the hidden terms"] = document("/api/v2/issues/"+private.Key, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 	hiddenDefinition := apitest.CreatedIssue(t, "file the spec under the private root", fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixDocuments, "title": "Defines a term of the private root", "force": true, "parent": private.Key,
 		"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind.")),
@@ -229,10 +229,10 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 		settled = append(settled, id)
 	}
 	testserver.AwaitSettled(t, fill.database, settled...)
-	apitest.RequireTaken(t, "approve the hidden terms", fill.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+ids["the hidden terms"]+"/reviews",
+	apitest.RequireTaken(t, "approve the hidden terms", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+ids["the hidden terms"]+"/reviews",
 		map[string]any{"state": "approved"}), http.StatusCreated)
 
-	apitest.RequireTaken(t, "request the approval of "+matrixWaiting, fill.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+ids[matrixWaiting]+"/approval-requests",
+	apitest.RequireTaken(t, "request the approval of "+matrixWaiting, fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+ids[matrixWaiting]+"/approval-requests",
 		map[string]any{"summary": matrixWaitingSummary}), http.StatusCreated)
 	apitest.MarkDeleted(t, fill.database, ids[matrixMarked], 1)
 	if err := fill.Exec("the decisions document an earlier build made", `update artifacts set slug = 'decisions-md', name = $2 where id = $1::uuid`,

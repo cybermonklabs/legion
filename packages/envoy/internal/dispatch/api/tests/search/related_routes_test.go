@@ -427,7 +427,7 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 	}
 	document := testserver.UploadProjectDocument(t, handler, "RORDER", "ledger-notes.md",
 		"# Ledger notes\n\nThe "+subject+", every night, for a week.\n")
-	ask := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
+	ask := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
 		"question": "Does the " + subject + " matter for the quarter?",
 	}, "alice")
 	if ask.Code != http.StatusCreated {

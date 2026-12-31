@@ -54,7 +54,7 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 			return response.Code, response.Body.String()
 		}},
 		{"the shared bearer", func(on string) (int, string) {
-			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, "agent-token")
+			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "agent-token")
 			return response.Code, response.Body.String()
 		}},
 	} {

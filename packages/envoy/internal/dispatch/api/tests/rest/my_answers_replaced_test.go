@@ -285,7 +285,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	answer(onIssueDocument.ID, "alice")
 	reply(onIssueDocument, "alice", "Alice on the issue's document")
 	facts.ExecItems(t, database.Pool, `update asks set issue_key = null, artifact_id = $2 where id = $1`, onIssueDocument.ID, leaf.PrimaryArtifactID)
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "On a project's document", "actor": apitest.SessionActor()})
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{"question": "On a project's document", "actor": apitest.SessionActor()})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask on the project's document: status=%d body=%s", created.Code, created.Body)
 	}

@@ -273,7 +273,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 				}
 				if row.approved {
 					apitest.RequireTaken(t, "approve the close's Verification", twin.Serve(rig.class.Request(t, http.MethodPost,
-						"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+						"/api/v2/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 				}
 				testserver.PublishRoleHolders(t, twin.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 				result := apitest.RecordResultAsSession(t, twin.Handler, issue, apitest.BrokerTestSession,
@@ -392,13 +392,13 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 					Repo: matrixCloseChecksRepo, Number: 901, State: "merged", Issue: child, MergedAt: &apitest.MergedHeadsAt,
 				})
 				if row.document {
-					uploaded := twin.Serve(browser.Request(t, http.MethodPost, "/api/v1/issues/"+child+"/artifacts",
+					uploaded := twin.Serve(browser.Request(t, http.MethodPost, "/api/v2/issues/"+child+"/artifacts",
 						map[string]any{"name": "verification.md", "content": matrixCloseCheck}))
 					apitest.RequireTaken(t, "upload the private child's Verification", uploaded, http.StatusCreated)
 					document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 					if row.approved {
 						apitest.RequireTaken(t, "approve the private child's Verification", twin.Serve(browser.Request(t, http.MethodPost,
-							"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+							"/api/v2/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 					}
 					testserver.AwaitSettled(t, twin.Database, document.Artifact.ID)
 					if row.newer {
@@ -457,12 +457,12 @@ func TestCapabilityApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "browser")
 			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-				uploaded := twin.Serve(rig.class.Request(t, http.MethodPost, "/api/v1/issues/"+row.issue+"/artifacts",
+				uploaded := twin.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+row.issue+"/artifacts",
 					map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
 				apitest.RequireTaken(t, "upload prose-only Verification", uploaded, http.StatusCreated)
 				document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 				apitest.RequireTaken(t, "approve prose-only Verification", twin.Serve(rig.class.Request(t, http.MethodPost,
-					"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+					"/api/v2/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 				testserver.AwaitSettled(t, twin.Database, document.Artifact.ID)
 				apitest.WritePullRequestHeads(t, twin.Database, apitest.PullRequestHead{
 					Repo: matrixCloseChecksRepo, Number: 902, State: "merged", Issue: row.issue, MergedAt: &apitest.MergedHeadsAt,
@@ -585,7 +585,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixIssue(each.number))
 		}
 	}
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixIssue(matrixAssigned), "verification.md", matrixCloseCheck)
+	apitest.UploadDocument(t, fill.handler, "/api/v2/issues/"+matrixIssue(matrixAssigned), "verification.md", matrixCloseCheck)
 	apitest.CreatedIssue(t, "file the private child", fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixIssuesPrivate, "title": "An open child of a private project", "parent": matrixIssue(matrixPrivateChildParent), "force": true,
 	}))
@@ -624,7 +624,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		matrixUnruledPassingStatusChange: matrixCloseCheck, matrixUnruledPassingClose: matrixCloseCheck,
 		matrixUnruledUnreadStatusChange: matrixUnreadCloseCheck, matrixUnruledUnreadClose: matrixUnreadCloseCheck,
 	} {
-		apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnruledIssue(number), "verification.md", check)
+		apitest.UploadDocument(t, fill.handler, "/api/v2/issues/"+matrixUnruledIssue(number), "verification.md", check)
 	}
 	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledChecksClose, matrixUnruledUnverifiedClose, matrixUnruledPassingStatusChange,
 		matrixUnruledPassingClose, matrixUnruledUnreadStatusChange, matrixUnruledUnreadClose} {
@@ -637,7 +637,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	}
 	basisMoves := matrixUnruledIssue(matrixUnruledBasisMoves)
 	apitest.LinkPullRequests(t, fill.handler, basisMoves, "https://github.com/"+matrixCloseChecksRepo+"/pull/"+strconv.Itoa(matrixUnruledBasisMoves))
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+basisMoves, "verification.md", matrixCloseCheck)
+	apitest.UploadDocument(t, fill.handler, "/api/v2/issues/"+basisMoves, "verification.md", matrixCloseCheck)
 	apitest.WritePullRequestHeads(t, fill.database, apitest.PullRequestHead{Repo: matrixCloseChecksRepo, Number: matrixUnruledBasisMoves, State: "merged", MergedAt: &apitest.MergedHeadsAt})
 	for number, issue := range []map[string]any{
 		matrixUnprovenArchitectRoot:  {"title": "A Legion root whose architect has no daemon publication proof", "labels": []string{legion.Label}},

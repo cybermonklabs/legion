@@ -454,7 +454,7 @@ func TestAClosingPatchMayAlsoChangeTheParentOfTheIssue(t *testing.T) {
 				parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The parent").Key
 				created := apitest.CreateIssueRequest(t, handler, map[string]any{"project": "CLOSE", "title": "Closes and changes its parent"})
 				issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue", created, http.StatusCreated)).Key
-				document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+				document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
 				if approved {
 					apitest.ApproveVersion(t, handler, document, "alice", 1)
 				}
@@ -1190,7 +1190,8 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 			}
 			gate("spec")
 			owner := "/api/v1/issues/" + issue
-			document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+			documents := "/api/v2/issues/" + issue
+			document := apitest.UploadDocument(t, handler, documents, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
 			apitest.ApproveVersion(t, handler, document, "alice", 1)
 			head := apitest.CloseCheckStoredMerge(t, database, issue)
 			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
@@ -1209,7 +1210,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 					t.Fatal(err)
 				}
 			} else {
-				apitest.UploadDocument(t, handler, owner, "verification.md", changed)
+				apitest.UploadDocument(t, handler, documents, "verification.md", changed)
 			}
 			if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
 				t.Fatalf("while the approval applies, k1 stands %+v, want yes", stands)

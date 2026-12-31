@@ -41,7 +41,7 @@ func newRetiredThreads(t *testing.T, resolved bool) retiredThreads {
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 
 	issueComments := "/api/v1/issues/" + issue.Key + "/comments"
-	designComments := "/api/v1/artifacts/" + design.ID + "/comments"
+	designComments := "/api/v2/artifacts/" + design.ID + "/comments"
 	fixture := retiredThreads{handler: handler, database: database}
 	for _, thread := range []struct {
 		what, document, route, artifact, quote string
@@ -268,8 +268,8 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	failLoad := func(document string) func() { return func() { broken.FailNextLoad(document) } }
 	supplied := map[string]any{"markdown": "Rebuilt once the document was retired.\n"}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), beforeRequest: failLoad(decisions)},
+		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v2/artifacts/" + decisions + "/rebuilds", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.Name(), beforeRequest: failLoad(decisions)},
 	})
 }

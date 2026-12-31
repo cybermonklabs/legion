@@ -177,7 +177,7 @@ var sweepRoutes = map[string]sweepRoute{
 		comment:  true,
 	},
 	"a document comment's mention": {
-		path: func(_, document string) string { return "/api/v1/artifacts/" + document + "/comments" },
+		path: func(_, document string) string { return "/api/v2/artifacts/" + document + "/comments" },
 		body: map[string]any{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		},

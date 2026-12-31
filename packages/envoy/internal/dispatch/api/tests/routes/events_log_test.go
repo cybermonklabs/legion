@@ -78,12 +78,12 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 		t.Fatalf("encode the spec's id: %v", err)
 	}
 	sawAsk := false
-	for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/events", "/api/v1/artifacts/" + document.ID + "/events"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, owner, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", owner, response.Code, response.Body.String())
-		}
-		listed := apitest.DecodeBody[[]json.RawMessage](t, response)
+	issueFeed, documentFeed := "/api/v1/issues/"+issue.Key+"/events", "/api/v2/artifacts/"+document.ID+"/events"
+	for owner, listed := range map[string][]json.RawMessage{
+		issueFeed: apitest.DecodeBody[[]json.RawMessage](t, apitest.WantStatus(t, "GET "+issueFeed,
+			apitest.DispatchRequest(t, handler, http.MethodGet, issueFeed, nil, "alice"), http.StatusOK)),
+		documentFeed: apitest.EveryRow[json.RawMessage](t, handler, documentFeed, "alice"),
+	} {
 		if len(listed) == 0 {
 			t.Fatalf("GET %s listed no events", owner)
 		}

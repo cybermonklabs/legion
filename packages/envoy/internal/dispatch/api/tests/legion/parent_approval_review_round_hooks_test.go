@@ -15,7 +15,7 @@ func TestParentApprovalTakesNewChecksWithoutReadingUnlinkedParentVerification(t 
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet,
-		"/api/v1/issues/"+f.Parent.Key+"/artifacts/verification-md", nil, "alice")
+		"/api/v2/artifacts/"+apitest.IssueDocumentID(t, f.Rig.Handler, f.Parent.Key, "verification-md"), nil, "alice")
 	apitest.RequireTaken(t, "read the parent's existing Verification document", read, http.StatusOK)
 	parent := apitest.DecodeBody[model.Artifact](t, read)
 	apitest.StoreDeclaredVersion(t, f.Rig.Database, parent.ID, 1, apitest.DeclaredVariant{

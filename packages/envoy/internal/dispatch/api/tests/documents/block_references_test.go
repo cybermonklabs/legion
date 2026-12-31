@@ -216,7 +216,7 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	cite := "dispatch://" + target.Key
 	source := apitest.CreateSpecIssue(t, handler, "OPS", "First cites "+cite+".\n\nSecond paragraph.\n")
-	events := "/api/v1/issues/" + source.Key + "/events"
+	events := "/api/v2/issues/" + source.Key + "/events"
 	named := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
 	requireCitations := func(stage string, blocks, count int) {
 		t.Helper()
@@ -476,7 +476,7 @@ func TestALinkInAListItemStartsAtTheItemsParagraph(t *testing.T) {
 	inCell := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	item := "Track dispatch://" + inItem.Key + " first"
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "- "+item+"\n- Then the rest\n\n| Name | Link |\n| --- | --- |\n| row | dispatch://"+inCell.Key+" |\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	tableID := ""
 	for _, block := range blocks {
 		if block.Type == "table" {

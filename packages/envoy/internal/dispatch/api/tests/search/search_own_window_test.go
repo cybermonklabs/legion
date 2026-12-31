@@ -469,7 +469,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 	other := apitest.CreateInteractionIssue(t, w.handler, hidden, "Rig the cutter", "Its plan.").Key
 	hiddenComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
 		map[string]any{"body": "The mast needs fresh varnish."}, "alice")).ID
-	hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
+	hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	w.embedPost(t, "comment", hiddenComment, apitest.AngledVector(0.95, 5))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, apitest.AngledVector(0.95, 6))

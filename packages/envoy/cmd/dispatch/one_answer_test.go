@@ -158,19 +158,14 @@ func settledOnTheNextLoad(t *testing.T, ctx context.Context, p *dispatchProcess,
 func latestMarkdown(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
 	t.Helper()
 	var artifact struct {
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
+		LatestVersion int `json:"latest_version"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
-	number := 0
-	for _, version := range artifact.Versions {
-		number = max(number, version.Number)
-	}
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
+	number := artifact.LatestVersion
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
 	return number, version.Markdown
 }
 
@@ -218,7 +213,7 @@ func approvalOf(t *testing.T, p *dispatchProcess, artifactID string) documentApp
 	var artifact struct {
 		Approval documentApproval `json:"approval"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
 	return artifact.Approval
 }
 
@@ -273,7 +268,7 @@ func askNodeHolds(t *testing.T, ctx context.Context, database *pgx.Conn, askID s
 func insertAskBlock(t *testing.T, p *dispatchProcess, issueKey, artifactID, blockID, question string) string {
 	t.Helper()
 	block := ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		encodeJSON(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": block}}}), http.StatusOK)
 	return blockAskOf(t, p, issueKey, blockID)
 }
@@ -350,7 +345,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 	t.Helper()
 	settledDocument(t, ctx, p, database, artifactID)
 	beforeNumber, before := latestMarkdown(t, p, artifactID)
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	if approved := approvalOf(t, p, artifactID); !approved.approvedLatest() || approved.LatestVersion != beforeNumber {
 		t.Fatalf("%s: the document reads %s once the person approved it, want it approved at version %d, its latest", what, approvalState(approved), beforeNumber)
 	}
@@ -496,7 +491,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 	block := "v2-reads-" + c.ownBlock
 	document := censusProjectDocument(t, p, "ONE", c.issue+"-v2-reads.md",
 		"# The project's own\n\n:::ask{#"+block+" urgency=\"med\" multiple=\"false\"}\nShip the project's own document?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	documentAsk := listedAskOf(t, p, "/api/v1/artifacts/"+document+"/asks?state=all", block)
+	documentAsk := listedAskOf(t, p, "/api/v2/artifacts/"+document+"/asks?state=all&limit=200", block)
 	answerAsk(t, p, documentAsk, "Ship", "Ship the project's own document now.")
 
 	type stood struct {
@@ -521,7 +516,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 	var reply struct {
 		AskWaitingOn string `json:"ask_waiting_on"`
 	}
-	replied := p.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	replied := p.call(t, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		encodeJSON(t, map[string]string{"body": "Over to the agent.", "ask_id": documentAsk}), http.StatusCreated)
 	if err := json.Unmarshal(replied, &reply); err != nil || reply.AskWaitingOn != "agent" {
 		t.Fatalf("%s: the person's reply to ask %s answers ask_waiting_on %q (%v), want agent: the counts below would prove nothing of waiting_on_agent: %s",
@@ -756,9 +751,9 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the copy's version %d", c.what, copyNumber), copyMarkdown, copied)
 	servedWithoutAttributes := func(when string) servedText {
 		t.Helper()
-		text := servedTextOf(t, current, "/api/v1/artifacts/"+copyDocument+"/text")
+		text := servedTextOf(t, current, "/api/v2/artifacts/"+copyDocument+"?include=text")
 		if opener := blockOpener(text.Markdown, c.sourceBlock); opener == "" || askServerAttribute.MatchString(opener) {
-			t.Errorf("%s: %s, GET /api/v1/artifacts/{id}/text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
+			t.Errorf("%s: %s, GET /api/v2/artifacts/{id}?include=text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
 				c.what, when, opener, text.Markdown)
 		}
 		return text
@@ -845,7 +840,7 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 	}
 	settledDocument(t, ctx, p, database, requestedID)
 	requestedNumber, requestedText := latestMarkdown(t, p, requestedID)
-	request := openedRequestID(t, asAgentSession(t, p, http.MethodPost, "/api/v1/artifacts/"+requestedID+"/approval-requests", map[string]any{}, http.StatusCreated))
+	request := openedRequestID(t, asAgentSession(t, p, http.MethodPost, "/api/v2/artifacts/"+requestedID+"/approval-requests", map[string]any{}, http.StatusCreated))
 	if read := approvalRequestOf(t, p, request); !read.waitsOnThePersonAt(requestedNumber) {
 		t.Fatalf("%s: the second new document's request reads %s, want it waiting on the person at version %d", c.what, read, requestedNumber)
 	}

@@ -626,7 +626,7 @@ func TestAPastListOfCommentsIsSentAgainWhenItLeavesOutAnotherMember(t *testing.T
 	t.Parallel()
 	w := newClearedAnchorWorld(t, "TAGS", "A list of comments that leaves out a member")
 	document := testserver.UploadProjectDocument(t, w.handler, "TAGS", "Notes.md", clearedAnchorSpec)
-	noted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	noted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"body": "On Alpha.", "anchor": map[string]any{"artifact": document, "quote": "Alpha"}}, "alice")
 	comments := []model.Comment{
 		w.comment(t, "Alpha"),
@@ -729,7 +729,9 @@ func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 
 func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{"ops": ops})
+	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{
+		"ops": ops, "precondition": apitest.UploadBase(t, w.handler, w.spec),
+	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}

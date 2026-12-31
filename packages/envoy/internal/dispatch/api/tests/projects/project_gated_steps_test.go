@@ -115,9 +115,9 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	}
 	apitest.RequireProjectUpdateRecorded(t, database, "GATED")
 
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	approved := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
@@ -130,10 +130,10 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("approve the spec: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	if requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); requested.Code != http.StatusCreated {
+		"/api/v2/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of the Verification document: status=%d body=%s", requested.Code, requested.Body.String())
 	}
-	if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+verification.Artifact.ID+"/reviews",
+	if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+verification.Artifact.ID+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "Name the case nobody checks."}, "alice"); review.Code != http.StatusCreated {
 		t.Fatalf("ask for changes on the Verification document: status=%d body=%s", review.Code, review.Body.String())
 	}
@@ -164,7 +164,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID, nil, "alice")
 		if answered.Code != http.StatusOK {
 			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
 		}

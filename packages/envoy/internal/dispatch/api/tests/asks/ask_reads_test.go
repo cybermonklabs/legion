@@ -220,7 +220,7 @@ func TestListOpenAsksForSession(t *testing.T) {
 	if agentReply.Code != http.StatusCreated {
 		t.Fatalf("agent reply: status=%d body=%s", agentReply.Code, agentReply.Body.String())
 	}
-	documentReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	documentReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"body": "What is the rollout?", "ask_id": documentAsk.ID,
 	}, "alice")
 	if documentReply.Code != http.StatusCreated {

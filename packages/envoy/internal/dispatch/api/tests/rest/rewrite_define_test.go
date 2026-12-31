@@ -1191,7 +1191,7 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 					apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait."))}}},
 			})
 			markdown := strings.Replace(apitest.RewriteDocument("Wait."), apitest.RewriteQuestion, plain, 1)
-			upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+			upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/artifacts", map[string]any{
 				"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
 			}, "agent-token")
 			if upload.Code != http.StatusCreated {
@@ -1547,7 +1547,7 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
 	ask := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -1575,14 +1575,14 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 // with the 410 as its reason (askRewriteRefusal), so the person reads why it was not written rather
 // than Dispatch's own failure: the decision block of an issue's document, a question of a project's
 // document, and an issue ask anchored to a document. Each run fails with the words GET
-// /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.
+// /api/v2/artifacts/{id} answers the marked document with, and the ask keeps its wording.
 // If this test fails because it is brittle, delete it.
 func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
 		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Delay: 2 * time.Second},
 	})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -1594,7 +1594,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		rig.Rewrite(subject.Ask)
 		apitest.WaitUntil(t, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
 		apitest.MarkDeleted(t, rig.Database, subject.Document, 1)
-		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+subject.Document, nil, "alice")
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+subject.Document, nil, "alice")
 		apitest.RequireDeletedAnswer(t, "the read of the document of "+subject.Name, read)
 		words := apitest.DecodeBody[apitest.RefusalAnswer](t, read).Error
 		if reason := rig.WaitRewrite(subject.Ask, model.RewriteFailed); reason != words {
@@ -1615,8 +1615,8 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
-	guide := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/RWD", "guide.md", "# Guide\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	guide := apitest.UploadDocument(t, rig.Handler, "/api/v2/projects/RWD", "guide.md", "# Guide\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})

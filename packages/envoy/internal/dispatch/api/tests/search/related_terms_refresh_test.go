@@ -200,7 +200,7 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 			comment = apitest.DecodeBody[model.Comment](t, response).ID
 		}},
 		{"a comment on a document", func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 				map[string]any{"body": "The alidade is missing."}, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("comment on the document: status=%d body=%s", response.Code, response.Body.String())

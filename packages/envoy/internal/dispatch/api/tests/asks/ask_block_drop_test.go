@@ -89,7 +89,7 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _ := testserver.BlockAskHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask block from "+test.name, "Context\n\nPlaceholder.\n")
-			written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{test.op},
 			}, "alice")
 			if written.Code != http.StatusOK {
@@ -152,7 +152,7 @@ func TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule(t *testing.T) {
 		issue, askID := apitest.SeedBlockAsk(t, handler, "Options into a decision", "decision",
 			":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n", "Which transport?")
 
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]any{{
 				"op":   "replace",
 				"find": "Which transport?",

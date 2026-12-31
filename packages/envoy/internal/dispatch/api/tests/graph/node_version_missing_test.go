@@ -34,8 +34,8 @@ type apiRead struct {
 
 func changesAtBothAPIs(artifactID string, from, to int) []apiRead {
 	return []apiRead{
-		{api: "/api/v1", path: apitest.ChangesPath(artifactID, from, to)},
-		{api: "/api/v2", path: fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=%d&version_to=%d", artifactID, from, to)},
+		{api: "/api/v1", path: fmt.Sprintf("/api/v1/artifacts/%s/changes?from=%d&to=%d", artifactID, from, to)},
+		{api: "/api/v2", path: apitest.ChangesPath(artifactID, from, to)},
 	}
 }
 
@@ -151,7 +151,7 @@ func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, pl
 
 func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown string) {
 	t.Helper()
-	requireConvertedPlan(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
+	requireConvertedPlan(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]string{
 		"name": "plan.md", "content": markdown, "summary": "The plan as Markdown",
 	}, "alice"), plan)
 }
@@ -182,7 +182,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 		t.Errorf("read footnotes' Markdown from the byte version: error=%v; want an error naming version 1", err)
 	}
 	third := "# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Rollout\n\nOne region a day.\n"
-	if later := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if later := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "plan.md", "content": third, "precondition": apitest.UploadBase(t, handler, plan),
 	}, "alice"); later.Code != http.StatusCreated || apitest.DecodeBody[apitest.UploadedArtifact](t, later).Version.Number != 3 {
 		t.Fatalf("a later Markdown upload under plan.md: status=%d body=%s; want 201 version 3", later.Code, later.Body.String())
@@ -209,7 +209,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
 	report := []byte("a report's bytes")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "report.bin"},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "report.bin"},
 		"report.bin", "application/octet-stream", report, "alice")
 	file := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 	if uploaded.Code != http.StatusCreated || file.Artifact.Kind != "file" {
@@ -291,7 +291,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 			plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, []byte("The plan's lost bytes.\n"))
 			apitest.SeedExec(t, database, "plan.md's version 1 with no bytes and no hash", `
 				update artifact_versions set content = null, sha256 = null where artifact_id = $1 and number = 1`, plan)
-			requireConvertedPlan(t, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "plan.md"},
+			requireConvertedPlan(t, apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "plan.md"},
 				"plan.md", "text/markdown", nil, "alice"), plan)
 			requireVersionMarkdown(t, handler, plan, 2, "")
 			requireVersionRefused(t, handler, plan, 1, row.read, row.read)
@@ -337,7 +337,7 @@ func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	made := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": "Launch notes"}, "alice")
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, made)
 	if made.Code != http.StatusCreated || document.Version.Number != 1 {

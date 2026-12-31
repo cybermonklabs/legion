@@ -224,19 +224,21 @@ func (a *costArm) count(t *testing.T, statement string, args ...any) int64 {
 func (p *dispatchProcess) documentUpload(t *testing.T, issue, name, content, login string) string {
 	t.Helper()
 	upload := map[string]any{"name": name, "content": content}
-	answer := p.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/"+url.PathEscape(name)+"/text", "", asUser(login))
-	switch answer.status {
-	case http.StatusNotFound:
-	case http.StatusOK:
-		var document struct {
+	query := url.Values{"slug": {name}, "include": {"text"}}
+	answer := p.send(t, http.MethodGet, "/api/v2/issues/"+issue+"/artifacts?"+query.Encode(), "", asUser(login))
+	var named struct {
+		Items []struct {
 			Token string `json:"token"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(answer.body, &named); err != nil || answer.status != http.StatusOK {
+		t.Fatalf("read %s's document %s: %v: %s", issue, name, err, answer)
+	}
+	if len(named.Items) != 0 {
+		if named.Items[0].Token == "" {
+			t.Fatalf("read the token of %s's document %s: %s", issue, name, answer)
 		}
-		if err := json.Unmarshal(answer.body, &document); err != nil || document.Token == "" {
-			t.Fatalf("read the token of %s's document %s: %v: %s", issue, name, err, answer)
-		}
-		upload["precondition"] = map[string]string{"document": document.Token}
-	default:
-		t.Fatalf("read %s's document %s: %s", issue, name, answer)
+		upload["precondition"] = map[string]string{"document": named.Items[0].Token}
 	}
 	body, err := json.Marshal(upload)
 	if err != nil {
@@ -373,7 +375,7 @@ func seedReadCostHistory(t *testing.T, arm *costArm) *readCostShape {
 func costUploadDocumentAs(t *testing.T, arm *costArm, login, issue, name, content string) string {
 	t.Helper()
 	body := arm.server.documentUpload(t, issue, name, content, login)
-	answer := arm.server.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(login))
+	answer := arm.server.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", body, asUser(login))
 	if answer.status != http.StatusCreated {
 		t.Fatalf("%s: upload %s as %s: status %d: %s", arm.name, name, login, answer.status, answer.body)
 	}
@@ -433,7 +435,7 @@ func createCostIssue(t *testing.T, arm *costArm, project, title string) string {
 func costUploadDocument(t *testing.T, arm *costArm, issue, name, content string) string {
 	t.Helper()
 	body := arm.server.documentUpload(t, issue, name, content, dispatchTestLogin)
-	created := arm.server.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, http.StatusCreated)
+	created := arm.server.call(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", body, http.StatusCreated)
 	var answer struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -452,12 +454,14 @@ type costBlock struct {
 
 func costBlocksOf(t *testing.T, arm *costArm, artifact string) []costBlock {
 	t.Helper()
-	read := arm.server.call(t, http.MethodGet, "/api/v1/artifacts/"+artifact+"/blocks", "", http.StatusOK)
-	var blocks []costBlock
-	if err := json.Unmarshal(read, &blocks); err != nil {
+	read := arm.server.call(t, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=blocks", "", http.StatusOK)
+	var document struct {
+		Blocks []costBlock `json:"blocks"`
+	}
+	if err := json.Unmarshal(read, &document); err != nil {
 		t.Fatalf("%s: read the blocks of %s: %v: %s", arm.name, artifact, err, read)
 	}
-	return blocks
+	return document.Blocks
 }
 
 func costPointerTargets(t *testing.T, arm *costArm, issue, name string, want int) []string {
@@ -484,7 +488,7 @@ func costPointerTargets(t *testing.T, arm *costArm, issue, name string, want int
 
 func costDocumentAddress(t *testing.T, arm *costArm, artifact string) string {
 	t.Helper()
-	read := arm.server.call(t, http.MethodGet, "/api/v1/artifacts/"+artifact, "", http.StatusOK)
+	read := arm.server.call(t, http.MethodGet, "/api/v2/artifacts/"+artifact, "", http.StatusOK)
 	var answer struct {
 		IssueKey *string `json:"issue_key"`
 		Slug     string  `json:"slug"`

@@ -17,11 +17,11 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Approve the plan", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nOne.\n")
 
 	recorded := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -36,7 +36,7 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	}
 
 	refused := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	code, says := testserver.RefusalOf(t, refused)
 	if refused.Code != http.StatusConflict || code != "PLAN_APPROVED_BY_REVIEW" || !strings.Contains(says, "POST /api/v2/artifacts/{id}/plan-reviews") {
 		t.Fatalf("approval request on a plan: status=%d code=%s body=%s", refused.Code, code, refused.Body.String())
@@ -47,7 +47,7 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 		t.Fatalf("plan approval after a new version = %#v, want stale at version 2", read.Approval)
 	}
 	if again := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 2}); again.Code != http.StatusCreated {
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 2}); again.Code != http.StatusCreated {
 		t.Fatalf("record the plan review of version 2: status=%d body=%s", again.Code, again.Body.String())
 	}
 	if read := apitest.ReadApproval(t, handler, plan.Artifact.ID); read.Approval.State != "approved" {
@@ -60,9 +60,9 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Restore the approved plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nThe service ships behind a flag.\n")
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nThe service ships behind a flag.\n")
 	if recorded := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.SessionActor(), "version": 1}); recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -104,11 +104,11 @@ func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Not a plan", "A spec\n")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nOne.\n")
+	notes := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", "# Notes\n\nOne.\n")
 
 	for _, artifactID := range []string{issue.PrimaryArtifactID, notes.Artifact.ID} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+artifactID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
+			"/api/v2/artifacts/"+artifactID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
 		code, _ := testserver.RefusalOf(t, refused)
 		if refused.Code != http.StatusConflict || code != "NOT_PLAN_DOCUMENT" {
 			t.Fatalf("plan review of %s: status=%d code=%s body=%s", artifactID, refused.Code, code, refused.Body.String())
@@ -123,11 +123,11 @@ func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "One version", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 
 	for _, version := range []int{0, 2} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": version})
+			"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": version})
 		code, _ := testserver.RefusalOf(t, refused)
 		if refused.Code != http.StatusBadRequest || code != "INVALID_REVIEW" {
 			t.Fatalf("plan review of version %d: status=%d code=%s body=%s", version, refused.Code, code, refused.Body.String())
@@ -139,19 +139,19 @@ func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLANR", "Role-less plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifacts set role = null where id = $1::uuid`, plan.Artifact.ID); err != nil {
 		t.Fatalf("clear the plan's role: %v", err)
 	}
 
 	recorded := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review of a role-less plan: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	refused := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	code, _ := testserver.RefusalOf(t, refused)
 	if refused.Code != http.StatusConflict || code != "PLAN_APPROVED_BY_REVIEW" {
 		t.Fatalf("approval request on a role-less plan: status=%d code=%s body=%s", refused.Code, code, refused.Body.String())
@@ -168,12 +168,12 @@ func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 		} `json:"ask"`
 	}
 	for _, name := range []string{"notes.md", "plan.md"} {
-		document := apitest.UploadDocument(t, handler, "/api/v1/projects/PROJPLAN", name, "# "+name+"\n\nOne.\n")
+		document := apitest.UploadDocument(t, handler, "/api/v2/projects/PROJPLAN", name, "# "+name+"\n\nOne.\n")
 		if document.Artifact.IssueKey != nil {
 			t.Fatalf("%s = %#v, want a project document under no issue", name, document.Artifact)
 		}
 		response := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+			"/api/v2/artifacts/"+document.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("approval request on the project's %s: status=%d body=%s", name, response.Code, response.Body.String())
 		}
@@ -184,7 +184,7 @@ func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 			continue
 		}
 		reviewed := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
+			"/api/v2/artifacts/"+document.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1})
 		code, _ := testserver.RefusalOf(t, reviewed)
 		if reviewed.Code != http.StatusConflict || code != "NOT_PLAN_DOCUMENT" {
 			t.Fatalf("plan review of the project's plan.md: status=%d code=%s body=%s", reviewed.Code, code, reviewed.Body.String())
@@ -196,9 +196,9 @@ func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLANC", "Closed with its plan", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 	if reviewed := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}); reviewed.Code != http.StatusCreated {
+		"/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}); reviewed.Code != http.StatusCreated {
 		t.Fatalf("record the plan review while the issue is open: status=%d body=%s", reviewed.Code, reviewed.Body.String())
 	}
 	apitest.CloseIssue(t, handler, issue.Key)
@@ -211,7 +211,7 @@ func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 		{route: "plan-reviews", body: map[string]any{"actor": apitest.SessionActor(), "version": 1}},
 	} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+plan.Artifact.ID+"/"+refusedWrite.route, refusedWrite.body)
+			"/api/v2/artifacts/"+plan.Artifact.ID+"/"+refusedWrite.route, refusedWrite.body)
 		code, _ := testserver.RefusalOf(t, refused)
 		if refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 			t.Fatalf("%s on the closed issue's plan: status=%d code=%s body=%s, want 409 ISSUE_CLOSED",

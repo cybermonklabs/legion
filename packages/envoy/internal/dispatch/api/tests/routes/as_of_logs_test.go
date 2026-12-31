@@ -56,14 +56,14 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	handler := world.Handler
 	handbook := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/ASDE/artifacts", map[string]string{
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects/ASDE/artifacts", map[string]string{
 		"name": "handbook.md", "content": "# Handbook\n\nThe handbook.\n",
 	}, "alice")).Artifact
 
 	early := world.Comment(t, map[string]any{"body": "A note its author withdrew before the cut: heron."})
 	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+early, nil, "alice")
 	comment := world.Comment(t, map[string]any{"body": "A note its author withdraws later: zebrafinch."})
-	remark := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/comments",
+	remark := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+handbook.ID+"/comments",
 		map[string]any{"body": "A remark its author withdraws later: plover."}, "alice")).ID
 	message := world.Message(t, map[string]any{"body": "A message its author withdraws later: kingfisher."}, "alice").ID
 	reply := world.Message(t, map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": message}, "bob").ID
@@ -279,7 +279,7 @@ func TestADocumentsCommentsETagAtACutIsNotThePresentsETag(t *testing.T) {
 	t.Parallel()
 	const project = "ASDC"
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
-	comments := "/artifacts/" + apitest.AsOfUpload(t, world.Handler, "/api/v1/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
+	comments := "/artifacts/" + apitest.AsOfUpload(t, world.Handler, "/api/v2/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
 	requireAnETagOfItsOwnAtACut(t, world, takeCut, "/api/v2"+comments, func(body string) {
 		apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2"+comments, map[string]any{"body": body}, "alice")
 	})

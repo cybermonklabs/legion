@@ -26,7 +26,7 @@ func openQuestion(t *testing.T, handler http.Handler, target, question string) m
 func approvalRequestAnswer(t *testing.T, handler http.Handler, artifactID string, status int) *model.Ask {
 	t.Helper()
 	response := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if response.Code != status {
 		t.Fatalf("request approval of %s: status=%d body=%s, want %d",
 			artifactID, response.Code, response.Body.String(), status)
@@ -52,7 +52,7 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 	}{
 		{"an issue a person holds", "/api/v1/issues/" + held.Key + "/asks", "alice"},
 		{"an issue nobody holds", "/api/v1/issues/" + loose.Key + "/asks", "bob"},
-		{"a project document", "/api/v1/artifacts/" + document.ID + "/asks", "bob"},
+		{"a project document", "/api/v2/artifacts/" + document.ID + "/asks", "bob"},
 	} {
 		question := openQuestion(t, handler, opened.target, "Which way on "+opened.owner+"?")
 		if question.WaitingOnPerson != opened.person {

@@ -187,12 +187,12 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	}, "alice")
 	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": anchored.ID})
 
-	onDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Is step one current?"}, "alice")
+	onDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Is step one current?"}, "alice")
 	if onDocument.Code != http.StatusCreated {
 		t.Fatalf("document comment: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 	documentRoot := apitest.DecodeBody[model.Comment](t, onDocument)
-	apitest.SessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
+	apitest.SessionComment(t, handler, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
 
 	message := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "Status?"}, "alice")
 	answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+other.Key+"/messages", map[string]any{

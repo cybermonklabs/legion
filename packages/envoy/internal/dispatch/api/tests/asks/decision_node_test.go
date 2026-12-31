@@ -62,7 +62,7 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	} {
 		t.Run(tie.attribute, func(t *testing.T) {
 			names := []string{`"` + tie.attribute + `"`, tie.value, other.Key, issue.Key}
-			apitest.ExpectRefusal(t, "an upload", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.ExpectRefusal(t, "an upload", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "ties-" + tie.attribute + ".md", "content": tie.markdown,
 			}, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", names...)
 			apitest.ExpectRefusal(t, "an editor operation", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{

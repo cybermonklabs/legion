@@ -59,7 +59,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", ops, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", ops, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
 	}, {
@@ -78,7 +78,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.CreateProjectDocument(t, handler, "RACE", "Roadmap", "# Roadmap\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/RACE/artifacts",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/RACE/artifacts",
 				map[string]string{"name": document.Name, "content": "# Roadmap\n\nNew text.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
@@ -88,7 +88,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.UploadIssueDocument(t, handler, issue.Key, "log.md", "Log.\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 				map[string]string{"name": document.Name, "content": "Log, rewritten.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",

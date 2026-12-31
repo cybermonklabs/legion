@@ -100,7 +100,7 @@ func TestLegionCIRollupStaysWhenBrowserChecksSettle(t *testing.T) {
 			seed := apitest.CiCheckBlock("rollup", words) + apitest.CiCheckBlock("other", words)
 			var id string
 			if owner == "issue" {
-				id = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", seed).Artifact.ID
+				id = apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", seed).Artifact.ID
 			} else {
 				id = testserver.CreateProjectDocument(t, handler, project, "Runbook", seed).ID
 			}
@@ -130,7 +130,7 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 				":::plan_task{#task steps=\"implementer "+role+" acceptance:owner\"}\nRecord the fixture check after implementing it.\n:::\n")
 			const check = "fixture"
 			const verification = ":::check{#fixture surface=\"cli\" run=\"sh check.sh\"}\nThe checked-out program is ready.\n:::\n"
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", verification)
 			session := "ses-" + role
 			testserver.HoldRole(t, handler, issue.Key, role, session)
 			checkout, git := resultGitFixture(t)
@@ -256,7 +256,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	rig.Attach(database.Pool)
 	issue := testserver.IssueInRepository(t, handler, "CIEVENT", repo, "Record the agent result only when the event record proves absence")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
 	posts := 0
@@ -353,7 +353,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	cieventstest.ServeForTest(t, database.Pool)
 	issue := testserver.IssueInRepository(t, handler, "CIDURABLE", repo, "Keep complete event evidence after the listener expires")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 	rig.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
 	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
@@ -458,7 +458,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 		issue := testserver.IssueInRepository(t, handler, "CIGATE", repo, "Gate keeps record gaps distinct from read errors")
 		apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 			apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 		testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
 		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
@@ -536,7 +536,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				map[string]int64{"CodeQL": ciCodeQLAppID}, map[string][]string{"old-codeql": {"CodeQL"}})
 			issue := testserver.IssueInRepository(t, handler, "CIAPP", repo, "Configured App skipped job accepts agent fallback")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("direct", `negative_control="Make CodeQL fail." ci_check="CodeQL"`)+
 					apitest.CiCheckBlock("aliased", `negative_control="Make CodeQL fail." ci_check="old-codeql"`))
 			testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")

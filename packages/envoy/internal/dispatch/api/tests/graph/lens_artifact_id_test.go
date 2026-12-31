@@ -66,7 +66,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 			on = testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read))
 		}
 		if state != graphstore.StateLive || on != moved.wantedOn {
-			t.Errorf("the lens %s moved from %s onto %s reads %s, and GET /api/v1/lenses?on= it answers %d on %q, want live and 200 on %s",
+			t.Errorf("the lens %s moved from %s onto %s reads %s, and GET /api/v2/lenses?on= it answers %d on %q, want live and 200 on %s",
 				moved.lens.Address, moved.from, moved.onto, state, read.Code, on, moved.wantedOn)
 		}
 	}
@@ -83,7 +83,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 					on = testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read))
 				}
 				if read.Code != http.StatusOK || on != parent {
-					t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers %d on %q, want 200 on %s", removed, lens.Address, read.Code, on, parent)
+					t.Errorf("after the removal of %s, GET /api/v2/lenses?on=%s answers %d on %q, want 200 on %s", removed, lens.Address, read.Code, on, parent)
 				}
 				continue
 			}
@@ -103,7 +103,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	x := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
+	x := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "x-notes.md", "# X\n\nThe one paragraph of X.\n").Artifact
 	y := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "Notes Y.md")
 	xAddress := "dispatch://" + rig.Issue + "/artifact/" + x.Slug
 	yAddress := "dispatch://" + rig.Issue + "/artifact/" + y.Slug
@@ -120,9 +120,9 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 		t.Errorf("after the removal of %s, the lens %s on %s reads %s, want live", yAddress, lk.Address, blockAddress, state)
 	}
 	if read := rig.LensesResponse(lk.Address, "alice"); read.Code != http.StatusOK {
-		t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers %d %s, want 200 with its on naming %s", yAddress, lk.Address, read.Code, read.Body.String(), blockAddress)
+		t.Errorf("after the removal of %s, GET /api/v2/lenses?on=%s answers %d %s, want 200 with its on naming %s", yAddress, lk.Address, read.Code, read.Body.String(), blockAddress)
 	} else if on := testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read)); on != blockAddress {
-		t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers its on naming %s, want %s", yAddress, lk.Address, on, blockAddress)
+		t.Errorf("after the removal of %s, GET /api/v2/lenses?on=%s answers its on naming %s, want %s", yAddress, lk.Address, on, blockAddress)
 	}
 }
 
@@ -151,7 +151,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}, store.IssueOwner(issue))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 			map[string]any{"on": dAddress, "kind": "trade-off"}, "alice")
 	}()
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, owner.Tx, writePID, answered); answeredEarly {
@@ -166,7 +166,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
 	want := core.NodeGoneForTest(graphstore.KindArtifact, d.RefKey).(*apicode.Refused)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	if response.Code != want.Code.V1Status() || refusal.Code != want.Code.V1Name() || refusal.Error != want.Message {
+	if response.Code != want.Code.V1Status() || refusal.Code != want.Code.Name() || refusal.Error != want.Message {
 		t.Errorf("the lens write on %s that waited behind its removal answers %d %s, want 409 NODE_GONE naming %s", dAddress, response.Code, response.Body.String(), d.RefKey)
 	}
 	if lenses, partOfs := placements(); lenses != lensesBefore || partOfs != partOfsBefore {

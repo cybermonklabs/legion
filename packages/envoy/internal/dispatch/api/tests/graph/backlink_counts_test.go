@@ -82,7 +82,7 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 	apitest.RequireAskBacklinkCount(t, map[string]*int{read.Ask.ID: read.Ask.ReferencedByCount}, cited.ID, 1)
 
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Decision record", "# Decision record\n")
-	documentAskResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	documentAskResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Approve the decision record?",
 	}, "alice")
 	if documentAskResponse.Code != http.StatusCreated {
@@ -95,11 +95,8 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create document backlink message: status=%d body=%s", response.Code, response.Body.String())
 	}
-	artifactAsks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/asks", nil, "alice")
-	if artifactAsks.Code != http.StatusOK {
-		t.Fatalf("list document asks: status=%d body=%s", artifactAsks.Code, artifactAsks.Body.String())
-	}
-	apitest.RequireAskBacklinkCount(t, countsByAskID(apitest.DecodeBody[[]apitest.AskBacklinkCount](t, artifactAsks)), documentAsk.ID, 1)
+	artifactAsks := apitest.EveryRow[apitest.AskBacklinkCount](t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "alice")
+	apitest.RequireAskBacklinkCount(t, countsByAskID(artifactAsks), documentAsk.ID, 1)
 }
 
 func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
@@ -341,12 +338,9 @@ func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Decision record",
 		"# Decision record\n\nWaiting on dispatch://"+issue.Key+"/ask/"+askID+".\n")
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
-	if events.Code != http.StatusOK {
-		t.Fatalf("read document events: status=%d body=%s", events.Code, events.Body.String())
-	}
 	named := false
-	for _, event := range apitest.DecodeBody[[]apitest.ReferenceWriteEvent](t, events) {
+	events := apitest.EveryRow[apitest.ReferenceWriteEvent](t, handler, "/api/v2/artifacts/"+document.ID+"/events", "alice")
+	for _, event := range events {
 		if event.Type != "artifact.created" && event.Type != "artifact.version" {
 			continue
 		}
@@ -358,7 +352,7 @@ func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 		}
 	}
 	if !named {
-		t.Fatalf("no document event named the cited ask in %s", events.Body.String())
+		t.Fatalf("no document event named the cited ask in %+v", events)
 	}
 }
 
@@ -379,9 +373,9 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		askIDs = append(askIDs, apitest.DecodeBody[apitest.WrittenRecord](t, response).ID)
 	}
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Decision record", "# Decision record\n\nPending.\n")
-	events := "/api/v1/artifacts/" + document.ID + "/events"
+	events := "/api/v2/artifacts/" + document.ID + "/events"
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "Pending.", "with": "Waiting on dispatch://" + issue.Key + "/ask/" + askIDs[0] + "."},
 		},
@@ -393,7 +387,7 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: issueKey},
 	})
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "insert", "markdown": "Also dispatch://" + issue.Key + "/ask/" + askIDs[1] + ".", "after": "Waiting on"},
 		},
@@ -406,7 +400,7 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: issueKey},
 	})
 
-	suggestion := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	suggestion := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"anchor":     map[string]any{"artifact": document.ID, "quote": "Decision record"},
 		"body":       "Cite the third decision too.",
 		"suggestion": map[string]any{"replace_with": "Blocked on dispatch://" + issue.Key + "/ask/" + askIDs[2] + "."},
@@ -499,10 +493,10 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	apitest.RequireIssueBacklinkCount(t, handler, target.Key, 3)
 
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Rollout notes", "# Rollout notes\n\nWaiting on "+cited+".\n\nAn unrelated paragraph.\n")
-	events := "/api/v1/artifacts/" + document.ID + "/events"
+	events := "/api/v2/artifacts/" + document.ID + "/events"
 	edit := func(find, with string) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": find, "with": with}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("edit the document: status=%d body=%s", response.Code, response.Body.String())
@@ -624,7 +618,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	runbook := testserver.CreateProjectDocument(t, handler, "CORE", "Runbook", "# Runbook\n")
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+target.Key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -689,10 +683,10 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	apitest.RequireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, nil)
 
 	document := testserver.CreateProjectDocument(t, handler, "OPS", "Rollout notes", "# Rollout notes\n\nPending.\n\nAn unrelated paragraph.\n")
-	events := "/api/v1/artifacts/" + document.ID + "/events"
+	events := "/api/v2/artifacts/" + document.ID + "/events"
 	edit := func(find, with string) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": find, "with": with}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("edit the document: status=%d body=%s", response.Code, response.Body.String())
@@ -721,7 +715,7 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
 	apitest.RequireReferencesChanged(t, handler, issue.Key, "comment.created", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
 
-	events := "/api/v1/issues/" + issue.Key + "/events"
+	events := "/api/v2/issues/" + issue.Key + "/events"
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Other paragraph.", "with": "Another paragraph."}})
 	apitest.RequireArtifactEventNames(t, handler, events, spec, nil)
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it today."}})

@@ -183,7 +183,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		t.Helper()
 		blockIDs(slugOf(name))
 		defer pmdoc.SetBlockIDGenerator(nil)
-		return apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, name, markdown).Artifact
+		return apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, name, markdown).Artifact
 	}
 	blockOf := func(document model.Artifact, text string) (id, node string) {
 		t.Helper()
@@ -203,7 +203,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if len(findings) > 0 {
 			body["findings"] = findings
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}
@@ -267,7 +267,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")
 		defer pmdoc.SetBlockIDGenerator(nil)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/edits", map[string]any{
 			"ops":     []map[string]any{{"op": "insert", "after": "end", "markdown": "Later, " + reference + " took the plan whole.\n"}},
 			"summary": "edit",
 		}, "alice")

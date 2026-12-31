@@ -264,7 +264,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	w := &deltaWorld{issue: issue.Key, spec: issue.PrimaryArtifactID, session: apitest.SessionActor()["id"].(string)}
 	issueArtifacts := "/api/v1/issues/" + w.issue + "/artifacts"
 	projectArtifacts := "/api/v1/projects/" + deltaProject + "/artifacts"
-	owner := "/api/v1/issues/" + w.issue
+	owner := "/api/v2/issues/" + w.issue
 	add := func(row string, artifact model.Artifact, twin string, deltas ...int) *deltaArtifact {
 		added := &deltaArtifact{row: row, id: artifact.ID, slug: artifact.Slug, twin: twin, file: artifact.Kind != "doc", deltas: deltas}
 		w.artifacts = append(w.artifacts, added)
@@ -288,7 +288,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact
 	}
 
-	handbook := apitest.AsOfUpload(t, handler, "/api/v1/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads.\n")
+	handbook := apitest.AsOfUpload(t, handler, "/api/v2/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads.\n")
 	named(handbook.ID, "The handbook as first written")
 	w.handbook = add("a project document whose named version equals the version before it (one copy)", handbook, projectArtifacts, 1, 2)
 
@@ -328,7 +328,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
-	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+w.issue+"/artifacts", map[string]string{
+	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
 		"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
 	}, "alice"); converted.Code != http.StatusCreated {
 		t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s", converted.Code, converted.Body.String())
@@ -336,8 +336,8 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	apitest.AsOfUpload(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n")
 	add("a former file version of a document artifact", read(plan), issueArtifacts, 2)
 
-	upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
-	diagram := upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
+	upload(owner+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
+	diagram := upload(owner+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	add("a real file", diagram, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
 	w.brief = add("a file in an agent session's conversation", upload("/api/v2/agents/"+w.session+"/artifacts", "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
@@ -364,18 +364,18 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	}, "alice")
 	add("the issue's spec, its version at the cut a delta", read(w.spec), issueArtifacts, 1)
 	apitest.AsOfUpload(t, handler, owner, "verification.md", apitest.TwoChecks+"\nThe Verification document after the cut.\n")
-	apitest.AsOfUpload(t, handler, "/api/v1/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads, after the cut.\n")
+	apitest.AsOfUpload(t, handler, "/api/v2/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads, after the cut.\n")
 
 	paragraph := testserver.BlockIDsByText(t, handler, chain.ID)["The chain's opening paragraph stays as it was."]
 	if paragraph == "" {
 		t.Fatalf("the chain lists no block for its opening paragraph")
 	}
 	w.blockRef = refs.BlockRef(w.chainRef, paragraph) + "@v" + strconv.Itoa(deltaPinnedVersion)
-	apitest.AsOfWrite(t, handler, http.MethodPost, owner+"/comments",
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments",
 		map[string]any{"body": "Read " + w.blockRef + " beside " + w.chainRef + "."}, "alice")
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+chain.ID+"/versions/"+strconv.Itoa(deltaChainVersions)+"/reviews",
-		map[string]any{"state": "approved"}, "bob")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+chain.ID+"/reviews",
+		map[string]any{"state": "approved", "version": deltaChainVersions}, "bob")
 
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, database, w.cut)
@@ -817,7 +817,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 
 	t.Run("the cut falls strictly inside the chain", func(t *testing.T) {
-		target := testserver.WithAsOf(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)
+		target := testserver.WithAsOf(t, "/api/v2/artifacts/"+world.chain.id+"?include=text", world.cut)
 		answer := rig.get(t, target, false)
 		markdown, ok := deltaVersionMarkdown(answer)
 		if !ok || markdown != *world.chain.version(t, deltaChainAtTheCut).text || strings.Contains(markdown, deltaLaterWord) {
@@ -922,9 +922,8 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 
 	t.Run("an approval made after the change pins the whole text's hash", func(t *testing.T) {
-		newest := strconv.Itoa(deltaChainVersions)
-		apitest.AsOfWrite(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+world.chain.id+"/versions/"+newest+"/reviews",
-			map[string]any{"state": "approved"}, "alice")
+		apitest.AsOfWrite(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+world.chain.id+"/reviews",
+			map[string]any{"state": "approved", "version": deltaChainVersions}, "alice")
 		rows, err := rig.database.Pool.Query(t.Context(), `
 			select content_sha256 from artifact_reviews where artifact_id = $1::uuid and version = $2 order by created_at`,
 			world.chain.id, deltaChainVersions)
@@ -938,11 +937,11 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		sum := sha256.Sum256([]byte(*world.chain.version(t, deltaChainVersions).text))
 		want := hex.EncodeToString(sum[:])
 		if len(pins) != 2 {
-			t.Fatalf("the chain's version %s holds %d reviews; want bob's, made while every row was whole, and alice's, made after the change", newest, len(pins))
+			t.Fatalf("the chain's version %d holds %d reviews; want bob's, made while every row was whole, and alice's, made after the change", deltaChainVersions, len(pins))
 		}
 		for index, pin := range pins {
 			if pin == nil || *pin != want {
-				t.Errorf("review %d of the chain's version %s pins %v; want %s, the hash of its whole text", index+1, newest, core.DerefForTest(pin), want)
+				t.Errorf("review %d of the chain's version %d pins %v; want %s, the hash of its whole text", index+1, deltaChainVersions, core.DerefForTest(pin), want)
 			}
 		}
 	})
@@ -1105,11 +1104,11 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	docs := make([]written, 0, len(rows))
 	for _, row := range rows {
 		name := row.word + ".md"
-		first := apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, 1))
+		first := apitest.AsOfUpload(t, rig.handler, "/api/v2/issues/"+issue.Key, name, deltaCorruptText(row.word, 1))
 		cut := apitest.DatabaseCut(t, database)
 		apitest.AwaitDatabasePast(t, database, cut.Time())
 		for k := 2; k <= row.versions; k++ {
-			apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, k))
+			apitest.AsOfUpload(t, rig.handler, "/api/v2/issues/"+issue.Key, name, deltaCorruptText(row.word, k))
 		}
 		docs = append(docs, written{corruption: row, id: first.ID, slug: first.Slug, cut: cut})
 	}
@@ -1218,7 +1217,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	rig := newDeltaRig(t)
 	database := rig.database
 	issue := apitest.CreateInteractionIssue(t, rig.handler, "DLTS", "Keep a delta's vector", "# Vectors\n\nThe spec of the kept vectors.\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	ledger := apitest.AsOfUpload(t, rig.handler, owner, "ledger.md", "# Ledger\n\nThe ledger of the first quarter.\n")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())

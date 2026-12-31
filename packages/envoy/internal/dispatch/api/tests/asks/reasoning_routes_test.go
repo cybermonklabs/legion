@@ -167,14 +167,14 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 		http.StatusBadRequest, "LENS_KIND_REQUIRED", "kind")
 	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
-	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
+	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor, "actor": apitest.SessionActor()}),
 		http.StatusForbidden, "AUTHOR_NAMES_NOBODY")
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind); after != before {
 		t.Fatalf("the store holds %d lenses after the refusals, and held %d before", after, before)
 	}
 
-	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
+	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "inversion", "actor": apitest.SessionActor()})
 	if shared.Code != http.StatusCreated {
 		t.Fatalf("a lens on the shared bearer: status=%d body=%s", shared.Code, shared.Body.String())
@@ -571,8 +571,8 @@ func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	key := uuid.NewString()
 	body := map[string]any{"on": rig.Spec, "kind": "botec", "findings": []string{"A thousand writes a second."}}
-	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
-	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
 	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || first.Body.String() != second.Body.String() {
 		t.Fatalf("the two writes under one key answer %d %s and %d %s", first.Code, first.Body.String(), second.Code, second.Body.String())
 	}

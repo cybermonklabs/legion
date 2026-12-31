@@ -75,7 +75,7 @@ func aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn(t *testing.T, routes
 	}
 	readLens := func(t *testing.T, address string, request func(target string) *httptest.ResponseRecorder) *graph.LensReadForTest {
 		t.Helper()
-		response := request("/api/v1/lenses?on=" + url.QueryEscape(address))
+		response := request("/api/v2/lenses?on=" + url.QueryEscape(address))
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the lens %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}

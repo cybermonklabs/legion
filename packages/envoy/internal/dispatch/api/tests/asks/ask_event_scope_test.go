@@ -65,7 +65,7 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Each ask event names its map", "# Spec\n\nThe spec.\n")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	f := &askScopeFixture{
 		handler:   handler,
 		database:  database,
@@ -106,7 +106,7 @@ func (f *askScopeFixture) blockAsk(t *testing.T, doc string) (id, blockID, markd
 	blockID = fmt.Sprintf("scope-q%d", n)
 	question := fmt.Sprintf("Block question %d?", n)
 	markdown = ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n\n- Yes: Go on.\n- No: Stop.\n:::\n"
-	written := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/edits", map[string]any{
+	written := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+doc+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -214,7 +214,7 @@ func (f *askScopeFixture) Answer(t *testing.T, id string) {
 
 func (f *askScopeFixture) restoreBlock(t *testing.T, markdown string) {
 	t.Helper()
-	restored := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.blocks+"/edits", map[string]any{
+	restored := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.blocks+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	}, "alice")
 	if restored.Code != http.StatusOK {
@@ -241,12 +241,12 @@ func approvalChain(t *testing.T, f *askScopeFixture, doc string) string {
 	apitest.ReviseDocument(t, f.handler, doc, "One.", "One, revised.", 2)
 	request := apitest.RequestApproval(t, f.handler, doc).ID
 	another := map[string]any{"kind": "session", "id": "session-fedcba9876543210"}
-	if renewed := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/approval-requests",
+	if renewed := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+doc+"/approval-requests",
 		map[string]any{"actor": another}); renewed.Code != http.StatusOK {
 		t.Fatalf("a second session asks for the approval again: status=%d body=%s", renewed.Code, renewed.Body.String())
 	}
 	apitest.ReviseDocument(t, f.handler, doc, "One, revised.", "One, twice.", 3)
-	if handedBack := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/approval-requests",
+	if handedBack := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+doc+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor()}); handedBack.Code != http.StatusCreated {
 		t.Fatalf("hand the moved request back: status=%d body=%s", handedBack.Code, handedBack.Body.String())
 	}
@@ -285,7 +285,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		both, _, _ := f.shapeBoth(t)
 		for _, ask := range []scopedAsk{block, both} {
 			question := testserver.ReadBlockAsk(t, f.handler, ask.id).Question
-			edited := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.blocks+"/edits", map[string]any{
+			edited := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.blocks+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "replace", "find": question, "with": strings.TrimSuffix(question, "?") + ", reworded?"}},
 			})
@@ -347,8 +347,9 @@ var askScopeScenarios = map[string]askScopeScenario{
 		both, bothID, bothMarkdown := f.shapeBoth(t)
 		for _, answered := range []struct{ id, blockID string }{{block.id, blockID}, {both.id, bothID}} {
 			f.Answer(t, answered.id)
-			if deleted := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.blocks+"/edits", map[string]any{
-				"ops": []map[string]string{{"op": "delete", "block": answered.blockID}},
+			if deleted := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.blocks+"/edits", map[string]any{
+				"ops":          []map[string]string{{"op": "delete", "block": answered.blockID}},
+				"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, f.handler, f.blocks).Token},
 			}, "bob"); deleted.Code != http.StatusOK {
 				t.Fatalf("delete the answered block %s: status=%d body=%s", answered.blockID, deleted.Code, deleted.Body.String())
 			}
@@ -405,7 +406,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 	"a version of the anchor's document moves its quote": {producer: "asks/anchors.go RefreshAnchors", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		anchored := f.shapeAnchored(t, "first lantern burns")
 		both, _, _ := f.shapeBoth(t)
-		edited := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.anchors+"/edits", map[string]any{
+		edited := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.anchors+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "replace", "find": "The first lantern burns.", "with": "The first lantern is out."}},
 		})
@@ -686,7 +687,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("an event keeps the id of its write after its document is removed", func(t *testing.T) {
-		removed := apitest.UploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
+		removed := apitest.UploadDocument(t, f.handler, "/api/v2/issues/"+f.issue, "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
 		testserver.AwaitSettled(t, f.database, removed)
 		created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 			"question": "What does this mean?", "anchor": map[string]string{"artifact": removed, "quote": "quoted passage"}, "actor": apitest.SessionActor(),
@@ -910,7 +911,7 @@ func TestAnAskOnNoDocumentCarriesNoScope(t *testing.T) {
 		if primaries != 1 || primary != issue.PrimaryArtifactID {
 			t.Fatalf("the new issue holds %d primary documents (%s), want its spec %s alone", primaries, primary, issue.PrimaryArtifactID)
 		}
-		removal := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+		removal := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 		if removal.Code < 400 || !strings.Contains(removal.Body.String(), "it is the issue's spec") {
 			t.Fatalf("remove the issue's spec: status=%d body=%s, want a refusal naming the spec", removal.Code, removal.Body.String())
 		}

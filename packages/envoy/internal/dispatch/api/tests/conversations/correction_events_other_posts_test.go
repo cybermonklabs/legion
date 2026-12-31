@@ -101,7 +101,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Correction notes", "# Correction notes\n\nalpha bravo charlie\n")
 	documentComment := func(input map[string]any, login string) model.Comment {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", input, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", input, login)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("comment on the project document: status=%d body=%s", response.Code, response.Body.String())
 		}
@@ -262,17 +262,10 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if len(events) >= core.MaxEventPageForTest {
 		t.Fatalf("the issue's events fill a whole page (%d), so the read may leave correction events out", len(events))
 	}
-	documentLog := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
-	if documentLog.Code != http.StatusOK {
-		t.Fatalf("read the project document's events: status=%d body=%s", documentLog.Code, documentLog.Body.String())
-	}
-	documentEvents := apitest.DecodeBody[[]struct {
+	documentEvents := apitest.EveryRow[struct {
 		Type    string
 		Payload map[string]any
-	}](t, documentLog)
-	if len(documentEvents) >= core.MaxEventPageForTest {
-		t.Fatalf("the project document's events fill a whole page (%d), so the read may leave correction events out", len(documentEvents))
-	}
+	}](t, handler, "/api/v2/artifacts/"+document.ID+"/events", "alice")
 	read := 0
 	for _, event := range append(events, documentEvents...) {
 		if !kinds[event.Type] {

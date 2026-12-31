@@ -71,13 +71,13 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 		issue := apitest.AsOfIssue(t, rig.Handler, map[string]any{"project": project, "title": "A document others point into", "spec": requirement})
 		w := written{issue: issue.Key, spec: issue.PrimaryArtifactID, target: refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")}
 		for _, content := range []string{kept + dropped, kept, kept + dropped} {
-			w.blocks = apitest.AsOfUpload(t, rig.Handler, "/api/v1/issues/"+issue.Key, "blocks.md", content).ID
+			w.blocks = apitest.AsOfUpload(t, rig.Handler, "/api/v2/issues/"+issue.Key, "blocks.md", content).ID
 		}
 		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "See " + w.target + "."}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "trade-off", "findings": []string{"A finding for each reader."},
 		}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "botec", "findings": []string{"A finding its author keeps."}, "visibility": graphstore.VisibilityAuthor,
 		}, apitest.BrokerTestPerson)
 		return w
@@ -102,8 +102,8 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	for _, w := range []written{public, private} {
 		documents = append(documents, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
 		add("GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
-		add("GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
-		add("GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
+		add("GET /api/v2/artifacts/{id}", "/api/v2/artifacts/"+w.spec+"?include=text,blocks", "/api/v2/artifacts/"+w.blocks+"?include=text,blocks")
+		add("GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+w.blocks+"/versions/2")
 	}
 	for _, version := range []string{"v1", "v2"} {
 		for _, direction := range []string{"to", "from"} {
@@ -117,7 +117,7 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
-	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+public.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+public.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A block of a later version.\n"}},
 		"summary": "One more block",
 	}, "alice")

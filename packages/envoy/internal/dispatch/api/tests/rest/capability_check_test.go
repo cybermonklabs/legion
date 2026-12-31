@@ -102,11 +102,11 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	caller := deployCapabilityCaller(t, rig)
 	browser := rig.Class(t, "browser")
-	documentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
+	documentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/artifacts",
 		map[string]any{"name": "Private advice document", "content": "A private project document."}))
 	apitest.RequireTaken(t, "create the hidden reply document", documentResponse, http.StatusCreated)
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, documentResponse).Artifact
-	commentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+	commentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 		map[string]any{"body": "A private document comment."}))
 	apitest.RequireTaken(t, "create the hidden document comment", commentResponse, http.StatusCreated)
 	documentComment := apitest.DecodeBody[model.Comment](t, commentResponse).ID
@@ -609,7 +609,7 @@ func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			}
 			issue := apitest.CreatedIssue(t, "file the readable no-op issue", twin.AsPerson(t, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": unreadableStateNoOpProject, "title": "Readable no-op trace", "force": true})).Key
-			apitest.UploadDocument(t, twin.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, twin.Handler, "/api/v2/issues/"+issue, "verification.md", apitest.TwoChecks)
 			gates := unreadableStateGatedCallers(t, twin, issuer)
 			for index, reader := range readers {
 				t.Run(reader.name, func(t *testing.T) {
@@ -863,7 +863,7 @@ func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T
 			block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for more words?\n:::\n"
 			prose := row.bytes - len(block)
 			words := (prose - 1) / len("word ")
-			created := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{
+			created := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{
 				"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
 			}))
 			apitest.RequireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)

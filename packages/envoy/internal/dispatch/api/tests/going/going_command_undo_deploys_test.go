@@ -64,7 +64,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 		t.Fatalf("run the approved create: HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
 	rig.created = created.Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, undoDeployHead, rig.created, "main", apitest.AfterMergeM)
 	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC1)
 	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.created, nil, false)

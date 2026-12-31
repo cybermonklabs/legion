@@ -66,7 +66,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "notes.md", "content": "# Notes\n\nA paragraph the upload indexes.\n",
 			}, "alice", http.StatusCreated)).Artifact
 			r.notes, r.notesSlug = notes.ID, notes.Slug
@@ -76,7 +76,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "api/artifacts.go#commitArtifactVersionEvent", Database: r.database,
 		Sites: []string{"api/artifacts.go#commitArtifactVersionEvent", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+r.notes+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph the edit adds."}},
 			}, "alice", http.StatusOK)
 		},
@@ -305,15 +305,15 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			removable := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
+			}](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts",
 				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact
 			r.removable = removable.ID
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/lenses", map[string]any{
 				"on": "dispatch://" + r.issue + "/artifact/" + removable.Slug, "kind": "trade-off",
 			}, "alice", http.StatusCreated)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
+			r.request(t, http.MethodDelete, "/api/v2/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},
@@ -335,7 +335,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "a new approval request", Database: r.database,
 		Sites: []string{"asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_requester")}, "", http.StatusCreated)
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
@@ -345,7 +345,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "an approval request again, on a retry", Database: r.database,
 		Sites: []string{"asks/followers.go#queue", "asks/followers.go#QueueCaused"},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_retry")}, "", http.StatusOK)
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
@@ -355,13 +355,13 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "an approval request again, handing it back", Database: r.database,
 		Sites: []string{"asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "spec.md", "content": "# Spec\n\nWhat the writers write, read once more.\n",
 				"precondition": r.uploadBase(t, r.spec),
 			}, "alice", http.StatusCreated)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_handback")}, "", http.StatusCreated)
 		},
 		Counts: merged(sessionNodeCounted, followCounted),
@@ -372,7 +372,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
 		Sites: []string{"docs/settlement.go#appendEvents", "asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
+			r.request(t, http.MethodPost, "/api/v2/artifacts/"+r.notes+"/edits", map[string]any{
 				"actor": sessionActor("ses_editor"),
 				"ops":   []map[string]any{{"op": "insert", "after": "end", "markdown": ":::ask{#sizing-ask}\nWhich store do the writers take?\n:::"}},
 			}, "", http.StatusOK)
@@ -575,7 +575,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "api/reasoning_write.go#writeReasoningNodes, a lens and its finding", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Drive: func(t *testing.T) {
-			lens = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
+			lens = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/lenses", map[string]any{
 				"on": "dispatch://" + r.issue + "/spec", "kind": "trade-off", "verdict": "Keep one store.",
 				"findings": []string{"One store halves the writes."},
 			}, "alice", http.StatusCreated)).Address
@@ -595,7 +595,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "api/reasoning_write.go#writeReasoningNodes, a risk", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Ready: func(t *testing.T) {
-			premortem = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
+			premortem = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/lenses", map[string]any{
 				"on": "dispatch://" + r.issue + "/spec", "kind": graphstore.LensKindPreMortem,
 			}, "alice", http.StatusCreated)).Address
 		},

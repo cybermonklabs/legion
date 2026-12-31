@@ -38,7 +38,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		ID:    "m-notes-insert",
 		Attrs: apitest.BrowserSuggestionAttrs("m-notes-insert", "user:alice", "insert"),
 	}, insertedWords+" ")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/comments", map[string]any{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/comments", map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": notes.Slug, "mark_id": "m-notes-insert"},
 		"suggestion": map[string]string{"replace_with": insertedWords + " "},
@@ -49,7 +49,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	notesInsert := apitest.DecodeBody[model.Comment](t, created)
 
 	specRef := "dispatch://" + issue.Key + "/spec"
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) != 1 {
 		t.Fatalf("the spec lists the blocks %#v, want its one paragraph", blocks)
 	}

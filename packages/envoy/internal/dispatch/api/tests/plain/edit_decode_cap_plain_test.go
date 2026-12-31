@@ -3,6 +3,7 @@
 package plain_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,10 +60,10 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 		t.Fatalf("send the room a liveness check: %v", err)
 	}
 
-	path := "/api/v1/artifacts/" + artifact.ID
+	path := "/api/v2/artifacts/" + artifact.ID
 	read := func() core.ArtifactTextForTest {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"/text", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?include=text", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the document: status=%d body=%.400s", response.Code, response.Body.String())
 		}
@@ -79,10 +81,17 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	if refused.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("edit with the room open: status=%d body=%.400s, want 413", refused.Code, refused.Body.String())
 	}
-	refusal := apitest.DecodeBody[map[string]string](t, refused)
+	members, _, err := apirefusal.SplitProblem(refused.Code, refused.Body.Bytes())
+	if err != nil {
+		t.Fatalf("edit with the room open: body=%s is no problem: %v", refused.Body.String(), err)
+	}
+	var refusal map[string]string
+	if err := json.Unmarshal(members, &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", members, err)
+	}
 	const closeThenEdit = "Close it in every browser, then edit again after two minutes"
-	if len(refusal) != 2 || refusal["code"] != "CAP_EXCEEDED" || !strings.Contains(refusal["error"], closeThenEdit) {
-		t.Fatalf("edit with the room open: body=%s, want only code CAP_EXCEEDED and an error naming %q", refused.Body.String(), closeThenEdit)
+	if len(refusal) != 2 || refusal["code"] != "REQUEST_TOO_LARGE" || !strings.Contains(refusal["error"], closeThenEdit) {
+		t.Fatalf("edit with the room open: body=%s, want only code REQUEST_TOO_LARGE and an error naming %q", refused.Body.String(), closeThenEdit)
 	}
 	if still := read(); still.Markdown != before.Markdown || still.Token != before.Token {
 		t.Fatalf("the refused edit left the document reading %.200q with token %q, want it as it was, with token %q", still.Markdown, still.Token, before.Token)
@@ -96,6 +105,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 		t.Fatalf("evict the document's room: %v", err)
 	}
 
+	body["precondition"] = map[string]string{"document": before.Token}
 	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, path+"/edits", body, "alice")
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("edit with no room open: status=%d body=%.400s, want 200", accepted.Code, accepted.Body.String())

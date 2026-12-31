@@ -35,7 +35,7 @@ func agentWrite(t *testing.T, rig *relayRig, method, path, session string, body 
 
 func projectDocument(t *testing.T, rig *relayRig) string {
 	t.Helper()
-	created := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/projects/TT/artifacts",
+	created := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/projects/TT/artifacts",
 		map[string]any{"name": "Runbook", "content": "# Runbook\n\nStep one.\n"})
 	var answer struct {
 		Artifact struct {
@@ -88,7 +88,7 @@ func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 				rig := newRelayRig(t, newStandInListener(t, map[string]string{answerer: answersStored, named: answersStored}, nil))
 				comments := "/api/v1/issues/" + relayIssue + "/comments"
 				if onDocument {
-					comments = "/api/v1/artifacts/" + projectDocument(t, rig) + "/comments"
+					comments = "/api/v2/artifacts/" + projectDocument(t, rig) + "/comments"
 				}
 				answer := answeredMention(t, rig, comments, answerer)
 				agentWrite(t, rig, http.MethodPatch, "/api/v1/comments/"+answer, answerer,

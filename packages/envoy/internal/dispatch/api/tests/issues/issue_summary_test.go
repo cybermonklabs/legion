@@ -33,9 +33,10 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 		t.Fatalf("second upload of the picture = %#v version %d, want its version 2", image.Artifact, image.Version.Number)
 	}
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n")
-	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nTwo.\n")
-	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThree.\n")
+	documentOwner := "/api/v2/issues/" + issue.Key
+	apitest.UploadDocument(t, handler, documentOwner, "notes.md", "# Notes\n\nOne.\n")
+	apitest.UploadDocument(t, handler, documentOwner, "notes.md", "# Notes\n\nTwo.\n")
+	notes := apitest.UploadDocument(t, handler, documentOwner, "notes.md", "# Notes\n\nThree.\n")
 	if notes.Version.Number != 3 {
 		t.Fatalf("third upload of the document = version %d, want 3", notes.Version.Number)
 	}

@@ -32,15 +32,16 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 		"project": "ACME", "title": "Approval history", "spec": "# Spec\n\nThe first version.\n",
 	})
 	owner := "/api/v1/issues/" + issue.Key
-	verification := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nCheck the spec.\n").Artifact
-	unrelated := apitest.UploadDocument(t, world.Handler, owner, "notes.md", "# Notes\n\nNo approval requested.\n").Artifact
+	documentOwner := "/api/v2/issues/" + issue.Key
+	verification := apitest.UploadDocument(t, world.Handler, documentOwner, "verification.md", "# Verification\n\nCheck the spec.\n").Artifact
+	unrelated := apitest.UploadDocument(t, world.Handler, documentOwner, "notes.md", "# Notes\n\nNo approval requested.\n").Artifact
 	ids := []string{issue.PrimaryArtifactID, verification.ID, unrelated.ID, "00000000-0000-4000-8000-000000000099"}
 	request := func(both bool) model.Ask {
 		t.Helper()
 		return apitest.DecodeBody[struct {
 			Ask model.Ask `json:"ask"`
 		}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"include_verification": both})).Ask
 	}
 	type snapshot struct {
@@ -52,7 +53,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	reads := []struct{ route, target string }{
 		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + issue.PrimaryArtifactID},
 		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + verification.ID},
-		{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+		{"GET /api/v1/issues/{key}/artifacts", documentOwner + "/artifacts"},
 		{"GET /api/v1/issues/{key}", owner},
 	}
 	var snapshots []snapshot
@@ -87,7 +88,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	beforeOpening := apitest.CutAfterSettling(t, database, func() { world.Settle(t) })
 	opened := request(false)
 	capture("one document", "human", 0)
-	apitest.UploadDocument(t, world.Handler, owner, "spec.md", "# Spec\n\nThe second version.\n")
+	apitest.UploadDocument(t, world.Handler, documentOwner, "spec.md", "# Spec\n\nThe second version.\n")
 	capture("version moved", "agent", 0)
 	if expanded := request(true); expanded.ID != opened.ID {
 		t.Fatalf("expanded request = %s, want original %s", expanded.ID, opened.ID)
@@ -133,7 +134,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 		t.Fatalf("write an unrelated malformed event ID: %v", err)
 	}
 	legacyCut := apitest.CutAfterSettling(t, database, func() { world.Settle(t) })
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews",
 		map[string]any{"state": "approved"}, "alice")
 	world.Settle(t)
 	if current := historicalApprovalRequests(t, database, core.OpenApprovalAsksStatementForTest, ids); len(current) != 0 {
@@ -284,8 +285,9 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 		"project": "ACME", "title": "Present approval membership", "spec": "# Spec\n\nReview this version.\n",
 	})
 	owner := "/api/v1/issues/" + issue.Key
-	verification := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nOne.\n")
-	unrelated := apitest.UploadDocument(t, world.Handler, owner, "notes.md", "# Notes\n\nNot requested.\n")
+	documentOwner := "/api/v2/issues/" + issue.Key
+	verification := apitest.UploadDocument(t, world.Handler, documentOwner, "verification.md", "# Verification\n\nOne.\n")
+	unrelated := apitest.UploadDocument(t, world.Handler, documentOwner, "notes.md", "# Notes\n\nNot requested.\n")
 	apitest.PublishGatedSteps(t, world.Handler, "ACME", []string{model.GatedStepCriteria})
 	plans := []struct {
 		name     string
@@ -306,7 +308,7 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 		ask := apitest.DecodeBody[struct {
 			Ask model.Ask `json:"ask"`
 		}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"include_verification": both})).Ask
 		want := 1
 		if both {
@@ -368,14 +370,14 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 
 	opened := request(false)
 	check("one document", opened, "human", opened.Approval.Documents, true)
-	apitest.UploadDocument(t, world.Handler, owner, "spec.md", "# Spec\n\nReview the second version.\n")
+	apitest.UploadDocument(t, world.Handler, documentOwner, "spec.md", "# Spec\n\nReview the second version.\n")
 	check("spec version moved", opened, "agent", opened.Approval.Documents, true)
 	expanded := request(true)
 	if expanded.ID != opened.ID {
 		t.Fatalf("expanded request = %s, want original %s", expanded.ID, opened.ID)
 	}
 	check("two documents", expanded, "human", expanded.Approval.Documents, true)
-	moved := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nTwo.\n")
+	moved := apitest.UploadDocument(t, world.Handler, documentOwner, "verification.md", "# Verification\n\nTwo.\n")
 	documents := append([]model.AskApprovalDocument(nil), expanded.Approval.Documents...)
 	documents[1].Version = moved.Version.Number
 	check("secondary version moved", expanded, "agent", documents, true)

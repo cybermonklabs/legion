@@ -606,7 +606,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	deep := byName["deep"]
 	cutCases := []cutCase{
 		{
-			name:     "v1 version 990 JSON at cut",
+			name:     "v2 version 990 JSON at cut",
 			issue:    deep,
 			version:  990,
 			download: false,
@@ -614,7 +614,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			maxRows:  2 + 11,
 		},
 		{
-			name:         "v1 version 990 download at cut",
+			name:         "v2 version 990 download at cut",
 			issue:        deep,
 			version:      990,
 			download:     true,
@@ -623,7 +623,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			wantFilename: "spec.md",
 		},
 		{
-			name:     "v1 version 1 JSON at cut",
+			name:     "v2 version 1 JSON at cut",
 			issue:    deep,
 			version:  1,
 			download: false,
@@ -631,7 +631,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			maxRows:  2 + 1,
 		},
 		{
-			name:         "v1 version 1 download at cut",
+			name:         "v2 version 1 download at cut",
 			issue:        deep,
 			version:      1,
 			download:     true,
@@ -640,7 +640,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			wantFilename: "spec-v1.md",
 		},
 		{
-			name:         "v1 version 990 download at cut (race: version 995 before cut)",
+			name:         "v2 version 990 download at cut (race: version 995 before cut)",
 			issue:        raceIssue,
 			version:      990,
 			download:     true,
@@ -655,7 +655,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		if c.download {
 			q.Set("download", "true")
 		}
-		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
+		return fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
 	cutMeasures := make([]singleMeasure, len(cutCases))
 	for index, tc := range cutCases {

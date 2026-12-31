@@ -211,7 +211,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	documentAsk := created("alice's ask on the document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Which shelf?", "options": []map[string]string{{"label": "Top"}, {"label": "Bottom"}},
 	}, "alice"))
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("the session's approval request: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -282,7 +282,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const approval = "a document's open approval request (GET /api/v1/artifacts/{id} approval, openApprovalAsksStatement)"
+	const approval = "a document's open approval request (GET /api/v2/artifacts/{id} approval, openApprovalAsksStatement)"
 	if state := apitest.ApprovalStateOf(t, handler, document.ID); state != "changes_requested" {
 		t.Errorf("%s reads document %s %s, want changes_requested: alice answered request %s, as its node holds it, though its row reads open",
 			approval, document.ID, state, approvalAsk)

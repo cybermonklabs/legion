@@ -25,7 +25,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	apitest.CreateIssueAsk(t, handler, issue.Key, "A question to window?")
 	testserver.UploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to window.\n")
 	loose := testserver.CreateProjectDocument(t, handler, project, "Design notes", "# Design notes\n\nA passage to window.\n")
-	onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+loose.ID+"/comments", map[string]any{
+	onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+loose.ID+"/comments", map[string]any{
 		"body":   "A remark on the document, standing on no issue.",
 		"anchor": map[string]string{"artifact": loose.Slug, "quote": "passage"},
 		"actor":  apitest.SessionActor(),

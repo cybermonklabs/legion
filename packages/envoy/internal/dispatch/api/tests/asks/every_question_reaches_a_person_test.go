@@ -56,7 +56,7 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 				"A question on "+owner.name), "POST /api/v2/artifacts/{id}/asks")
 		}
 		blockQuestion := "Which chain reaches a person on " + owner.name + "?"
-		written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+owner.document+"/edits", map[string]any{
+		written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+owner.document+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops": []map[string]string{{
 				"op": "insert", "after": "end",
@@ -71,7 +71,7 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 	}
 	for index, owner := range owners {
 		open(index, apitest.RequestApproval(t, handler, owner.document).ID,
-			"POST /api/v1/artifacts/{id}/approval-requests")
+			"POST /api/v2/artifacts/{id}/approval-requests")
 	}
 
 	rows := map[string]core.InboxAskForTest{}

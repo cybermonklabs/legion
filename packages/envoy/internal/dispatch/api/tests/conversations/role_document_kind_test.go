@@ -268,7 +268,7 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]string{"name": "plan.md", "content": content}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s; want 201", what, response.Code, response.Body.String())

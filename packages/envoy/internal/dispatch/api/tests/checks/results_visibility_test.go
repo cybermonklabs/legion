@@ -18,7 +18,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible issue with verification", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private recording issue", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+parent, "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)

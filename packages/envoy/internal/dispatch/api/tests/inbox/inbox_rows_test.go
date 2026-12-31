@@ -322,13 +322,13 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 		t.Fatalf("document ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 	documentAsk := apitest.DecodeBody[model.Ask](t, onDocument)
-	alicesReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	alicesReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"body": "Why?", "ask_id": documentAsk.ID,
 	}, "alice")
 	if alicesReply.Code != http.StatusCreated {
 		t.Fatalf("alice's reply on the document ask: status=%d body=%s", alicesReply.Code, alicesReply.Body.String())
 	}
-	apitest.SessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	apitest.SessionComment(t, handler, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"body": "Because.", "ask_id": documentAsk.ID,
 	})
 

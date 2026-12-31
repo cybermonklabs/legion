@@ -208,7 +208,7 @@ func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name,
 	if err != nil {
 		t.Fatalf("encode the project's document: %v", err)
 	}
-	answer := server.send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", string(body), asUser(dispatchTestLogin))
+	answer := server.send(t, http.MethodPost, "/api/v2/projects/"+project+"/artifacts", string(body), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
 		t.Fatalf("upload %s to project %s: %s", name, project, answer)
 	}
@@ -229,7 +229,7 @@ func censusDocumentComment(t *testing.T, server *dispatchProcess, document, body
 	if err != nil {
 		t.Fatalf("encode the document's comment: %v", err)
 	}
-	created := server.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/comments", string(input), http.StatusCreated)
+	created := server.call(t, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", string(input), http.StatusCreated)
 	var comment struct {
 		ID string `json:"id"`
 	}
@@ -582,7 +582,7 @@ func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dis
 	`, artifact).Scan(&before, &block); err != nil {
 		t.Fatalf("read the blocks of the document the run deletes from: %v", err)
 	}
-	server.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
+	server.call(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits",
 		`{"ops":[{"op":"delete","block":"`+block+`"}]}`, http.StatusOK)
 	waitForTheBlockIndex(t, databaseURL)
 	reading := testwait.Context(t)

@@ -39,10 +39,10 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	apitest.NamedPersonStatus(t, "create ask with the fallback", opened, http.StatusCreated)
 	ask := apitest.DecodeBody[model.Ask](t, opened)
 	path := "/api/v1/asks/" + ask.ID
-	document := f.Send(t, http.MethodPost, "/api/v1/projects/FALLBACK/artifacts",
+	document := f.Send(t, http.MethodPost, "/api/v2/projects/FALLBACK/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Review notes"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a standalone document", document, http.StatusCreated)
-	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
+	documentAsks := "/api/v2/artifacts/" + apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
 	documentAskResponse := f.Send(t, http.MethodPost, documentAsks, map[string]string{"question": "Who can review this document?"}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "create a document ask with the fallback", documentAskResponse, http.StatusCreated)
 	documentAsk := apitest.DecodeBody[model.Ask](t, documentAskResponse)
@@ -86,7 +86,9 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 			{"issue detail", ask.ID, apitest.DecodeBody[struct {
 				OpenAsks []model.Ask `json:"open_asks"`
 			}](t, detail).OpenAsks},
-			{"document ask list", documentAsk.ID, apitest.DecodeBody[[]model.Ask](t, artifactList)},
+			{"document ask list", documentAsk.ID, apitest.DecodeBody[struct {
+				Items []model.Ask `json:"items"`
+			}](t, artifactList).Items},
 		} {
 			at := slices.IndexFunc(source.asks, func(candidate model.Ask) bool { return candidate.ID == source.id })
 			if at < 0 {

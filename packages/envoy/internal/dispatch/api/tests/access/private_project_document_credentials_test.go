@@ -59,8 +59,8 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	listed := holding("the listed person's token naming the private project", rig.NamingTokenOf(apitest.ListedPerson))
 	owner := holding("the owner's token naming the private project", apitest.NamingToken)
 	const note = `{"body":"A note on the handbook."}`
-	comments := func(document string) string { return "/api/v1/artifacts/" + document + "/comments" }
-	read := func(document string) string { return "/api/v1/artifacts/" + document }
+	comments := func(document string) string { return "/api/v2/artifacts/" + document + "/comments" }
+	read := func(document string) string { return "/api/v2/artifacts/" + document }
 	for _, row := range []struct {
 		name                 string
 		caller               apitest.DocumentCaller
@@ -105,9 +105,9 @@ func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 		{"the unlisted person, of the private project's document", apitest.UnlistedPerson, rig.Private, http.StatusNotFound},
 	} {
 		for _, id := range []string{c.place.Document, shortDocumentID(c.place.Document)} {
-			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, c.login)
+			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, c.login)
 			if answer.Code != c.status {
-				t.Errorf("GET /api/v1/artifacts/%s by %s: answered %d %s, want %d",
+				t.Errorf("GET /api/v2/artifacts/%s by %s: answered %d %s, want %d",
 					id, c.who, answer.Code, strings.TrimSpace(answer.Body.String()), c.status)
 			}
 		}
@@ -421,7 +421,7 @@ func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *test
 			body         any
 			status       int
 		}{
-			{http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
+			{http.MethodPost, "/api/v2/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
 			{http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
 			{http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
 				map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},

@@ -49,7 +49,7 @@ func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	answered := make(chan answer, 1)
 	sent := time.Now()
 	go func() {
-		request := httptest.NewRequest(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
+		request := httptest.NewRequest(http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		remove.ServeHTTP(response, request)
@@ -98,7 +98,7 @@ func TestARemovalInLineBehindAnotherProcessEndsAtItsTransactionBound(t *testing.
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue.Key)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		answered <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice")
 	}()
 	storetest.WaitForLockWaiters(t, hold.Tx, 1)
 	refused := testwait.Receive(t, "the removal to answer at its transaction bound while another process holds its issue", answered)
@@ -142,7 +142,7 @@ func TestTheNextWriterWaitsUntilARemovedDocumentsRoomIsClosed(t *testing.T) {
 		go func() { answered <- apitest.DispatchRequest(t, handler, method, path, body, "alice") }()
 		return answered
 	}
-	removed := send(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
+	removed := send(http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil)
 	testwait.Receive(t, "the removal to commit and to close the document's room", rooms.reached)
 	commented := send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "after the removal"})
 	if response, early := storetest.AwaitWriterInMemory(t, database, "the comment behind the removal", commented); early {

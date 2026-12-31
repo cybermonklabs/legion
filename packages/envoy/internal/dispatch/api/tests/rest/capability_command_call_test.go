@@ -472,7 +472,7 @@ func TestADocumentIsNamedByItsIDInOneSpellingAlone(t *testing.T) {
 			t.Errorf("a document named %q, which no document is, answered %+v", spelling, step)
 		}
 	}
-	response := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/issues/"+open+"/artifacts",
+	response := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v2/issues/"+open+"/artifacts",
 		map[string]any{"name": digits, "content": "Named with the digits of another document's id."}))
 	apitest.RequireTaken(t, "name a document "+digits, response, http.StatusCreated)
 	named := apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact.ID
@@ -486,7 +486,7 @@ func TestACommentOfADelegatedTokenOnAnIssuesDocumentIsDecidedOnItsIssue(t *testi
 	rig, delegated := newHiddenPairRig(t, capabilityMatrixFixture(t), "delegated")
 	rig.Call = rig.Check
 	const quoted = "Words that a delegated token quotes."
-	response := rig.Check.Serve(rig.Class(t, "browser").Request(t, http.MethodPost, "/api/v1/issues/"+apitest.CapabilityTitled+"/artifacts",
+	response := rig.Check.Serve(rig.Class(t, "browser").Request(t, http.MethodPost, "/api/v2/issues/"+apitest.CapabilityTitled+"/artifacts",
 		map[string]any{"name": "delegated.md", "content": "# Delegated\n\n" + quoted + "\n"}))
 	apitest.RequireTaken(t, "write the issue's document", response, http.StatusCreated)
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact.ID

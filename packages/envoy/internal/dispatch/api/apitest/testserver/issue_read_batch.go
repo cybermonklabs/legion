@@ -40,17 +40,17 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 	UploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nSecond.\n")
 	awaiting := UploadIssueDocument(t, handler, issue.Key, "Rollout plan.md", "# Rollout\n\nFirst.\n")
 	UploadIssueDocument(t, handler, issue.Key, "Rollout plan.md", "# Rollout\n\nSecond.\n")
-	if response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts",
+	if response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts",
 		map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("a file, not a document\n"), "alice",
 	); response.Code != http.StatusCreated {
 		t.Fatalf("upload the issue's file: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+approved.ID+"/reviews", map[string]any{
+	if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+approved.ID+"/reviews", map[string]any{
 		"state": "approved",
 	}, "alice"); review.Code != http.StatusCreated && review.Code != http.StatusOK {
 		t.Fatalf("approve the design notes: status=%d body=%s", review.Code, review.Body.String())
 	}
-	if requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+awaiting.ID+"/approval-requests", map[string]any{
+	if requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+awaiting.ID+"/approval-requests", map[string]any{
 		"actor": apitest.SessionActor(), "summary": "The rollout plan is ready to read.",
 	}); requested.Code != http.StatusCreated && requested.Code != http.StatusOK {
 		t.Fatalf("request approval of the rollout plan: status=%d body=%s", requested.Code, requested.Body.String())

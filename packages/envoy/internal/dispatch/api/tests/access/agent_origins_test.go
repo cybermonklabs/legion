@@ -117,12 +117,12 @@ func (rig *originRig) write(t *testing.T) {
 		ask := testserver.CreatedID(t, rig.as(t, session, http.MethodPost, asks, map[string]any{"question": apitest.RewriteQuestion,
 			"options": []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}}))
 		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, comments, map[string]any{"body": "The crane answers it.", "ask_id": ask}))
-		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", map[string]any{"body": "The plan holds."}))
+		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v2/artifacts/"+rig.document+"/comments", map[string]any{"body": "The plan holds."}))
 		for _, added := range []struct{ document, text string }{
 			{berths, ":::callout{#" + placeOf(session) + " kind=\"note\" title=\"\"}\nIt is dry.\n:::"},
 			{cranes, "One stands at " + berthsAddress + "#b-" + placeOf(session) + "."},
 		} {
-			apitest.RequireTaken(t, "edit a document", rig.as(t, session, http.MethodPost, "/api/v1/artifacts/"+added.document+"/edits", map[string]any{
+			apitest.RequireTaken(t, "edit a document", rig.as(t, session, http.MethodPost, "/api/v2/artifacts/"+added.document+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": added.text}}, "summary": "edit"}), http.StatusOK)
 		}
 	}

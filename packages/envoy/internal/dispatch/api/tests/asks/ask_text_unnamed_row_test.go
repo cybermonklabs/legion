@@ -37,7 +37,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask past the store's bound", "Context\n")
 	upload := func(name string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": name, "content": content,
 		})
 		if uploaded.Code != http.StatusCreated {
@@ -85,7 +85,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		{"the ask's document", source.ID, "", ""},
 		{"the copy", copied.ID, askID, "dispatch://" + issue.Key + "/artifact/" + source.Slug},
 	} {
-		path := "/api/v1/artifacts/" + document.id + "/text"
+		path := "/api/v2/artifacts/" + document.id + "?include=text"
 		var forms [2]servedText
 		for index, readsAsks := range []bool{true, false} {
 			response := apitest.TextRead(t, handler, path, readsAsks)

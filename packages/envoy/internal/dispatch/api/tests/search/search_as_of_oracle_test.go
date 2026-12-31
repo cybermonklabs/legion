@@ -1642,7 +1642,7 @@ func seedCutMessageWindows(t *testing.T, database *store.Store, embedder *apites
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *api.ServerForTest, embedder *apitest.FakeEmbedder, project string) string {
 	t.Helper()
 	document := testserver.CreateProjectDocument(t, handler, project, "Reef notes", "# Reef notes\n\nThe passages of the reef.\n")
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks",
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks",
 		map[string]any{"question": "Which passage do the notes chart?"}, "alice")
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("ask on the document %s of %s: status=%d body=%s", document.ID, project, asked.Code, asked.Body.String())

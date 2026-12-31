@@ -45,8 +45,8 @@ func TestPlanEditAdviceNamesThePlanReviewsApprovalItSuperseded(t *testing.T) {
 	apitest.CreateAdviceProject(t, handler, "PLANGATE")
 	spec := "# Transport\n\nThe design.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "PLANGATE", "Reviewed plan", &spec)
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nThe plan, as reviewed.\n")
-	recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nThe plan, as reviewed.\n")
+	recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.AdviceSessionActor("session-plan-review"), "version": 1})
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
@@ -90,7 +90,7 @@ func TestDocumentUploadAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	issue := testserver.CreateAdviceIssue(t, handler, "UPGATE", "Approved spec", &spec)
 	approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
-	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"name":  "spec.md", "content": "# Transport\n\nThe design, rewritten.\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
@@ -167,7 +167,7 @@ func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateAdviceProject(t, handler, "PROJGATE")
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PROJGATE/artifacts", map[string]string{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/PROJGATE/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n\nApproved.\n",
 	}, "alice")
 	if upload.Code != http.StatusCreated {
@@ -180,7 +180,7 @@ func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {
 	}](t, upload)
 	approved := apitest.ApproveAdviceDocument(t, handler, document.Artifact.ID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]any{{"op": "insert", "markdown": "A line.", "after": "end"}},
 	})

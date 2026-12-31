@@ -106,7 +106,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if wrap != nil {
 			source = wrap(source)
 		}
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", source)
+		r := httptest.NewRequest(http.MethodPost, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", source)
 		r.Header.Set("Content-Type", contentType)
 		r.URL.RawQuery = query
 		r.SetPathValue("session_id", apitest.AgentSession)

@@ -376,7 +376,7 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Moved approval comment", "A spec")
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "summary": "Names the initial proposal."})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
@@ -392,7 +392,7 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 		t.Fatalf("revise document: %v", err)
 	}
 	if named := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 	}
@@ -425,7 +425,7 @@ func TestApprovalWaitingOnSupportsTheMigrationMaximumVersion(t *testing.T) {
 	handler, database := testserver.NewInteractionHandler(t, nil)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Large approval version", "A spec")
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "summary": "Names the large version."})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())

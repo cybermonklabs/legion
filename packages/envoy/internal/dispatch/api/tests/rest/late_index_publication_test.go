@@ -31,7 +31,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 			apitest.CreateReferenceAPIProject(t, handler, "CORE")
 			apitest.CreateReferenceAPIProject(t, handler, "OPS")
 			holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Late publication owner")
-			owner := "/api/v1/issues/" + holder.Key
+			owner := "/api/v2/issues/" + holder.Key
 			cursor := int64(0)
 			for number, kind := range []string{"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple"} {
 				t.Run(kind, func(t *testing.T) {
@@ -302,7 +302,7 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 			apitest.CreateReferenceAPIProject(t, handler, "CORE")
 			apitest.CreateReferenceAPIProject(t, handler, "OPS")
 			holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Quiet late index owner")
-			owner := "/api/v1/issues/" + holder.Key
+			owner := "/api/v2/issues/" + holder.Key
 			items := "\n" + strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound)
 			for number, kind := range []string{"every mention published", "no mention"} {
 				t.Run(kind, func(t *testing.T) {

@@ -32,7 +32,7 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 	apitest.CreateAdviceProject(t, handler, project)
 	spec := "# Transport\n\nThe design, as it stands.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, project, title, &spec)
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	request := apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)
 	if request.Approval.Version != 1 || request.Approval.RequestedVersion != 1 {
 		t.Fatalf("approval request = %#v, want one at version 1 of the spec", request.Approval)
@@ -47,7 +47,7 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 
 func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, core.EditArtifactResponseForTest) {
 	t.Helper()
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{apitest.ReplaceOp(find, find)},
 	})
@@ -82,7 +82,7 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	state := openMovedApprovalRequest(t, handler, "UPMOVED", "Moved by an upload")
 
-	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
+	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+state.key+"/artifacts", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
 		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, state.verification).Token},
@@ -109,7 +109,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	handler, _ := testserver.NewFailingAdviceHandler(t, "session_writes_since_human", 0)
 	state := openMovedApprovalRequest(t, handler, "UPFAILED", "Moved by an upload whose issue advice failed")
 
-	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
+	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+state.key+"/artifacts", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
 		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, state.verification).Token},
@@ -151,12 +151,12 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	limit := &testserver.AdviceLimitProbe{Read: "from artifacts" + docs.ArtifactDeletionJoin}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	apitest.CreateAdviceProject(t, handler, "PROJMOVED")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, "/api/v2/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
 	request := apitest.RequestApproval(t, handler, document.Artifact.ID)
 
 	edit := func(line string) *httptest.ResponseRecorder {
 		t.Helper()
-		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
 			"actor": apitest.AdviceSessionActor("session-editor"),
 			"ops":   []map[string]any{{"op": "insert", "markdown": line, "after": "end"}},
 		})
@@ -219,7 +219,7 @@ func TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt(t *testing.
 	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := apitest.RequestApproval(t, handler, issue.PrimaryArtifactID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{{"op": "replace", "find": "Context, revised", "with": "Context"}},
 	})
@@ -286,7 +286,7 @@ func TestMovedApprovalRequestReachesAPersonsWrite(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	state := openMovedApprovalRequest(t, handler, "BYPERSON", "Moved by a person")
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+state.verification+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+state.verification+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "markdown": "A line alice added.", "after": "end"}},
 	}, "alice")
 	advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
@@ -304,7 +304,7 @@ func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Carried one half", "Context\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)

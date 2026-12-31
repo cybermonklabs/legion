@@ -30,7 +30,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 	f.Route(t, "session:"+apitest.AnswersSession)
 	issueAsk := f.Ask(t, apitest.AnswersSession, "Which database backs the private queue?")
 	doc := testserver.CreateProjectDocument(t, f.Handler, "ANS", "Private handbook", "# Handbook\n")
-	docAsk := f.Write(t, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/asks", map[string]any{
+	docAsk := f.Write(t, http.MethodPost, "/api/v2/artifacts/"+doc.ID+"/asks", map[string]any{
 		"question": "Is the private handbook current?",
 	}, apitest.AnswersSession)
 	declined := f.Ask(t, apitest.AnswersSession, "Should the private queue move?")

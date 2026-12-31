@@ -163,7 +163,7 @@ func TestSessionAnswersListsAReplyInTheSessionsCommentThread(t *testing.T) {
 func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/projects/ANS/artifacts", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -172,7 +172,7 @@ func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact
-	comment := f.Write(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Friday is a freeze day."}, "alice")
+	comment := f.Write(t, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Friday is a freeze day."}, "alice")
 	f.PublishOutbox(t)
 
 	item := f.Only(t, apitest.AnswersSession)
@@ -197,7 +197,7 @@ func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 func TestSessionAnswersListsAPersonsReplyInAThreadOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/projects/ANS/artifacts", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -206,8 +206,8 @@ func TestSessionAnswersListsAPersonsReplyInAThreadOnADocumentTheSessionWrote(t *
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact
-	root := f.Write(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Friday is a freeze day."}, "bob")
-	reply := f.Write(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Then Monday.", "reply_to": root}, "alice")
+	root := f.Write(t, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Friday is a freeze day."}, "bob")
+	reply := f.Write(t, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Then Monday.", "reply_to": root}, "alice")
 	f.PublishOutbox(t)
 
 	if topics := f.Destinations(t, "comment.created", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(apitest.AnswersSession)) {

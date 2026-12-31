@@ -55,7 +55,7 @@ func keepsEntries(t *testing.T, p *dispatchProcess, issue string) map[string]kee
 func keepsUpload(t *testing.T, p *dispatchProcess, issue, name, content string) string {
 	t.Helper()
 	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": keepsSession}}
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, body), agentBearer())
+	answer := p.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", jsonBody(t, body), agentBearer())
 	var created struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -67,10 +67,14 @@ func keepsUpload(t *testing.T, p *dispatchProcess, issue, name, content string) 
 	return created.Artifact.ID
 }
 
-func keepAt(t *testing.T, p *dispatchProcess, document, block, sum string) httpAnswer {
+func keepAt(t *testing.T, builds *twoBuilds, p *dispatchProcess, document, block, sum string) httpAnswer {
 	t.Helper()
-	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep",
-		jsonBody(t, map[string]string{"text_sha256": sum}), asUser(dispatchTestLogin))
+	if p == builds.previous() {
+		return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep",
+			jsonBody(t, map[string]string{"text_sha256": sum}), asUser(dispatchTestLogin))
+	}
+	return p.send(t, http.MethodPut, "/api/v2/artifacts/"+document+"/decisions/"+block+"/state",
+		jsonBody(t, map[string]string{"state": "kept", "text_sha256": sum}), asUser(dispatchTestLogin))
 }
 
 func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther(t *testing.T) {
@@ -171,7 +175,7 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 	}
 
 	for _, side := range []*dispatchProcess{previous, current} {
-		if answer := keepAt(t, side, previousDocument, "pm", onCurrent["px"].TextSHA256); answer.status != http.StatusConflict {
+		if answer := keepAt(t, builds, side, previousDocument, "pm", onCurrent["px"].TextSHA256); answer.status != http.StatusConflict {
 			t.Errorf("a Keep of pm at px's sum through the %s answered %s, want 409 DECISION_CHANGED", builds.buildName(side), answer)
 		}
 	}
@@ -192,7 +196,7 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 		if keep.served == current {
 			sum = onCurrent[keep.block].TextSHA256
 		}
-		if answer := keepAt(t, keep.through, keep.document, keep.block, sum); answer.status != http.StatusOK {
+		if answer := keepAt(t, builds, keep.through, keep.document, keep.block, sum); answer.status != http.StatusOK {
 			t.Errorf("a Keep of %s at the sum the %s served, through the %s, answered %s, want 200",
 				keep.block, builds.buildName(keep.served), builds.buildName(keep.through), answer)
 		}

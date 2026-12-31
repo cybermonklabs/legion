@@ -28,7 +28,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	key := testserver.CreateTestIssue(t, handler, "LINK", "Linked")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "notes.md", "# Notes\n\nOne.\n").Artifact
+	notes := apitest.UploadDocument(t, handler, "/api/v2/issues/"+key, "notes.md", "# Notes\n\nOne.\n").Artifact
 	handoffs := uuid.NewString() + "," + uuid.NewString()
 	for _, test := range []struct{ what, method, target, want string }{
 		{"a route of its own", http.MethodGet, "/api/v1/issues/" + key, "/api/v2/issues/" + key},
@@ -105,7 +105,7 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	key := testserver.CreateTestIssue(t, handler, "SLUG", "Slugged")
 	owner := "/api/v1/issues/" + key + "/artifacts/"
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "rollout.md", "# Rollout\n\nOne.\n").Artifact
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+key, "rollout.md", "# Rollout\n\nOne.\n").Artifact
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, owner+plan.Slug+"/versions/1", nil, "alice")
 	if want := apitest.SuccessorLinkOf("/api/v2/artifacts/" + plan.ID + "/versions/1"); read.Code != http.StatusOK || read.Header().Get("Link") != want {
@@ -126,7 +126,7 @@ func TestAKeyedReplayOfAKeepLinksWhatItsFirstAnswerLinked(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	key := testserver.CreateTestIssue(t, handler, "REPLAY", "Replayed")
-	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	document := apitest.IssueDocumentID(t, handler, key, "choices-md")

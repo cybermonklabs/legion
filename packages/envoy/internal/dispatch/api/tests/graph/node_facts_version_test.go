@@ -23,21 +23,21 @@ func TestALaterVersionMovesNoUnanchoredItemsVersion(t *testing.T) {
 	specRef := "dispatch://" + issue.Key + "/spec"
 	approval := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, apitest.Created(t, "request approval of the spec at version 1", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+	}](t, apitest.Created(t, "request approval of the spec at version 1", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 		"actor": apitest.SessionActor(),
 	}))).Ask
 
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n")
 	designRef := "dispatch://CORE/artifact/" + design.Slug
-	comment := apitest.DecodeBody[model.Comment](t, apitest.Created(t, "comment on version 1 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/comments", map[string]any{
+	comment := apitest.DecodeBody[model.Comment](t, apitest.Created(t, "comment on version 1 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/comments", map[string]any{
 		"body": "Looks right.",
 	}, "alice")))
-	ask := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "ask on version 1 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/asks", map[string]any{
+	ask := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "ask on version 1 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/asks", map[string]any{
 		"question": "Ship the design?",
 	}, "alice")))
 
 	later := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Later paragraph."}})
-	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/CORE/artifacts", map[string]any{
 		"name": "Design notes", "content": "# Design\n\nRevised.\n",
 		"precondition": apitest.UploadBase(t, handler, design.ID),
 	}, "alice"))

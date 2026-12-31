@@ -82,7 +82,7 @@ func requireLensOnRemovedItemBlock(t *testing.T, rig testserver.ReasoningRig, le
 
 	listing := rig.LensesResponse(pinned, "alice")
 	if listing.Code != http.StatusOK {
-		fail(fmt.Sprintf("nothing in GET /api/v1/lenses?on=%s, which answers %d %s", pinned, listing.Code, listing.Body.String()))
+		fail(fmt.Sprintf("nothing in GET /api/v2/lenses?on=%s, which answers %d %s", pinned, listing.Code, listing.Body.String()))
 		return
 	}
 	onPinned := apitest.DecodeBody[graph.NodeLensesForTest](t, listing)
@@ -93,6 +93,6 @@ func requireLensOnRemovedItemBlock(t *testing.T, rig testserver.ReasoningRig, le
 		}
 	}
 	if onPinned.On.Address != pinned || listed != pinned {
-		fail(fmt.Sprintf("%s in GET /api/v1/lenses?on=%s, which answers the node at %s", listed, pinned, onPinned.On.Address))
+		fail(fmt.Sprintf("%s in GET /api/v2/lenses?on=%s, which answers the node at %s", listed, pinned, onPinned.On.Address))
 	}
 }

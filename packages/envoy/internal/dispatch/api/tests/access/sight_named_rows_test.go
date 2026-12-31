@@ -53,19 +53,28 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 func TestAHiddenDocumentsTextAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
-	read := func(id, login string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil, login)
+	read := func(target, id, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(target, id), nil, login)
 	}
-	hidden, missing := read(f.Hidden.Document, apitest.SightOutsider), read(uuid.NewString(), apitest.SightOutsider)
-	if entitled := read(f.Hidden.Document, apitest.SightControl); entitled.Code != http.StatusOK {
-		t.Fatalf("the text of a document in %s's private project: %d %s, want 200", apitest.SightControl, entitled.Code, entitled.Body.String())
+	targets := []string{"/api/v1/artifacts/%s/text", "/api/v2/artifacts/%s?include=text"}
+	private := map[string]map[string]*httptest.ResponseRecorder{}
+	for _, target := range targets {
+		private[target] = map[string]*httptest.ResponseRecorder{
+			"a hidden document":  read(target, f.Hidden.Document, apitest.SightOutsider),
+			"an id nobody holds": read(target, uuid.NewString(), apitest.SightOutsider),
+		}
+		if entitled := read(target, f.Hidden.Document, apitest.SightControl); entitled.Code != http.StatusOK {
+			t.Fatalf("GET %s of a document in %s's private project: %d %s, want 200", target, apitest.SightControl, entitled.Code, entitled.Body.String())
+		}
 	}
 	f.HiddenNoLonger(t)
-	want := read(uuid.NewString(), apitest.SightOutsider)
-	for what, got := range map[string]*httptest.ResponseRecorder{"a hidden document": hidden, "an id nobody holds": missing} {
-		if got.Code != http.StatusNotFound || got.Code != want.Code || got.Body.String() != want.Body.String() {
-			t.Errorf("the text of %s, while a project is private: %d %s, want the route's own %d %s",
-				what, got.Code, got.Body.String(), want.Code, want.Body.String())
+	for _, target := range targets {
+		want := read(target, uuid.NewString(), apitest.SightOutsider)
+		for what, got := range private[target] {
+			if got.Code != http.StatusNotFound || got.Code != want.Code || got.Body.String() != want.Body.String() {
+				t.Errorf("GET %s of %s, while a project is private: %d %s, want the route's own %d %s",
+					target, what, got.Code, got.Body.String(), want.Code, want.Body.String())
+			}
 		}
 	}
 }
@@ -266,7 +275,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 		t.Fatalf("%s holds no spec document", under)
 	}
 	rootOf := func(login string) string {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, read.Code, read.Body.String())
 		}
@@ -305,7 +314,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 	testserver.AwaitSettled(t, f.Rig.Database, document)
 	read := func(login string) (documents.SpecFormReadForTest, string) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
 		}
@@ -350,7 +359,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{}, asked.login)
+		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests", map[string]any{}, asked.login)
 		body := refused.Body.String()
 		if refused.Code != http.StatusConflict || strings.Contains(body, apitest.SightHidden) != asked.sees || asked.sees == strings.Contains(body, withheld.Detail) {
 			t.Errorf("the approval request of %s as %s: %d %s; want 409 SPEC_FORM naming %s %t, and the withheld detail otherwise",
@@ -365,7 +374,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 			map[string]any{"project": apitest.SightSeen, "title": "Breaks no rule", "parent": root, "force": true,
 				"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))
 		testserver.AwaitSettled(t, f.Rig.Database, plain.PrimaryArtifactID)
-		opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plain.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plain.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		read := testserver.RequireFormRequestOpened(t, opened)
 		if read.SpecForm == nil || (read.SpecForm.Root == root) != asked.sees || (read.SpecForm.Terms == 1) != asked.sees ||
 			strings.Contains(opened.Body.String(), apitest.SightHidden) != asked.sees {
@@ -653,8 +662,8 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
 			code     int
@@ -703,8 +712,8 @@ func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
 			code     int
@@ -769,7 +778,7 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 		map[string]any{"project": apitest.SightSeen, "title": "Covered", "spec": apitest.TwoRequirements}, "alice"))
 	child := apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's covered issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "A hidden child", "parent": root.Key, "force": true}, "alice")).Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+child, "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
 	checksOf := func(login string) int {
 		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+root.Key+"/coverage", nil, login)
@@ -973,7 +982,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 
 	t.Run("a pointer's far end", func(t *testing.T) {
 		issuePath := "/api/v1/issues/" + f.Seen.Issue
-		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/lenses",
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.Seen.Issue+"/lenses",
 			map[string]any{"on": "dispatch://" + f.Seen.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
@@ -1005,7 +1014,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		document := f.Lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
 		testserver.AwaitSettled(t, f.Rig.Database, document)
 		request := func(token string) *httptest.ResponseRecorder {
-			return send(token, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{})
+			return send(token, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests", map[string]any{})
 		}
 		if refused := request(outsider); refused.Code != http.StatusConflict || strings.Contains(refused.Body.String(), apitest.SightHidden) {
 			t.Errorf("the approval request of %s by %s: %d %s, want a 409 that names neither %s nor HIDDEN",

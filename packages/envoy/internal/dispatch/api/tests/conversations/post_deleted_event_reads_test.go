@@ -164,7 +164,7 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		post   postCopies
 		phrase string
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 		map[string]any{"body": "zarquonloggedcomment on the document."}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("comment on the document: status=%d body=%s", created.Code, created.Body.String())
@@ -251,6 +251,9 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 				t.Fatalf("the document's feed: status=%d body=%s", response.Code, response.Body.String())
 			}
 			return response.Body.Bytes()
+		}},
+		{"1.26 GET /api/v2/artifacts/{id}/events", []logged{comment}, func(t *testing.T, _ bool) []byte {
+			return apitest.GetRaw(t, handler, "/api/v2/artifacts/"+document.ID+"/events")
 		}},
 		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
 			if deleted {

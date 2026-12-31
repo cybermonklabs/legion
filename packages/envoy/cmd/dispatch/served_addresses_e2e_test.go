@@ -867,7 +867,7 @@ func TestServedAddressesLive(t *testing.T) {
 		requireSession(t)
 		const title = "Edited through a document socket"
 		server.seed(t, title)
-		written := server.api(t, http.MethodPost, "/api/v1/issues/"+server.issues[title]+"/artifacts", e2eWrite(map[string]any{"name": "socket.md", "content": "Before.\n"}))
+		written := server.api(t, http.MethodPost, "/api/v2/issues/"+server.issues[title]+"/artifacts", e2eWrite(map[string]any{"name": "socket.md", "content": "Before.\n"}))
 		var document struct {
 			Artifact struct {
 				ID string `json:"id"`
@@ -968,7 +968,7 @@ func TestServedAddressesLive(t *testing.T) {
 		}
 
 		upload := e2eWrite(map[string]any{"name": "served-links.md", "content": text})
-		written := server.api(t, http.MethodPost, "/api/v1/issues/"+server.issues[owner]+"/artifacts", upload)
+		written := server.api(t, http.MethodPost, "/api/v2/issues/"+server.issues[owner]+"/artifacts", upload)
 		var document struct {
 			Artifact struct {
 				ID   string `json:"id"`

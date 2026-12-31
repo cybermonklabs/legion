@@ -363,7 +363,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 		t.Fatalf("issue create returned %s: %v", created, err)
 	}
 	assert()
-	process.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	process.call(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 		`{"name":"notes.md","content":"A separate document."}`, http.StatusCreated)
 	assert()
 	var waiting bool

@@ -53,7 +53,7 @@ func buildVectorArmWorld(t *testing.T, project string, options testserver.TestSe
 	w.embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.8, 2)
 	w.comment = w.searchAtCutWorld.Comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", w.comment, apitest.AngledVector(0.95, 3))
-	w.document = apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n").ID
+	w.document = apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n").ID
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", w.document, apitest.AngledVector(0.95, 4))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
@@ -338,7 +338,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
 		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
 			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
-		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
+		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v2/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		hiddenComment := w.searchAtCutWorld.Comment(t, "The bilge is dry.")
 		coveringComment := w.searchAtCutWorld.Comment(t, "The mast is cracked.")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")

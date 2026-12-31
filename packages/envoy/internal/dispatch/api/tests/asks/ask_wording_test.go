@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -52,7 +53,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 
 	block := ":::ask{#big urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
 		strings.Repeat("q", contracts.DispatchEventBodyMax) + "\n\n- Ship: Release it\n:::\n"
-	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 	})
@@ -63,7 +64,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
 	if strings.Contains(text.Markdown, "#big") {
 		t.Fatalf("the document holds the refused ask block: %.200s", text.Markdown)
 	}
@@ -109,7 +110,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 
 	review := func(step string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{
 			"state": "changes_requested", "reason": over,
 		}, "alice")
 		testserver.AssertCapExceeded(t, step, response, "reason",
@@ -117,13 +118,12 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 	}
 	review("a review's reason with no approval request open")
 	if requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor()}); requested.Code != http.StatusCreated {
 		t.Fatalf("open an approval request: status=%d body=%s", requested.Code, requested.Body.String())
 	}
 	review("a review's reason with an approval request open")
-	if reviews := apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", nil, "alice"); strings.TrimSpace(reviews.Body.String()) != "[]" {
-		t.Fatalf("reviews after the refusals = %s, want none written", reviews.Body.String())
+	if reviews := apitest.EveryRow[model.ArtifactReview](t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", "alice"); len(reviews) != 0 {
+		t.Fatalf("reviews after the refusals = %+v, want none written", reviews)
 	}
 }

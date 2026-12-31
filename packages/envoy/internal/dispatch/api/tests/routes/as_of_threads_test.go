@@ -126,9 +126,9 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	askReply := world.Comment(t, map[string]any{"body": "An answer its author withdraws later: ocelot.", "ask_id": ask})
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
-	remark := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	remark := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"body": "A remark its author withdraws later: walrus."}, "alice")).ID
 	message := world.Message(t, map[string]any{
 		"body": "A message its author withdraws later: narwhal.", "target": "session:" + apitest.AsOfListenerSession, "delivery": "btw",
@@ -153,7 +153,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		posts  []string
 	}{
 		{"the issue's comments", issue + "/comments", true, []string{reply, askReply}},
-		{"the document's comments", "/api/v1/artifacts/" + document + "/comments", true, []string{remark}},
+		{"the document's comments", "/api/v2/artifacts/" + document + "/comments", true, []string{remark}},
 		{"the thread root's own read", "/api/v1/comments/" + root, true, []string{reply}},
 		{"the deleted reply's own read", "/api/v1/comments/" + reply, true, []string{reply}},
 		{"the deleted ask reply's own read", "/api/v1/comments/" + askReply, true, []string{askReply}},
@@ -1728,7 +1728,7 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	}).PrimaryArtifactID
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests",
+	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.Settle(t)
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1788,11 +1788,11 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 		"project": "ASOM", "title": "An old approval moved before the cut", "spec": "# Spec\n\nApprove this.\n",
 	})
 	summary := map[string]any{"summary": "Approve the spec."}
-	request := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/approval-requests"
+	request := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/approval-requests"
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, request, maps.Clone(summary))).Ask.ID
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph that moves the request.\n"}},
 		"summary": "The spec's second version",
 	}, "alice")

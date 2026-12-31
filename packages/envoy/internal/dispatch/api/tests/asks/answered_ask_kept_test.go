@@ -40,7 +40,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 	}{
 		{
 			name:    "an edit that drops the block",
-			path:    func(_, artifactID string) string { return "/api/v1/artifacts/" + artifactID + "/edits" },
+			path:    func(_, artifactID string) string { return "/api/v2/artifacts/" + artifactID + "/edits" },
 			body:    map[string]any{"ops": []map[string]any{{"op": "delete", "block": "chosen"}}},
 			refusal: "an agent cannot remove its ask block %s from this document",
 			taken:   http.StatusOK,
@@ -48,7 +48,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 		},
 		{
 			name:    "a whole-document replacement that leaves the block out",
-			path:    func(issueKey, _ string) string { return "/api/v1/issues/" + issueKey + "/artifacts" },
+			path:    func(issueKey, _ string) string { return "/api/v2/issues/" + issueKey + "/artifacts" },
 			body:    map[string]any{"name": "spec.md", "content": keptAskContext},
 			upload:  true,
 			refusal: "an agent cannot remove its ask block %s from this document",
@@ -57,7 +57,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 		},
 		{
 			name: "a retype of the block",
-			path: func(_, artifactID string) string { return "/api/v1/artifacts/" + artifactID + "/edits" },
+			path: func(_, artifactID string) string { return "/api/v2/artifacts/" + artifactID + "/edits" },
 			body: map[string]any{"ops": []map[string]any{{
 				"op": "retype", "block": "chosen", "type": "callout", "attributes": map[string]any{"kind": "note", "title": "Old choice"},
 			}}},
@@ -96,6 +96,8 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				}
 				if write.upload {
 					body["precondition"] = apitest.UploadBase(t, handler, issue.PrimaryArtifactID)
+				} else {
+					body["precondition"] = map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
 				}
 
 				before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
@@ -103,12 +105,12 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				versions := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 				refused := apitest.SessionRequest(t, handler, http.MethodPost, path, body)
 				if refused.Code != http.StatusConflict {
-					t.Fatalf("the agent's %s was not refused: status=%d body=%s, want 409 %s", write.name, refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
+					t.Fatalf("the agent's %s was not refused: status=%d body=%s, want 409 %s", write.name, refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
 				}
 				want := fmt.Sprintf("ask dispatch://%s/ask/%s, asking %q, is answered; ", issue.Key, askID, keptAskQuestion) +
 					fmt.Sprintf(write.refusal, "dispatch://"+issue.Key+"/spec#b-chosen")
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refusal.Code != apicode.AnsweredAskKept.V1Name() || refusal.Error != want {
-					t.Fatalf("the agent's %s was refused %#v, want %s saying\n%s", write.name, refusal, apicode.AnsweredAskKept.V1Name(), want)
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refusal.Code != apicode.AnsweredAskKept.Name() || refusal.Error != want {
+					t.Fatalf("the agent's %s was refused %#v, want %s saying\n%s", write.name, refusal, apicode.AnsweredAskKept.Name(), want)
 				}
 				if after := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)); after != versions {
 					t.Fatalf("the agent's refused %s left the document %d versions, want the %d it had", write.name, after, versions)
@@ -138,7 +140,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 					t.Fatalf("the person's %s %s left the removals %+v on the ask's node, want one asserted to alice", write.name, person.name, held)
 				}
 
-				back := person.send(t, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				back := person.send(t, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": original,
 					"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 				})

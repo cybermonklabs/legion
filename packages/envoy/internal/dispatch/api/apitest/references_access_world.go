@@ -334,7 +334,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 		if err != nil {
 			s.t.Fatal(err)
 		}
-		uploaded := s.sendWith("upload the conversation's file", http.MethodPost, "/api/v1/agents/"+referencesAccessSession+"/artifacts",
+		uploaded := s.sendWith("upload the conversation's file", http.MethodPost, "/api/v2/agents/"+referencesAccessSession+"/artifacts",
 			body.Bytes(), http.Header{"Content-Type": {contentType}}, http.StatusCreated)
 		artifact := objectField(s.t, uploaded, "artifact")
 		id, slug := stringField(s.t, artifact, "id"), stringField(s.t, artifact, "slug")
@@ -696,7 +696,7 @@ func (s *referencesAccessSeeder) document(label string, hidden bool, issue, name
 	s.t.Helper()
 	s.write(label, hidden, func() {
 		key := s.world.keys[issue]
-		uploaded := s.send("upload "+label, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		uploaded := s.send("upload "+label, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 			map[string]any{"name": name, "content": content}, http.StatusCreated)
 		artifact := objectField(s.t, uploaded, "artifact")
 		id := stringField(s.t, artifact, "id")
@@ -786,7 +786,7 @@ func (s *referencesAccessSeeder) lens(label string, hidden bool, issue string, i
 		key := s.world.keys[issue]
 		body := map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}
 		maps.Copy(body, input)
-		invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", body, http.StatusCreated)
+		invoked := s.send("invoke "+label, http.MethodPost, "/api/v2/issues/"+key+"/lenses", body, http.StatusCreated)
 		s.holdStored(label, graphstore.KindLens, stringField(s.t, invoked, "id"))
 		findings, _ := invoked["findings"].([]any)
 		if wrote, _ := body["findings"].([]string); len(findings) != len(wrote) || len(findings) > 1 {

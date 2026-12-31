@@ -107,7 +107,7 @@ func uploadAnswer(t *testing.T, ownerPath, name string, answer []byte) (string, 
 
 func nameVersion(t *testing.T, p *dispatchProcess, artifactID, summary string) int {
 	t.Helper()
-	answer := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions", jsonBody(t, map[string]string{"summary": summary}), http.StatusCreated)
+	answer := p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/versions", jsonBody(t, map[string]string{"summary": summary}), http.StatusCreated)
 	var named struct {
 		Number int `json:"number"`
 	}
@@ -119,8 +119,8 @@ func nameVersion(t *testing.T, p *dispatchProcess, artifactID, summary string) i
 
 func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, number int) {
 	t.Helper()
-	path := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + "/reviews"
-	if answer := p.send(t, http.MethodPost, path, `{"state":"approved"}`, asUser(login)); answer.status != http.StatusCreated {
+	path := "/api/v2/artifacts/" + artifactID + "/reviews"
+	if answer := p.send(t, http.MethodPost, path, fmt.Sprintf(`{"state":"approved","version":%d}`, number), asUser(login)); answer.status != http.StatusCreated {
 		t.Fatalf("approve version %d of %s as %s: POST %s: %s", number, artifactID, login, path, answer)
 	}
 }
@@ -149,20 +149,19 @@ func blockIDOf(t *testing.T, p *dispatchProcess, artifactID, text string) string
 	t.Helper()
 	var live struct {
 		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/text", &live)
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
-	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/blocks", &blocks)
-	for _, block := range blocks {
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"?include=text,blocks", &live)
+	for _, block := range live.Blocks {
 		if 0 <= block.From && block.From <= block.To && block.To <= len(live.Markdown) && live.Markdown[block.From:block.To] == text {
 			return block.ID
 		}
 	}
-	t.Fatalf("document %s lists no block whose text is %q: %+v\n%s", artifactID, text, blocks, live.Markdown)
+	t.Fatalf("document %s lists no block whose text is %q: %+v\n%s", artifactID, text, live.Blocks, live.Markdown)
 	return ""
 }
 
@@ -280,17 +279,20 @@ type servedDocument struct {
 func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twinRoute string) *servedDocument {
 	t.Helper()
 	var artifact struct {
-		Name     string `json:"name"`
-		Slug     string `json:"slug"`
-		Kind     string `json:"kind"`
-		Versions []struct {
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+		Kind string `json:"kind"`
+	}
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
+	var versions struct {
+		Items []struct {
 			Number int     `json:"number"`
 			SHA256 *string `json:"sha256"`
-		} `json:"versions"`
+		} `json:"items"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions?limit=200", &versions)
 	document := &servedDocument{id: artifactID, name: artifact.Name, slug: artifact.Slug, twin: twin, twinRoute: twinRoute, file: artifact.Kind != "doc"}
-	for _, version := range artifact.Versions {
+	for _, version := range versions.Items {
 		document.numbers = append(document.numbers, version.Number)
 		if !document.file && version.SHA256 == nil {
 			document.textNumbers = append(document.textNumbers, version.Number)
@@ -309,8 +311,8 @@ func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twin
 
 func (d *servedDocument) downloadRead(number int) versionRead {
 	n := strconv.Itoa(number)
-	return versionRead{subject: d.name + " version " + n, route: "GET /api/v1/artifacts/{id}/versions/{number}",
-		target: "/api/v1/artifacts/" + d.id + "/versions/" + n + "?download=true"}
+	return versionRead{subject: d.name + " version " + n, route: "GET /api/v2/artifacts/{id}/versions/{number}",
+		target: "/api/v2/artifacts/" + d.id + "/versions/" + n + "?download=true"}
 }
 
 func (d *servedDocument) reads() []versionRead {
@@ -332,6 +334,7 @@ func (d *servedDocument) reads() []versionRead {
 		add(d.name, "GET /api/v1/artifacts/{id}/changes", byID+"/changes?"+url.Values{"from": {first}, "to": {last}}.Encode(), false)
 		add(d.name, "GET /api/v2/artifacts/{id}/changes", "/api/v2/artifacts/"+d.id+"/changes?"+url.Values{"version_from": {first}, "version_to": {last}}.Encode(), false)
 		add(d.name, "GET /api/v1/artifacts/{id}/events", byID+"/events", false)
+		add(d.name, "GET /api/v2/artifacts/{id}/events", "/api/v2/artifacts/"+d.id+"/events", false)
 	}
 	for _, number := range d.numbers {
 		n := strconv.Itoa(number)
@@ -346,6 +349,7 @@ func (d *servedDocument) reads() []versionRead {
 			add(subject, path.route, path.target, true)
 		}
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n, false)
+		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?download=true", false)
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?include=blocks", false)
 	}
 	return reads
@@ -468,9 +472,9 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	var specID string
 	w.issue, specID = createDocument(t, p, w.project, "Every version reads back the same",
 		"# Read back\n\nThe spec of the read-back.\n\n- [ ] A task of the spec\n")
-	issueArtifacts := "/api/v1/issues/" + w.issue + "/artifacts"
-	projectArtifacts := "/api/v1/projects/" + w.project + "/artifacts"
-	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
+	issueArtifacts := "/api/v2/issues/" + w.issue + "/artifacts"
+	projectArtifacts := "/api/v2/projects/" + w.project + "/artifacts"
+	agentArtifacts := "/api/v2/agents/" + w.session + "/artifacts"
 
 	chainID, _ := uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(1, readBackEarlierWord), nil)
 	uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(2, readBackEarlierWord), p.uploadBase(t, issueArtifacts, "chain.md"))
@@ -510,7 +514,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	}
 	appendParagraph(t, p, planID, "The following edit keeps both plan tasks.")
 
-	issueTwin, issueTwinRoute := issueArtifacts, "/api/v1/issues/{key}/artifacts"
+	issueTwin, issueTwinRoute := "/api/v1/issues/"+w.issue+"/artifacts", "/api/v1/issues/{key}/artifacts"
 	w.chain = readServedDocument(t, p, chainID, issueTwin, issueTwinRoute)
 	w.chainRef = "dispatch://" + w.issue + "/artifact/" + w.chain.slug
 	appendParagraph(t, p, specID, "- [ ] A task written after the cut, which reads "+w.chainRef+".")
@@ -519,9 +523,9 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		jsonBody(t, map[string]string{"body": "Read " + w.blockRef + " beside " + w.chainRef + "."}), http.StatusCreated)
 
 	w.spec = readServedDocument(t, p, specID, issueTwin, issueTwinRoute)
-	w.handbook = readServedDocument(t, p, handbookID, projectArtifacts, "/api/v1/projects/{key}/artifacts")
+	w.handbook = readServedDocument(t, p, handbookID, "/api/v1/projects/"+w.project+"/artifacts", "/api/v1/projects/{key}/artifacts")
 	w.notes = readServedDocument(t, p, notesID, issueTwin, issueTwinRoute)
-	w.brief = readServedDocument(t, p, briefID, agentArtifacts, "/api/v1/agents/{session_id}/artifacts")
+	w.brief = readServedDocument(t, p, briefID, "/api/v1/agents/"+w.session+"/artifacts", "/api/v1/agents/{session_id}/artifacts")
 	w.plan = readServedDocument(t, p, planID, issueTwin, issueTwinRoute)
 	if !slices.Equal(w.plan.numbers, []int{1, 2, 3, 4, 5}) || !slices.Equal(w.plan.textNumbers, []int{2, 3, 4, 5}) {
 		t.Fatalf("the plan holds versions %v and Markdown versions %v, want a file at 1 and Markdown at 2 to 5", w.plan.numbers, w.plan.textNumbers)
@@ -572,10 +576,15 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	add("the issue's documents with their text", "GET /api/v2/issues/{key}/artifacts", "/api/v2/issues/"+w.issue+"/artifacts?include=text", false)
 	add("the project's documents with their text", "GET /api/v2/projects/{key}/artifacts", "/api/v2/projects/"+w.project+"/artifacts?include=text", false)
 	add(w.chain.name, "GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.chain.id+"/text?blocks=true", false)
+	for _, document := range []*servedDocument{w.chain, w.handbook} {
+		add(document.name, "GET /api/v2/artifacts/{id}", "/api/v2/artifacts/"+document.id+"?include=text,blocks", false)
+	}
 	add(w.chain.name, "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", issue+"/artifacts/"+w.chain.slug+"/blocks", false)
 	add(w.handbook.name, "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", project+"/artifacts/"+w.handbook.slug+"/blocks", false)
 	add(w.chain.name+" version 2", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.chain.id+"/spec-form?version=2", false)
 	add(w.spec.name+" version 1", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.spec.id+"/spec-form?version=1", false)
+	add(w.chain.name+" version 2", "GET /api/v2/artifacts/{id}/spec-form", "/api/v2/artifacts/"+w.chain.id+"/spec-form?version=2", false)
+	add(w.spec.name+" version 1", "GET /api/v2/artifacts/{id}/spec-form", "/api/v2/artifacts/"+w.spec.id+"/spec-form?version=1", false)
 	add("the project's spec sources", "GET /api/v1/projects/{key}/spec-sources", project+"/spec-sources", false)
 	add("the issue's decisions", "GET /api/v1/issues/{key}/decisions", issue+"/decisions", false)
 	add("the issue's decisions", "GET /api/v2/issues/{key}/decisions", "/api/v2/issues/"+w.issue+"/decisions", false)
@@ -890,8 +899,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		t.Fatalf("the manifest holds %d reads (%d answered 200 at the present, %d at the cut), %d versions and %d approvals; an empty manifest compares nothing",
 			len(reads), present, atCut, len(facts), len(world.approvals))
 	}
-	textAtTheCut := manifest.answers[versionRead{target: atTheCut(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)}.key()]
-	versionAtTheCut := manifest.answers[versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(readBackChainAtTheCut)}.key()]
+	textAtTheCut := manifest.answers[versionRead{target: atTheCut(t, "/api/v2/artifacts/"+world.chain.id+"?include=text", world.cut)}.key()]
+	versionAtTheCut := manifest.answers[versionRead{target: "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(readBackChainAtTheCut)}.key()]
 	gotAtTheCut, readAtTheCut := versionMarkdownIn(textAtTheCut)
 	wantAtTheCut, readVersion := versionMarkdownIn(versionAtTheCut)
 	if !readAtTheCut || !readVersion || gotAtTheCut != wantAtTheCut || !strings.Contains(wantAtTheCut, readBackEarlierWord) {
@@ -1023,14 +1032,14 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	for _, approval := range world.approvals {
 		approveVersion(t, current, readBackReviewer, approval.document.id, approval.number)
 		if hash := approvalHash(t, builds, approval.document.id, approval.number, readBackReviewer); hash != approval.hash {
-			t.Errorf("%s version %d: the %s's approval (POST /api/v1/artifacts/{id}/versions/{n}/reviews) holds the content hash %q, where the previous build's holds %q",
+			t.Errorf("%s version %d: the %s's approval (POST /api/v2/artifacts/{id}/reviews) holds the content hash %q, where the previous build's holds %q",
 				approval.document.name, approval.number, builds.currentName(), hash, approval.hash)
 		}
 	}
 
 	written, approved := writeHeadVersions(t, builds, world)
 	for _, version := range written {
-		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number)
+		path := "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number)
 		for _, reader := range []*dispatchProcess{previous, current} {
 			if markdown := versionMarkdownThrough(t, reader, world.chain.id, version.number); markdown != version.text {
 				t.Errorf("the %s reads %s version %d, which this build wrote at the head through %s, as\n%s\nwant\n%s",
@@ -1229,7 +1238,7 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
 	return version.Markdown
 }
 
@@ -1257,15 +1266,15 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	project := uniqueProjectKey(t, "XBV")
 	previous.createProject(t, project, "Versions each build writes")
 	issue, specID := createDocument(t, previous, project, "Each build reads the other's versions", "# Versions across builds\n\nThe spec the previous build wrote.\n")
-	issueArtifacts := "/api/v1/issues/" + issue + "/artifacts"
-	twinRoute := "/api/v1/issues/{key}/artifacts"
+	issueArtifacts := "/api/v2/issues/" + issue + "/artifacts"
+	twin, twinRoute := "/api/v1/issues/"+issue+"/artifacts", "/api/v1/issues/{key}/artifacts"
 	planID := seedFileUnderRoleName(t, builds.database, issue, "plan.md", readBackPlanType, []byte(readBackPlanFile))
 	const planMarkdown = "# Plan\n\nThe plan the previous build made a document.\n"
 	if _, number := uploadText(t, previous, issueArtifacts, "plan.md", planMarkdown, nil); number != 2 {
 		t.Fatalf("the Markdown upload under plan.md onto the plan stored as a file wrote version %d, want 2", number)
 	}
-	spec := readServedDocument(t, previous, specID, issueArtifacts, twinRoute)
-	plan := readServedDocument(t, previous, planID, issueArtifacts, twinRoute)
+	spec := readServedDocument(t, previous, specID, twin, twinRoute)
+	plan := readServedDocument(t, previous, planID, twin, twinRoute)
 	written := []writtenVersion{
 		{document: spec, number: 1, writer: previousSide, how: "issue creation", holds: "The spec the previous build wrote."},
 		{document: plan, number: 1, how: "an older upload of a file"},
@@ -1286,7 +1295,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		typed := "Typed on the document socket of the " + label + "."
 		settled, settles := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
 		waitForSettlementOwed(t, builds.database, id, false)
-		document := readServedDocument(t, p, id, issueArtifacts, twinRoute)
+		document := readServedDocument(t, p, id, twin, twinRoute)
 		own[writer] = document
 		written = append(written,
 			writtenVersion{document: document, number: first, writer: writer, how: "an upload that created it", holds: "The first upload of the " + label + "."},
@@ -1377,7 +1386,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		}
 		if group.lists {
 			reads = append(reads,
-				versionRead{subject: "the issue's documents", route: "GET /api/v1/issues/{key}/artifacts", target: issueArtifacts},
+				versionRead{subject: "the issue's documents", route: "GET /api/v1/issues/{key}/artifacts", target: twin},
 				versionRead{subject: "the issue", route: "GET /api/v2/issues/{key}", target: "/api/v2/issues/" + issue},
 				versionRead{subject: "the issue's documents with their text", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue + "/artifacts?include=text"},
 			)
@@ -1709,7 +1718,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 				t.Errorf("the %s on the restored database reads %s version %d, which this build wrote at the head through %s, as\n%s\nwant\n%s",
 					builds.currentName(), world.chain.name, version.number, version.how, markdown, version.text)
 			}
-			path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number) + "?download=true"
+			path := "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number) + "?download=true"
 			if answer := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK || string(answer.body) != version.text {
 				t.Errorf("the %s on the restored database answers GET %s, %s version %d, which this build wrote at the head, with %d %s; want 200 and\n%s",
 					builds.currentName(), path, world.chain.name, version.number, answer.status, abbreviatedBody(answer.body), version.text)
@@ -1763,7 +1772,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the database did before the dump, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
 		}
 		for _, number := range headDeltas {
-			path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number) + "?download=true"
+			path := "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number) + "?download=true"
 			answer := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
 			if answer.status != http.StatusOK || string(answer.body) != headText[number] {
 				t.Logf("as the control needs: GET %s, %s version %d written at the head, answers %d %s", path, world.chain.name, number, answer.status, abbreviatedBody(answer.body))
@@ -1798,7 +1807,7 @@ func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored 
 	former := slices.Max(slices.Collect(maps.Keys(headText)))
 	texts := maps.Clone(headText)
 	for _, number := range world.chain.numbers {
-		read := versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
+		read := versionRead{target: "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
 		text, held := versionMarkdownIn(dumped.answers[read.key()])
 		if !held {
 			t.Fatalf("the reading before the dump holds no text of %s version %d", world.chain.name, number)
@@ -1827,7 +1836,7 @@ func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored 
 		t.Fatalf("%s version %d is stored as %s after the pass on the restored database, want %s", world.chain.name, former, form, want)
 	}
 	for _, number := range slices.Sorted(maps.Keys(texts)) {
-		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)
+		path := "/api/v2/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)
 		markdown := versionMarkdownThrough(t, process, world.chain.id, number)
 		download := process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
 		if markdown != texts[number] || download.status != http.StatusOK || string(download.body) != texts[number] {
@@ -1916,7 +1925,7 @@ type headVersion struct {
 func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([]headVersion, headVersion) {
 	t.Helper()
 	current := builds.current()
-	owner := "/api/v1/issues/" + world.issue + "/artifacts"
+	owner := "/api/v2/issues/" + world.issue + "/artifacts"
 	var written []headVersion
 	record := func(number int, how string) {
 		written = append(written, headVersion{number: number, how: how, text: versionMarkdownThrough(t, current, world.chain.id, number)})
@@ -1989,7 +1998,7 @@ func passText(title string, number int) string {
 
 func writePassVersions(t *testing.T, issue string, builds []passBuild, document *passDocument, from, to int) {
 	t.Helper()
-	owner := "/api/v1/issues/" + issue + "/artifacts"
+	owner := "/api/v2/issues/" + issue + "/artifacts"
 	for number := from; number <= to; number++ {
 		at, how := (number+document.turn)%len(builds), "an upload"
 		var written int
@@ -2033,7 +2042,7 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 		for _, version := range document.versions {
 			n := strconv.Itoa(version.number)
 			subject := fmt.Sprintf("the %s reads %s version %d, written by the %s through %s,", reader.name, document.name, version.number, version.writer, version.how)
-			path := "/api/v1/artifacts/" + document.id + "/versions/" + n
+			path := "/api/v2/artifacts/" + document.id + "/versions/" + n
 			answer := reader.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
 			if markdown, isDocument := versionMarkdownIn(versionAnswer(answer)); !isDocument || markdown != version.text {
 				problems = append(problems, fmt.Sprintf("%s through GET %s as %d %s; want its JSON, with the markdown written", subject, path, answer.status, abbreviatedBody(answer.body)))
@@ -2201,7 +2210,7 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 		if refusal := store.ReadSQLState(err); !refusal.Is(pgerrcode.DataCorrupted) || !strings.Contains(refusal.PgError().Message, "malformed delta metadata") {
 			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
 		}
-		path := "/api/v1/artifacts/" + run.id + "/versions/1"
+		path := "/api/v2/artifacts/" + run.id + "/versions/1"
 		if answer := reading.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status == http.StatusOK {
 			t.Errorf("with its own artifact_version_text, the %s answers GET %s, %s version 1, with 200 %s; want the read to fail", reading.name, path, run.name, abbreviatedBody(answer.body))
 		}

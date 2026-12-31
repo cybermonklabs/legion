@@ -48,7 +48,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDV", "Documents read at a cut", "# Spec\n\nThe spec.\n")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", notesAtTheCut).Artifact
+	notes := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", notesAtTheCut).Artifact
 	text := "/api/v1/artifacts/" + notes.ID + "/text"
 	reads := []struct{ name, route, target, blocks string }{
 		{name: "the document's text", route: "GET /api/v1/artifacts/{id}/text", target: text},
@@ -69,8 +69,9 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].Status, then[index].Body)
 		}
 	}
+	whole := "/api/v2/artifacts/" + notes.ID + "?include=text,blocks"
 	var thenText core.ArtifactTextForTest
-	if err := json.Unmarshal(then[1].Body, &thenText); err != nil {
+	if err := json.Unmarshal(apitest.DocumentRead(t, handler, whole).Body, &thenText); err != nil {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
 	cut := apitest.DatabaseCut(t, database)
@@ -82,7 +83,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	peer.AppendParagraph(t, "Typed after the cut and versioned by nobody.")
 	apitest.WaitForLiveText(t, documentService, notes.ID, "versioned by nobody")
 	var present core.ArtifactTextForTest
-	if err := json.Unmarshal(apitest.DocumentRead(t, handler, text+"?blocks=true").Body, &present); err != nil {
+	if err := json.Unmarshal(apitest.DocumentRead(t, handler, whole).Body, &present); err != nil {
 		t.Fatalf("decode the present text: %v", err)
 	}
 	if !strings.Contains(present.Markdown, "A version made after the cut.") || !strings.Contains(present.Markdown, "versioned by nobody") ||
@@ -212,9 +213,9 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			for _, c := range cases {
 				c.issue = apitest.CreateInteractionIssue(t, handler, c.project, "A version read at a cut", "The spec.\n").Key
-				c.document = apitest.UploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", apitest.TwoChecks).Artifact
+				c.document = apitest.UploadDocument(t, handler, "/api/v2/issues/"+c.issue, "verification.md", apitest.TwoChecks).Artifact
 				if c.newer != "" {
-					apitest.UploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", c.newer)
+					apitest.UploadDocument(t, handler, "/api/v2/issues/"+c.issue, "verification.md", c.newer)
 				}
 			}
 			testserver.SettlePendingDocuments(t, database, served)
@@ -384,7 +385,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
 		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
-			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 			asks := apitest.AskLines(apitest.DecodeBody[struct {
 				Asks []model.TextAsk `json:"asks"`
 			}](t, then).Asks)
@@ -402,7 +403,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "MOVE", "A block that moves", "")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, source, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
 	copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
@@ -418,7 +419,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	}
 	shows := func(document, want string) {
 		t.Helper()
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 		asks := apitest.AskLines(apitest.DecodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)
@@ -444,7 +445,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
+	copied := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
 	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
 	testserver.SettleServed(t, served)
@@ -458,8 +459,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text,blocks": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v2/artifacts/" + copied + "?include=text,blocks":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
 	}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
@@ -502,6 +503,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	scratch := apitest.EmptyDocument(t, handler, issue.Key, "Scratch")
 	lists := []struct{ route, target string }{
 		{"GET /api/v1/issues/{key}/artifacts", "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{"GET /api/v2/issues/{key}/artifacts", "/api/v2/issues/" + issue.Key + "/artifacts"},
 		{"GET /api/v1/issues/{key}", "/api/v1/issues/" + issue.Key},
 	}
 	reads := []string{
@@ -547,6 +549,9 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	for index, list := range lists {
 		asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, list.target, cut))
 		comparison := testserver.AsOfComparison{Route: list.route, Cut: cut, World: &testserver.AsOfWorld{Removed: scratch.ID}}
+		if strings.HasPrefix(list.target, "/api/v2/") {
+			comparison.Window = apitest.PageWindow
+		}
 		for _, problem := range comparison.Problems(then[index], asOf) {
 			t.Errorf("GET %s as of the cut: %s", list.target, problem)
 		}
@@ -557,7 +562,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDN", "Versions read at a cut", "The spec.\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe second version.\n").Artifact
 	uploadFile := func(content string) model.Artifact {
@@ -636,7 +641,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	})
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.Settle(t)
 	if _, err := api.ServerDepsForTest(world.Served).Store.Pool.Exec(context.Background(), `

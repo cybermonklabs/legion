@@ -417,7 +417,7 @@ func turnComment(issue, name string) turnRequest {
 
 func turnDocumentComment(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/comments",
+		name: name, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/comments",
 		body: map[string]any{"body": name},
 	}
 }
@@ -438,21 +438,21 @@ func turnMessage(issue, name string) turnRequest {
 
 func turnReview(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/reviews",
+		name: name, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/reviews",
 		body: map[string]any{"state": "changes_requested", "reason": name},
 	}
 }
 
 func turnEdit(artifactID, paragraph string) turnRequest {
 	return turnRequest{
-		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/edits",
 		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": paragraph, "with": paragraph + ", edited"}}},
 	}
 }
 
 func turnVersion(artifactID, summary string) turnRequest {
 	return turnRequest{
-		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/versions",
+		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/versions",
 		body: map[string]any{"summary": summary},
 	}
 }
@@ -466,14 +466,14 @@ func turnUpload(target, name, content string) turnRequest {
 
 func turnRename(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v2/artifacts/" + artifactID,
 		body: map[string]any{"name": name},
 	}
 }
 
 func turnFile(name string) turnRequest {
 	return turnRequest{
-		name: "file " + name, method: http.MethodPost, target: "/api/v1/agents/" + apitest.AgentSession + "/artifacts", file: name,
+		name: "file " + name, method: http.MethodPost, target: "/api/v2/agents/" + apitest.AgentSession + "/artifacts", file: name,
 	}
 }
 

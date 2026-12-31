@@ -304,7 +304,7 @@ func (rig *RewriteRig) RunRow(id string) apitest.RewriteRun {
 
 func (rig *RewriteRig) UploadBlock(markdown string) string {
 	rig.T.Helper()
-	response := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+	response := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/artifacts", map[string]any{
 		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
 	}, "agent-token")
 	if response.Code != http.StatusCreated {
@@ -343,10 +343,10 @@ func (rig *RewriteRig) AsksOfDeletableDocuments() []apitest.DeletedAskSubject {
 	rig.T.Helper()
 	block := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	rollout, _ := rig.BlockDocument(block)
-	brief := apitest.UploadDocument(rig.T, rig.Handler, "/api/v1/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
+	brief := apitest.UploadDocument(rig.T, rig.Handler, "/api/v2/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
 	return []apitest.DeletedAskSubject{
 		{Name: "the decision block of an issue's document", Document: rollout, Ask: block},
-		{Name: "a question of a project's document", Document: brief.ID, Ask: rig.AskAt("/api/v1/artifacts/"+brief.ID+"/asks", nil)},
+		{Name: "a question of a project's document", Document: brief.ID, Ask: rig.AskAt("/api/v2/artifacts/"+brief.ID+"/asks", nil)},
 	}
 }
 

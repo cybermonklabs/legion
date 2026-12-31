@@ -115,7 +115,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		var id string
 		switch fixture.Kind {
 		case "document":
-			document := apitest.AsOfUpload(t, handler, "/api/v1/issues/"+issue.Key, fixture.Name+".md", "")
+			document := apitest.AsOfUpload(t, handler, "/api/v2/issues/"+issue.Key, fixture.Name+".md", "")
 			id = document.ID
 			record.RawSource = searchTaskOriginMarkdown(t, fixture.File, input)
 			version := searchTaskOriginVersion(t, database, id, record.RawSource)

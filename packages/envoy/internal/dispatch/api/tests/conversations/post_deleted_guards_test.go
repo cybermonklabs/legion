@@ -273,7 +273,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 		map[string]any{"body": "the withdrawn document comment"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the document comment: status=%d body=%s", created.Code, created.Body.String())
@@ -298,7 +298,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	})
 	t.Run("reply to a deleted comment on a document", func(t *testing.T) {
 		refusedAsDeleted(t, "document thread reply", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+			"/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 				"body": "answering the withdrawn document comment", "reply_to": documentComment.ID,
 			}, "bob"))
 	})

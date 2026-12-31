@@ -74,7 +74,7 @@ func readyArtifactReview(t *testing.T, base testserver.RouteFixture) apitest.Loc
 	return fixture.RouteWrite(t, "the review it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+fixture.ArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice")
+				"/api/v2/artifacts/"+fixture.ArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {
@@ -94,7 +94,7 @@ func readyArtifactVersionReview(t *testing.T, base testserver.RouteFixture) apit
 	return fixture.RouteWrite(t, "the review it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost,
-				apitest.VersionReviewPath(fixture.ArtifactID, "1"), map[string]any{"state": "approved"}, "alice")
+				"/api/v2/artifacts/"+fixture.ArtifactID+"/reviews", map[string]any{"state": "approved", "version": 1}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {
@@ -113,10 +113,10 @@ func readyArtifactVersionReview(t *testing.T, base testserver.RouteFixture) apit
 func readyPlanReview(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Plan review")
-	plan := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "plan.md", "# Plan\n\nOne task.\n")
+	plan := apitest.UploadDocument(t, fixture.Handler, "/api/v2/issues/"+fixture.IssueKey, "plan.md", "# Plan\n\nOne task.\n")
 	return fixture.RouteWrite(t, "the plan review it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 				map[string]any{"actor": apitest.SessionActor(), "version": plan.Version.Number})
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -212,7 +212,7 @@ func readyNamedVersion(t *testing.T, base testserver.RouteFixture) apitest.Locke
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/versions",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/versions",
 				map[string]string{"summary": "The version the held lock delays"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -228,7 +228,7 @@ func readyDocumentEdit(t *testing.T, base testserver.RouteFixture) apitest.Locke
 	fixture := testserver.NewItemRowFixture(t, base.Options, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
 				"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				"actor": apitest.SessionActor(),
 			})
@@ -281,7 +281,7 @@ func readyMessageRetry(t *testing.T, base testserver.RouteFixture) apitest.Locke
 func readyResultRecord(t *testing.T, base testserver.RouteFixture, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Result record")
-	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "verification.md", apitest.TwoChecks)
+	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v2/issues/"+fixture.IssueKey, "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.IssueKey, "force": true}, "alice"))
 	var reworded int
@@ -403,7 +403,7 @@ func readyProjectFileUpload(t *testing.T, base testserver.RouteFixture) apitest.
 	t.Helper()
 	base.Options.Files = filestest.NewMemory()
 	fixture := base.Issue(t, "Project file upload")
-	first := apitest.MultipartRequest(t, fixture.Handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
+	first := apitest.MultipartRequest(t, fixture.Handler, "/api/v2/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
 		"shot.png", "image/png", apitest.PngBytes("first"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload the project's file: status=%d body=%s", first.Code, first.Body.String())
@@ -411,7 +411,7 @@ func readyProjectFileUpload(t *testing.T, base testserver.RouteFixture) apitest.
 	file := apitest.DecodeBody[apitest.UploadedArtifact](t, first).Artifact
 	write := fixture.RouteWrite(t, "the file's next version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.MultipartRequest(t, handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
+			return apitest.MultipartRequest(t, handler, "/api/v2/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
 				"shot.png", "image/png", apitest.PngBytes("second"), "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {

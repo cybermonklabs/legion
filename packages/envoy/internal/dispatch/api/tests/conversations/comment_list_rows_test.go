@@ -268,7 +268,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTR")
 	handler, served := world.Handler, world.Served
-	private := apitest.UploadDocument(t, handler, "/api/v1/issues/"+world.Issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	private := apitest.UploadDocument(t, handler, "/api/v2/issues/"+world.Issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
 	onPrivate := world.Comment(t, map[string]any{"body": "A remark on the private passage.",
 		"anchor": map[string]any{"artifact": private.Artifact.Slug, "quote": "The private passage."}})
 	onIssue := world.Comment(t, map[string]any{"body": "A remark on the issue."})
@@ -398,13 +398,13 @@ func newRestoredCommentList(t *testing.T, project string, document bool) (*tests
 	}
 	id := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	}](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects/"+project+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
 	return world, restoredCommentList{
 		target: "/api/v1/artifacts/" + id + "/comments", owner: core.OwnerForTest{ArtifactID: &id}, column: "artifact_id", columnType: "uuid", value: id,
 		owners: "artifacts", ownerKey: "id",
 		comment: func(body string) string {
-			return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+id+"/comments",
+			return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+id+"/comments",
 				map[string]any{"body": body}, "alice")).ID
 		},
 	}

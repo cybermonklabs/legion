@@ -77,7 +77,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	pointer := func(block string) string { return "dispatch://" + issue + "/spec#b-" + block }
 	upload := func(header http.Header, name, content string, actor any) {
 		t.Helper()
-		artifacts := "/api/v1/issues/" + issue + "/artifacts"
+		artifacts := "/api/v2/issues/" + issue + "/artifacts"
 		body := map[string]any{"name": name, "content": content}
 		if actor != nil {
 			body["actor"] = actor

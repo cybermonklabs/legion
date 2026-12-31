@@ -213,7 +213,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"the document service's move of an approval request to a new version (approval_ask.go)", func(t *testing.T) map[string]bool {
 			issue := rig.Issue(t, "An approval request's links", "A spec.\n")
-			requested := apitest.SessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+			requested := apitest.SessionRequest(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 				"actor": apitest.SessionActor(), "summary": rig.text,
 			})
 			if requested.Code != http.StatusCreated {
@@ -225,7 +225,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			if _, err := apitest.ReplaceDocumentText(rig.database, rig.documents, issue.PrimaryArtifactID, "A revised spec.\n", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
 				t.Fatalf("revise the spec: %v", err)
 			}
-			if named := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
+			if named := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 				t.Fatalf("name the revised version: status=%d body=%s", named.Code, named.Body.String())
 			}
 			moved := apitest.DecodeBody[struct {

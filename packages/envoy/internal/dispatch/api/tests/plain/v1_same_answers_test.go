@@ -304,7 +304,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[string]string) {
 	t.Helper()
 	h, values := w.Rig.Handler, w.Values
-	issue, document := "/api/v1/issues/"+values["issue"], "/api/v1/artifacts/"+values["guide"]
+	issue, document := "/api/v1/issues/"+values["issue"], "/api/v2/artifacts/"+values["guide"]
 	ask := apitest.CreatePartAsk(t, h, values["issue"], "The large comparison ask", map[string]string{"label": "Yes"})
 	values["ask"] = ask.ID
 	askPath := "/api/v1/asks/" + ask.ID

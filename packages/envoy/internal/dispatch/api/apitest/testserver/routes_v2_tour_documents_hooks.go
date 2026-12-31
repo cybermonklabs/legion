@@ -383,7 +383,7 @@ func tourVersion(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 
 func (tour *RouteTour) IssueDocument(t *testing.T, key, name, content string) model.Artifact {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{
 		"name": name, "content": content,
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -398,7 +398,7 @@ func (tour *RouteTour) IssueDocument(t *testing.T, key, name, content string) mo
 
 func (tour *RouteTour) issueFile(t *testing.T, key string) model.Artifact {
 	t.Helper()
-	created := apitest.MultipartRequest(t, tour.Handler, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": "tour-log.txt"},
+	created := apitest.MultipartRequest(t, tour.Handler, "/api/v2/issues/"+key+"/artifacts", map[string]string{"name": "tour-log.txt"},
 		"tour-log.txt", "text/plain", []byte("A file the tour keeps.\n"), "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("upload a file to %s: %d %s", key, created.Code, created.Body.String())
@@ -410,7 +410,7 @@ func (tour *RouteTour) issueFile(t *testing.T, key string) model.Artifact {
 
 func (tour *RouteTour) AgentFile(t *testing.T, session string) model.Artifact {
 	t.Helper()
-	created := apitest.MultipartRequest(t, tour.Handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "tour-report.txt"},
+	created := apitest.MultipartRequest(t, tour.Handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": "tour-report.txt"},
 		"tour-report.txt", "text/plain", []byte("A report the tour hands an agent.\n"), "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("upload a file to %s: %d %s", session, created.Code, created.Body.String())
@@ -422,7 +422,7 @@ func (tour *RouteTour) AgentFile(t *testing.T, session string) model.Artifact {
 
 func (tour *RouteTour) DocumentAsk(t *testing.T, document string) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
 		"question": "Which way does the document go?",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -435,7 +435,7 @@ func (tour *RouteTour) DocumentAsk(t *testing.T, document string) string {
 
 func (tour *RouteTour) DocumentComment(t *testing.T, document string) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", map[string]any{
 		"body": "A comment the tour reads back.",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -463,11 +463,7 @@ func (tour *RouteTour) SlugOf(t *testing.T, artifact string) string {
 
 func (tour *RouteTour) FirstBlock(t *testing.T, document string) string {
 	t.Helper()
-	read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read the blocks of %s: %d %s", document, read.Code, read.Body.String())
-	}
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, read)
+	blocks := apitest.DocumentBlocks(t, tour.Handler, document, "alice")
 	if len(blocks) == 0 {
 		t.Fatalf("the document %s holds no block", document)
 	}

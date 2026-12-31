@@ -78,8 +78,8 @@ func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number
 	header := asUser(dispatchTestLogin)
 	header.Set("Dispatch-Trees", "1")
 	var reads [2]pastVersionAnswer
-	for index, query := range []string{"", "?blocks=true"} {
-		target := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + query
+	for index, query := range []string{"", "?include=blocks"} {
+		target := "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + query
 		answer := p.send(t, http.MethodGet, target, "", header)
 		if answer.status != http.StatusOK {
 			t.Fatalf("read %s: %s", target, answer)
@@ -95,7 +95,7 @@ func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number
 	plainIDs, paths := blockIDsOf(plain.Tree)
 	blockedIDs, _ := blockIDsOf(blocked.Tree)
 	if plain.Markdown != blocked.Markdown || !slices.Equal(plainIDs, blockedIDs) {
-		t.Errorf("version %d reads %q with the block ids %q (%q) without blocks=true, and %q with the block ids %q with it; want one text and one id for each block",
+		t.Errorf("version %d reads %q with the block ids %q (%q) without include=blocks, and %q with the block ids %q with it; want one text and one id for each block",
 			number, plain.Markdown, plainIDs, paths, blocked.Markdown, blockedIDs)
 	}
 	return plain
@@ -104,7 +104,7 @@ func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number
 func downloadPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number int) string {
 	t.Helper()
 	answer := p.send(t, http.MethodGet,
-		"/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number)+"?download=true", "", asUser(dispatchTestLogin))
+		"/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number)+"?download=true", "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		t.Fatalf("download version %d: %s", number, answer)
 	}
@@ -181,7 +181,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"PVID","name":"Past version ids"}`, http.StatusCreated)
 	issue, artifactID := createCensusIssue(t, previous, "PVID", "A past version's ids", pastVersionDocument(1))
 	for round := 2; round <= 3; round++ {
-		previous.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
+		previous.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
 			"op": "replace", "find": fmt.Sprintf("round %d", round-1), "with": fmt.Sprintf("round %d", round),
 		}}}), http.StatusOK)
 		settledDocument(t, ctx, previous, database, artifactID)
@@ -213,7 +213,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
-	current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
+	current.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", encodeJSON(t, map[string]any{"ops": []map[string]string{{
 		"op": "replace", "find": "A second paragraph.", "with": "A second paragraph, this head's.",
 	}}}), http.StatusOK)
 	settledDocument(t, ctx, current, database, artifactID)

@@ -191,7 +191,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:recipient' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
-	projectDoc := f.write(t, "/api/v1/projects/RECIP/artifacts", map[string]any{"name": "guide.md", "content": "# Guide\n\nbefore\n"}, false)
+	projectDoc := f.write(t, "/api/v2/projects/RECIP/artifacts", map[string]any{"name": "guide.md", "content": "# Guide\n\nbefore\n"}, false)
 	f.projectDocument = projectDoc["artifact"].(map[string]any)["id"].(string)
 	f.ask = f.write(t, "/api/v1/issues/"+f.issue+"/asks", map[string]any{"question": "Which delivery should change?"}, false)["id"].(string)
 	f.comment = f.write(t, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Review this delivery."}, false)["id"].(string)
@@ -897,7 +897,7 @@ func TestWriteRecipientsCrossPreferenceReplayKeepsOld204(t *testing.T) {
 func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	response := f.request(t, http.MethodPost, "/api/v1/artifacts/"+f.projectDocument+"/approval-requests", map[string]any{
+	response := f.request(t, http.MethodPost, "/api/v2/artifacts/"+f.projectDocument+"/approval-requests", map[string]any{
 		"actor": model.Actor{Kind: "session", ID: "recipient"},
 	}, true, uuid.NewString(), false)
 	answer := audienceOf(t, response)

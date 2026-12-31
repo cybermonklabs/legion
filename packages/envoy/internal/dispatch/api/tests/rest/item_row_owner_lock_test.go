@@ -559,7 +559,7 @@ func readyApprovalRequest(t *testing.T) apitest.LockedItemWrite {
 	return fixture.RouteWrite(t, "the approval ask it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+fixture.ArtifactID+"/approval-requests",
+				"/api/v2/artifacts/"+fixture.ArtifactID+"/approval-requests",
 				map[string]any{"summary": "Caps retries at three attempts.", "actor": apitest.SessionActor()})
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -578,7 +578,7 @@ func readyApprovalHandBack(t *testing.T) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Approval hand-back", "A spec.\n")
 	opened := apitest.SessionRequest(t, fixture.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+fixture.ArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+fixture.ArtifactID+"/approval-requests",
 		map[string]any{"summary": "Names the existing proposal.", "actor": apitest.SessionActor()})
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("open the approval request this row hands back: status=%d body=%s",
@@ -594,7 +594,7 @@ func readyApprovalHandBack(t *testing.T) apitest.LockedItemWrite {
 	return fixture.RouteWrite(t, "the approval ask row it hands back",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+fixture.ArtifactID+"/approval-requests",
+				"/api/v2/artifacts/"+fixture.ArtifactID+"/approval-requests",
 				map[string]any{"summary": "Clarifies the rollout.", "actor": apitest.SessionActor()})
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
