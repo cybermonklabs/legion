@@ -150,7 +150,9 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if err != nil {
 		return faulted(OmpFailed, "%v", err)
 	}
-	if _, err := r.client.Ready(ctx); err != nil {
+	readyCtx, readyCancel := context.WithTimeout(ctx, commandWait)
+	defer readyCancel()
+	if _, err := r.client.Ready(readyCtx); err != nil {
 		return r.broke(ctx, parent, "start", err)
 	}
 	r.ready = true
