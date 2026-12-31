@@ -79,8 +79,8 @@ func sameWrittenMarks(left, right []Mark) bool {
 
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
 
-// AnchorsOnTextOf returns the comment, suggestion and ask marks that all the text of r with the mark of carries, that mark among
-// them. It leaves out of the question the text of r without that mark.
+// AnchorsOnTextOf reads only the text of r that carries the mark of. It returns the comment, suggestion and ask marks that stand
+// on all of that text, which include that mark itself.
 func AnchorsOnTextOf(doc *Node, r Range, of MarkRef) []Mark {
 	anchors, _ := marksCovering(doc, r, func(node *Node) bool {
 		return slices.ContainsFunc(node.Marks, func(mark Mark) bool { return mark.Type == of.Type && mark.Attrs.ID().Value() == of.ID })

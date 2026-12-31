@@ -286,9 +286,8 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 		inside := slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, marked[0].Content) })
 		own := slices.DeleteFunc(slices.Clone(quoted), func(place quotedPlace) bool { return !overlap(place.Range, marked[0].Content) })
 		if len(quoted) == 0 {
-			return together(slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool {
-				return !slices.ContainsFunc(inside, func(own markedPart) bool { return own.run == part.run })
-			}))
+			first, last := inside[0].run, inside[len(inside)-1].run
+			return together(slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return part.run < first || last < part.run }))
 		}
 		if len(own) > 0 {
 			quoted = own
