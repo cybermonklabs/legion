@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -52,6 +53,8 @@ const apiTimeout = 30 * time.Second
 const recheckInterval = 500 * time.Millisecond
 
 type Runtime struct {
+	launcherconn.Agents
+
 	namespace, project, image, storageClass string
 	dispatchProject                         string
 
@@ -418,7 +421,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
-	r.launchers.reported = r.launcherReported
+	r.launchers.Reported = r.launcherReported
+	r.Agents = r.launchers.Agents()
 	r.podShapes = podShapes(r)
 	return r, nil
 }
@@ -853,7 +857,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 		r.forgetIf(loc)
 		return nil
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	if connected && (state.Child == nil || state.Child.Generation != loc.Sandbox.Generation) {
 		r.forgetIf(loc)
 		return nil
@@ -871,7 +875,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -885,7 +889,7 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if loc.Sandbox.Generation != generation {
 		return false, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	if connected {
 		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
 	}
@@ -950,7 +954,7 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	privatePID := !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
 	restarted := privatePID && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
 		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
-	return r.launchers.nativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
+	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
 }
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
@@ -967,7 +971,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	command := r.stopFrame(generation)
 	command.ID = "prove-" + command.ID
 	command.ProveScope = true
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
 		return err
 	}
 	r.forgetIf(loc)
@@ -1023,7 +1027,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	}
 	if k.Locator != nil {
 		if err := r.Stop(ctx, *k.Locator); err != nil {
-			state, connected := r.launchers.state(k.Claim, k.Locator.Sandbox.PodUID)
+			state, connected := r.launchers.State(k.Claim, k.Locator.Sandbox.PodUID)
 			if !connected || !exitedGeneration(state, k.Locator.Sandbox.Generation) {
 				return err
 			}

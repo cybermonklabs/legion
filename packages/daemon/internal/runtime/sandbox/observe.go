@@ -72,7 +72,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if len(lackedRoles(builtRoles(pod.Spec), []claim.Role{launcherOf(slot)})) > 0 {
 		return runtime.Locator{}, false, nil
 	}
-	state, connected := r.launchers.state(token, string(pod.UID))
+	state, connected := r.launchers.State(token, string(pod.UID))
 	if !connected {
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
@@ -256,7 +256,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if status == nil {
 		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	exited := exitedGeneration(state, loc.Sandbox.Generation)
 	if connected && !exited && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
