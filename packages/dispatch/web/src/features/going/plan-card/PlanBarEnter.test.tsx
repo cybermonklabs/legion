@@ -174,8 +174,9 @@ test("Enter on a hit picked with the arrows opens it at once, also when the word
   try {
     await typeWords(bar, "list builds");
     await flush();
-    await bar.user.keyboard("{ArrowDown}");
+    await bar.user.keyboard("{ArrowDown}{ArrowUp}");
     await flush();
+    expect(box().getAttribute("aria-activedescendant")).toBe("search-option-issue-DEMO-3");
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(bar.onClose).toHaveBeenCalled();

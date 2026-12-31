@@ -29,12 +29,14 @@ export type FileNewIssue = (
 
 export function useNewIssueOffer({
   file = fileNewIssue,
+  listed = [],
   offered,
   onOpen,
   project,
   words,
 }: {
   readonly file?: FileNewIssue;
+  readonly listed?: readonly string[];
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
   readonly project: string | undefined;
@@ -47,10 +49,15 @@ export function useNewIssueOffer({
     enabled: offered && project !== undefined,
   });
   const [here, setState] = useWordsState<OfferState>(words);
-  if (!offered || project === undefined || settings.data === undefined) {
+  const filed = here?.kind === "made" ? here.filed : undefined;
+  if (
+    !offered ||
+    project === undefined ||
+    settings.data === undefined ||
+    (filed !== undefined && listed.includes(filed.issue.key))
+  ) {
     return here === undefined ? undefined : { row: undefined, said: <NewIssueSaid state={here} /> };
   }
-  const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
     const settled = settings.data;
     setState({ kind: "making", words });

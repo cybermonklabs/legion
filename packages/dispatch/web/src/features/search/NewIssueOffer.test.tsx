@@ -135,19 +135,19 @@ function openBar(settings: { label: string; session: string }): Stubs {
 async function offerFor(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.paste(words);
-  return await waitFor(() =>
-    screen.getByRole("option", { name: `File as a new issue in CORE: ${words}` })
-  );
+  await waitFor(() => expect(screen.getByText(/^No results for/u)).toBeTruthy());
+  return screen.getByRole("option", { name: `File as a new issue in CORE: ${words}` });
 }
 
-test("a question that matched nothing is left to the hits, and Enter files nothing", async () => {
+test("a question that matched nothing keeps File below, unchosen, and Enter files nothing", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
   try {
     await user.click(screen.getByRole("combobox", { name: "Search" }));
     await user.paste("which evals are in this project");
     await waitFor(() => expect(screen.getByText(/^No results for/u)).toBeTruthy());
-    expect(screen.queryByRole("option", { name: /^File as a new issue/u })).toBeNull();
+    const file = screen.getByRole("option", { name: /^File as a new issue/u });
+    expect(file.getAttribute("aria-selected")).toBe("false");
     await user.keyboard("{Enter}");
     expect(bar.createIssue).not.toHaveBeenCalled();
   } finally {
