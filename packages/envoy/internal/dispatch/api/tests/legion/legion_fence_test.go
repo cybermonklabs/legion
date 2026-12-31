@@ -2133,6 +2133,57 @@ func TestAStaleEpochAtCommitIsAnsweredOnce(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 }
 
+// TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait: a daemon's message
+// (POST /api/v2/issues/{key}/messages, whose handler runs again when a block schema is installed
+// before its write is stored) waits at its commit behind a raise from 2 to 3 that holds the gate, and
+// a schema is installed during that wait. Once the raise commits, the write answers 409 STALE_EPOCH
+// from the one run of its handler: the fence counts one transaction refused, no message is stored and
+// the key keeps no row. A message stored before under another key has recorded the session's use, so
+// the transaction that waits is the message's own.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait(t *testing.T) {
+	apitest.UseServedBlockSchema(t)
+	rig := newFenceRig(t)
+	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+	message := func(key string) *http.Request {
+		request := rig.daemonWrite(t, http.MethodPost, "/api/v2/issues/"+rig.issues[fenceTestProject]+"/messages", 2,
+			map[string]any{"body": "A notice of the daemon."})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return request
+	}
+	apitest.WantStatus(t, "the message before the raise", rig.Serve(message("a-message-before-the-raise")), http.StatusCreated)
+	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from messages`) }
+	messages, checks := stored(), rig.checkCounts(t)
+	var runs atomic.Int64
+	*api.ServerDecodedWriteSteppedForTest(rig.Served) = func() { runs.Add(1) }
+
+	const key = "a-message-behind-the-raise"
+	reached, release := rig.raise.arm(t)
+	raise := rig.sent(rig.raiseBy(t, fenceTestProject, 3))
+	testwait.Receive(t, "the raise to 3 to hold the gate", reached)
+	written := rig.sent(message(key))
+	borrowedWaitForGate(t, rig.Database.Pool, "the message", written, 0)
+	if err := pmdoc.Install(apitest.SchemaWithAttribute(t, "check", "surface", apitest.HideFromMarkdown)); err != nil {
+		t.Fatalf("install a schema while the message waits at the gate: %v", err)
+	}
+	release()
+	requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raise), fenceTestProject, 3)
+	requireFenceRefusal(t, "the message behind the raise", testwait.Receive(t, "the message", written),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	if got := runs.Load(); got != 1 {
+		t.Errorf("the message's handler ran %d times, want once", got)
+	}
+	if got := stored(); got != messages {
+		t.Errorf("the refused message left %d messages, want %d", got, messages)
+	}
+	if rows := rig.keyRows(t, key); rows != 0 {
+		t.Errorf("the refused message left %d rows of its key, want none", rows)
+	}
+	rig.requireChecksCounted(t, "the message behind the raise", checks,
+		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+}
+
 // TestARefusalAtCommitLeavesTheKeyToTheNewLeader: an Idempotency-Key keeps no 409 STALE_EPOCH that a
 // daemon write gets at its commit, since the refusal holds for that write's epoch alone and the next
 // leader sends an outbox row's write again under the same key.

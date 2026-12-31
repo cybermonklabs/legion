@@ -620,7 +620,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 	}
 }
 
-func borrowedWaitForGate(t *testing.T, observer pgx.Tx, what string, answered <-chan *httptest.ResponseRecorder, longerThan time.Duration) {
+func borrowedWaitForGate(t *testing.T, observer store.Queryer, what string, answered <-chan *httptest.ResponseRecorder, longerThan time.Duration) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what+" to wait for the fence's gate", what, answered, func() (bool, bool) {
 		var waits bool

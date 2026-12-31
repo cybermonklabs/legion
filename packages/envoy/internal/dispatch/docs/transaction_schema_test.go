@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -113,6 +114,75 @@ func TestAnInstallDuringABeforeCommitStepRepeatsTheTransaction(t *testing.T) {
 			}
 			if rows != 1 || attempt != 2 || !marked || steps != 2 {
 				t.Fatalf("stored rows=%d attempt=%d marked=%t after %d steps, want only the second attempt, marked by the second step", rows, attempt, marked, steps)
+			}
+		})
+	}
+}
+
+// TestAnInstallDoesNotRepeatAnAttemptThatAnswersTheFencesRefusal: a schema is installed while the
+// fence's step of the first attempt runs, and the step refuses each transaction. An attempt that
+// returns that refusal is the last, whether its transaction is fenced by the schema too or is one of
+// its own on the pool. An attempt that drops the refusal, and whose own transaction the new schema
+// then refuses, is repeated, and the repeat returns the fence's refusal.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnInstallDoesNotRepeatAnAttemptThatAnswersTheFencesRefusal(t *testing.T) {
+	ofItsOwn := func(_ context.Context, tx pgx.Tx) pgx.Tx { return tx }
+	for _, tc := range []struct {
+		name     string
+		dropped  bool
+		begin    func(ctx context.Context, tx pgx.Tx) pgx.Tx
+		attempts int
+	}{
+		{name: "a transaction the schema fences too", begin: FenceTransactionSchema, attempts: 1},
+		{name: "a transaction of its own", begin: ofItsOwn, attempts: 1},
+		{name: "a dropped refusal before the schema's", dropped: true, begin: FenceTransactionSchema, attempts: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := serveCalloutKindUncreatable(t)
+			if _, err := database.Pool.Exec(context.Background(), `create table transaction_schema_probe (attempt integer)`); err != nil {
+				t.Fatal(err)
+			}
+			refusal := fmt.Errorf("a raise overtook the write: %w", store.ErrFenceRefused)
+			attempts := 0
+			ctx := store.WithFenceStep(context.Background(), func(context.Context, pgx.Tx) error {
+				if attempts == 1 {
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+						return err
+					}
+				}
+				return refusal
+			})
+			write := func(ctx context.Context, begin func(context.Context, pgx.Tx) pgx.Tx) error {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				tx = begin(ctx, tx)
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ($1)`, attempts); err != nil {
+					return err
+				}
+				return tx.Commit(ctx)
+			}
+			_, err := UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+				attempts++
+				if tc.dropped {
+					if err := write(ctx, ofItsOwn); !errors.Is(err, refusal) {
+						return struct{}{}, fmt.Errorf("the dropped write answered %w, want the fence's refusal", err)
+					}
+				}
+				return struct{}{}, write(ctx, tc.begin)
+			})
+			if attempts != tc.attempts || !errors.Is(err, refusal) {
+				t.Fatalf("%d attempts answered %v, want %d and the fence's refusal", attempts, err, tc.attempts)
+			}
+			var rows int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from transaction_schema_probe`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 0 {
+				t.Fatalf("the refused transactions stored %d rows, want none", rows)
 			}
 		})
 	}
