@@ -14,6 +14,7 @@ type printedDeclaration struct {
 	NoRequestKey        *bool  `json:"no_request_key"`
 	CallerIntrospection *bool  `json:"caller_introspection"`
 	AnswersAsOf         *bool  `json:"answers_as_of"`
+	KeepsNoRefusal      *bool  `json:"keeps_no_refusal"`
 }
 
 func routeDeclarations(t *testing.T) []printedDeclaration {
@@ -29,8 +30,8 @@ func routeDeclarations(t *testing.T) []printedDeclaration {
 		t.Fatalf("read route declarations: %v", err)
 	}
 	for _, row := range printed.Routes {
-		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil {
-			t.Fatalf("%s %s is printed without no_request_key, caller_introspection or answers_as_of", row.Method, row.Path)
+		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil || row.KeepsNoRefusal == nil {
+			t.Fatalf("%s %s is printed without no_request_key, caller_introspection, answers_as_of or keeps_no_refusal", row.Method, row.Path)
 		}
 	}
 	return printed.Routes
@@ -70,10 +71,10 @@ func TestRouteDeclarationsListsTheRoutesOfGETAPIV2InItsOrder(t *testing.T) {
 
 func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 	t.Parallel()
-	type marks struct{ noRequestKey, callerIntrospection, answersAsOf bool }
+	type marks struct{ noRequestKey, callerIntrospection, answersAsOf, keepsNoRefusal bool }
 	got := map[string]marks{}
 	for _, row := range routeDeclarations(t) {
-		got[row.Method+" "+row.Path] = marks{*row.NoRequestKey, *row.CallerIntrospection, *row.AnswersAsOf}
+		got[row.Method+" "+row.Path] = marks{*row.NoRequestKey, *row.CallerIntrospection, *row.AnswersAsOf, *row.KeepsNoRefusal}
 	}
 	for name, want := range map[string]marks{
 		"POST /api/v2/delivery-rank":                {noRequestKey: true},
@@ -84,6 +85,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"POST /api/v2/issues":                       {},
 		"GET /api/v2/me/inbox":                      {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}":                {answersAsOf: true},
+		"POST /api/v2/issues/{key}/lenses":          {keepsNoRefusal: true},
 	} {
 		have, listed := got[name]
 		if !listed {
@@ -91,7 +93,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 			continue
 		}
 		if have != want {
-			t.Errorf("%s: no_request_key, caller_introspection and answers_as_of are %+v, want %+v", name, have, want)
+			t.Errorf("%s: no_request_key, caller_introspection, answers_as_of and keeps_no_refusal are %+v, want %+v", name, have, want)
 		}
 	}
 }

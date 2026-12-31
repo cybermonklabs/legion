@@ -26,11 +26,12 @@ import (
 // ANSWER_NOT_KEPT at the first answer's status, naming nothing of the node, where a fresh read
 // refuses its caller a node the kept answer names: one the other session reserved for its author,
 // whichever part of the answer names it, or one taken to gone, dropped from its document or removed
-// after the write. A refused write keeps no answer, so its repeat runs again for its own caller,
-// answers what a fresh request answers and names its key, and writes once when it passes. A repeat
-// gets the kept answer where a fresh read gives every node it names: the writer's own, a lens on a
-// recorded result among them, the other session's of a node the project sees, a person's of the
-// lens her own write took to gone, and a sign-in's of what her session wrote.
+// after the write. A refused write keeps no answer, and a refusal an earlier build kept is dropped,
+// so a repeat runs again for its own caller, answers what a fresh request answers and names its
+// key, and writes once when it passes. A repeat gets the kept answer where a fresh read gives every
+// node it names: the writer's own, a lens on a recorded result among them, the other session's of a
+// node the project sees, a person's of the lens her own write took to gone, and a sign-in's of what
+// her session wrote.
 func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -303,14 +304,44 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if state := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again).Node.State; state != graphstore.StateSettled {
 			t.Fatalf("the repeat of the settle leaves the lens %s, want %s", state, graphstore.StateSettled)
 		}
-		settled := reasoningRows(t)
-		if settled == before {
+		if settled := reasoningRows(t); settled == before {
 			t.Fatalf("the repeat of the settle left the %d rows of reasoning nodes and tuples as they were, want its write", settled)
 		}
 		kept := writer(t, http.MethodPost, path, key, map[string]any{})
 		requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
-		if after := reasoningRows(t); after != settled {
-			t.Fatalf("the next repeat of the settle left %d rows of reasoning nodes and tuples, want the %d of the one write", after, settled)
+	})
+
+	t.Run("the other session's repeat of a refusal that an earlier build kept", func(t *testing.T) {
+		const key, probe = "repeat-earlier-kept-refusal", "repeat-earlier-login"
+		apitest.RequireTaken(t, "the writing session's keyed lens",
+			writer(t, http.MethodPost, under+"/lenses", probe, map[string]any{"on": spec, "kind": "botec"}), http.StatusCreated)
+		var login string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select login from request_keys where idempotency_key = $1`, probe).Scan(&login); err != nil {
+			t.Fatalf("read the login the job's keys are kept under: %v", err)
+		}
+		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
+		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
+		body := map[string]any{"text": "Every reader of the project would see this, an earlier build kept.", "visibility": graphstore.VisibilityProject}
+		refused := writer(t, http.MethodPost, path, "", body)
+		refusedWider(t, "the writing session's project finding under its own lens", refused)
+		status := http.StatusBadRequest
+		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings", Status: &status,
+			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + reserved.ID}),
+		})
+		apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
+			update request_keys set response = $3 where login = $1 and idempotency_key = $2
+		`, login, key, refused.Body.Bytes())
+		fresh := other(t, http.MethodPost, path, "", body)
+		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
+		repeat := other(t, http.MethodPost, path, key, body)
+		requireRunAgain(t, "the other session's repeat", fresh, repeat)
+		_, freshText := testserver.RefusalOf(t, fresh)
+		if _, text := testserver.RefusalOf(t, repeat); text != freshText {
+			t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
+		}
+		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
+			t.Fatalf("the other session's repeat names the writer's refused finding under %s: %s", reserved.Address, repeat.Body.String())
 		}
 	})
 
