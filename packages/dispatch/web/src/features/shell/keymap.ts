@@ -109,7 +109,7 @@ interface Registration {
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
 
-const MODIFIER_KEYS: Record<string, true> = {
+export const MODIFIER_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
   Control: true,
@@ -294,6 +294,7 @@ export interface KeymapOptions {
 export interface Keymap {
   actions(): KeymapAction[];
   describe(): KeyBindingDescription[];
+  dropPending(): void;
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
@@ -549,6 +550,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return [...described.values()];
     },
+    dropPending: clearPending,
     effectOf(event) {
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {
