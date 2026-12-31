@@ -113,21 +113,22 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	var raw struct {
 		Message json.RawMessage `json:"message"`
 	}
+	type listed struct {
+		ID          string `json:"task_id"`
+		Description string `json:"description"`
+		Parent      string `json:"parent_task_id"`
+		Ambient     bool   `json:"ambient"`
+		Type        string `json:"task_type"`
+	}
 	var message struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		State   string `json:"state"`
-		Command string `json:"command_uuid"`
-		Status  int    `json:"error_status"`
-		Phase   string `json:"status"`
-		Prompts []any  `json:"user_message_uuids"`
-		Tasks   []struct {
-			ID          string `json:"task_id"`
-			Description string `json:"description"`
-			Parent      string `json:"parent_task_id"`
-			Ambient     bool   `json:"ambient"`
-			Type        string `json:"task_type"`
-		} `json:"tasks"`
+		Type    string   `json:"type"`
+		Subtype string   `json:"subtype"`
+		State   string   `json:"state"`
+		Command string   `json:"command_uuid"`
+		Status  int      `json:"error_status"`
+		Phase   string   `json:"status"`
+		Prompts []any    `json:"user_message_uuids"`
+		Tasks   []listed `json:"tasks"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -159,19 +160,24 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.jobs, c.subagents = nil, false
 		for _, task := range message.Tasks {
 			c.subagents = c.subagents || task.Type == "local_agent"
-			if task.Parent != "" || task.Ambient { // A subagent's own jobs are not the agent's.
+			// While a subagent is in the list, it stands for its own jobs too. It leaves the list with the end of its turn,
+			// also when it waits for a job of its own, which wakes it later.
+			if task.Ambient || slices.ContainsFunc(message.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
 			}
 			// A subagent that gets a further task runs under the same task ID again.
 			run := "job:" + task.ID + "#"
 			job := agentrun.Job{ID: run + strconv.FormatInt(time.Now().UnixMilli(), 10), Name: task.Description + " (" + task.ID + ")"}
+			if task.Parent != "" {
+				job.Name += " of the subagent " + task.Parent
+			}
 			if at := slices.IndexFunc(before, func(known agentrun.Job) bool { return strings.HasPrefix(known.ID, run) }); at >= 0 {
 				job.ID = before[at].ID
 			}
 			c.jobs = append(c.jobs, job)
 		}
 		for _, job := range before {
-			if !slices.ContainsFunc(c.jobs, func(runs agentrun.Job) bool { return runs.ID == job.ID }) {
+			if !slices.ContainsFunc(message.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
 				c.unread = append(c.unread, job)
 			}
 		}

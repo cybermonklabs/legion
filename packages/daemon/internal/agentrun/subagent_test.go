@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,70 @@ func TestThereIsAJobOrATurnFromAJobsStartToTheEndOfTheTurnWithItsResult(t *testi
 				if reads.Load() == 0 || gaps.Load() != 0 {
 					t.Fatalf("in %d of %d reads the journal had neither the job nor a turn", gaps.Load(), reads.Load())
 				}
+			})
+		})
+	}
+}
+
+// A subagent can end its turn while a command of its own runs. Claude Code then tells the agent that the subagent waits,
+// and wakes the subagent when the command ends.
+func TestACommandThatASubagentLeftRunningCounts(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]bool{"the command ends": false, "the launcher dies": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const look, build = "Look (a1)", "Build (b1) of the subagent a1"
+				subagent := map[string]any{"task_id": "a1", "task_type": "local_agent", "description": "Look"}
+				command := map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "Build", "parent_task_id": "a1"}
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Begin." {
+						return agentruntest.Outcome{}
+					}
+					r.agent.Tasks(subagent)
+					return agentruntest.Outcome{Subagent: true}
+				}
+				hears := func() { r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }) }
+				counts := func(when string, want ...string) {
+					t.Helper()
+					pass(time.Second)
+					kept, err := r.readJournal()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = kept.Close() }()
+					var got []string
+					for _, held := range kept.Held() {
+						got = append(got, held.Name)
+					}
+					if _, turn := kept.OpenTurn(); turn || !slices.Equal(got, want) {
+						t.Fatalf("%s: the journal holds the jobs %q, and a turn: %t, want %q and none", when, got, turn, want)
+					}
+				}
+				r.launch()
+				r.turn("m-1", "Begin.").next()
+				r.agent.Tasks(subagent, command)
+				counts("both run", look)
+				r.agent.Tasks(command)
+				hears()
+				counts("the subagent waits for its command", build)
+				if dies {
+					r.dies()
+					pass(time.Minute)
+					wantPrompts(t, r, "Begin.", "still ran then. Their results are not known, and a command among them may still run:\n\n- "+build+"\n\n")
+					return
+				}
+				r.agent.Tasks()
+				counts("the command ended", build)
+				r.agent.Tasks(subagent)
+				counts("the subagent works on", build, look)
+				r.agent.Tasks()
+				counts("the subagent ended", build, look)
+				hears()
+				counts("the agent has the result")
+				wantPrompts(t, r, "Begin.")
 			})
 		})
 	}

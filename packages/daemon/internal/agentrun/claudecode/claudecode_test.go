@@ -185,10 +185,27 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 		raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
 		return claude.Background()
 	}
+	const subagent = `{"task_id":"acca1d51b32894221","task_type":"local_agent","description":"Look"}`
 	ofASubagent := `{"task_id":"b2","task_type":"local_bash","description":"Other","parent_task_id":"acca1d51b32894221"}`
 	ofClaudeCode := `{"task_id":"b3","task_type":"local_bash","description":"Watch","ambient":true}`
-	if got := list(command + "," + ofASubagent + "," + ofClaudeCode); len(got) != 1 || got[0].Name != "Sleep (btcmzsq2v)" {
-		t.Errorf("the jobs are %+v, want the command", got)
+	for _, tc := range []struct {
+		tasks string
+		want  []string
+	}{
+		{command + "," + ofASubagent + "," + subagent + "," + ofClaudeCode, []string{"Sleep (btcmzsq2v)", "Look (acca1d51b32894221)"}},
+		{command + "," + ofASubagent, []string{"Sleep (btcmzsq2v)", "Other (b2) of the subagent acca1d51b32894221"}},
+		{command + "," + ofASubagent + "," + subagent, []string{"Sleep (btcmzsq2v)", "Look (acca1d51b32894221)"}},
+		{command, []string{"Sleep (btcmzsq2v)"}},
+	} {
+		list(tc.tasks)
+		raw(claude, requesting) // The model hears of the jobs that ended.
+		var got []string
+		for _, job := range claude.Background() {
+			got = append(got, job.Name)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("after the list %s the jobs are %q, want %q", tc.tasks, got, tc.want)
+		}
 	}
 	running := claude.Background()
 	list("")

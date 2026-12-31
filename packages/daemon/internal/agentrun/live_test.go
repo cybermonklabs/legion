@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -125,7 +126,34 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, program, r.rig, r.seen) })
 		}
 	}
+	t.Run("a subagent leaves a command running", func(t *testing.T) { r.subagentLeavesACommand(t) })
 	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
+}
+
+// subagentLeavesACommand lets a subagent end its turn while a command of its own runs. Claude Code tells the agent of
+// that in one turn, wakes the subagent when the command ends, and gives the agent its result in a turn after that.
+func (r *liveRun) subagentLeavesACommand(t *testing.T) {
+	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
+	r.liveTurn(t, fmt.Sprintf("Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true and with exactly "+
+		"the prompt \"Call your tool Bash once, with exactly the command `sleep 60; tee %s < /proc/sys/kernel/random/uuid` and with "+
+		"run_in_background true. Do not wait for it, call no other tool, and end your turn at once with the word WAITING. When you hear "+
+		"later that the command ended, read its output, and answer with that output only.\" Then end your turn at once. The subagent can "+
+		"tell you first that it waits: then do nothing, and end your turn. When it gives you the output later, write exactly that output "+
+		"into the file %s with one shell command, and then end your turn.", kept, file))
+	eventually(t, 50*time.Second, "the journal does not name the command of a subagent that waits", func() bool {
+		state, _ := os.ReadFile(filepath.Join(r.settings.Journal, "state.json"))
+		return bytes.Contains(state, []byte(" of the subagent ")) && r.daemon.last().Turn == ""
+	})
+	eventually(t, 4*time.Minute, "the agent did not write the command's output", func() bool {
+		got, _ := os.ReadFile(file)
+		made, _ := os.ReadFile(kept)
+		return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
+	})
+	eventually(t, 2*time.Minute, "the turn with the result did not end", func() bool { return r.daemon.last().Turn == "" })
+	time.Sleep(15 * time.Second)
+	wantNoGap(t, gap)
+	wantHeld(t, r.rig)
 }
 
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
@@ -279,13 +307,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
-	if longest, reads, err := gap(); err != nil || reads == 0 {
-		t.Errorf("nobody can say whether the journal always had a turn or a job: %d reads had one, and one failed: %v", reads, err)
-	} else if longest > 100*time.Millisecond {
-		t.Errorf("for %s the journal had neither a turn nor a job, and then a turn with the result came", longest)
-	} else {
-		t.Logf("the longest time in which the journal had neither a turn nor a job before the last turn: %s, in %d reads", longest, reads)
-	}
+	wantNoGap(t, gap)
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
@@ -690,8 +712,19 @@ func (r *rig) liveTurn(t *testing.T, text string) string {
 	return started.Turn
 }
 
+func wantNoGap(t *testing.T, gap func() (time.Duration, int, error)) {
+	t.Helper()
+	if longest, reads, err := gap(); err != nil || reads == 0 {
+		t.Errorf("nobody can say whether the journal always had a turn or a job: %d reads had one, and one failed: %v", reads, err)
+	} else if longest > 100*time.Millisecond {
+		t.Errorf("for %s the journal had neither a turn nor a job, and then a turn with the result came", longest)
+	} else {
+		t.Logf("the longest time in which the journal had neither a turn nor a job before the last turn: %s, in %d reads", longest, reads)
+	}
+}
+
 // recorder writes each update of the program into the run's directory, with the job's end that the
-// launcher read in it, and knows which subagents run.
+// launcher read in it, and each list of Claude Code's jobs, and knows which subagents run.
 type recorder struct {
 	agentrun.Program
 	updates *os.File
@@ -728,6 +761,13 @@ func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
 		p.subagents[line.Update.Session] = line.Update.State.State == "running"
 	}
 	return signal
+}
+
+func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if bytes.Contains(params, []byte("background_tasks_changed")) {
+		_, _ = fmt.Fprintf(p.updates, "{\"at\":%q,\"list\":%s}\n", time.Now().Format(time.RFC3339Nano), params)
+	}
+	return p.Program.Extension(method, params)
 }
 
 // subagent says whether any subagent of the agent runs.

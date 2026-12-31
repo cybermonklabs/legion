@@ -131,20 +131,27 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 // when its next turn begins (claude-agent-acp 0.120.1, dist/v1/acp-agent.js:3558-3560 and 3766-3768), as with
 // Outcome.Subagent.
 func (a *Agent) Jobs(kind string, ids ...string) {
-	a.mu.Lock()
-	served := a.live
-	a.mu.Unlock()
-	tasks := []map[string]any{}
+	var tasks []map[string]any
 	for _, id := range ids {
 		tasks = append(tasks, map[string]any{"task_id": id, "task_type": kind, "description": "Look"})
 	}
+	a.Tasks(tasks...)
+}
+
+// Tasks is Jobs with each job as Claude Code lists it.
+func (a *Agent) Tasks(tasks ...map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
 	served.mu.Lock()
 	served.subagents = 0
-	if kind == "local_agent" {
-		served.subagents = len(ids)
+	for _, task := range tasks {
+		if task["task_type"] == "local_agent" {
+			served.subagents++
+		}
 	}
 	served.mu.Unlock()
-	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
+	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...)})
 }
 
 // Raw sends these messages of Claude Code itself at once, outside the script of a turn.
