@@ -51,7 +51,7 @@ const asAsker = {
 };
 
 async function mintToken(name: string, scopes: readonly string[]): Promise<string> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify({ name, scopes }),
     headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
     method: "POST",
