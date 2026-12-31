@@ -146,7 +146,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				if err != nil {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
-					w.taskIssues.deferRead(hint)
 					continue
 				}
 				recoverClose = closed.Event != 0
