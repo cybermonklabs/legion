@@ -1,17 +1,24 @@
 package store
 
 import (
+	"strings"
 	"testing"
 )
 
 func TestSessionTuplesUpgradeAndDownOnAlreadyMigratedDatabase(t *testing.T) {
 	database := openTestStore(t)
-	down, err := migrationFiles.ReadFile("migrations/20261229080234_session_tuple_marks.down.sql")
-	if err != nil {
-		t.Fatal(err)
+	down := func() {
+		t.Helper()
+		for _, name := range []string{joinedRowSecurity, joinedFunctions, "20261229080234_session_tuple_marks"} {
+			file, err := migrationFiles.ReadFile("migrations/" + name + ".down.sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, _, _ := strings.Cut(name, "_")
+			changeRow(t, database, string(file)+"; delete from schema_migrations where version = "+version)
+		}
 	}
-	changeRow(t, database, string(down))
-	changeRow(t, database, `delete from schema_migrations where version=20261229080234`)
+	down()
 	changeRow(t, database, `insert into agent_sessions(id,person) values('upgrade-preimage','carol')`)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("apply new migration over an existing predecessor schema: %v", err)
@@ -20,7 +27,7 @@ func TestSessionTuplesUpgradeAndDownOnAlreadyMigratedDatabase(t *testing.T) {
 	if !sessionTupleMarked(t, database, "upgrade-preimage") {
 		t.Fatal("forward migration has no readable mark")
 	}
-	changeRow(t, database, string(down))
+	down()
 	changeRow(t, database, `insert into agent_sessions(id,person) values('rollback-preimage','carol')`)
 	var present bool
 	if err := database.Pool.QueryRow(t.Context(), `select to_regclass('public.session_tuple_marks') is not null`).Scan(&present); err != nil || present {

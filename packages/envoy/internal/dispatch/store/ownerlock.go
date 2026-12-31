@@ -178,7 +178,7 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 }
 
 func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
-	if err := readBeforeBound(results); err != nil {
+	if _, err := results.Exec(); err != nil {
 		return nil, err
 	}
 	rows, err := results.Query()

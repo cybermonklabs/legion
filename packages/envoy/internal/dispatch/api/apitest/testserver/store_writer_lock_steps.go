@@ -177,19 +177,19 @@ func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 		Name: "recordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
+				Name: "the run's row", Order: apitest.ProjectionStep,
+				Hold: holdTableWrites(r, "going_requests"), At: apitest.GoingRequestInsertStatement,
+				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
+			},
+			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
-				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
+				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.GoingRequestInsertStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{
 				Name: "the run's tuples", Order: apitest.TupleStep,
 				Hold: holdTableWrites(r, "graph_tuples"), At: apitest.TupleAppendStatement,
 				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the run's row", Order: apitest.ProjectionStep, Names: "the run's interaction node",
-				Hold: holdTableWrites(r, "going_requests"), At: apitest.GoingRequestInsertStatement,
-				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
 			},
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
@@ -211,20 +211,20 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 		Name: "appendGoingEvent",
 		Steps: []apitest.StoreStep{
 			{
+				Name: "the run's row", Order: apitest.ProjectionStep,
+				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
+					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
+				},
+				At:    graphstore.QuestionRowLockSQL,
+				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
+			},
+			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'interaction' and id = $1 for no key update`, run.Made.ID)
 				},
 				At:    graphstore.NodeRowLockSQL,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowShareMode}},
-			},
-			{
-				Name: "the run's row", Order: apitest.ProjectionStep,
-				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
-					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
-				},
-				At:    api.GoingNextFrameForTest,
-				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{
 				Name: "the frame's value", Order: apitest.TupleStep,
@@ -258,6 +258,14 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 		Name: "appendGoingEvent of a run with no node",
 		Steps: []apitest.StoreStep{
 			{
+				Name: "the run's row", Order: apitest.ProjectionStep,
+				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
+					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
+				},
+				At:    graphstore.QuestionRowLockSQL,
+				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
+			},
+			{
 				Name: "the run's interaction node, which it finds missing", Order: apitest.NodeStep,
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
 					if _, err := holder.Exec(ctx, "lock table graph_nodes in exclusive mode"); err != nil {
@@ -266,14 +274,6 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 				},
 				At:    graphstore.NodeRowLockSQL,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowShareMode}},
-			},
-			{
-				Name: "the run's row", Order: apitest.ProjectionStep,
-				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
-					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
-				},
-				At:    apitest.RunRowReadStatement,
-				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{
 				Name: "the run's interaction node and its author's", Order: apitest.NodeStep,
@@ -325,6 +325,14 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 		Name: "goRunGone",
 		Steps: []apitest.StoreStep{
 			{
+				Name: "the run's row", Order: apitest.ProjectionStep,
+				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
+					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
+				},
+				At:    api.GoingRunEndsForTest,
+				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
+			},
+			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'interaction' and id = $1 for no key update`, run.Made.ID)
@@ -341,14 +349,6 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 				Name: "the node's state tuple", Order: apitest.TupleStep,
 				Hold: holdTableWrites(r, "graph_tuples"), At: apitest.KeptCauseMoveStatement,
 				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the run's row", Order: apitest.ProjectionStep,
-				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
-					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
-				},
-				At:    apitest.GoingRunDeleteStatement,
-				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
 			},
 			{
 				Name: "the run's frame's row", Order: apitest.ProjectionStep,
@@ -759,16 +759,17 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 }
 
 func (r *StoreWriterRig) DocumentUpload() apitest.StoreWriter {
+	object := r.ObjectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]
 	return apitest.StoreWriter{
 		Name: "storeArtifact creating a document", ProjectKeyShare: true,
-		Steps: append(append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(r.Issue))},
-			r.ObjectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
+		Steps: []apitest.StoreStep{
+			apitest.OwnerLockStep(store.IssueOwner(r.Issue)), object[0], GivesItsKeys(object[1]),
 			r.newFenceStep(),
 			r.heldBlockNodesStep(),
 			r.blockRowsStep(),
 			r.eventAppendStep(),
-			r.blockTuplesStep(),
-		),
+			r.heldBlockTuplesStep(),
+		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			name := r.fresh("Lock steps upload")
 			return apitest.StoreWriterRun{
@@ -823,21 +824,21 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
-			{
+			GivesItsKeys(apitest.StoreStep{
 				Name: "the issue's row", Order: apitest.ProjectionStep, Names: nodes,
 				Hold: holdTableWrites(r, "issues"), At: "insert into issues (",
 				Takes: []apitest.TableLock{{Table: "issues", Mode: apitest.RowExclusiveMode}},
-			},
-			{
+			}),
+			GivesItsKeys(apitest.StoreStep{
 				Name: "the spec's row", Order: apitest.ProjectionStep, Names: nodes,
 				Hold: holdTableWrites(r, "artifacts"), At: "insert into artifacts (",
 				Takes: []apitest.TableLock{{Table: "artifacts", Mode: apitest.RowExclusiveMode}},
-			},
+			}),
 			r.newFenceStep(),
 			r.heldBlockNodesStep(),
 			r.blockRowsStep(),
 			r.eventAppendStep(),
-			r.blockTuplesStep(),
+			r.heldBlockTuplesStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			title := r.fresh("The lock steps of a created issue")
@@ -928,6 +929,22 @@ func (r *StoreWriterRig) blockTuplesStep() apitest.StoreStep {
 	step := r.tupleAppendStep()
 	step.Name = "the block index's tuple append"
 	step.Fenced = true
+	return step
+}
+
+func (r *StoreWriterRig) heldBlockTuplesStep() apitest.StoreStep {
+	step := r.blockTuplesStep()
+	step.Hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
+		t.Helper()
+		apitest.HoldStateUnderTheNextEvents(t, ctx, holder, run.Made.Kind, run.Made.ID, run.Made.State)
+	}
+	return step
+}
+
+// GivesItsKeys is step, the insert of a row that gives its keys to the rows stored about it before it: the insert takes
+// graph_tuples too, ahead of the append of its own tuples.
+func GivesItsKeys(step apitest.StoreStep) apitest.StoreStep {
+	step.Takes = append(step.Takes, apitest.TableLock{Table: "graph_tuples", Mode: apitest.RowExclusiveMode})
 	return step
 }
 

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-const repositoryItemClaimsVersion = 20261229080704
-
 func TestItemClaimMarksDoNotReadAbsentObjectsBeforeTheirStage(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, repositoryItemClaimsVersion-1)

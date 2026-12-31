@@ -143,6 +143,22 @@ var writtenAgain = map[string]string{
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
+	"function agent_sessions_row_security_propagate":                   "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function asks_row_security_propagate":                             "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function comments_row_security_propagate":                         "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function components_row_security_propagate":                       "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function events_row_security_propagate":                           "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function going_requests_row_security_propagate":                   "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function going_runs_row_security_propagate":                       "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function handoffs_row_security_propagate":                         "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function messages_row_security_propagate":                         "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function dispatch_lock_going_inputs":                              "the first one looks in every table that a run can name, and the later one only in those that its rows do name",
+	"function outbox_role_copy_expiries_row_security_stamp":            "the first one gives no keys to a row that copies an event for the readers of every project, and a later release has such events",
+	"function word_questions_row_security_stamp":                       "the first one gives no keys to a row that copies an event for the readers of every project, and a later release has such events",
+	"function write_suggestions_row_security_stamp":                    "the first one cannot read the nodes of the graph, which have no keys until a later release",
+	"trigger zz_row_security_propagate on components":                  "the first one also runs for a change of a component, whose project and id no writer changes",
+	"trigger zz_row_security_stamp on events":                          "the first one stands before events has the columns of a row about a repository",
+	"trigger zz_row_security_stamp_unfilled on events":                 "the first one stands before events has the columns of a row about a repository",
 }
 
 var (

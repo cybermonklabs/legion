@@ -377,6 +377,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	var moves []model.Event
 	if survivor == "" {
+		if err := lockAheadOfHead(ctx, tx, PullRequestHead{Repo: row.urlRepo, Number: row.number}, row.repo); err != nil {
+			return false, failed(err)
+		}
 		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
 			return false, failed(err)

@@ -28,7 +28,7 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 		if table.PullRequests == "" {
 			return "", fmt.Errorf("row security: %s finds an item by its number and does not say in PullRequests which numbers it holds, so its stamp cannot take their locks", name)
 		}
-		repository := "lower(" + table.repository() + ")"
+		repository := ItemRepositorySQL(table.repository())
 		looked = append(looked, "select 0 as place, "+itemLockKey(repository, "named.number")+" as key from (select "+listedPullRequestNumber+
 			" as number from jsonb_array_elements("+table.PullRequests+") listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = "+
 			repository+" and item.number = named.number)")
@@ -54,4 +54,27 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 	slices.Sort(read)
 	return "if tg_op = 'INSERT' or " + changedColumns(slices.Compact(read)) + " then\n  " +
 		sharedValueLocks("select distinct place, key from ("+strings.Join(looked, " union all ")+") looked where key is not null order by place, key") + "\nend if;\n", nil
+}
+
+const itemValueLocks = "20261230220011_item_value_locks"
+
+// ItemValueLockMigration renders the triggers by which a new item, and a new commit of one, waits for each row that looked for
+// it (stampValueSteps).
+func ItemValueLockMigration() RowSecurityMigration {
+	return RowSecurityMigration{
+		Name: itemValueLocks,
+		Up: `-- A row that finds no item of its pull request, or none with its commit, takes a shared lock on that number or commit. A new
+-- item or commit takes the lock alone, so it waits for such a row and then gives it its keys. The table lock lets every open
+-- insert end first: one from before these triggers would take no lock.
+set local lock_timeout = '500ms';
+lock table public.pull_request_item_heads, public.pull_request_items in share row exclusive mode nowait;
+` + ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", 0, "repo", "number") +
+			ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", 0, "repo", "number", "head_sha", "head_ref", "read_via"),
+		Down: `set local lock_timeout = '500ms';
+drop trigger pull_request_item_heads_value_lock on public.pull_request_item_heads;
+drop trigger pull_request_items_value_lock on public.pull_request_items;
+drop function public.pull_request_item_heads_value_lock();
+drop function public.pull_request_items_value_lock();
+`,
+	}
 }

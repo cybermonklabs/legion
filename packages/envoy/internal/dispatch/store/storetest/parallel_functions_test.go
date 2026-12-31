@@ -26,7 +26,8 @@ var unsafeWithReason = map[string]string{
 	"dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamp with time zone,timestamp with time zone,text,integer,tid[],text[],jsonb)": "" +
 		"it executes SQL that it builds, with title checks and BM25 scoring that are not parallel safe",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])": "it takes ordered key share locks and advisory locks",
-	"search_upkeep_try_slots(integer[])":                           "it stores missing slots and locks the rows of those that it takes",
+	"dispatch_lock_graph_inputs(text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])": "it takes ordered key share locks",
+	"search_upkeep_try_slots(integer[])": "it stores missing slots and locks the rows of those that it takes",
 }
 
 func unsafeReasons(t *testing.T) map[string]string {

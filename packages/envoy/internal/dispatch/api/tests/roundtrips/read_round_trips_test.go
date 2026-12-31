@@ -318,7 +318,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
+			case "store.KeepAndSetStatementTimeout", "refs.QueueAskBacklinkCounts",
 				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL":
 				continue
 			case "inboxsql.GateOpenAsks":

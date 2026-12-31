@@ -22,6 +22,7 @@ const OwnerReadsProjectRepositories OwnerRule = "read a private project's reposi
 // names, and the answer is those two facts, with no project or issue in it. It also reads the name
 // that a renamed repository has now, which the caller is judged by and never told.
 const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"
+
 // OwnerManagesProjectPrivacyState reads a project's privacy state and latest preparation, and
 // records a configured privacy store's acknowledgement, for a store that does not see the project.
 const OwnerManagesProjectPrivacyState OwnerRule = "read and acknowledge a private project's privacy state for a configured store"

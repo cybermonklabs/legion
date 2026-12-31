@@ -110,6 +110,8 @@ func GateReaderWorkerForTest(v *GateReader) **conflicts.Client { return &v.worke
 
 var GateResultsOfForTest = gateResultsOf
 
+var HeadLockBudgetForTest = headLockBudget
+
 var HoldsCheckStatesToPublishForTest = holdsCheckStatesToPublish
 
 type IssueChecksV2ForTest = issueChecksV2

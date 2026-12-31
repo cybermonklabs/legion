@@ -18,6 +18,7 @@ import (
 const requestPoolName = "request"
 
 type requestPart struct {
+	requestObservation
 	system     *Pool
 	form       settingsForm
 	itemClaims bool
@@ -96,7 +97,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		turns: system.turns, request: &requestPart{system: system, form: form, itemClaims: itemClaims},
+		turns: system.turns, request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form, itemClaims: itemClaims},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -300,7 +301,7 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 		return nil, nil, err
 	}
 	commit := p.itemClaimCommit()
-	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error {
+	return txStatement{ctx: ctx, tx: p.request.observed(tx, settings), sql: sql, args: args}, func(failed error) error {
 		if failed != nil {
 			return endStatement(ctx, tx, failed)
 		}

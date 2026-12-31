@@ -137,7 +137,7 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", nil
 	}
 	relation := pgx.Identifier{"public", name}.Sanitize()

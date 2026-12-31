@@ -18,7 +18,7 @@ import (
 // later migration takes them away.
 var stillOpenToRequests = []string{
 	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
-	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_runner_events",
+	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_runner_events",
 	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
 	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
 	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",
@@ -229,8 +229,9 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 	t.Parallel()
 	const first = "20261229080400_open_role.up.sql"
 	ahead := openMigratedTestStore(t, migrationBefore(t, openRoleMigration))
-	// The release before knows no table that its own file closes, and has the policies of issues itself.
-	unknown := []string{"issues"}
+	// The release before knows no table that its own file closes, has the policies of issues itself, and works in the tables
+	// of the repository observations as their owner alone.
+	unknown := []string{"issues", "github_repository_identity_cursor", "github_repository_observations"}
 	for _, migration := range shippedMigrations(t) {
 		for _, made := range regexp.MustCompile(`(?m)^create table public\.(\w+) \(`).FindAllStringSubmatch(migration.SQL, -1) {
 			if strings.Contains(migration.SQL, "\ncreate policy dispatch_row_security on public."+made[1]+" to dispatch_app using (false) with check (false);") {

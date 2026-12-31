@@ -2,9 +2,12 @@ package mergebotstore
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+const endedGroupProvesBase = 72 * time.Hour
 
 func (s *Store) TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	if len(heads) == 0 {
@@ -12,7 +15,8 @@ func (s *Store) TestedBases(ctx context.Context, repo string, heads []string) (m
 	}
 	rows, err := s.pool.Query(ctx, `
 		select head_sha, base_sha from merge_window_merge_groups
-		where repo = $1 and head_sha = any($2::text[]) and head_ref <> '' and base_sha <> ''`, repo, heads)
+		where repo = $1 and head_sha = any($2::text[]) and head_ref <> '' and base_sha <> ''
+			and (destroyed_at is null or destroyed_at >= now() - $3::interval)`, repo, heads, endedGroupProvesBase)
 	if err != nil {
 		return nil, err
 	}

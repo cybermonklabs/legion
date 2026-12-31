@@ -13,6 +13,15 @@ type repositoryLink struct {
 	index, migration string
 }
 
+func (l repositoryLink) tableIndex() tableIndex {
+	table, alias, _ := strings.Cut(strings.TrimPrefix(l.rows, "public."), " ")
+	column := func(sql string) string { return strings.ReplaceAll(sql, alias+".", "") }
+	return tableIndex{
+		table, l.index, "((" + column(l.repository) + "), (" + column(l.project) + "))\n    where " + column(l.held),
+		"Whether a hidden project names a repository must take one search of public." + table + ", however many rows name it.",
+	}
+}
+
 func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
 
 func gitHubRepositoryOfLink(url string) string {
@@ -82,7 +91,7 @@ var (
 		repositoryLink{
 			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
 			held:  gitHubRepositoryOfLink("naming_link.url") + " is not null",
-			index: "issue_external_links_repository_project",
+			index: "issue_external_links_repository_project", migration: "20261227134624",
 		},
 	)
 )
@@ -251,4 +260,29 @@ grant execute on ` + signature + ` to dispatch_app;
 
 func viewerRepositoriesDownSQL() string {
 	return "drop function public." + viewerClosedRepositories + "();\ndrop function public." + viewerHiddenNamedRepositories + "();\n"
+}
+
+// RepositoryLinkIndexMigrations renders the indexes of repository and project whose build must not hold up the writers of
+// their relation, and that of the GitHub item of a link, each in a migration of its own.
+func RepositoryLinkIndexMigrations() []RowSecurityMigration {
+	var migrations []RowSecurityMigration
+	concurrent := func(version string, index tableIndex) {
+		migrations = append(migrations, RowSecurityMigration{
+			Name: version + "_" + index.name,
+			Up: "-- pgmigrate:non-transactional\n-- " + index.why + "\ncreate index concurrently if not exists " + index.name +
+				"\n    on public." + index.table + " " + index.on + ";\n",
+			Down: "drop index concurrently if exists public." + index.name + ";\n",
+		})
+	}
+	for _, link := range repositoryNamings {
+		if link.migration != "" {
+			concurrent(link.migration, link.tableIndex())
+		}
+	}
+	concurrent("20261227134625", tableIndex{
+		"issue_external_links", "issue_external_links_item",
+		"((" + GitHubItemOfLink("url") + "))\n    where " + GitHubItemOfLink("url") + " is not null",
+		"Each settled pull request asks which issues link it, and must not read every link for that.",
+	})
+	return migrations
 }

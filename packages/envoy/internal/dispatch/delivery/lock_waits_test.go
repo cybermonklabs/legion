@@ -35,14 +35,17 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		`insert into pull_request_items (repo, number) values ('example/wait', 9) on conflict do nothing`,
 		`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
 			values ('example/wait', 90, 'pr_checks', 9, 'head-9', now(), now(), 'https://github.com/example/wait/actions/runs/90')`,
+		`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('example/wait', 'group-9', 'gh-readonly-queue/main/pr-9-base', 'base')`,
+		`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
+			values ('example/wait', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":9,"lower":[]}]', '[]', 'staging-9', now())`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("seed the rows that a write of a delivery locks: %v", err)
 		}
 	}
-	heldRow := func(table, column string, number int) func(context.Context, pgx.Tx) error {
+	heldRow := func(table, column string, value any) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error {
-			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and `+column+` = $1 for update`, number)
+			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and `+column+` = $1 for update`, value)
 			if err == nil && held.RowsAffected() != 1 {
 				err = fmt.Errorf("the test holds %d rows of %s, want 1", held.RowsAffected(), table)
 			}
@@ -117,8 +120,11 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "a delivery's commit (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_item_heads", "number", 9), Wait: aheadOfDelivery},
 		{Name: "a delivery's head (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_heads", "number", 9), Wait: aheadOfDelivery},
 		{Name: "a delivery's item (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_items", "number", 9), Wait: aheadOfDelivery},
+		{Name: "a delivery's merge group (lockRowsAheadOfDeliveries)", Hold: heldRow("merge_window_merge_groups", "head_sha", "group-9"), Wait: aheadOfDelivery},
+		{Name: "a delivery's staging (lockRowsAheadOfDeliveries)", Hold: heldRow("merge_bot_stagings", "sha", "staging-9"), Wait: aheadOfDelivery},
 		{Name: "a delivery's run (lockRowsAheadOfDeliveries)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: aheadOfDelivery},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})

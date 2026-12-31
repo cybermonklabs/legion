@@ -240,21 +240,23 @@ func TestAPushAndTheCIOfItsOldHeadDoNotDeadlock(t *testing.T) {
 				}})
 
 			var headSHA, former, conclusion string
+			var targets []string
 			var claims, parked int
 			if err := pool.QueryRow(ctx, `select
 					(select head_sha from pull_request_heads where repo = $1 and number = $2),
 					(select coalesce(string_agg(head_sha, ','), '') from pull_request_former_heads where repo = $1 and number = $2),
 					(select conclusion from ci_check_runs where check_run_id = $3),
+					(select target_project_keys from ci_check_runs where check_run_id = $3),
 					(select count(*) from applied_deliveries where delivery_id = 'crossing-completed'),
 					(select count(*) from ci_event_parked)`, repo, number, int64(runID)).
-				Scan(&headSHA, &former, &conclusion, &claims, &parked); err != nil {
+				Scan(&headSHA, &former, &conclusion, &targets, &claims, &parked); err != nil {
 				t.Fatalf("read what the crossing committed: %v", err)
 			}
 			if headSHA != formerH1 || former != formerH0 {
 				t.Errorf("the head is at %.4s with the former heads %q, want %.4s and %.4s", headSHA, former, formerH1, formerH0)
 			}
-			if conclusion != "success" {
-				t.Errorf("the check run concluded %q, want success", conclusion)
+			if conclusion != "success" || !slices.Equal(targets, []string{deliveryProject}) {
+				t.Errorf("the check run concluded %q for the projects %v, want success for %s", conclusion, targets, deliveryProject)
 			}
 			if claims != 1 || parked != 0 {
 				t.Errorf("the message left %d claims and %d parked rows, want one and none", claims, parked)
@@ -517,15 +519,18 @@ func TestAHeadWriteThatMovesNoIssueWaitsForNoOwnerLock(t *testing.T) {
 		t.Errorf("the push left the former heads %v, want %.4s once", former, formerH0)
 	}
 	var credited string
-	var claimed bool
+	var headKeyed, formerKeyed bool
 	var moves int
-	if err := pool.QueryRow(ctx, `select h.issue_key, h.issue_key = any(i.item_claim_issue_keys), (select count(*) from events where type = $3)
-		from pull_request_heads h join pull_request_items i on i.repo = lower(h.repo) and i.number = h.number
-		where h.repo = $1 and h.number = $2`, deliveryRepo, number, AttributionEventType).Scan(&credited, &claimed, &moves); err != nil {
+	if err := pool.QueryRow(ctx, `select h.issue_key, $3 = any(h.target_project_keys), $3 = any(f.target_project_keys),
+			(select count(*) from events where type = $4)
+		from pull_request_heads h join pull_request_former_heads f on f.repo = h.repo and f.number = h.number
+		where h.repo = $1 and h.number = $2`, deliveryRepo, number, deliveryProject, AttributionEventType).
+		Scan(&credited, &headKeyed, &formerKeyed, &moves); err != nil {
 		t.Fatalf("read what the push committed: %v", err)
 	}
-	if credited != issue || !claimed || moves != 0 {
-		t.Errorf("the head is credited to %q, which claims it: %t, after %d attribution events, want %s, true and 0", credited, claimed, moves, issue)
+	if credited != issue || !headKeyed || !formerKeyed || moves != 0 {
+		t.Errorf("the head is credited to %q with %s on its row %t and its former head %t after %d attribution events, want %s, true, true and 0",
+			credited, deliveryProject, headKeyed, formerKeyed, moves, issue)
 	}
 }
 
@@ -840,18 +845,20 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 
 	var credited string
 	var deploys, written, groups, departures int
+	var deployReached bool
 	if err := pool.QueryRow(ctx, `select
 			(select issue_key from pull_request_heads where repo = $1 and number = $2),
 			(select count(*) from deploys where source = 'delivery_run' and run_id = $3),
 			(select count(*) from events where project_key = $4 and type = $5),
 			(select count(*) from events where project_key = $4 and type = $6),
-			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2)`,
+			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2),
+			(select coalesce('GDGT' = any(target_project_keys), false) from deploys where source = 'delivery_run' and run_id = $3)`,
 		deliveryRepo, number, runID, deliveryProject, model.DeployWrittenEventType, model.GroupRecordedEventType).
-		Scan(&credited, &deploys, &written, &groups, &departures); err != nil {
+		Scan(&credited, &deploys, &written, &groups, &departures, &deployReached); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
-	if credited != to {
-		t.Errorf("the head is credited to %q, want %s", credited, to)
+	if credited != to || !deployReached {
+		t.Errorf("the head is credited to %q and its deploy carries the new project %t, want %s and true", credited, deployReached, to)
 	}
 	if deploys != 1 || written != 1 {
 		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWrittenEventType)
@@ -991,6 +998,33 @@ func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirCommits(t *testing.T) {
+	t.Parallel()
+	r := newItemProtectionRig(t)
+	const number = 933
+	for _, repo := range []string{gadgetsRepo, gadgetsRepo + ".git"} {
+		head := crossingHead(repo, number, r.own, formerH0, formerHeadsAt(0))
+		if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.settle(t)
+	push := func(repo string) crossingWriter {
+		return crossingWriter{repo, func(ctx context.Context, pool *store.Pool) error {
+			head := crossingHead(repo, number, r.own, formerH1, formerHeadsAt(20))
+			head.Before, head.FromEvent = formerH0, true
+			return UpsertPullRequestHead(ctx, pool, nil, head)
+		}}
+	}
+	crossBehindALock(t, r.pool, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
+		store.ValueLockKey("pull_request_item_heads", "'"+formerH1+"'")), push(gadgetsRepo), push(gadgetsRepo+".git"))
+	r.settle(t)
+	var heads int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from pull_request_heads where number = $1 and head_sha = $2`, number, formerH1).Scan(&heads); err != nil || heads != 2 {
+		t.Errorf("pushed heads = %d (%v), want both spellings", heads, err)
 	}
 }
 

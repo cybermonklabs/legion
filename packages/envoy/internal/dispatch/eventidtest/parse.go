@@ -26,7 +26,7 @@ func walkSQL(sql string, visitor *Visitor) error {
 	walker := sqlWalker{visitor: visitor}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
-		if err := walker.walkSQLValue(statement.stmt); err != nil {
+		if err := walker.walkSQLValue(readTree(statement.stmt)); err != nil {
 			return err
 		}
 	}
@@ -133,23 +133,15 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 }
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
-func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
-	if object, ok := objectFields(raw); ok {
-		for kind, body := range object {
-			if err := w.visitNode(kind, body); err != nil {
-				return err
-			}
-			if err := w.walkSQLValue(body); err != nil {
+func (w *sqlWalker) walkSQLValue(value treeValue) error {
+	for index, held := range value.values {
+		if value.names != nil {
+			if err := w.visitNode(value.names[index], held.raw); err != nil {
 				return err
 			}
 		}
-		return nil
-	}
-	if list, ok := rawList(raw); ok {
-		for _, value := range list {
-			if err := w.walkSQLValue(value); err != nil {
-				return err
-			}
+		if err := w.walkSQLValue(held); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -415,7 +407,7 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	outer, outerTree := w.integerVars, w.plpgsqlTree
 	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
 	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
-	return w.walkPLValue(json.RawMessage(tree))
+	return w.walkPLValue(readTree(json.RawMessage(tree)))
 }
 
 // plpgsqlFunction is what the walker reads of one routine of a parsed PL/pgSQL tree: its datums,
@@ -601,33 +593,27 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 	return pgquery.Scan(input)
 }
 
-func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
-	if object, ok := objectFields(raw); ok {
-		for kind, body := range object {
-			var err error
-			switch kind {
-			case "PLpgSQL_stmt_dynexecute":
-				err = w.readDynamicField(body, "query", true)
-			case "PLpgSQL_stmt_dynfors":
-				err = w.readDynamicField(body, "query", false)
-			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-				err = w.readDynamicField(body, "dynquery", false)
-			case "PLpgSQL_expr":
-				err = w.readPLExpression(body)
-			default:
-				err = w.walkPLValue(body)
-			}
-			if err != nil {
-				return err
-			}
+func (w *sqlWalker) walkPLValue(value treeValue) error {
+	for index, held := range value.values {
+		var kind string
+		if value.names != nil {
+			kind = value.names[index]
 		}
-		return nil
-	}
-	if list, ok := rawList(raw); ok {
-		for _, value := range list {
-			if err := w.walkPLValue(value); err != nil {
-				return err
-			}
+		var err error
+		switch kind {
+		case "PLpgSQL_stmt_dynexecute":
+			err = w.readDynamicField(held.raw, "query", true)
+		case "PLpgSQL_stmt_dynfors":
+			err = w.readDynamicField(held.raw, "query", false)
+		case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+			err = w.readDynamicField(held.raw, "dynquery", false)
+		case "PLpgSQL_expr":
+			err = w.readPLExpression(held.raw)
+		default:
+			err = w.walkPLValue(held)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -652,7 +638,7 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 	}
 	for field, value := range fields {
 		if field != name {
-			if err := w.walkPLValue(value); err != nil {
+			if err := w.walkPLValue(readTree(value)); err != nil {
 				return err
 			}
 		}

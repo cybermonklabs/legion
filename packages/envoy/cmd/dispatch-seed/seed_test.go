@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
@@ -104,6 +106,51 @@ const dropBeforeSearchTable = `
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue, artifact_versions_search_items_queue cascade;
 	drop table search_items_queue, search_items`
+
+var seedDoesWithout = []string{
+	"artifact_version_forms", "artifact_version_search", "artifact_version_text", "artifact_versions_copied",
+	"dispatch_lock_graph_inputs", "meaning_vectors_p_",
+}
+
+// TestTheOlderSchemaParsesEveryStatementOfTheSeed names at once each function, table and column that the seed needs and
+// the schema before the version form lacks: a seed of that schema stops at the first.
+func TestTheOlderSchemaParsesEveryStatementOfTheSeed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	unbounded, err := openSeedStore(ctx, databaseURLOf(t, storetest.Open(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unbounded.Pool.Close)
+	var sent storetest.SentStatements
+	seedAtOnce(t, oldSchemaScale, storetest.SentStore(t, unbounded, &sent))
+	older, err := storetest.OpenBeforeVersionForm(t).Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Release()
+	parsed, lacked := map[string]bool{}, map[string]string{}
+	for _, statement := range sent.Statements() {
+		if parsed[statement.SQL] {
+			continue
+		}
+		parsed[statement.SQL] = true
+		_, err := older.Conn().PgConn().Prepare(ctx, "", statement.SQL, nil)
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn) {
+			lacked[err.Error()] = statement.SQL
+		}
+	}
+	for _, lack := range slices.Sorted(maps.Keys(lacked)) {
+		if !slices.ContainsFunc(seedDoesWithout, func(name string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("the seed needs what the older schema lacks: %s, in\n%s", lack, lacked[lack])
+		}
+	}
+	for _, name := range seedDoesWithout {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(lacked)), func(lack string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("control: no statement of the seed names %s, so the list has nothing to leave out for it", name)
+		}
+	}
+}
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests

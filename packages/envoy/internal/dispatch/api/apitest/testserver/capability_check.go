@@ -198,8 +198,7 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 	}
 	expected := []string{
 		"begin isolation level read committed",
-		apitest.NormalizedStatement(store.SaveStatementTimeout),
-		apitest.NormalizedStatement(store.LiftDefaultStatementTimeout),
+		apitest.NormalizedStatement(store.KeepAndLiftDefaultStatementTimeout),
 		apitest.SessionTieLockStatement,
 		apitest.NormalizedStatement(store.RestoreStatementTimeout),
 		apitest.SessionTieWriteStatement,
@@ -221,14 +220,14 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 			!statement.Traced || statement.Failed || statement.Before != before || statement.After != after {
 			return
 		}
-		if j == 3 || j == 5 {
+		if j == 2 || j == 4 {
 			session, sessionOK := sent[i+j].Text(0)
 			person, personOK := sent[i+j].Text(1)
 			if !sessionOK || !personOK || session != caller.session || person != caller.person {
 				return
 			}
 		}
-		if j == 3 {
+		if j == 2 {
 			lock, ok := sent[i+j].Text(2)
 			if !ok || lock != accessrule.SessionOwnerLock {
 				return

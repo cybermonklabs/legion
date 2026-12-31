@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Storing a pull request's observed words now waits for a checked admission, and
+  the admission waits for an open observed-head write. The writer takes the
+  delivery-evidence and repository locks before the head and issue-owner locks,
+  so a default-branch correction can finish beside it without a deadlock.
+  Results reads, result saves and status writes also keep their short lock-wait
+  budget when the store waits for delivery evidence or a repository correction.
+  Plan saves wait for their required binding instead of using that optional-store
+  budget, including when a known head gives its attribution to a stored delivery.
+time: 2026-12-29T14:50:00Z

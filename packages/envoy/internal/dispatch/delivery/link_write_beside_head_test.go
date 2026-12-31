@@ -8,14 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var headLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
-		perform pg_advisory_xact_lock(` + refs.PullRequestHeadLockKeyOf("new.repo") + `) from (values (new.number)) pr(number);
+const valueLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
+		perform pg_advisory_xact_lock_shared(1397052244, hashtext('pull_request_items ' || new.repo || '#' || new.number));
 		return new;
 	end $$;
 	create trigger link_reads_take_the_lock before insert on public.pull_request_link_reads for each row execute function public.link_reads_take_the_lock()`
@@ -36,7 +35,7 @@ func TestALinkWriteAndAHeadWriteDoNotWaitForEachOther(t *testing.T) {
 		{name: "a first head whose read is parked", owed: true, parked: true, waits: true},
 		{name: "a head that moves to another project", stored: true},
 		{name: "a head that moves to another project and whose read is owed", stored: true, owed: true},
-		{name: "control: the link read takes the lock of its pull request", before: headLockOnLinkReads, waits: true},
+		{name: "control: the link read takes the lock on its number", before: valueLockOnLinkReads, waits: true},
 	} {
 		for _, linkFirst := range []bool{true, false} {
 			order := "the head is written first"
@@ -74,7 +73,7 @@ func TestALinkWriteAndAHeadWriteDoNotWaitForEachOther(t *testing.T) {
 					t.Fatal(err)
 				}
 				var due, linked, moved bool
-				if err := pool.QueryRow(ctx, `select l.due_at <= clock_timestamp(), 'LINK-2' = any(i.item_claim_issue_keys), 'MOVE-1' = any(i.item_claim_issue_keys)
+				if err := pool.QueryRow(ctx, `select l.due_at <= clock_timestamp(), 'LINK-2' = any(i.item_claim_issue_keys), 'MOVE' = any(i.target_project_keys)
 					from pull_request_link_reads l join pull_request_items i using (repo, number) where l.repo = $1 and l.number = 20`,
 					parkedLinkRepo).Scan(&due, &linked, &moved); err != nil {
 					t.Fatalf("read what both writes left: %v", err)

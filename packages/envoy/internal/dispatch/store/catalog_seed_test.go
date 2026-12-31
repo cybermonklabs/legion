@@ -91,14 +91,20 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"component_depends": {
 		rows: []map[string]string{{"kind": "'build'"}, {}},
 	},
-	"design_gates.step":         {literal: "'spec'"},
-	"doc_room_state.removed_at": {literal: "null"},
-	"going_runs.kind":           {literal: "'new_issue'"},
-	"going_runs.level":          {literal: "'fast'"},
-	"going_runs.line":           {literal: "'ask'"},
-	"going_runs.mode":           {literal: "'ask'"},
-	"going_runs.state":          {literal: "'queued'"},
-	"handoffs.phase":            {literal: "'implement'"},
+	"delivery_run_jobs.conclusion": {literal: "'success'"},
+	"delivery_runs.conclusion":     {literal: "'success'"},
+	"deploys.commit_sha":           {literal: seedCommitSHA},
+	"deploys.image_digest":         {literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":              {literal: "'dispatch'"},
+	"deploys.source":               {literal: "'route'"},
+	"design_gates.step":            {literal: "'spec'"},
+	"doc_room_state.removed_at":    {literal: "null"},
+	"going_runs.kind":              {literal: "'new_issue'"},
+	"going_runs.level":             {literal: "'fast'"},
+	"going_runs.line":              {literal: "'ask'"},
+	"going_runs.mode":              {literal: "'ask'"},
+	"going_runs.state":             {literal: "'queued'"},
+	"handoffs.phase":               {literal: "'implement'"},
 	"issue_links": {
 		rows: []map[string]string{
 			{"target_key": "(select max(key) from issues)"},
@@ -116,6 +122,16 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	},
 	"legion_reads": {
 		rows: []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
+	},
+	"merge_bot_merges.refused_kind":                {literal: "'github_refused'"},
+	"merge_bot_pull_request_claims.body_issue_key": {literal: "'ACME-1'"},
+	"merge_bot_run_causes.verdict":                 {literal: "'leaves'"},
+	"merge_bot_stagings.members":                   {literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_window_stack_lending": {
+		rows: []map[string]string{
+			{"lender_pr": "101"},
+			{"lender_pr": "102"},
+		},
 	},
 	"message_blocks": {
 		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -139,6 +155,12 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
+	"priority_members": {
+		rows: []map[string]string{
+			{"own": "true", "inherited": "false"},
+			{"own": "false", "inherited": "true"},
+		},
+	},
 	"project_privacy_preparations.revision": {literal: "1"},
 	"project_rank_orders.rank_order":        {literal: "'priority_first'"},
 	"projects": {
@@ -158,10 +180,58 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"outcome": "'recorded'"},
 		},
 	},
-	"spec_check_run_reads.head_sha": {literal: seedCommitSHA},
+	"spec_check_run_reads.head_sha":       {literal: seedCommitSHA},
+	"workflow_run_report_refusals.status": {literal: "409"},
 	"workflow_run_reports": {
 		rows: []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},
+	"workflow_nodes.kind":        {literal: "'plan'"},
+	"graph_nodes.kind":           {literal: "'person'"},
+	"graph_nodes.supertag":       {literal: "'person'"},
+	"graph_nodes.visibility":     {literal: "'project'"},
+	"graph_nodes.state":          {literal: "'live'"},
+	"graph_nodes.made_by":        {literal: `'{"kind":"user","id":"alice"}'`},
+	"graph_nodes.project_key":    {literal: "null"},
+	"graph_tuples.from_kind":     {literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.from_id":       {literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_kind":       {literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_id":         {literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.kind":          {literal: "'mentions'"},
+	"graph_tuples.who":           {literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_nodes.supertag":    {literal: "'plan'"},
+	"workflow_nodes.visibility":  {literal: "'project'"},
+	"workflow_nodes.state":       {literal: "'live'"},
+	"workflow_nodes.made_by":     {literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_tuples.from_kind":  {literal: "'step'"},
+	"workflow_tuples.from_id":    {literal: "(select id from workflow_nodes order by kind, id limit 1)"},
+	"workflow_tuples.to_kind":    {literal: "'value'"},
+	"workflow_tuples.to_id":      {literal: "'implementer'"},
+	"workflow_tuples.kind":       {literal: "'role'"},
+	"workflow_tuples.who":        {literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_members.issue_key": {literal: "(select key from issues order by key limit 1)"},
+	"priority_nodes.kind":        {literal: "'priority'"},
+	"priority_nodes.supertag":    {literal: "'priority'"},
+	"priority_nodes.visibility":  {literal: "'project'"},
+	"priority_nodes.state":       {literal: "'live'"},
+	"priority_nodes.made_by":     {literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_tuples.from_kind":  {literal: "'priority'"},
+	"priority_tuples.from_id":    {literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
+	"priority_tuples.to_kind":    {literal: "'value'"},
+	"priority_tuples.to_id":      {literal: "'Seed priority title'"},
+	"priority_tuples.kind":       {literal: "'title'"},
+	"priority_tuples.who":        {literal: `'{"kind":"user","id":"alice"}'`},
+	"refs.from_kind":             {literal: "'comment'"},
+	"refs.from_id":               {literal: "(select id::text from comments order by id limit 1)"},
+	"refs.to_kind":               {literal: "'issue'"},
+	"refs.to_id":                 {literal: "(select key from issues order by key limit 1)"},
+	"block_refs.to_kind":         {literal: "'issue'"},
+	"block_refs.to_id":           {literal: "(select key from issues order by key limit 1)"},
+	"ask_block_refs.to_kind":     {literal: "'issue'"},
+	"ask_block_refs.to_id":       {literal: "(select key from issues order by key limit 1)"},
+	"comment_block_refs.to_kind": {literal: "'issue'"},
+	"comment_block_refs.to_id":   {literal: "(select key from issues order by key limit 1)"},
+	"message_block_refs.to_kind": {literal: "'issue'"},
+	"message_block_refs.to_id":   {literal: "(select key from issues order by key limit 1)"},
 }
 
 type seedTable struct {
@@ -336,9 +406,33 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
+var seedLiteralReads = regexp.MustCompile(`\bfrom (\w+)\b`)
+
+func seedReads(table string) []string {
+	var reads []string
+	for name, entry := range catalogSeedValues {
+		if owner, _, _ := strings.Cut(name, "."); owner != table {
+			continue
+		}
+		for _, row := range append([]map[string]string{{"": entry.literal}}, entry.rows...) {
+			for _, literal := range row {
+				for _, read := range seedLiteralReads.FindAllStringSubmatch(literal, -1) {
+					reads = append(reads, read[1])
+				}
+			}
+		}
+	}
+	return reads
+}
+
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
+		for _, read := range seedReads(name) {
+			if read != name && tables[read] != nil {
+				parents[name] = append(parents[name], read)
+			}
+		}
 		for _, key := range table.keys {
 			if key.parent != name && tables[key.parent] != nil && seedWritesKey(table, key) {
 				parents[name] = append(parents[name], key.parent)
@@ -389,7 +483,7 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 					cycle = append(cycle, name)
 				}
 			}
-			return nil, fmt.Errorf("the foreign keys of %s form a cycle, so no one of them can be written first: give one of them a table entry in catalogSeedValues whose rows set the key that closes the cycle",
+			return nil, fmt.Errorf("the foreign keys of %s, or the tables their seed reads, form a cycle, so no one of them can be written first: give one of them a table entry in catalogSeedValues whose rows set the key that closes the cycle",
 				strings.Join(cycle, ", "))
 		}
 		placed[ready] = true

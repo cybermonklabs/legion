@@ -816,7 +816,7 @@ func requireObservedUnreadState(t *testing.T, rig *itemProtectionRig, key PullRe
 
 func TestAnObservedFinalHeadAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	t.Run("a closed head ends its commit hold before waiting for its owner", func(t *testing.T) {
+	t.Run("a closed head waits for its owner before it locks its row", func(t *testing.T) {
 		m := newEveryMove(t)
 		const number = 2394
 		m.link(m.issues.own, firstSourceURL(number))
@@ -849,9 +849,6 @@ func TestAnObservedFinalHeadAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
 		}()
 		if err, ended := storetest.WaitForQueuedBehind(t, holder, writerPID, done); ended {
 			t.Fatalf("the closed observed head answered %v before waiting for its owner", err)
-		}
-		if !rowLockedByAnother(t, m.ctx, m.pool, `select 1 from commit_pull_reads where repo=$1 and sha=$2`, gadgetsRepo, head.HeadSHA) {
-			t.Error("the observed write waited for its owner before ending its commit hold")
 		}
 		if rowLockedByAnother(t, m.ctx, m.pool, `select 1 from pull_request_heads where repo=$1 and number=$2`, gadgetsRepo, number) {
 			t.Error("the closed observed head locked its row before its event owner")

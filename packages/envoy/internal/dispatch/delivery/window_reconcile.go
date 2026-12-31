@@ -817,6 +817,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			complete, queue.started, unknown, queue.private, forced).Scan(&changed)
 		return changed, err
 	})
+	if err != nil {
+		return whole, err
+	}
+	_, err = duty.ExecFenced(ctx, r.pool, recordBranchTip, full, queue.branch, queue.base)
 	return whole, err
 }
 

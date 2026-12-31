@@ -1264,8 +1264,6 @@ func runTwoConnsInBothOrders(
 	}
 }
 
-// runOneAfterTheOtherInBothOrders is runTwoConnsInBothOrders for two transactions that lock the same row, so that the
-// second one cannot write before the first has committed.
 func runOneAfterTheOtherInBothOrders(
 	t *testing.T,
 	db *store.Store,
@@ -1352,8 +1350,6 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 	db := srv.database
 	handler := srv.handler
 
-	// This rename changes the document's address, which is unique, so PostgreSQL gives it the document's row alone. The
-	// retraction moves a revision of the document, and the trigger that gives the revision its project shares that row.
 	runOneAfterTheOtherInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()

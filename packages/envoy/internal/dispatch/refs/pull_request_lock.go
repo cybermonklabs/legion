@@ -1,10 +1,8 @@
 package refs
 
-// PullRequestHeadLockKeyOf is the SQL of the link-read key of repo as it is spelled, in lower case. Every running build
-// and the lock registry (store/advisorystore) take this key, so a trailing .git stays in it.
-func PullRequestHeadLockKeyOf(repo string) string {
-	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
-}
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
+func PullRequestHeadLockKeyOf(repo string) string { return store.PullRequestHeadLockKeyOf(repo) }
 
 var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
 
