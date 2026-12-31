@@ -20,6 +20,7 @@ go_test(
         "going_incomplete_search_test.go",
         "issue_create_schema_install_test.go",
         "issue_create_schema_install_trees_test.go",
+        "key_fill_integration_test.go",
         "main_test.go",
         "meaning_vectors_fill_integration_test.go",
         "meaning_vectors_fill_test.go",
