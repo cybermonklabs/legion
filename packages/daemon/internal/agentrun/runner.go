@@ -262,7 +262,7 @@ func (r *runner) recover(ctx context.Context) error {
 	for _, open := range debt.Calls {
 		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
 	}
-	if open, found := r.journal.OpenTurn(); found {
+	if open, found := r.journal.OpenTurn(); found && open.ID == "" {
 		r.turn = &turn{
 			id:           open.ID,
 			conversation: open.Conversation,
