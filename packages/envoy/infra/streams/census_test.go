@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -645,8 +646,11 @@ func TestStreamsCensusKeepsTheRetentionDurable(t *testing.T) {
 		_, err := c.js.Publish("notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated", []byte("event"))
 		require.NoError(t, err)
 	}
-	before, err := c.js.ConsumerInfo(bus.Stream, bus.RetentionDurable)
-	require.NoError(t, err)
+	before := testwait.Until(t, "the retention durable to count both events", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := c.js.ConsumerInfo(bus.Stream, bus.RetentionDurable)
+		require.NoError(t, err)
+		return info, info.NumPending >= 2
+	})
 	require.Equal(t, uint64(2), before.NumPending, "the retention durable keeps neither event")
 	conn := c.connect(t, operatorInbox, nil)
 
@@ -686,8 +690,11 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 	require.NoError(t, err)
 	require.Len(t, delivered, 1)
 	require.NoError(t, delivered[0].AckSync())
-	info, err := c.js.ConsumerInfo(bus.Stream, name)
-	require.NoError(t, err)
+	info := testwait.Until(t, name+" to count the two events that it has not delivered", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := c.js.ConsumerInfo(bus.Stream, name)
+		require.NoError(t, err)
+		return info, info.NumPending >= 2
+	})
 	require.Equal(t, uint64(1), info.AckFloor.Consumer, "%s holds no ack floor", name)
 	require.Equal(t, uint64(2), info.NumPending, "%s", name)
 	return info
