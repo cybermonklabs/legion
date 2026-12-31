@@ -306,10 +306,12 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 				parked = r.setStatus(root.Key, "icebox")
 			}
 			r.onTheBus(root.Key, approved)
-			if tc.newerStop {
-				stop := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == parked.LastSeq })
-				r.onTheBus(root.Key, stop)
+			beforeBoot := parked.LastSeq
+			if tc.approvalAfterTodo {
+				beforeBoot = todo.LastSeq
 			}
+			change := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == beforeBoot })
+			r.onTheBus(root.Key, change)
 			var recorded bool
 			if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
 				t.Fatalf("the fixture has a local issue before the daemon starts: recorded=%t err=%v", recorded, err)
@@ -357,6 +359,9 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			case start = <-starts:
 			case <-testwait.Context(t).Done():
 				t.Fatalf("the person's Todo never starts the root's architect; daemon log:\n%s", r.logs.String())
+			}
+			if tc.approvalAfterTodo && (r.processed("dispatch", resume.factID()) || r.processed("dispatch", approved.factID())) {
+				t.Fatal("the first architect must get the standing approval from the boot listing before either preboot event is applied")
 			}
 			var decisions []record.DecisionMark
 			if start.Kept != nil {
