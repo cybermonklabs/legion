@@ -3,6 +3,7 @@
 package dashboard
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/docs"
 	"bytes"
 	"context"
 	"testing"
