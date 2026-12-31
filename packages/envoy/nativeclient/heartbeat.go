@@ -101,9 +101,6 @@ func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending,
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
 	over := !end && (l.s.saidEnd || l.change != l.s.changes)
-	if !over {
-		l.s.saidEnd = end
-	}
 	if end {
 		l.s.openAtEnd = l.s.openBeat
 	}
@@ -118,7 +115,9 @@ func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending,
 		}
 		l.s.mu.Lock()
 		l.s.shown = true
-		if !end {
+		if end {
+			l.s.saidEnd = true
+		} else {
 			l.s.openBeat = make(chan struct{})
 		}
 		l.s.mu.Unlock()

@@ -682,6 +682,20 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]string{"claim b soft", "claim b soft", "claim b soft"},
 			"a claim of b goes out while a claim has no answer", true,
 		},
+		{
+			"a pause holds back the first claim for a word of the host, and the next one goes at once",
+			`{"steps": [{"do": "start"}, {"at": 5, "do": "own_name", "for": 600}, {"at": 80, "do": "host_claim", "role": "b"}]}`, nil,
+			[]act{soft, {10 * time.Second, looks}, {10200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {81 * time.Second, looks}, {82 * time.Second, claims(native.RoleClaimModeSoft)}, {82200 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "read b: no_lease", "claim b soft", "host_claim b", "read b: no_lease", "claim b soft", "claim b: refused", "claim b soft"},
+			"no spin", false,
+		},
+		{
+			"the next one goes at once, and one more a tenth of a second after its answer",
+			`{"steps": [{"do": "start"}, {"at": 5, "do": "own_name", "for": 600}, {"at": 80, "do": "host_claim", "role": "b"}]}`, nil,
+			[]act{soft, {10 * time.Second, looks}, {10200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {81 * time.Second, looks}, {82 * time.Second, claims(native.RoleClaimModeSoft)}, {82200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {82400 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "read b: no_lease", "claim b soft", "host_claim b", "read b: no_lease", "claim b soft", "claim b: refused", "claim b soft", "claim b: refused", "claim b soft"},
+			"a claim of b follows a claim_again or no_lease", true,
+		},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
