@@ -226,14 +226,10 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 }
 
 func leaseCallersFor(mask roles.Set) int {
-	count := 0
-	if mask.Has(roles.API) {
-		count += 3
-	}
 	if mask.Has(roles.Worker) {
-		count += 49
+		return 52
 	}
-	return count
+	return 0
 }
 
 func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
@@ -276,7 +272,11 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		if floor := row.floorFor(mask); *size < floor {
+		floor := row.floorFor(mask)
+		if row.setting == dispatchLeasePoolSetting && floor == 0 && *size > 0 {
+			return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
+		}
+		if *size < floor {
 			if share := row.indexBuildsShare(mask); share != 0 {
 				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
 			}

@@ -396,8 +396,7 @@ func init() {
 			synopsis: "[flags]",
 			description: "hold a whole-number multiple of the reading file's documents open on a Dispatch,\n" +
 				"each of its row's size with its row's sockets, typing, for a warm-up and a\n" +
-				"measured time; writes open-docs.json. With -markers it proves that each acknowledged\n" +
-				"edit is stored once, and -recount judges the files of such a run again",
+				"measured time; writes open-docs.json",
 			detail: openDocsDriveHelp,
 			run:    openDocsDriveRun,
 		},

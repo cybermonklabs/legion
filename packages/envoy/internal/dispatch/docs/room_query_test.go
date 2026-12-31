@@ -107,6 +107,18 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 			t.Fatalf("shared state omitted %q: %s", paragraph, shared)
 		}
 	}
+	bus, answered := pair.taskB.Queried(testwait.Context(t), roombus.Query{Room: pair.artifactID, Kind: roombus.QueryShare})
+	if !answered {
+		t.Fatal("task B holds the room and answered no share on the bus")
+	}
+	whole := storedDocumentWith(t, pair.database, pair.artifactID, bus.Updates)
+	for paragraph, stands := range map[string]bool{
+		"Alpha paragraph.": false, "Bravo paragraph.": false, "Bob's first paragraph.": true, "Bob's second paragraph.": true,
+	} {
+		if strings.Contains(whole, paragraph) != stands {
+			t.Errorf("the stored document with the bus's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, whole)
+		}
+	}
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
