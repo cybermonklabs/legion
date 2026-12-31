@@ -52,7 +52,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { childrenSection, expectActivePreset, focusedNodeId } from "./issue-page-i";
+import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
