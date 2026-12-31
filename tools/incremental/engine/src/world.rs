@@ -2992,8 +2992,8 @@ pub enum Beside {
 }
 
 /// As [`take_in`], where the host says that the file at `beside` has the same bytes: in place of a copy, each part is compared
-/// with that file. It counts only where it is no link, nobody may write it, it is this user's on the file system of `objects`,
-/// and where its open handle shows the same stamp before the read and after: a write moves its times. Where it is the same,
+/// with that file. It counts only where it is no link, nobody may write it, it is this user's on the file system of `objects`
+/// (a file there has `device`, which is not always the device of the directory), and where its open handle shows the same stamp before the read and after: a write moves its times. Where it is the same,
 /// and is not the object of that digest in `objects` already, `scratch` becomes another name of it. Where it is that object
 /// already, its time of a change moves, as a new name's would: a collection takes the age of a file with several names from
 /// it, and this run names the object in a record only later.
@@ -3003,6 +3003,7 @@ pub fn take_in_beside(
     path: &Path,
     beside: &Path,
     objects: &Path,
+    device: u64,
     scratch: &Path,
     see: &mut (dyn FnMut(&[u8]) + Send),
 ) -> io::Result<Beside> {
@@ -3010,7 +3011,7 @@ pub fn take_in_beside(
         static PARTS: Cell<(Vec<u8>, Vec<u8>)> = const { Cell::new((Vec::new(), Vec::new())) };
     }
     reading(path, move || {
-        let Some((mut other, before)) = open_beside(beside, fs::metadata(objects)?.dev()) else {
+        let Some((mut other, before)) = open_beside(beside, device) else {
             return Ok(Beside::Not);
         };
         let (mut file, is_written_to) = open(path)?;

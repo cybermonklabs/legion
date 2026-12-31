@@ -257,6 +257,8 @@ pub struct Store {
     /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
     /// ([`Store::copies_are`]).
     copies: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
+    file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did.
     object_damaged: RefCell<Option<PathBuf>>,
     used: RefCell<BTreeSet<String>>,
@@ -335,6 +337,7 @@ impl Store {
             of_before: HashSet::new(),
             checked: RefCell::default(),
             copies: RefCell::default(),
+            file_device: Cell::default(),
             object_damaged: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
@@ -1192,10 +1195,11 @@ impl Store {
     /// file or it can't be kept, and the caller copies.
     fn put_beside(&self, path: &Path, search: &mut Search) -> io::Result<Option<String>> {
         let Some(beside) = self.copies.borrow().get(path).cloned() else { return Ok(None) };
+        let Some(device) = self.file_device() else { return Ok(None) };
         let scratch = self.scratch();
         search.begin();
-        let taken =
-            world::take_in_beside(path, &beside, &self.dir.join("objects"), &scratch, &mut |part| search.part(part))?;
+        let objects = self.dir.join("objects");
+        let taken = world::take_in_beside(path, &beside, &objects, device, &scratch, &mut |part| search.part(part))?;
         let world::Beside::Same { digest, is_written_to, at_scratch, checked } = taken else { return Ok(None) };
         if at_scratch {
             fs::rename(&scratch, self.object(&digest))?;
@@ -1207,6 +1211,19 @@ impl Store {
             self.checked.borrow_mut().insert(digest.clone(), checked);
         }
         Ok(Some(digest))
+    }
+
+    /// The device that `stat` gives a file of `scratch/`, and so of `objects/`, to which each one goes by a rename. It is not
+    /// always that of the directory: on an overlay a file has the device of the layer that holds it, and a directory that of
+    /// the overlay. `None` where no file can be written there: the store copies then.
+    fn file_device(&self) -> Option<u64> {
+        if self.file_device.get().is_none() {
+            let probe = self.scratch();
+            let device = fs::File::create(&probe).and_then(|file| file.metadata()).map(|there| there.dev());
+            let _ = fs::remove_file(&probe);
+            self.file_device.set(device.ok());
+        }
+        self.file_device.get()
     }
 
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
