@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -62,17 +63,18 @@ func HandoffWaitsFor(body string) []string {
 	if json.Unmarshal([]byte(body), &object) != nil {
 		return nil
 	}
-	var members []any
-	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+	// The read ends at the first member that is no text. A null member is no error and leaves nil.
+	var members []*string
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	if jsonv2.Unmarshal(object["waits_for"], &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))
 	for _, member := range members {
-		wait, ok := member.(string)
-		if !ok {
+		if member == nil {
 			return nil
 		}
-		waits = append(waits, text.StorableReplacement(wait))
+		waits = append(waits, text.StorableReplacement(*member))
 	}
 	return waits
 }
