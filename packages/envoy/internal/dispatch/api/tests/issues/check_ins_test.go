@@ -1014,6 +1014,104 @@ func TestAnUnprovenTokenListsNoUnsubscribeRequestOfAProjectItCannotSee(t *testin
 	}
 }
 
+// TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees: a personal token holds the person
+// scope beside a list of projects, which decides what it sees, and holds it to no one project. The
+// three check-in writes answer such a token as DELETE /api/v2/artifacts/{id}, a person write that
+// the public-project sweep leaves out for the same reason, does: a token that lists only ANS reaches
+// the handler of a public project's document and writes its thread and issue, one that lists only
+// PUB answers private ANS's as missing ones and writes nothing, and one that lists both writes ANS's.
+func TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": "PUB", "name": "A public project"}, "alice"), http.StatusCreated, "")
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "PUB", "title": "A public issue", "spec": "The public issue's spec."}, "alice")
+	requireStatus(t, "create the public issue", created, http.StatusCreated, "")
+	public := apitest.DecodeBody[model.Issue](t, created).Key
+	document := func(issue string) string {
+		t.Helper()
+		posted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes\n"}, "alice")
+		requireStatus(t, "add a document to "+issue, posted, http.StatusCreated, "")
+		return apitest.DecodeBody[struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}](t, posted).Artifact.ID
+	}
+	publicThread, publicDocument := f.threadOn(t, public, "Report here on the public issue."), document(public)
+	hiddenThread, hiddenDocument := f.thread(t, "Report here on the issue."), document(f.Issue)
+	send := func(token, method, target string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			data, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("encode the body of %s %s: %v", method, target, err)
+			}
+			reader = bytes.NewReader(data)
+		}
+		request := httptest.NewRequest(method, target, reader)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		f.Handler.ServeHTTP(response, request)
+		return response
+	}
+	type write struct {
+		step, method, target string
+		body                 map[string]any
+		status               int
+	}
+	writes := func(issue, thread string) []write {
+		return []write{
+			{"turn the check-in on", http.MethodPut, "/api/v2/comments/" + thread + "/check-in",
+				map[string]any{"session_id": apitest.AnswersSession}, http.StatusCreated},
+			{"change the settings", http.MethodPut, "/api/v2/issues/" + issue + "/check-in-settings",
+				map[string]any{"prompt": "What moved?", "interval_hours": 4}, http.StatusOK},
+			{"remove the check-in", http.MethodDelete, "/api/v2/comments/" + thread + "/check-in", nil, http.StatusOK},
+		}
+	}
+
+	listsANS := personTokenListing(t, f, "alice", "ANS")
+	requireStatus(t, "the token that lists ANS deletes the public document, which holds text", send(listsANS, http.MethodDelete,
+		"/api/v2/artifacts/"+publicDocument, nil), http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED")
+	for _, w := range writes(public, publicThread) {
+		requireStatus(t, "the token that lists ANS: "+w.step+" on "+public, send(listsANS, w.method, w.target, w.body), w.status, "")
+	}
+
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	listsPUB := personTokenListing(t, f, "alice", "PUB")
+	before := f.threadState(t, hiddenThread)
+	const absentThread, absentIssue = "00000000-0000-4000-8000-000000000000", "ANS-9999"
+	missing := writes(absentIssue, absentThread)
+	for at, w := range writes(f.Issue, hiddenThread) {
+		hidden := send(listsPUB, w.method, w.target, w.body)
+		unknown := send(listsPUB, missing[at].method, missing[at].target, missing[at].body)
+		requireStatus(t, "the token that lists PUB: "+w.step+" on "+f.Issue, hidden, http.StatusNotFound, "")
+		shown := strings.NewReplacer(hiddenThread, "{id}", f.Issue, "{key}").Replace(hidden.Body.String())
+		absent := strings.NewReplacer(absentThread, "{id}", absentIssue, "{key}").Replace(unknown.Body.String())
+		if hidden.Code != unknown.Code || shown != absent {
+			t.Fatalf("%s on ANS by the token that lists PUB answers %d %s, and on a missing one %d %s, want the same",
+				w.step, hidden.Code, shown, unknown.Code, absent)
+		}
+	}
+	if rows := apitest.CountRows(t, f.Database, `select count(*) from check_ins where thread_id = $1::uuid`, hiddenThread); rows != 0 {
+		t.Fatalf("the token that lists PUB left %d check-ins on ANS's thread, want none", rows)
+	}
+	if after := f.threadState(t, hiddenThread); after != before {
+		t.Fatalf("the token that lists PUB changed ANS's thread from %s to %s", before, after)
+	}
+	requireStatus(t, "the token that lists PUB deletes ANS's document", send(listsPUB, http.MethodDelete,
+		"/api/v2/artifacts/"+hiddenDocument, nil), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+
+	listsBoth := personTokenListing(t, f, "alice", "PUB", "ANS")
+	for _, w := range writes(f.Issue, hiddenThread) {
+		requireStatus(t, "the token that lists both: "+w.step+" on "+f.Issue, send(listsBoth, w.method, w.target, w.body), w.status, "")
+	}
+}
+
 func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{ParentStatusRuleProjects: []string{"ANS"}})
