@@ -469,6 +469,25 @@ func TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
 	}
 }
 
+func TestARecordOfAnotherSessionsCopyIsNoDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.goesSilent()
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that the holder never got")
+	rig.sendsItsOwn(t, &item, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	elsewhere := roleForward{item: item, sessionID: passHolder}.forwarded()
+	elsewhere.DedupeKey = callersForwardKey(item)
+	planted := rig.plants(t, contracts.LegacyAgentSubject(passOther), marshalListenerEnvelope(t, elsewhere), "planted-"+id.New())
+	rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, item.SourceSession, item.DedupeKey, item), passHolder, planted)
+	rig.comesBack(t)
+	rig.drainsItsLane(t)
+	if got := rig.forwards(t, passHolder); len(got) != 1 || got[0].EventID != item.EventID {
+		t.Fatalf("the holder's subject holds %+v, want the kept message", got)
+	}
+}
+
 func TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain(t *testing.T) {
 	t.Parallel()
 	const role, holder, messages = "many-under-one-key", "ses_many_under_one_key", 40
@@ -487,9 +506,16 @@ func TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain(t *testing.T) {
 	if err != nil || len(stored) != messages {
 		t.Fatalf("the holder has %d messages (%v), want %d", len(stored), err, messages)
 	}
-	for n := 1; n < messages; n++ {
-		if want := fmt.Sprintf("%s:past-other:%d", stored[0].MsgID, stored[n-1].Sequence); stored[n].MsgID != want {
-			t.Fatalf("message %d stands under %s, want %s", n+1, stored[n].MsgID, want)
+	for n, copied := range stored {
+		var item contracts.Envelope
+		if err := json.Unmarshal(copied.Data, &item); err != nil || item.PayloadSummary != fmt.Sprintf("message %d", n+1) {
+			t.Fatalf("copy %d says %q (%v), want message %d", n+1, item.PayloadSummary, err, n+1)
+		}
+		if n == 0 {
+			continue
+		}
+		if want := fmt.Sprintf("%s:past-other:%d", stored[0].MsgID, stored[n-1].Sequence); copied.MsgID != want {
+			t.Fatalf("message %d stands under %s, want %s", n+1, copied.MsgID, want)
 		}
 	}
 }
@@ -718,7 +744,7 @@ func TestTheNoticesOfTwoDaemonsUnderOneKeyBothArrive(t *testing.T) {
 		t.Fatalf("the holder has %d notices, want one of each daemon", len(got))
 	}
 	routed := rig.route(t, "other-daemon", passEnvelope(passRole, "agent", otherDaemon, key, words), map[string]any{"keep": false, "handoff": false}).require(t, "the other daemon's notice by the route", http.StatusOK)
-	if !routed.taken.Duplicate || routed.taken.EventID == first.taken.EventID {
-		t.Fatalf("the route answered the other daemon with %+v, want a duplicate that does not hand it the first daemon's message %s", routed.taken, first.taken.EventID)
+	if !routed.taken.Duplicate || routed.taken.EventID == "" || routed.taken.EventID == first.taken.EventID {
+		t.Fatalf("the route answered the other daemon with %+v, want a duplicate with an event of its own, not the first daemon's message %s", routed.taken, first.taken.EventID)
 	}
 }
