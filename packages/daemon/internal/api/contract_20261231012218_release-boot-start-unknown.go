@@ -6,8 +6,9 @@ import "slices"
 // (ReleasedClaim, in `projectRelease.result.claims` of `GET /legion/v1/state` and in the body of
 // `GET`/`POST /legion/v1/operator/project/release`) gains `bootStartUnknown`, true where the release
 // cannot tell whether the next boot starts the claim: admission decides when the issue's task roster
-// starts it, Dispatch decides the worker of the task it opens, or the release could not read the
-// claims' next start at its end. `bootStarts` is then false, and `detail` gives the reason. Before
+// starts it, Dispatch decides the worker of the task it opens, a task import of the issue that the
+// daemon has still to finish decides it, or the release could not read the claims' next start at its
+// end. `bootStarts` is then false, and `detail` gives the reason. Before
 // this entry such a line carried `bootStarts` false alone, which `legion project release` printed as
 // "the next boot does not start it". The `legion` command, built from the daemon's own commit, prints
 // such a line "(whether the next boot starts it is not known)".
