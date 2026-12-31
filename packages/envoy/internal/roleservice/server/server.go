@@ -7,21 +7,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // DrainLimit is how long a stop may take: the longest wait of a send that runs, and two seconds to
@@ -46,12 +46,15 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 			option, _ := natscred.RoleStorage(values.credential)
 			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
+		Hub: func(ctx context.Context, conn *nats.Conn) error {
+			return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
+		},
 		Open: rolestore.Open,
 	}, logger)
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
-	return natsconn.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
+	return bus.DialOnce(urls, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
