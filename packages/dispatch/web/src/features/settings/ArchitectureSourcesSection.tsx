@@ -141,7 +141,7 @@ export function ArchitectureSourcesSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
+            onRetry={() => sources.refetch()}
             retrying={sources.isFetching}
           />
         </div>
