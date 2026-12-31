@@ -200,8 +200,10 @@ export class SessionHub {
 
   saved(mail: SessionMail): SessionMailOptions {
     const answered = new Set(this.news.flatMap((news) => news.answered));
-    const list = this.news.findLast((news) => news.list !== undefined)?.list;
-    const record = this.news.findLast((news) => news.projectRecord !== undefined)?.projectRecord;
+    const list = this.news.filter((news) => news.list !== undefined).at(-1)?.list;
+    const record = this.news
+      .filter((news) => news.projectRecord !== undefined)
+      .at(-1)?.projectRecord;
     return {
       changes: this.#changes.filter(({ id }) => !answered.has(id)),
       listConfirmedAt: mail.status().listConfirmedAt ?? this.startedAt,

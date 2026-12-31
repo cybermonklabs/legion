@@ -23,7 +23,7 @@ test("the README's program shows a message once, also after a start before its r
   const shown: string[] = [];
   const store: Store = {
     start: () => {
-      const list = news.findLast((one) => one.list !== undefined)?.list;
+      const list = news.filter((one) => one.list !== undefined).at(-1)?.list;
       return {
         changes: [],
         listConfirmedAt: bench.startedAt,
