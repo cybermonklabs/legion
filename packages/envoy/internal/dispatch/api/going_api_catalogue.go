@@ -243,6 +243,13 @@ func goingAPIServed(pattern string) string {
 
 func goingAPIUndo(undo goingapi.Undo) goingapi.Undo {
 	undo.Pattern = goingAPIServed(undo.Pattern)
+	if len(undo.Held) != 0 {
+		held := make(map[string]goingapi.Undo, len(undo.Held))
+		for member, alternative := range undo.Held {
+			held[member] = goingAPIUndo(alternative)
+		}
+		undo.Held = held
+	}
 	return undo
 }
 
