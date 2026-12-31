@@ -22,13 +22,13 @@ import {
   type RowReference,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records"
-import type { Removal } from "@legion/envoy-client/host/removals"
+import { type Removal, removalClaim } from "@legion/envoy-client/host/removals"
 import {
   followChange,
+  followsAfter,
   relayPosition,
   savedFollows,
   withoutEmptyTopics,
-  withoutRemoved,
 } from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
@@ -475,20 +475,23 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
-  removal(removal: Removal): Promise<void>
+  claimRemoval(removal: Removal): Promise<RecordView | undefined>
 }
 
 export function claudeRecordStateWriter(
-  runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
+  runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
 ): RecordStateWriter {
   let follows = restored.state
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
   let writing: Promise<void> = Promise.resolve()
-  const write = (step: () => Promise<void>): Promise<void> => {
+  const write = <T>(step: () => Promise<T>): Promise<T> => {
     const run = writing.then(step)
-    writing = run.catch(() => undefined)
+    writing = run.then(
+      () => undefined,
+      () => undefined,
+    )
     return run
   }
   return {
@@ -499,10 +502,12 @@ export function claudeRecordStateWriter(
         if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
         follows = next
       }),
-    removal: (removal) =>
+    claimRemoval: (removal) =>
       write(async () => {
-        await runtime.append([runtime.record("removal", removal)])
-        follows = withoutRemoved(follows, removal.topics)
+        const claim = removalClaim(runtime.binding, removal, runtime.now())
+        if (!(await runtime.appendIf(claim.records, claim.may))) return await runtime.read()
+        follows = followsAfter(follows, claim.change)
+        return undefined
       }),
     consumer(snapshot) {
       newest = snapshot

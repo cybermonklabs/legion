@@ -85,9 +85,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.
-  One record, `removal` with the state `taken-out`, both notes the request and takes the topics out of the saved follows (`savedFollows`), so no kill falls between the two.
-  The host ends its own follows before it waits for that save, and the listener is asked in the meantime, so an unsubscribe also ends a follow while the records do not answer.
-  The listener's answer is saved only after that record, and the notice stays unanswered until then, so a kill in between brings it again.
+  It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, since a follow of `X.>` registers both.
+  The request is saved in one batch with an ordinary `follow-change` (`removalClaim`), so a fork and an older plugin read it as any other unfollow.
+  The follow change is the first record of the batch, so a kill that cuts the batch leaves the topic out and the request open.
+  Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
+  The host ends its follows and asks the listener only once the batch is saved, and the notice stays unanswered until then, so no restart undoes what the listener or Dispatch was told.
+  While the records do not answer, the request therefore stays open and the follow goes on.
+  A host whose start still has to bring follows back gives `followsBack`: no request is carried out before that, but the question for open requests goes out at once.
+  At its turn at the listener, the unfollow leaves out each topic that is followed again by then.
+  Only a success of the listener confirms it; a 404 is asked again.
+  Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 

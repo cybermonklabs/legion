@@ -1,22 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import { EnvoyApiError } from "../transport";
-import { type HostRecord, hostRecord, projectRecords } from "./records";
+import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
   createRemovals,
   REMOVAL_PAGE,
   type Removal,
   type RemovalHost,
+  removalClaim,
   removalRequest,
   savedRemovals,
   type UnfollowAnswer,
   unfollowRefusal,
 } from "./removals";
-import { savedFollows } from "./saved-follows";
+import { followChange, savedFollows } from "./saved-follows";
 
-const TOPIC = "notifications.dispatch.issue.CORE-2.>";
+const ISSUE = "notifications.dispatch.issue.CORE-2";
+const TOPIC = `${ISSUE}.>`;
+const TEAM = "notifications.team.alpha";
 const REQUEST = { eventId: "dispatch-7", topics: [TOPIC] };
+const UNFOLLOW = `unfollow ${ISSUE} ${TOPIC}`;
 const HOUR_MS = 60 * 60_000;
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
@@ -26,7 +30,22 @@ const row = (event_id: string, topics: readonly string[] = [TOPIC]): Unsubscribe
 });
 const refusal = (status: number, code: string) => new DispatchServiceError(code, status, code);
 
-function removalHost(saved: ReadonlyMap<string, Removal> = new Map()) {
+function viewOf(records: readonly HostRecord[]): RecordView {
+  const view = projectRecords(BINDING, records);
+  if (view.kind !== "found") throw new Error(`no records: ${view.kind}`);
+  return view.value;
+}
+const followRecord = (topics: readonly string[]) => {
+  const change = { operation: "change", added: { topics }, removed: {} } as const;
+  return hostRecord(BINDING, "follow-change", change, T0);
+};
+
+function removalHost(
+  saved: ReadonlyMap<string, Removal> = new Map(),
+  records: HostRecord[] = [...saved.values()].map((removal) =>
+    hostRecord(BINDING, "removal", removal, T0)
+  )
+) {
   const steps: string[] = [];
   const store = new Map(saved);
   const followed = new Set<string>();
@@ -38,7 +57,9 @@ function removalHost(saved: ReadonlyMap<string, Removal> = new Map()) {
     report: async (): Promise<void> => undefined,
   };
   const clock = { now: 0 };
-  const save = async (removal: Removal): Promise<void> => {
+  let turn: Promise<unknown> = Promise.resolve();
+  const saves = (removal: Removal, saving: readonly HostRecord[]): void => {
+    records.push(...saving);
     store.set(removal.eventId, removal);
     steps.push(`${removal.eventId} ${removal.state}`);
   };
@@ -56,11 +77,24 @@ function removalHost(saved: ReadonlyMap<string, Removal> = new Map()) {
       },
     }),
     isFollowed: (topic) => followed.has(topic),
-    async takeOut(removal) {
-      for (const topic of removal.topics) followed.delete(topic);
-      await save(removal);
+    async claim(removal) {
+      const claim = removalClaim(BINDING, removal, T0);
+      const view = viewOf(records);
+      if (!claim.may(view)) return view;
+      saves(removal, claim.records);
+      return undefined;
     },
-    save,
+    async takeOut(topics) {
+      for (const topic of topics) followed.delete(topic);
+    },
+    async save(removal) {
+      saves(removal, [hostRecord(BINDING, "removal", removal, T0)]);
+    },
+    inTurn(_topics, ask) {
+      const asked = turn.then(ask);
+      turn = asked.catch(() => undefined);
+      return asked;
+    },
     async unfollow(topics) {
       steps.push(`unfollow ${topics.join(" ")}`);
       return await answers.unfollow();
@@ -76,7 +110,11 @@ function removalHost(saved: ReadonlyMap<string, Removal> = new Map()) {
     now: () => clock.now,
     random: () => 0,
   };
-  return { host, steps, store, followed, pauses, answers, clock, stopping };
+  const follow = (topic: string): void => {
+    followed.add(topic);
+    records.push(followRecord([topic]));
+  };
+  return { host, steps, store, records, followed, follow, pauses, answers, clock, stopping };
 }
 
 const settled = async (): Promise<void> => {
@@ -92,12 +130,12 @@ describe("an unsubscribe request", () => {
     const f = removalHost();
     const committed = Promise.withResolvers<UnfollowAnswer>();
     f.answers.unfollow = () => committed.promise;
-    f.followed.add(TOPIC);
+    f.followed.add(ISSUE).add(TOPIC);
     const removals = createRemovals(f.host);
     await removals.carryOut(REQUEST);
     expect(f.followed).toEqual(new Set());
     await settled();
-    expect(f.steps).toEqual(["dispatch-7 taken-out", `unfollow ${TOPIC}`]);
+    expect(f.steps).toEqual(["dispatch-7 taken-out", UNFOLLOW]);
 
     committed.resolve("committed");
     await settled();
@@ -108,26 +146,29 @@ describe("an unsubscribe request", () => {
     ]);
   });
 
-  test("is asked of the listener while its save waits, and is reported once it is saved", async () => {
+  test("asks the listener only once its save stands, and is reported after that", async () => {
     const f = removalHost();
     const saved = Promise.withResolvers<void>();
-    const takeOut = f.host.takeOut;
+    const { claim } = f.host;
     const host: RemovalHost = {
       ...f.host,
-      takeOut: async (removal) => {
+      claim: async (removal) => {
         await saved.promise;
-        await takeOut(removal);
+        return await claim(removal);
       },
     };
+    f.followed.add(TOPIC);
     const carried = createRemovals(host).carryOut(REQUEST);
     await settled();
-    expect(f.steps).toEqual([`unfollow ${TOPIC}`]);
+    expect(f.steps).toEqual([]);
+    expect(f.followed).toEqual(new Set([TOPIC]));
 
     saved.resolve();
     await carried;
     await settled();
-    expect(f.steps.slice(1)).toEqual([
+    expect(f.steps).toEqual([
       "dispatch-7 taken-out",
+      UNFOLLOW,
       "dispatch-7 committed",
       "report dispatch-7",
       "dispatch-7 reported",
@@ -136,14 +177,14 @@ describe("an unsubscribe request", () => {
 
   test("whose save failed is carried out when it comes again", async () => {
     const f = removalHost();
-    const takeOut = f.host.takeOut;
+    const { claim } = f.host;
     let failures = 1;
     const removals = createRemovals({
       ...f.host,
-      takeOut: async (removal) => {
+      claim: async (removal) => {
         failures -= 1;
         if (failures >= 0) throw new Error("the records did not answer");
-        await takeOut(removal);
+        return await claim(removal);
       },
     });
     await expect(removals.carryOut(REQUEST)).rejects.toThrow("the records did not answer");
@@ -178,6 +219,123 @@ describe("an unsubscribe request", () => {
     await settled();
     expect(f.steps.filter((step) => step.endsWith("taken-out"))).toHaveLength(1);
   });
+
+  test.each([
+    ["ends no follow that was saved since", true],
+    ["still ends the follow that the records say is out", false],
+  ] as const)("that another process of the session carried out %s", async (_, isFollowedAgain) => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const { follow } of [first, second]) follow(TOPIC);
+    await createRemovals(first.host).carryOut(REQUEST);
+    await settled();
+    expect(first.store.get(REQUEST.eventId)?.state).toBe("reported");
+    if (isFollowedAgain) first.follow(TOPIC);
+
+    await createRemovals(second.host).carryOut(REQUEST);
+    await settled();
+    const kept = isFollowedAgain ? [TOPIC] : [];
+    expect([...second.followed]).toEqual(kept);
+    expect(savedFollows(viewOf(first.records)).state?.topics).toEqual(kept);
+    expect(second.steps).toEqual([]);
+  });
+
+  test("asks at its turn which topics are still not followed", async () => {
+    const f = removalHost();
+    const busy = Promise.withResolvers<void>();
+    void f.host.inTurn([], () => busy.promise);
+    f.followed.add(ISSUE).add(TOPIC);
+    await createRemovals(f.host).carryOut(REQUEST);
+    f.followed.add(ISSUE).add(TOPIC);
+    busy.resolve();
+    await settled();
+    expect(f.steps).not.toContain(UNFOLLOW);
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test("waits until the start has brought the follows back, and the question for requests does not", async () => {
+    const other = "notifications.dispatch.issue.CORE-3.message";
+    const f = removalHost(
+      new Map([["dispatch-6", { eventId: "dispatch-6", topics: [other], state: "taken-out" }]])
+    );
+    const back = Promise.withResolvers<void>();
+    f.answers.open = async () => [row(REQUEST.eventId)];
+    createRemovals({ ...f.host, followsBack: back.promise }, f.store).start();
+    await settled();
+    expect(f.steps).toEqual(["list from 0"]);
+
+    f.followed.add(other).add(ISSUE).add(TOPIC);
+    back.resolve();
+    await settled();
+    expect(f.followed).toEqual(new Set([other]));
+    expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([UNFOLLOW]);
+    expect([...reports(f.steps)].sort()).toEqual(["report dispatch-6", "report dispatch-7"]);
+  });
+
+  test.each(["Dispatch's answer", "the save"] as const)(
+    "ends no follow where the session was left before %s came",
+    async (what) => {
+      const f = removalHost();
+      const waits = Promise.withResolvers<void>();
+      const { claim } = f.host;
+      f.answers.open = async () => {
+        if (what === "Dispatch's answer") await waits.promise;
+        return [row(REQUEST.eventId)];
+      };
+      const host: RemovalHost = {
+        ...f.host,
+        claim: async (removal) => {
+          const earlier = await claim(removal);
+          if (what === "the save") await waits.promise;
+          return earlier;
+        },
+      };
+      createRemovals(host).start();
+      await settled();
+      f.stopping.abort(new Error("the session was left"));
+      f.followed.add(ISSUE).add(TOPIC);
+      waits.resolve();
+      await settled();
+      expect(f.followed).toEqual(new Set([ISSUE, TOPIC]));
+      expect(f.steps).toEqual([
+        "list from 0",
+        ...(what === "the save" ? ["dispatch-7 taken-out"] : []),
+      ]);
+    }
+  );
+
+  test("asks the listener nothing where the session was left before its turn", async () => {
+    const f = removalHost();
+    const busy = Promise.withResolvers<void>();
+    void f.host.inTurn([], () => busy.promise);
+    await createRemovals(f.host).carryOut(REQUEST);
+    f.stopping.abort(new Error("the session was left"));
+    busy.resolve();
+    await settled();
+    expect(f.steps).toEqual(["dispatch-7 taken-out"]);
+  });
+
+  test.each(["as a message", "in Dispatch's list"] as const)(
+    "that comes %s ends only follows of Dispatch's topics",
+    async (how) => {
+      const f = removalHost();
+      const requests = [
+        { eventId: "dispatch-6", topics: [TEAM] },
+        { eventId: "dispatch-7", topics: [TEAM, TOPIC] },
+      ];
+      f.followed.add(TEAM).add(ISSUE).add(TOPIC);
+      const removals = createRemovals(f.host);
+      if (how === "as a message") for (const request of requests) await removals.carryOut(request);
+      else {
+        f.answers.open = async () => requests.map(({ eventId, topics }) => row(eventId, topics));
+        removals.start();
+      }
+      await settled();
+      expect(f.followed).toEqual(new Set([TEAM]));
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([UNFOLLOW]);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
 
   test("goes on after a kill that came before the listener answered", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
@@ -354,33 +512,30 @@ test("a removal event that is itself the report, or has no id, is no request, an
   expect(logged).toEqual([expect.stringContaining(TOPIC)]);
 });
 
-test("the saved removal takes the topic out of the saved follows, and a later follow stays", () => {
-  const follow = (id: string) =>
-    hostRecord(
-      BINDING,
-      "follow-change",
-      { operation: "change", added: { topics: [TOPIC] }, removed: {} },
-      T0,
-      id
-    );
-  const removal = hostRecord(BINDING, "removal", { ...REQUEST, state: "taken-out" }, T0, "removal");
-  const topicsAfter = (records: readonly HostRecord[]) => {
-    const view = projectRecords(BINDING, records);
-    if (view.kind !== "found") throw new Error(`no records: ${view.kind}`);
-    expect(savedRemovals(view.value).get(REQUEST.eventId)?.state).toBe("taken-out");
-    return savedFollows(view.value).state?.topics;
-  };
-  expect(topicsAfter([follow("a"), removal])).toEqual([]);
-  expect(topicsAfter([follow("a"), removal, follow("b")])).toEqual([TOPIC]);
+describe("the save of a request", () => {
+  const followed = followRecord([TOPIC]);
+  const { records } = removalClaim(BINDING, { ...REQUEST, state: "taken-out" }, T0);
+
+  test("is an unfollow by itself, and a later follow stays", () => {
+    const out = viewOf([followed, ...records]);
+    const unfollowed = { topics: [], unfollowed: [TOPIC] };
+    expect(savedRemovals(out).get(REQUEST.eventId)?.state).toBe("taken-out");
+    expect(savedFollows(out).state).toEqual(unfollowed);
+    expect(followChange(savedFollows(out).state, unfollowed)).toBeUndefined();
+    const again = viewOf([followed, ...records, followRecord([TOPIC])]);
+    expect(savedFollows(again).state).toEqual({ topics: [TOPIC] });
+  });
+
+  test("that a kill cuts in two leaves the topic out and the request open", () => {
+    const cut = viewOf([followed, ...records.slice(0, 1)]);
+    expect(savedFollows(cut).state?.topics).toEqual([]);
+    expect(savedRemovals(cut).size).toBe(0);
+  });
 });
 
-test.each([
-  [404, "committed"],
-  [503, "unanswered"],
-  [401, "unanswered"],
-] as const)("the listener's %d to an unfollow means %s", (status, answer) => {
+test.each([404, 503, 401])("the listener's %d to an unfollow confirms nothing", (status) => {
   const details = { method: "POST", url: "http://listener/v1", status, responseBody: "" };
-  expect(unfollowRefusal(new EnvoyApiError(details))).toBe(answer);
+  expect(unfollowRefusal(new EnvoyApiError(details))).toBe("unanswered");
 });
 
 test("the listener's 400 to an unfollow is a refusal for good", () => {

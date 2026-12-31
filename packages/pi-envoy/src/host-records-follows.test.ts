@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { PiApi } from "@legion/pi-shared/pi-types";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
+  bootSubagent,
   ConfirmedJournal,
   earlierRow,
   type JournalRow,
@@ -12,16 +12,8 @@ import {
   RECORDED_SESSION,
   type RecordedHostOptions,
   sessionMail,
-  useTool,
 } from "../test/confirmed-host";
-import type { EnvoyModule } from "../test/envoy-module";
-import {
-  createPi,
-  rowProbe,
-  rowSessionShutdown,
-  sessionContext,
-  settle,
-} from "../test/extension-harness";
+import { rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   HOUR,
@@ -549,40 +541,31 @@ describe("a change of what is followed while the records do not answer", () => {
   });
   const changesFollows = (row: JournalRow): boolean => followChangesIn([row]).length > 0;
 
-  async function bootSubagent(label: string, sessionDirectory: string) {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      `../extensions/envoy.ts?subagent-${label}`
-    );
-    const child = createPi();
-    await envoyExtension(child.pi as unknown as PiApi);
-    const base = sessionContext("ses_child", false);
-    const getSessionFile = () => join(sessionDirectory, RECORDED_SESSION, "Scout.jsonl");
-    const context = { ...base, sessionManager: { ...base.sessionManager, getSessionFile } };
-    rowSessionShutdown(child, context);
-    await child.handlers.get("session_start")?.({}, context);
-    return (name: string, parameters: Record<string, unknown>, signal?: AbortSignal) =>
-      useTool(child, context, name, parameters, signal);
-  }
-
   async function duringAnOutage(
     label: string,
     {
       who = "session",
       followed,
+      topic = TOPIC,
       ...options
-    }: RecordedHostOptions & { readonly who?: (typeof WHO)[number]; readonly followed: boolean }
+    }: RecordedHostOptions & {
+      readonly who?: (typeof WHO)[number];
+      readonly followed: boolean;
+      readonly topic?: string;
+    }
   ) {
     const history = shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR);
     const journal = new ConfirmedJournal(history);
     const sessionDirectory = workDirectory();
     await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
     const host = await bootRecordedHost(label, journal, { ...options, sessionDirectory });
-    const subagent = who === "session" ? undefined : await bootSubagent(label, sessionDirectory);
+    const subagent =
+      who === "session" ? undefined : (await bootSubagent(label, sessionDirectory)).use;
     const answers: unknown[] = [];
     const change = (name: (typeof CHANGES)[number], signal?: AbortSignal) => {
       const own = name === "envoy_subscribe" ? host.follow : host.unfollow;
-      const parameters = { topics: [TOPIC] };
-      return (subagent?.(name, parameters, signal) ?? own(TOPIC, signal)).then((answer) => {
+      const parameters = { topics: [topic] };
+      return (subagent?.(name, parameters, signal) ?? own(topic, signal)).then((answer) => {
         answers.push(answer);
       });
     };
@@ -774,8 +757,10 @@ describe("a change of what is followed while the records do not answer", () => {
   test(
     "a topic that Dispatch took away holds up no later change of it",
     inRow(async () => {
+      const topic = "notifications.dispatch.issue.LEGION-1.message";
       const { host, answers, change, untilHeld } = await duringAnOutage("unsaved-removal", {
         followed: true,
+        topic,
       });
       const by = { kind: "user", id: "alice" };
       const removed = sessionMail("removal", {
@@ -785,7 +770,7 @@ describe("a change of what is followed while the records do not answer", () => {
           type: "subscription.removed",
           actor: by,
           notify: true,
-          payload: { session_id: RECORDED_SESSION, by, topics: [TOPIC] },
+          payload: { session_id: RECORDED_SESSION, by, topics: [topic] },
         }),
       });
       host.relay(1, removed, { storedAt: Date.now() + 10_000 });
@@ -794,7 +779,7 @@ describe("a change of what is followed while the records do not answer", () => {
       await settle();
       passFollowLimit();
       await settle();
-      expect(host.listed(TOPIC)).toBe(false);
+      expect(host.listed(topic)).toBe(false);
       expect(answers).toHaveLength(1);
     })
   );

@@ -58,6 +58,7 @@ import {
   type HostWrite,
   hostRecord,
   type ImportedOutcome,
+  type MayWrite,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -181,6 +182,7 @@ export interface ClaudeRecordRuntime {
   readonly hold: StoreHold
   read(): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
+  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
   record<Kind extends HostRecordKind>(
     kind: Kind,
     payload: HostRecordPayloads[Kind],
@@ -414,6 +416,8 @@ export function createClaudeRecordRuntime(
 
   const append = async (batch: readonly HostRecord[]): Promise<DurableReceipt> =>
     (await ask(() => records.append(binding, batch))).receipt
+  const appendIf = async (batch: readonly HostRecord[], may: MayWrite): Promise<boolean> =>
+    (await ask(() => records.appendIf(binding, batch, may))).kind === "committed"
 
   const record: ClaudeRecordRuntime["record"] = (kind, payload) =>
     hostRecord(binding, kind, payload, now())
@@ -548,6 +552,7 @@ export function createClaudeRecordRuntime(
     hold,
     read,
     append,
+    appendIf,
     record,
     findRepeat: (identity) => taggedRow(() => records.findRepeat(binding, identity, now())),
     async takenLines() {

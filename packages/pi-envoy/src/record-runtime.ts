@@ -28,12 +28,12 @@ import type {
 } from "@legion/envoy-client/host/records";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
-import type { Removal } from "@legion/envoy-client/host/removals";
+import { type Removal, removalClaim } from "@legion/envoy-client/host/removals";
 import {
   followChange,
+  followsAfter,
   relayPosition,
   savedFollows,
-  withoutRemoved,
 } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
@@ -106,6 +106,7 @@ export interface RecordRuntime {
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
+  claimRemoval(removal: Removal): Promise<RecordView | undefined>;
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
@@ -244,9 +245,12 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
 
   let stateWrites: Promise<void> = Promise.resolve();
-  const inOrder = (write: () => Promise<void>): Promise<void> => {
+  const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
     const run = stateWrites.then(write);
-    stateWrites = run.catch(() => undefined);
+    stateWrites = run.then(
+      () => undefined,
+      () => undefined
+    );
     return run;
   };
   let position: ConsumerDeliverySnapshot | undefined;
@@ -337,11 +341,17 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         if (change !== undefined) await save("follow-change", change);
         follows = state;
       }),
-    saveRemoval: (removal) =>
+    claimRemoval: (removal) =>
       inOrder(async () => {
-        await save("removal", removal);
-        if (removal.state === "taken-out") follows = withoutRemoved(follows, removal.topics);
+        const claim = removalClaim(binding, removal, Date.now());
+        const { kind } = await settled<{ readonly kind: string }>(() =>
+          store.appendIf(binding, claim.records, claim.may)
+        );
+        if (kind === "refused") return await view();
+        follows &&= followsAfter(follows, claim.change);
+        return undefined;
       }),
+    saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {
       position = next;
       inOrder(async () => {

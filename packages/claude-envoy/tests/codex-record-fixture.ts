@@ -408,6 +408,7 @@ export function codexConversations() {
     let gap: EnvoyGapKey | undefined
     let firstRegistration = 0
     let refusesRegistrations = false
+    let refusesReleases = false
     const services = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -429,6 +430,9 @@ export function codexConversations() {
         const interest = { session_id: session(), machine_id: "test", dir: root }
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
+          if (refusesReleases) {
+            return Response.json({ error: "the listener ends no follow" }, { status: 503 })
+          }
           const ended = read.body["topics"]
           for (const topic of Array.isArray(ended) ? ended : []) interests.delete(topic)
         }
@@ -1138,6 +1142,9 @@ Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
       registrations,
       confirmedGaps,
       releases,
+      refuseReleases: (next: boolean): void => {
+        refusesReleases = next
+      },
       unsubscribes,
       unsubscribeReports,
       roleClaims,

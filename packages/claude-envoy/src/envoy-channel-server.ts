@@ -2473,8 +2473,8 @@ interface ChannelSessionLaterOf<Turns> {
   registrations: RegistrationLane<SubscribeResult | undefined>
   heartbeat: (fromRetry?: boolean) => Promise<void>
   replaced: (reason: string) => void
-  removalFollows: Pick<RemovalHost, "isFollowed" | "unfollow"> & {
-    readonly dropped: (topics: readonly string[]) => Promise<void>
+  removalFollows: Pick<RemovalHost, "isFollowed" | "inTurn" | "unfollow"> & {
+    readonly drop: (topics: readonly string[]) => void
   }
 }
 
@@ -3306,7 +3306,10 @@ function installRelay(
             },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
-        gap: tellGapNotice,
+        gap: (notice) => {
+          tellGapNotice(notice)
+          vars.removals?.ask()
+        },
         ...(records === undefined
           ? {}
           : {
@@ -3459,6 +3462,7 @@ function installRelay(
   const renewRelayEpoch = (): void => {
     if (vars.shuttingDown || vars.relay === undefined) return
     vars.relay.delivery.beginEpoch()
+    vars.removals?.connected()
     registrations.register().catch((error: unknown) => {
       if (vars.shuttingDown) return
       sessionStderr(
@@ -3492,19 +3496,30 @@ function installRelay(
 
   later.removalFollows = {
     isFollowed: (topic) => userTopics.has(topic),
+    inTurn: (_topics, ask) => serialized(ask),
     async unfollow(topics) {
       try {
-        await serialized(() => releaseAtListener(topics))
+        await releaseAtListener(topics, [], [], "exact")
         return vars.replaced ? "unanswered" : "committed"
       } catch (error) {
         removalStays(error)
         return unfollowRefusal(error)
       }
     },
-    async dropped(topics) {
+    drop(topics) {
       for (const topic of topics) userTopics.delete(topic)
-      await dropFromTopicsAndRegistry(topics, [])
+      dropFromTopics(topics)
     },
+  }
+
+  function dropFromTopics(topics: readonly string[]): void {
+    if (topics.length === 0) return
+    followedTopics.unfollow(topics)
+    if (vars.relay?.sessionID !== identity.id) return
+    setRelayFollowed(
+      vars.relay.delivery,
+      registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+    )
   }
 
   function dropFromTopicsAndRegistry(
@@ -3512,13 +3527,7 @@ function installRelay(
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
-    if (topics.length > 0) followedTopics.unfollow(topics)
-    if (topics.length > 0 && vars.relay?.sessionID === identity.id) {
-      setRelayFollowed(
-        vars.relay.delivery,
-        registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
-      )
-    }
+    dropFromTopics(topics)
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
     return serialized(() => {
@@ -3533,6 +3542,7 @@ function installRelay(
     topics: readonly string[],
     exactShortKeys: readonly string[] = [],
     settledShortKeys = exactShortKeys,
+    named: "widened" | "exact" = "widened",
   ): Promise<void> {
     if (vars.replaced) return
     if (topics.length === 0 && exactShortKeys.length === 0) {
@@ -3543,12 +3553,14 @@ function installRelay(
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
+      ...(named === "exact" ? { exactTopics: true } : {}),
       ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
       ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
       clientInstanceID: options.clientInstanceID,
     })
     if (observed !== undefined) {
-      for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
+      const released = named === "exact" ? topics : expandSubscriptionTopics(topics)
+      for (const topic of released) observed.delete(topic)
       for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
     await refusalOf(ledger.released(topics, settledShortKeys))
@@ -3897,12 +3909,13 @@ function installRecordRestore(
         signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
         dispatch: async (ms) => await options.dispatch?.(ms),
         isFollowed: (topic) => later.removalFollows.isFollowed(topic),
-        unfollow: (topics) => later.removalFollows.unfollow(topics),
-        async takeOut(removal) {
-          await later.removalFollows.dropped(removal.topics)
-          await writer.removal(removal)
-          await ledger.followedChanged(removal.topics)
+        claim: (removal) => writer.claimRemoval(removal),
+        async takeOut(topics) {
+          later.removalFollows.drop(topics)
+          await ledger.followedChanged(topics)
         },
+        inTurn: (topics, ask) => later.removalFollows.inTurn(topics, ask),
+        unfollow: (topics) => later.removalFollows.unfollow(topics),
         save: async (removal) => {
           await active.append([active.record("removal", removal)])
         },

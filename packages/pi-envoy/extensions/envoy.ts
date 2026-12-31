@@ -152,10 +152,10 @@ import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/rec
 import {
   createRemovals,
   type RemovalHost,
+  type RemovalRequest,
   type Removals,
   removalRequest,
   savedRemovals,
-  type UnfollowAnswer,
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
@@ -3453,6 +3453,7 @@ interface Relay {
   readonly restored: SavedFollows;
   readonly closing: AbortController;
   readonly removals: Removals;
+  readonly followsBack: PromiseWithResolvers<void>;
   readonly tellUntold: () => Promise<void>;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
@@ -4720,17 +4721,16 @@ function installDelivery(
         return;
       }
       const { outcome, acceptance } = step.value;
+      const removal = removalIn(rendered, relayed);
+      if (removal !== undefined) {
+        relayed.release();
+        await owner.followsBack.promise;
+      }
       const handoff = owner.handoff.then(async () => {
         await acceptance;
         if (outcome.settledHere) return;
         if (returnBtw?.() === true) return;
-        if (
-          rendered.delivery === undefined &&
-          rendered.envelope?.source === "dispatch" &&
-          relayOpen(owner)
-        ) {
-          await closeRemovedSubscriptions(relayed);
-        }
+        if (removal !== undefined && relayOpen(owner)) await owner.removals.carryOut(removal);
         if (outcome.accepted === undefined && !relayOpen(owner)) {
           if (claim !== undefined) owner.waitingHandoffs.delete(claim);
           relayed.nak(closedRelayRefusal());
@@ -5047,7 +5047,11 @@ function installDelivery(
   const pendingSubagentRemovals = new Set<string>();
   const pendingSubscriptions = new Set<string[]>();
   const pendingFollows = new Set<PendingFollow>();
-  const childRemovalsOnWire = new Map<string, Promise<void>>();
+  const releasesOnWire = new Map<string, Promise<void>>();
+  const releaseOnWire = (id: string, release: Promise<void>): Promise<void> => {
+    recordLatest(releasesOnWire, id, Promise.allSettled([releasesOnWire.get(id), release]));
+    return release;
+  };
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
     if (directSubagents.has(interest)) return true;
@@ -5254,30 +5258,28 @@ function installDelivery(
     );
   };
 
-  const closeRemovedSubscriptions = async (
-    frame: Pick<ConsumerFrame, "data" | "storedAtMs">
-  ): Promise<void> => {
-    const request = removalRequest(frame.data, vars.sessionID, (line) =>
-      logger.warn(`envoy: ${line}`)
-    );
-    if (request !== undefined) await vars.relay?.removals.carryOut(request);
-  };
+  const removalIn = (
+    { delivery, envelope }: RenderInboundResult,
+    { data }: Pick<ConsumerFrame, "data">
+  ): RemovalRequest | undefined =>
+    delivery === undefined && envelope?.source === "dispatch"
+      ? removalRequest(data, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
+      : undefined;
 
   const removalHost = (
     id: string,
     records: RecordRuntime,
-    signal: AbortSignal
+    signal: AbortSignal,
+    followsBack: Promise<void>
   ): RemovalHost => ({
     sessionID: id,
     signal,
+    followsBack,
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
-    isFollowed: (topic) =>
-      expandSubscriptionTopics([topic]).some(
-        (form) => parentTopicHeld(form) || childTopicHeld(form)
-      ),
-    async takeOut(removal) {
-      const topics = expandSubscriptionTopics(removal.topics);
-      for (const topic of removal.topics) unfollow(topic);
+    isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
+    claim: (removal) => records.claimRemoval(removal),
+    async takeOut(topics) {
+      for (const topic of topics) dropFollow(topic);
       for (const target of [...subagentTargets]) {
         const held = topics.filter((topic) => target.topics.has(topic));
         if (held.length === 0) continue;
@@ -5287,45 +5289,50 @@ function installDelivery(
             error: messageFor(error),
           });
         });
+        if (!target.open()) continue;
+        const ended = held.filter((topic) => !held.includes(`${topic}.>`)).join(", ");
+        target.notice?.(
+          envoyNoticeText({ notice: `A person ended your subscription to ${ended}.` })
+        );
       }
-      await records.saveRemoval(removal);
       await ledgerFollowedChanged(topics);
       void Promise.resolve()
         .then(() => registerSession())
         .catch(() => undefined);
     },
     save: (removal) => records.saveRemoval(removal),
-    unfollow: (asked) => {
-      const topics = expandSubscriptionTopics(asked);
-      return inTopicTurns(
+    inTurn: (topics, ask) =>
+      inTopicTurns(
         topics,
-        async (): Promise<UnfollowAnswer> => {
-          if (signal.aborted || !sessionOpen(id) || active === undefined) return "unanswered";
-          const removed = topics.filter(
-            (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
-          );
-          if (removed.length === 0) return "committed";
-          try {
-            await active.client.unsubscribe({
-              sessionID: id,
-              topics: removed,
-              exactTopics: true,
-              shortRegistryKeys: shortRegistryKeysFor(id),
-            });
-          } catch (error) {
-            logger.warn(
-              isBusUnanswered(error)
-                ? busUnansweredRemoval("the topics of a subscription removal")
-                : "envoy: a subscription removal was not taken out of the registry",
-              { topics: removed, error: messageFor(error) }
-            );
-            return unfollowRefusal(error);
-          }
-          if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(removed));
-          return "committed";
+        async () => {
+          await later.registrations.onWire(id);
+          return await ask();
         },
         later.sharedInterestTurns
-      );
+      ),
+    async unfollow(topics) {
+      if (!sessionOpen(id) || active === undefined) return "unanswered";
+      try {
+        await releaseOnWire(
+          id,
+          active.client.unsubscribe({
+            sessionID: id,
+            topics,
+            exactTopics: true,
+            shortRegistryKeys: shortRegistryKeysFor(id),
+          })
+        );
+      } catch (error) {
+        logger.warn(
+          isBusUnanswered(error)
+            ? busUnansweredRemoval("the topics of a subscription removal")
+            : "envoy: a subscription removal was not taken out of the registry",
+          { topics, error: messageFor(error) }
+        );
+        return unfollowRefusal(error);
+      }
+      if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(topics));
+      return "committed";
     },
     tell: (text) => {
       sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${crypto.randomUUID()}`);
@@ -5782,7 +5789,10 @@ function installDelivery(
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
-        gap: tellGapNotice,
+        gap: (notice) => {
+          owner.removals.ask();
+          return tellGapNotice(notice);
+        },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
         durableGap,
         log: (message, error) =>
@@ -5827,12 +5837,18 @@ function installDelivery(
       if (route.target === undefined) subagentMail.end(topic, route.agentID ?? address);
     }
     const closing = new AbortController();
+    const followsBack = Promise.withResolvers<void>();
+    closing.signal.addEventListener("abort", () => followsBack.resolve(), { once: true });
     const owner: Relay = {
       sessionID: id,
       records,
       restored,
       closing,
-      removals: createRemovals(removalHost(id, records, closing.signal), savedRemovals(view)),
+      removals: createRemovals(
+        removalHost(id, records, closing.signal, followsBack.promise),
+        savedRemovals(view)
+      ),
+      followsBack,
       attempts: new Map(
         [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
           const { person } = identity;
@@ -6016,7 +6032,8 @@ function installDelivery(
     pendingSubagentRemovals,
     pendingSubscriptions,
     pendingFollows,
-    childRemovalsOnWire,
+    releasesOnWire,
+    releaseOnWire,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -7609,7 +7626,7 @@ function installRegistration(
     subagentTargets,
     directSubagents,
     pendingSubscriptions,
-    childRemovalsOnWire,
+    releasesOnWire,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -7946,7 +7963,7 @@ function installRegistration(
     relayMissing?: string
   ): Promise<SubscribeResult> => {
     const id = vars.sessionID;
-    const removing = childRemovalsOnWire.get(id);
+    const removing = releasesOnWire.get(id);
     const reading = transcriptSources.reading();
     if (removing === undefined && reading === undefined) {
       return sendRegistrationNow(send, sent, relayMissing);
@@ -8720,6 +8737,7 @@ function installReconcile(
       }
     }
     handle.check();
+    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
@@ -9118,7 +9136,7 @@ function installSubagentRelays(
     attachedSubagents,
     subagentMail,
     pendingSubagentRemovals,
-    childRemovalsOnWire,
+    releaseOnWire,
     childTopicHeld,
     parentTopicHeld,
     drainingFollows,
@@ -9379,19 +9397,15 @@ function installSubagentRelays(
         !childTopicHeld(topic)
     );
     if (release.length > 0) {
-      const previous = childRemovalsOnWire.get(parentID);
-      const removing = active.client.unsubscribe({
-        sessionID: parentID,
-        topics: release,
-        exactTopics: true,
-        shortRegistryKeys: shortRegistryKeysFor(parentID),
-      });
-      recordLatest(
-        childRemovalsOnWire,
+      await releaseOnWire(
         parentID,
-        previous === undefined ? removing : Promise.allSettled([previous, removing])
+        active.client.unsubscribe({
+          sessionID: parentID,
+          topics: release,
+          exactTopics: true,
+          shortRegistryKeys: shortRegistryKeysFor(parentID),
+        })
       );
-      await removing;
     }
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
@@ -9418,6 +9432,7 @@ function installSubagentRelays(
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !vars.shuttingDown,
+    notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;

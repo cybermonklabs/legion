@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic } from "@legion/contracts";
 import {
   answeredByOlderBuild,
   type DispatchClient,
@@ -6,8 +7,17 @@ import {
 } from "../dispatch-http";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { EnvoyApiError } from "../transport";
-import type { HostRecordPayloads, RecordView } from "./records";
+import { EnvoyApiError, expandSubscriptionTopics } from "../transport";
+import {
+  type Binding,
+  type FollowPayload,
+  type HostRecord,
+  type HostRecordPayloads,
+  hostRecord,
+  type MayWrite,
+  type RecordView,
+} from "./records";
+import { savedFollows, unfollowChange } from "./saved-follows";
 
 export type Removal = HostRecordPayloads["removal"];
 
@@ -23,16 +33,24 @@ export type RemovalDispatch = Pick<
 export interface RemovalHost {
   readonly sessionID: string;
   readonly signal: AbortSignal;
+  readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
   isFollowed(topic: string): boolean;
-  takeOut(removal: Removal): Promise<void>;
+  claim(removal: Removal): Promise<RecordView | undefined>;
+  takeOut(topics: readonly string[]): Promise<void>;
   save(removal: Removal): Promise<void>;
+  inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
   tell(text: string): void;
   log(text: string): void;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly random?: () => number;
+}
+
+interface ListenerAnswer {
+  readonly left: readonly string[];
+  readonly answer: UnfollowAnswer;
 }
 
 export interface Removals {
@@ -60,6 +78,37 @@ export function savedRemovals({
   return removals;
 }
 
+export interface RemovalClaim {
+  readonly change: FollowPayload;
+  readonly records: readonly HostRecord[];
+  readonly may: MayWrite;
+}
+
+export function removalClaim(binding: Binding, removal: Removal, now: number): RemovalClaim {
+  const change = unfollowChange(removal.topics);
+  const own = hostRecord(binding, "removal", removal, now);
+  return {
+    change,
+    records: [hostRecord(binding, "follow-change", change, now), own],
+    may: ({ records }) =>
+      !records.some(
+        ({ record }) =>
+          record?.kind === "removal" &&
+          record.payload.eventId === removal.eventId &&
+          record.id !== own.id
+      ),
+  };
+}
+
+function claimedBefore(records: RecordView, removal: Removal): Removal {
+  const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
+  const followed = new Set(savedFollows(records).state?.topics);
+  return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
+}
+
+const isDispatchTopic = (topic: string): boolean =>
+  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
+
 export function removalRequest(
   raw: string,
   sessionID: string,
@@ -76,8 +125,7 @@ export function removalRequest(
 export function unfollowRefusal(error: unknown): UnfollowAnswer {
   if (!(error instanceof EnvoyApiError)) return "unanswered";
   const { status } = error.details;
-  if (status === 404) return "committed";
-  const isAskedAgain = status < 400 || status >= 500 || [401, 408, 425, 429].includes(status);
+  const isAskedAgain = status < 400 || status >= 500 || [401, 404, 408, 425, 429].includes(status);
   return isAskedAgain ? "unanswered" : { refused: messageFor(error) };
 }
 
@@ -116,15 +164,21 @@ export function createRemovals(
   };
   const spread = (ms: number): number => ms * (1 + random() / 4);
   const keep = async (removal: Removal): Promise<void> => {
-    await takenOut.get(removal.eventId);
     await host.save(removal);
     known.set(removal.eventId, removal);
   };
 
+  const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
+    host.inTurn(topics, async () => {
+      host.signal.throwIfAborted();
+      const left = topics.filter((topic) => !host.isFollowed(topic));
+      return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
+    });
+
   const isEnded = async (removal: Removal): Promise<boolean> => {
+    await host.followsBack;
     for (let wait = UNFOLLOW_WAIT_MS; ; wait = Math.min(wait * 2, UNFOLLOW_WAIT_MAX_MS)) {
-      const left = removal.topics.filter((topic) => !host.isFollowed(topic));
-      const answer = left.length === 0 ? "committed" : await host.unfollow(left);
+      const { left, answer } = await askListener(removal.topics);
       host.signal.throwIfAborted();
       if (answer === "committed") return true;
       if (answer !== "unanswered") {
@@ -181,19 +235,37 @@ export function createRemovals(
     inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
   };
 
-  const carryOut = async (request: RemovalRequest): Promise<void> => {
-    const { eventId } = request;
-    if (!known.has(eventId)) {
-      const topics = request.topics.filter((topic) => topic !== "");
-      const removal: Removal = { eventId, topics, state: "taken-out" };
-      known.set(eventId, removal);
-      takenOut.set(eventId, host.takeOut(removal));
-      run(removal);
+  const takeOut = async (removal: Removal): Promise<void> => {
+    await host.followsBack;
+    host.signal.throwIfAborted();
+    const records = await host.claim(removal);
+    host.signal.throwIfAborted();
+    const claimed = records === undefined ? removal : claimedBefore(records, removal);
+    known.set(claimed.eventId, claimed);
+    const dropped = host.takeOut(claimed.topics);
+    if (claimed.state !== "reported") run(claimed);
+    await dropped;
+  };
+
+  const carryOut = async ({ eventId, topics }: RemovalRequest): Promise<void> => {
+    const named = topics.filter(isDispatchTopic);
+    const foreign = topics.filter((topic) => topic !== "" && !isDispatchTopic(topic));
+    if (foreign.length > 0) {
+      host.log(`request ${eventId} names topics that are not Dispatch's: ${foreign.join(", ")}`);
+      if (named.length === 0) return;
+    }
+    if (!known.has(eventId) && !takenOut.has(eventId)) {
+      const removal: Removal = {
+        eventId,
+        topics: expandSubscriptionTopics(named),
+        state: "taken-out",
+      };
+      takenOut.set(eventId, takeOut(removal));
     }
     try {
       await takenOut.get(eventId);
     } catch (error) {
-      known.delete(eventId);
+      takenOut.delete(eventId);
       throw error;
     }
   };
