@@ -1829,6 +1829,7 @@ dispatch_build_test(
             "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
             "TestARollbackToTheReleaseBeforeKeepsEveryItem",
             "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
+            "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
