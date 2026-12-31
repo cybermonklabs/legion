@@ -265,6 +265,11 @@ export class PiScenarios extends Scenarios {
       async () => ((await this.holder(role)) === host.id ? true : undefined),
       120_000
     );
+    await until(
+      `the agent to hear that it holds ${role}`,
+      async () => ((await host.journal()).includes(`Now holding role: ${role}`) ? true : undefined),
+      60_000
+    );
   }
   async busyTurn(host: PiHost): Promise<{ busy: string; turnId: string }> {
     const busy = piTag("stop-busy");
