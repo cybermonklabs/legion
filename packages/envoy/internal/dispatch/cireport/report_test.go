@@ -189,8 +189,10 @@ func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) 
 	want(testA)
 	insert(t, db, report(merge, "main", 50, 1), binding(testB, "pass", revision))
 	want(testB)
+	// A later list of the same commit that does not say which files it read cannot show that the
+	// declaring file changed, so its omission is a conflict and the declaration stays.
 	insert(t, db, report(merge, "main", 50, 2))
-	want()
+	want(testB)
 }
 
 func TestAnUnrelatedAttemptAtTheSameCommitCannotDecideAnotherBasis(t *testing.T) {
@@ -360,7 +362,7 @@ func TestAReportOfAnotherProjectCannotReplaceADeclarationOrVetoAPass(t *testing.
 		want  []string
 	}{
 		{scoped, []string{testA}},
-		{unscoped, nil},
+		{unscoped, []string{testA}},
 	} {
 		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{row.basis})
 		if err != nil || declarations == nil || !slices.Equal(declarations[block], row.want) {
@@ -509,4 +511,22 @@ func TestAnOmissionAtTheSameTreeIsAConflict(t *testing.T) {
 	wantState(t, db, PullRequestHead(repo, head), "unknown")
 	insert(t, db, withInventory(report(head, "pull_request", 62, 1), "tree-2", "blob-2", false))
 	declared([]Basis{PullRequestHead(repo, head)})
+}
+
+// A later complete list that holds one of a check's two declaring tests is a conflict on the other,
+// not its removal: the check keeps both, and neither list passes it, even the earlier one whose
+// own tests all passed. A list that cannot show the declaring file changed counts as the same.
+func TestALaterListThatOmitsOneTestOfTheCheckWithholdsThePass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(merge, "main", 50, 1), binding(testA, "pass", revision), binding(testB, "pass", revision))
+	wantState(t, db, MainAt(repo, merge), "pass")
+	insert(t, db, report(merge, "main", 50, 2), binding(testA, "pass", revision))
+	if answer := wantState(t, db, MainAt(repo, merge), "unknown"); answer.Reason == "" {
+		t.Fatalf("the conflict gives no reason: %+v", answer)
+	}
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{MainAt(repo, merge)})
+	if err != nil || !slices.Equal(declarations[block], []string{testA, testB}) {
+		t.Fatalf("declarations = %v, %v; want check %s with both tests", declarations, err, block)
+	}
 }
