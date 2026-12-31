@@ -28,8 +28,9 @@ type OrdinaryGradeRateReading struct {
 	Remaining      int
 }
 
-// OrdinaryGradeBudgetLease permits one forward. Use Deadline for the request and its response body.
-// The slot stays occupied until FinishOrdinaryGradeBudget records completion, even after Deadline.
+// OrdinaryGradeBudgetLease permits one forward or one roster read. Use Deadline for the request
+// and its response body. The slot stays occupied until FinishOrdinaryGradeBudget records
+// completion, even after Deadline.
 type OrdinaryGradeBudgetLease struct {
 	Deadline       time.Time
 	installationID int64
@@ -52,15 +53,19 @@ type ordinaryGradeBudget struct {
 	lastFinishedAt *time.Time
 	remaining      int
 	forwards       int
+	rosterReads    int
 	closed         bool
 }
+
+// spent counts every lease of the window: the writer's forwards and the roster's reads.
+func (b ordinaryGradeBudget) spent() int { return b.forwards + b.rosterReads }
 
 func lockOrdinaryGradeBudget(ctx context.Context, tx pgx.Tx, installationID int64) (ordinaryGradeBudget, error) {
 	var budget ordinaryGradeBudget
 	err := tx.QueryRow(ctx, `
-		select reset_at, observed_at, last_finished_at, remaining, forwards, closed
+		select reset_at, observed_at, last_finished_at, remaining, forwards, roster_reads, closed
 		from ordinary_grade_budgets where installation_id = $1 for update`, installationID,
-	).Scan(&budget.resetAt, &budget.observedAt, &budget.lastFinishedAt, &budget.remaining, &budget.forwards, &budget.closed)
+	).Scan(&budget.resetAt, &budget.observedAt, &budget.lastFinishedAt, &budget.remaining, &budget.forwards, &budget.rosterReads, &budget.closed)
 	return budget, err
 }
 
@@ -111,7 +116,7 @@ func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGra
 			if budget.closed {
 				return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
 			}
-			remaining := min(budget.remaining, max(0, reading.Remaining-budget.forwards))
+			remaining := min(budget.remaining, max(0, reading.Remaining-budget.spent()))
 			_, err := tx.Exec(ctx, `
 				update ordinary_grade_budgets set remaining = $2, observed_at = greatest(observed_at, $3)
 				where installation_id = $1`, reading.InstallationID, remaining, reading.ObservedAt)
@@ -126,14 +131,15 @@ func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGra
 		}
 		_, err = tx.Exec(ctx, `
 			update ordinary_grade_budgets set reset_at = $2, observed_at = $3, remaining = $4,
-				forwards = 0, closed = false, last_finished_at = null where installation_id = $1`,
+				forwards = 0, roster_reads = 0, closed = false, last_finished_at = null where installation_id = $1`,
 			reading.InstallationID, reading.ResetAt, reading.ObservedAt, reading.Remaining)
 		return err
 	})
 }
 
-// ReadOrdinaryGradeBudget reports the writer's current allowance for an
-// installation with a seeded rate window. Each forward still needs a reservation.
+// ReadOrdinaryGradeBudget reports the installation allowance and the writer's forwards left under
+// its ceiling for an installation with a seeded rate window. Roster reads spend the allowance and
+// not the writer's forwards. Each forward still needs a reservation.
 func (s *Store) ReadOrdinaryGradeBudget(ctx context.Context, installationID int64) (remaining, writerRemaining int, err error) {
 	err = s.Pool.QueryRow(ctx, `
 		with db as (select clock_timestamp() as checked_at)
@@ -152,7 +158,14 @@ func (s *Store) ReadOrdinaryGradeBudget(ctx context.Context, installationID int6
 // transaction. Apply Deadline to the full outbound operation and settle the lease even if that
 // deadline passes before the caller can start. Each HTTP attempt needs its own lease.
 func (s *Store) ReserveOrdinaryGradeBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
-	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil)
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil, false)
+}
+
+// ReserveOrdinaryGradeRosterBudget holds a slot for one roster read of a ref tip or a caller
+// file. It spends the installation allowance under the same reserve floor and in-flight limit as
+// a forward, and not the writer's forward ceiling, which is for the writer's own reads.
+func (s *Store) ReserveOrdinaryGradeRosterBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil, true)
 }
 
 // ReserveOrdinaryGradeObservationBudget orders a leg's authorization and debit
@@ -161,10 +174,10 @@ func (s *Store) ReserveOrdinaryGradeObservationBudget(ctx context.Context, insta
 	if observation.id == "" || observation.Admission.InstallationID != installationID {
 		return OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardDenied
 	}
-	return s.reserveOrdinaryGradeBudget(ctx, installationID, &observation)
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, &observation, false)
 }
 
-func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID int64, observation *OrdinaryGradeObservationReservation) (OrdinaryGradeBudgetLease, error) {
+func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID int64, observation *OrdinaryGradeObservationReservation, roster bool) (OrdinaryGradeBudgetLease, error) {
 	lease := OrdinaryGradeBudgetLease{installationID: installationID}
 	var refusal error
 	reserve := func(tx pgx.Tx) error {
@@ -204,20 +217,22 @@ func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID i
 		switch {
 		case budget.remaining <= ordinaryGradeReserveFloor:
 			return &OrdinaryGradeBudgetError{Reason: "reserve_floor"}
-		case budget.forwards >= ordinaryGradeWriterCeiling:
+		case !roster && budget.forwards >= ordinaryGradeWriterCeiling:
 			return &OrdinaryGradeBudgetError{Reason: "writer_ceiling"}
 		case active >= ordinaryGradeInFlightLimit:
 			return &OrdinaryGradeBudgetError{Reason: "in_flight"}
 		}
-		if _, err := tx.Exec(ctx, `
-			update ordinary_grade_budgets set forwards = forwards + 1, remaining = remaining - 1
-			where installation_id = $1`, installationID); err != nil {
+		spend := `update ordinary_grade_budgets set forwards = forwards + 1, remaining = remaining - 1 where installation_id = $1`
+		if roster {
+			spend = `update ordinary_grade_budgets set roster_reads = roster_reads + 1, remaining = remaining - 1 where installation_id = $1`
+		}
+		if _, err := tx.Exec(ctx, spend, installationID); err != nil {
 			return err
 		}
 		lease.Deadline = sampleStarted.Add(life)
 		return tx.QueryRow(ctx, `
 			insert into ordinary_grade_budget_leases (installation_id, forward_number, earlier_active, forward_deadline)
-			values ($1, $2, $3, $4) returning id`, installationID, budget.forwards+1, active, now.Add(life)).Scan(&lease.id)
+			values ($1, $2, $3, $4) returning id`, installationID, budget.spent()+1, active, now.Add(life)).Scan(&lease.id)
 	}
 	var err error
 	if observation == nil {
@@ -246,7 +261,8 @@ func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID i
 
 // FinishOrdinaryGradeBudget releases a slot without refund after the outbound operation and
 // body have ended. Pass nil without usable rate headers, including a failed forward. A reading
-// must come from this forward and can only lower its own installation and window's allowance.
+// must come from this lease's own request and can only lower its own installation and window's
+// allowance; it is discounted by every forward or roster read reserved after it or alongside it.
 // Repeating settlement has no effect. A lost worker's slot requires definitive completion evidence
 // before an operator can clear it. An outstanding slot prevents the next window from opening.
 func (s *Store) FinishOrdinaryGradeBudget(ctx context.Context, lease OrdinaryGradeBudgetLease, reading *OrdinaryGradeRateReading) error {
@@ -277,7 +293,7 @@ func (s *Store) FinishOrdinaryGradeBudget(ctx context.Context, lease OrdinaryGra
 		}
 		if !budget.closed && reading != nil && reading.InstallationID == lease.installationID &&
 			reading.ResetAt.Equal(budget.resetAt) && reading.valid() && reading.currentAt(now) {
-			possiblyUncounted := earlierActive + budget.forwards - forwardNumber
+			possiblyUncounted := earlierActive + budget.spent() - forwardNumber
 			budget.remaining = min(budget.remaining, max(0, reading.Remaining-possiblyUncounted))
 			if reading.ObservedAt.After(budget.observedAt) {
 				budget.observedAt = reading.ObservedAt

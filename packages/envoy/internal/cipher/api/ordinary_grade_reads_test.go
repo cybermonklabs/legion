@@ -65,7 +65,10 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 		t.Fatal(err)
 	}
 
-	calls, tokenReads := 0, 0
+	// calls counts every upstream request; rosterCalls counts the roster's tip reads among them,
+	// which spend the installation allowance and not the writer's forwards.
+	calls, rosterCalls, tokenReads := 0, 0, 0
+	inRoster := false
 	activity := fmt.Sprintf(`[{"id":100,"repository_id":42,"ref":"refs/heads/sample","before":"%s","after":"%s","activity_type":"push","timestamp":"%s"}]`, before, head, at.Format(time.RFC3339))
 	// Discovery covers the push through the observation's cutoff, which is the roster's clock.
 	discovery := "/repos/example/grades/actions/workflows/11/runs?branch=sample&created=" + url.QueryEscape(at.Format(time.RFC3339)+"..")
@@ -74,7 +77,7 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		var debits, inFlight int
-		if err := st.Pool.QueryRow(req.Context(), `select forwards, (select count(*) from ordinary_grade_budget_leases) from ordinary_grade_budgets where installation_id = 123`).Scan(&debits, &inFlight); err != nil {
+		if err := st.Pool.QueryRow(req.Context(), `select forwards + roster_reads, (select count(*) from ordinary_grade_budget_leases) from ordinary_grade_budgets where installation_id = 123`).Scan(&debits, &inFlight); err != nil {
 			t.Fatal(err)
 		}
 		if debits != calls || inFlight != 1 || req.URL.Scheme != "https" || req.URL.Host != "api.github.com" || req.Method != "GET" || req.Header.Get("Authorization") != "Bearer "+transportToken {
@@ -90,6 +93,9 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 		case uri == runURI:
 			status = http.StatusNotFound
 		case uri == refURI:
+			if inRoster {
+				rosterCalls++
+			}
 			body = fmt.Sprintf(`{"ref":"refs/heads/sample","object":{"type":"commit","sha":"%s"}}`, head)
 		default:
 			t.Fatalf("unexpected upstream URI %q", uri)
@@ -166,12 +172,15 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 		return request(http.MethodGet, path, status, authenticated)
 	}
 	// readTicket lists the roster and answers its one row's ticket and its runs query. Each roster
-	// spends one leased read of the ref tip, which is the installation push.
+	// spends one leased read of the ref tip, which is the installation push, from the installation
+	// allowance alone.
 	readTicket := func() (string, string, string) {
 		t.Helper()
-		remaining, writerRemaining := 5999-calls, 1999-calls
+		remaining, writerRemaining := 5999-calls, 2000-(calls-rosterCalls)
 		var roster OrdinaryGradeRoster
+		inRoster = true
 		body := get(installs, 200, true)
+		inRoster = false
 		if err := json.Unmarshal(body, &roster); err != nil || len(roster.Rows) != 1 || roster.Rows[0].AdmissionID != admission.AdmissionID ||
 			roster.Rows[0].ReadID == "" || roster.Remaining != remaining || roster.WriterRemaining != writerRemaining {
 			t.Fatalf("roster = %s, decode error %v; want remaining %d/%d", body, err, remaining, writerRemaining)

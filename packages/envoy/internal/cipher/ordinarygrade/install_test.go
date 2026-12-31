@@ -22,12 +22,17 @@ type installTestSources struct {
 	caller InstallCaller
 	prior  InstallAdmission
 	calls  []string
+	// fail makes the named read ("event" or "caller") fail with that error.
+	fail map[string]error
 }
 
 func (s *installTestSources) ReadInstallEvent(_ context.Context, req InstallRequest) (InstallEvent, error) {
 	s.calls = append(s.calls, "event")
 	if req.RepositoryID != 21 || req.Ref != "refs/heads/main" || req.Push.EventID != 22 {
 		return InstallEvent{}, errors.New("unexpected event coordinates")
+	}
+	if err := s.fail["event"]; err != nil {
+		return InstallEvent{}, err
 	}
 	return s.event, nil
 }
@@ -37,6 +42,9 @@ func (s *installTestSources) ReadInstallCaller(_ context.Context, req InstallReq
 	if req.RepositoryID != 21 || req.Ref != "refs/heads/main" || req.Push.After != strings.Repeat("b", 40) ||
 		req.CallerPath != ".github/workflows/example.yaml" {
 		return InstallCaller{}, errors.New("unexpected caller coordinates")
+	}
+	if err := s.fail["caller"]; err != nil {
+		return InstallCaller{}, err
 	}
 	return s.caller, nil
 }
@@ -205,6 +213,27 @@ func TestInstallMigrationRefusesAnUnverifiedPushOrCaller(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A GitHub read that fails (a network error, a 5xx, a rate limit) is unavailable evidence, which
+// the route answers 503 so the installer retries. Only GitHub's answer with other facts, or a
+// resource GitHub reports missing, is the refusal ErrInstallUnverified.
+func TestInstallGitHubFailureIsUnavailableNotARefusal(t *testing.T) {
+	for _, step := range []string{"event", "caller"} {
+		t.Run(step, func(t *testing.T) {
+			engine, s, actor, req := installTestFixture(InstallPodMigration)
+			s.fail = map[string]error{step: ErrForwardUnknown}
+			got, err := engine.Admit(t.Context(), actor, req)
+			if !errors.Is(err, ErrForwardUnknown) || errors.Is(err, ErrInstallUnverified) || s.prior.AdmissionID != "" {
+				t.Fatalf("admission when the %s read fails = %+v, %v; want ErrForwardUnknown and no claim", step, got, err)
+			}
+		})
+	}
+	engine, s, actor, req := installTestFixture(InstallPodMigration)
+	s.fail = map[string]error{"caller": ErrInstallUnverified}
+	if _, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || s.prior.AdmissionID != "" {
+		t.Fatalf("admission when GitHub reports no caller file = %v; want ErrInstallUnverified", err)
 	}
 }
 

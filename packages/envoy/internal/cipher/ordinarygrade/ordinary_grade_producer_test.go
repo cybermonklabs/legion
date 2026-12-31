@@ -21,14 +21,14 @@ func TestForwardProducerIsTheVerifiedMergeJob(t *testing.T) {
 	}
 }
 
-// A publication-only retry keeps its grade: the producer stays a completed merge job of run 90
-// once the retry's origin is bound.
+// A publication-only retry keeps its grade: the producer is the origin attempt's merge job 201
+// of run 90, never the retry's copy of it (job 205), once the retry's origin is bound.
 func TestForwardProducerOfAPublicationOnlyRetry(t *testing.T) {
 	r := newTerminalPublicationRetry(t, "failure")
 	r.recordPreviousPublisherAttempt()
 	r.bindRetryOrigin()
 	grade, ok := r.forward.Producer(r.envelope)
-	if !ok || grade.RunID != 90 || grade.Push != fixtureHead || (grade.JobID != 201 && grade.JobID != 205) {
-		t.Fatalf("producer of a publication-only retry = %+v, %t; want the merge job that produced the original grade", grade, ok)
+	if !ok || grade.RunID != 90 || grade.Push != fixtureHead || grade.JobID != 201 || grade.ProducerAttempt != 1 {
+		t.Fatalf("producer of a publication-only retry = %+v, %t; want merge job 201 of attempt 1, which produced the original grade", grade, ok)
 	}
 }

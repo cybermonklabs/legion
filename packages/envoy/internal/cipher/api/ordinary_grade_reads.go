@@ -126,8 +126,9 @@ type ordinaryGradeRosterCandidate struct {
 // producer first. A store with no current admission is a verified empty roster: rows is an empty
 // list. The roster reads each listed row's ref tip, and the caller file there when the tip is new,
 // from GitHub under the durable budget. When the budget refuses that read, the admission is
-// deferred to a later roster: it has no row and does not set PendingEvidenceUnavailable. Without a
-// verified allowance the rows carry no ticket and the roster reads nothing from GitHub.
+// deferred to a later roster: it has no row and does not set PendingEvidenceUnavailable, and the
+// oldest such admission with a pending grade is OldestDeferred. Without a verified allowance the
+// rows carry no ticket and the roster reads nothing from GitHub.
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
 	roster := OrdinaryGradeRoster{Rows: []OrdinaryGradeRow{}}
 	var selected []ordinaryGradeRosterCandidate
@@ -203,10 +204,18 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		}
 		return roster, nil
 	}
+	budgetDeferred := false
 	for _, candidate := range selected {
 		row, err := s.withCallerTip(ctx, candidate.admission, candidate.row)
 		var refusal *store.OrdinaryGradeBudgetError
 		if errors.As(err, &refusal) {
+			// Deferred to a later roster with no flag. Rows come oldest pending grade first, and
+			// a row the limit excluded is younger than every selected one, so the first deferred
+			// row with a pending grade is the oldest deferred one.
+			if !budgetDeferred && candidate.row.PendingGrade != nil {
+				budgetDeferred = true
+				roster.OldestDeferred = &OrdinaryGradeDeferred{RunUUID: candidate.rank.runUUID, PendingGrade: *candidate.row.PendingGrade}
+			}
 			continue
 		}
 		if err != nil {
@@ -326,7 +335,8 @@ func (s *ordinaryGradeReadService) readCallerTip(ctx context.Context, admission 
 // ordinaryGradeRosterReadLimit bounds a roster read's body: a ref or one workflow file's metadata.
 const ordinaryGradeRosterReadLimit = 1 << 20
 
-// rosterRead sends one GET under a lease of the durable budget and decodes a 200 body into
+// rosterRead sends one GET under a roster lease of the durable budget, which spends the
+// installation allowance and not the writer's forward ceiling, and decodes a 200 body into
 // answer. It reports false for 404 or 410, and a *store.OrdinaryGradeBudgetError when the budget
 // refuses the lease, in which case nothing is sent.
 func (s *ordinaryGradeReadService) rosterRead(ctx context.Context, installationID int64, token, target string, answer any) (bool, error) {
@@ -336,7 +346,7 @@ func (s *ordinaryGradeReadService) rosterRead(ctx context.Context, installationI
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	attempt, err := startOrdinaryGradeHTTPAttempt(ctx, s.store, installationID)
+	attempt, err := startOrdinaryGradeHTTPAttempt(ctx, ordinaryGradeLeasedBudget{Store: s.store}, installationID)
 	if err != nil {
 		return false, err
 	}
@@ -512,7 +522,7 @@ func (s *ordinaryGradeReadService) fetch(ctx context.Context, r store.OrdinaryGr
 	if err != nil {
 		return nil, ordinarygrade.ForwardResponse{}, ordinarygrade.ErrForwardUnknown
 	}
-	budget := ordinaryGradeObservationBudget{Store: s.store, reservation: r}
+	budget := ordinaryGradeLeasedBudget{Store: s.store, observation: &r}
 	response, remaining, err := forwardOrdinaryGradeWithTransport(ctx, budget, r.Admission.InstallationID, token, f, permit, s.transport)
 	if err != nil && (errors.Is(err, errOrdinaryGradeNotSent) || !errors.Is(err, ordinarygrade.ErrForwardUnknown)) {
 		return nil, ordinarygrade.ForwardResponse{}, err

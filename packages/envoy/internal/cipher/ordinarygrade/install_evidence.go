@@ -2,6 +2,7 @@ package ordinarygrade
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -15,8 +16,10 @@ type InstallPolicy struct {
 	ProtectedWorkflowRef string
 }
 
-// InstallEvent is the repository activity that GitHub reports for the installation push.
-// The reader fills each field from GitHub's answer, not from the request.
+// InstallEvent is the repository activity that GitHub reports for the installation push. The
+// reader fills the ref, push and type from GitHub's activity answer. It reads with a token scoped
+// to the request's repository ID, and fills the repository ID and name only after GitHub named
+// that ID's repository as the request does.
 type InstallEvent struct {
 	InstallationID, RepositoryID int64
 	Repository, Ref              string
@@ -24,9 +27,9 @@ type InstallEvent struct {
 	Type                         string
 }
 
-// InstallCaller is the caller workflow file that GitHub reports at the pushed revision,
-// and the numerical ID of the workflow at that path. The reader fills each field from
-// GitHub's answer, not from the request.
+// InstallCaller is the caller workflow file that GitHub reports at the pushed revision, and the
+// numerical ID of the workflow at that path. The reader fills the path, blob and workflow ID from
+// GitHub's answers, and the repository as InstallEvent does.
 type InstallCaller struct {
 	RepositoryID, WorkflowID              int64
 	Repository, Ref, Revision, Path, Blob string
@@ -67,11 +70,17 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	event, err := e.GitHub.ReadInstallEvent(ctx, req)
-	if err != nil || ctx.Err() != nil || !e.validEvent(event, req) {
+	if err != nil || ctx.Err() != nil {
+		return InstallAdmission{}, installReadError(ctx, err)
+	}
+	if !e.validEvent(event, req) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	caller, err := e.GitHub.ReadInstallCaller(ctx, req)
-	if err != nil || ctx.Err() != nil || !validCaller(caller, req) {
+	if err != nil || ctx.Err() != nil {
+		return InstallAdmission{}, installReadError(ctx, err)
+	}
+	if !validCaller(caller, req) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	return e.Store.ClaimOrdinaryGradeInstall(ctx, InstallClaim{
@@ -91,6 +100,19 @@ func (e *InstallEngine) now() time.Time {
 		return e.Now()
 	}
 	return time.Now()
+}
+
+// installReadError keeps a refusal a refusal: GitHub reported the event or the caller missing,
+// or the token's scope is wrong. Any other failure (a network error, a 5xx, a rate limit, an
+// ended request) is unavailable evidence, which the route answers 503 so the installer retries.
+func installReadError(ctx context.Context, err error) error {
+	if errors.Is(err, ErrInstallUnverified) || errors.Is(err, ErrForwardDenied) {
+		return err
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return errors.Join(ErrForwardUnknown, err)
 }
 
 func (e *InstallEngine) validEvent(event InstallEvent, req InstallRequest) bool {

@@ -34,13 +34,19 @@ type ordinaryGradeBudgetStore interface {
 	FinishOrdinaryGradeBudget(context.Context, store.OrdinaryGradeBudgetLease, *store.OrdinaryGradeRateReading) error
 }
 
-type ordinaryGradeObservationBudget struct {
+// ordinaryGradeLeasedBudget picks the lease kind of an outbound GitHub read: a forward of one
+// observation leg, or, with no observation, one of the roster's own reads, which spends the
+// installation allowance and not the writer's forward ceiling.
+type ordinaryGradeLeasedBudget struct {
 	*store.Store
-	reservation store.OrdinaryGradeObservationReservation
+	observation *store.OrdinaryGradeObservationReservation
 }
 
-func (b ordinaryGradeObservationBudget) ReserveOrdinaryGradeBudget(ctx context.Context, installationID int64) (store.OrdinaryGradeBudgetLease, error) {
-	return b.Store.ReserveOrdinaryGradeObservationBudget(ctx, installationID, b.reservation)
+func (b ordinaryGradeLeasedBudget) ReserveOrdinaryGradeBudget(ctx context.Context, installationID int64) (store.OrdinaryGradeBudgetLease, error) {
+	if b.observation == nil {
+		return b.Store.ReserveOrdinaryGradeRosterBudget(ctx, installationID)
+	}
+	return b.Store.ReserveOrdinaryGradeObservationBudget(ctx, installationID, *b.observation)
 }
 
 type ordinaryGradeRoundTripFunc func(*http.Request) (*http.Response, error)

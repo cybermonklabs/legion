@@ -111,6 +111,40 @@ func TestOrdinaryGradeBudgetLastCallAtWriterCeiling(t *testing.T) {
 	refuseOrdinaryBudget(t, st, "writer_ceiling")
 }
 
+func reserveOrdinaryRosterBudget(t *testing.T, st *store.Store) store.OrdinaryGradeBudgetLease {
+	t.Helper()
+	lease, err := st.ReserveOrdinaryGradeRosterBudget(t.Context(), ordinaryBudgetInstallation)
+	if err != nil {
+		t.Fatalf("reserve an ordinary grade roster read: %v", err)
+	}
+	return lease
+}
+
+// A roster read spends the installation allowance under the reserve floor, and not the writer's
+// forward ceiling: with every forward of the window spent, the roster still reads its tips.
+func TestOrdinaryGradeBudgetRosterReadsSkipTheWriterCeiling(t *testing.T) {
+	st := storetest.Open(t)
+	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5002))
+	updated, err := st.Pool.Exec(t.Context(), `update ordinary_grade_budgets set forwards = 2000 where installation_id = $1`, ordinaryBudgetInstallation)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("seed the ledger for 2,000 completed forwards: %v, %v", updated, err)
+	}
+	refuseOrdinaryBudget(t, st, "writer_ceiling")
+	finishOrdinaryBudget(t, st, reserveOrdinaryRosterBudget(t, st), nil)
+	remaining, writerRemaining, err := st.ReadOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
+	if err != nil || remaining != 5001 || writerRemaining != 0 {
+		t.Fatalf("after one roster read remaining, writer remaining = %d, %d, %v; want 5001, 0", remaining, writerRemaining, err)
+	}
+	finishOrdinaryBudget(t, st, reserveOrdinaryRosterBudget(t, st), nil)
+	_, err = st.ReserveOrdinaryGradeRosterBudget(t.Context(), ordinaryBudgetInstallation)
+	requireOrdinaryBudgetError(t, err, "reserve_floor")
+	var forwards, rosterReads int
+	if err := st.Pool.QueryRow(t.Context(), `select forwards, roster_reads from ordinary_grade_budgets where installation_id = $1`,
+		ordinaryBudgetInstallation).Scan(&forwards, &rosterReads); err != nil || forwards != 2000 || rosterReads != 2 {
+		t.Fatalf("ledger forwards, roster reads = %d, %d, %v; want 2000, 2", forwards, rosterReads, err)
+	}
+}
+
 func TestOrdinaryGradeBudgetSharesLastCallBetweenPools(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)
@@ -238,6 +272,21 @@ func TestOrdinaryGradeBudgetResponseAccountsForLaterReservations(t *testing.T) {
 	older := reserveOrdinaryBudget(t, st)
 	reading.ObservedAt = ordinaryBudgetNow(t, st)
 	later := reserveOrdinaryBudget(t, st)
+	finishOrdinaryBudget(t, st, later, nil)
+	reading.Remaining = 5001
+	finishOrdinaryBudget(t, st, older, &reading)
+	refuseOrdinaryBudget(t, st, "reserve_floor")
+}
+
+// A forward's rate reading may predate a later roster read, so it is discounted by that read
+// as by a later forward.
+func TestOrdinaryGradeBudgetResponseAccountsForLaterRosterReads(t *testing.T) {
+	st := storetest.Open(t)
+	reading := ordinaryBudgetReading(t, st, 6000)
+	seedOrdinaryBudget(t, st, reading)
+	older := reserveOrdinaryBudget(t, st)
+	reading.ObservedAt = ordinaryBudgetNow(t, st)
+	later := reserveOrdinaryRosterBudget(t, st)
 	finishOrdinaryBudget(t, st, later, nil)
 	reading.Remaining = 5001
 	finishOrdinaryBudget(t, st, older, &reading)

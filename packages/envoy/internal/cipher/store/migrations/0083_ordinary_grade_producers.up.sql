@@ -1,6 +1,6 @@
 -- Each grading producer a broker observation verified for an admission: the run, the merge job,
 -- its attempt, the graded commit and the job's completion time. The roster's pending grade is the
--- newest of them that has no import receipt.
+-- newest of them, and there is none when that newest one already has an import receipt.
 create table ordinary_grade_producers (
     admission_id text not null references ordinary_grade_installs (admission_id),
     run_id bigint not null check (run_id > 0),

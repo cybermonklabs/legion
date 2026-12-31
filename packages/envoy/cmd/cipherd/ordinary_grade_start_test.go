@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,6 +98,8 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	}
 	var crossedToken atomic.Bool
 	var githubReads atomic.Int64
+	// mintStatus, when set, is GitHub's status for the installation token request.
+	var mintStatus atomic.Int64
 	activityRow := map[string]any{"id": 100, "ref": "refs/heads/sample", "before": install.Push.Before, "after": after,
 		"activity_type": "branch_creation", "timestamp": install.Push.Timestamp}
 	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -111,8 +114,16 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 				return nil, fmt.Errorf("GitHub read %s did not carry the scoped installation token", r.URL.RequestURI())
 			}
 		}
-		switch r.Method + " " + r.URL.Path {
+		// The fixture serves a second, public repository of the owner with the same facts. The
+		// token is minted for repository 42, example/grades, so a request that names the public
+		// one with ID 42 must be refused, though GitHub would answer its reads.
+		route := strings.Replace(r.URL.Path, "/repos/example/public-grades/", "/repos/example/grades/", 1)
+		switch r.Method + " " + route {
 		case "POST /app/installations/123/access_tokens":
+			if refused := mintStatus.Load(); refused != 0 {
+				status, answer = int(refused), map[string]any{"message": "fixture mint answer"}
+				break
+			}
 			var scope struct {
 				RepositoryIDs []int64           `json:"repository_ids"`
 				Permissions   map[string]string `json:"permissions"`
@@ -188,6 +199,24 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	if _, err := grades.Installer.Admit(ctx, actor, moved); err == nil {
 		t.Fatal("admitted an activity ID that GitHub does not report for the ref")
 	}
+	renamed := install
+	renamed.Repository = "example/public-grades"
+	if got, err := grades.Installer.Admit(ctx, actor, renamed); err == nil {
+		t.Fatalf("admitted repository %s for repository ID 42, which GitHub names example/grades: %+v", renamed.Repository, got)
+	}
+	// GitHub answers 404 or 422 to the token request when the installation cannot read that
+	// repository ID: a refusal, which a retry does not change. Any other failed mint is unknown.
+	for _, refused := range []int{http.StatusNotFound, http.StatusUnprocessableEntity} {
+		mintStatus.Store(int64(refused))
+		if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, ordinarygrade.ErrInstallUnverified) || errors.Is(err, ordinarygrade.ErrForwardUnknown) {
+			t.Fatalf("admission when the token request answers %d = %v; want install_unverified, a refusal", refused, err)
+		}
+	}
+	mintStatus.Store(http.StatusForbidden)
+	if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, ordinarygrade.ErrForwardUnknown) || errors.Is(err, ordinarygrade.ErrInstallUnverified) {
+		t.Fatalf("admission when the token request answers 403 = %v; want ErrForwardUnknown, which the installer retries", err)
+	}
+	mintStatus.Store(0)
 	admission, err := grades.Installer.Admit(ctx, actor, install)
 	if err != nil || admission.Install.WorkflowID != 11 || admission.EventType != "branch_creation" {
 		t.Fatalf("dedicated install from GitHub facts = %+v, %v", admission, err)
@@ -230,7 +259,7 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 1 ||
 		roster.Rows[0].AdmissionID != admission.AdmissionID || roster.Rows[0].ReadID == "" || roster.Rows[0].PendingGrade != nil ||
 		roster.Rows[0].PublicationBucket != "example-copies" || roster.Rows[0].PublicationLayout != "ordinary-v1" ||
-		roster.Remaining != 5999 || roster.WriterRemaining != 1999 || roster.PendingEvidenceUnavailable ||
+		roster.Remaining != 5999 || roster.WriterRemaining != 2000 || roster.PendingEvidenceUnavailable ||
 		githubReads.Load() != readsBefore+1 {
 		t.Fatalf("configured roster = %d %s (%v), GitHub reads %d", status, body, err, githubReads.Load()-readsBefore)
 	}

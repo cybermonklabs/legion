@@ -119,7 +119,8 @@ type OrdinaryGradeRow struct {
 	// commit, and the ref's current revision when the caller file exists there.
 	CallerBlobs map[string]string `json:"caller_blobs"`
 	// PendingGrade is the newest grading producer that a broker observation verified for this
-	// admission and that has no import receipt yet. It is absent for a fresh admission.
+	// admission. It is absent when that newest producer already has an import receipt (an older
+	// producer never comes back), and for a fresh admission.
 	PendingGrade *ordinarygrade.PendingGrade `json:"pending_grade,omitempty"`
 
 	// The bucket for the protected publication's retained result objects.
@@ -146,15 +147,18 @@ type OrdinaryGradeObservedPush struct {
 type OrdinaryGradeRoster struct {
 	// The scheduled observations that have verified current installations.
 	Rows []OrdinaryGradeRow `json:"rows"`
-	// The oldest known pending producer omitted by the roster limits.
+	// The oldest pending producer with no row in this roster: the oldest admission with a pending
+	// grade that the budget deferred, else the oldest one the roster limit excluded.
 	OldestDeferred *OrdinaryGradeDeferred `json:"oldest_deferred,omitempty"`
 	// At least one admission in scope has no row: the broker could not read its ref tip or caller
 	// file from GitHub, its scope failed the check, or its ticket was refused. An admission with no
 	// verified producer yet is not such a case.
 	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
-	// The current conservative GitHub request allowance for the installation.
+	// The current conservative GitHub request allowance for the installation, after the roster's
+	// own ref-tip and caller-file reads.
 	Remaining int `json:"remaining"`
-	// The forwards the writer can still reserve under its hourly limit.
+	// The forwards the writer can still reserve under its hourly limit. The roster's own reads do
+	// not spend it.
 	WriterRemaining int `json:"writer_remaining"`
 }
 
@@ -162,7 +166,7 @@ type OrdinaryGradeRoster struct {
 type OrdinaryGradeDeferred struct {
 	// The tracking run UUID for the deferred job.
 	RunUUID string `json:"run_uuid"`
-	// The oldest pending job deferred by the roster limits.
+	// The oldest pending job deferred by the budget or the roster limit.
 	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
 }
 

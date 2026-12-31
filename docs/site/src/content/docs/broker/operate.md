@@ -2480,13 +2480,42 @@ The policy load still logs `agent secret policy refused` for it once at start.
 The request is the authority for the operation: no clearance, lock, maker or launch record is read.
 The broker checks the installer's scope (any caller but the writer, for a repository of `github_owner`) and then reads, per admission:
 
+- the installation token for the request's numerical repository ID, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository;
 - the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
 - the caller file at the pushed commit, `GET /repos/{owner}/{repo}/contents/{caller path}?ref={after}`, whose path and blob must be the request's;
 - the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path.
 
 That is three to five GitHub requests per admission. They take no lease of the durable budget below, as the rate reading does not, and the budget takes them into account at the next rate reading a forward returns.
+A request that GitHub's answers contradict, or whose activity, caller file, workflow or repository GitHub reports missing (the token request answers `404` or `422`), is `403 install_unverified`: asking again gives the same answer.
+Any other GitHub failure (a network error, a `5xx`, a rate limit, a failed token request) is `503 install_unverified`, "ordinary grade evidence is unavailable": the installer retries it.
 The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
 An equal or earlier push is `403 install_unverified`.
+
+**Who may admit, and what binds.** The broker adds no check of the installer's identity beyond the scope above: the operator's `experiment.py ci <id> --ordinary` is the approval of the operation.
+
+- Any authenticated session in `github_owner`'s scope, other than the writer, may admit.
+- The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit. The writer checks every graded job against the pins, so a wrong pin gives an unknown grade, never a wrong one.
+- The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
+- A later push admitted as a new operation of the same run replaces the current admission.
+
+To undo a wrong binding, first retire each of its admissions through the retire route so that the writer stops at once. Then remove the run's records in one transaction, in this order of foreign keys:
+
+```sql
+\set run '0123456789abcdef0123456789abcdef'
+begin;
+select * from ordinary_grade_install_bindings where run_uuid = :'run' for update;
+create temporary table wrong_admissions on commit drop as
+    select admission_id from ordinary_grade_installs where run_uuid = :'run';
+delete from ordinary_grade_install_retirements where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_producers where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_imports where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_observations where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_installs where run_uuid = :'run';
+delete from ordinary_grade_install_bindings where run_uuid = :'run';
+commit;
+```
+
+The writer's journal keeps the grades it imported for that run. After the delete, the broker answers `403 install_unverified` for the old admissions, and the right run can be admitted.
 
 **Roster.** `GET /v1/linux/ordinary/installs` lists each current admission in scope with an observation ticket.
 An admission is current while it is the latest of its run and not retired.
@@ -2494,18 +2523,22 @@ A store read with no current admission is a verified empty population: `200` wit
 The broker answers `503 population_unknown` only when it cannot read its own store.
 Every row of one roster has the same `cutoff`: the broker's clock at the start of the roster, in whole seconds.
 `caller_blobs` holds the installation push, the pending producer's commit, and the ref's current revision when the caller file exists there.
-The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row, each under a lease of the durable budget, as a forward is.
+The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row.
+Each takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
 When the budget refuses that lease, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
 `publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for `theorem-labs/linux-manual` and `ordinary-v1` for any other repository.
 
-`pending_grade` is the newest grading producer a broker observation verified for the admission and that has no import receipt.
+`pending_grade` is the newest grading producer a broker observation verified for the admission. It is absent when that newest producer already has an import receipt: an older producer without a receipt never comes back.
 An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
 A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
 The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, its producer or scope failed the check, or the forwarding check denied its ticket.
 It keeps the other admissions eligible.
-The broker selects the oldest pending producers first, up to 1,000 rows, and reports the oldest deferred one when the limit excludes it.
+The broker selects the oldest pending producers first, up to 1,000 rows.
+`oldest_deferred` names the oldest admission with a pending grade that has no row: the oldest one the budget deferred, else the oldest one the limit excluded.
 If the broker cannot establish a forwarding budget, it reports any known pending producer without an observation ticket and reads nothing from GitHub.
 If there is no known pending producer to report, it returns `503 install_unverified`.
+
+A push to the ref between a roster's `cutoff` and its read of the tip is a known limit: that commit stays unverified until the next roster, and its grade is unknown, not zero, until then.
 
 **Runs.** The runs route has no feed besides GitHub: for an observation with a target activity, it records an empty feed and the activity as missing, so the observation discovers that activity's runs from GitHub itself.
 

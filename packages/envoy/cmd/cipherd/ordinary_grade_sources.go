@@ -85,9 +85,26 @@ func (s ordinaryGradeSources) allowsRead(admission ordinarygrade.InstallAdmissio
 		s.allowsInstall(admission.Actor, admission.Install.InstallRequest)
 }
 
-// ordinaryGradeRepositoryPath is the API path of the request's repository. The installation
-// token is scoped to the request's repository ID, so a name that is not that repository's
-// cannot be read.
+// installToken mints the read token for the request's repository ID and refuses a request whose
+// repository name is not the name GitHub reports for that ID. An installation token can read any
+// public repository, so the token's scope alone does not bind the name to the ID. A repository ID
+// that the installation cannot read is a refusal; any other failed mint is unknown.
+func (s ordinaryGradeSources) installToken(ctx context.Context, req ordinarygrade.InstallRequest) (string, error) {
+	token, fullName, err := s.repositoryToken(ctx, s.settings.GitHubInstallationID, req.RepositoryID)
+	if errors.Is(err, secrets.ErrRepositoryUnreadable) {
+		return "", ordinarygrade.ErrInstallUnverified
+	}
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(fullName, req.Repository) {
+		return "", ordinarygrade.ErrInstallUnverified
+	}
+	return token, nil
+}
+
+// ordinaryGradeRepositoryPath is the API path of the request's repository. installToken has
+// checked that it is the name of the request's repository ID.
 func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || owner == "" || !githubname.ValidRepositoryName(name) {
@@ -104,7 +121,7 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 	if !ok {
 		return ordinarygrade.InstallEvent{}, ordinarygrade.ErrInstallUnverified
 	}
-	token, err := s.installationToken(ctx, s.settings.GitHubInstallationID, req.RepositoryID)
+	token, err := s.installToken(ctx, req)
 	if err != nil {
 		return ordinarygrade.InstallEvent{}, err
 	}
@@ -169,7 +186,7 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 	if !ok || req.CallerPath == "" {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
-	token, err := s.installationToken(ctx, s.settings.GitHubInstallationID, req.RepositoryID)
+	token, err := s.installToken(ctx, req)
 	if err != nil {
 		return ordinarygrade.InstallCaller{}, err
 	}

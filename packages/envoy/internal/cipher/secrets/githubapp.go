@@ -368,15 +368,21 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	return m.mintInstallations(ctx, req, m.Retry.startApp(req.Type, secret.AppID), secret.AppID, &appJWT{token: jwt})
 }
 
+// ErrRepositoryUnreadable is MintRepositoryRead's answer when GitHub answers the token request
+// 404 or 422: the installation cannot read that repository ID, and asking again does not change it.
+var ErrRepositoryUnreadable = errors.New("GitHub reports that the installation cannot read the repository")
+
 // MintRepositoryRead mints a broker-only token for the given installation and numeric repository.
-func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, owner string, installation, repository int64) (string, error) {
+// It also returns the repository's full name as GitHub reports it for that ID. An error wraps
+// ErrRepositoryUnreadable when GitHub reports that the installation cannot read that repository.
+func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, owner string, installation, repository int64) (token, fullName string, err error) {
 	if installation <= 0 || repository <= 0 || !githubname.ValidLogin(owner) ||
 		(kind != typeGitHubApp && kind != typeGitHubAppKMS) {
-		return "", ErrAppNotBound
+		return "", "", ErrAppNotBound
 	}
 	parsed, err := ParseValue(kind, value)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	appID := parsed.GitHubApp.AppID
 	if kind == typeGitHubAppKMS {
@@ -384,7 +390,7 @@ func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, 
 	}
 	jwt, err := m.operationJWT(ctx, source, kind, parsed)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	permissions := map[string]string{"actions": "read", "contents": "read", "metadata": "read"}
 	body, err := json.Marshal(struct {
@@ -392,33 +398,36 @@ func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, 
 		Permissions  map[string]string `json:"permissions"`
 	}{[]int64{repository}, permissions})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	m.HTTP = m.withoutRedirects()
 	mint := m.Retry.startApp(kind, appID)
-	token, err := m.installationToken(ctx, mint, jwt.token, appID, installation, body, false)
+	minted, err := m.installationToken(ctx, mint, jwt.token, appID, installation, body, false)
 	var status *mintStatusError
 	if jwt.again != nil && errors.As(err, &status) && status.code == http.StatusUnauthorized {
 		if renewed, renewErr := jwt.again(ctx); renewErr == nil {
-			token, err = m.installationToken(ctx, mint, renewed, appID, installation, body, false)
+			minted, err = m.installationToken(ctx, mint, renewed, appID, installation, body, false)
 		}
 	}
 	if err != nil {
-		return "", err
+		if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusUnprocessableEntity) {
+			return "", "", errors.Join(ErrRepositoryUnreadable, err)
+		}
+		return "", "", err
 	}
-	if token.RepositorySelection != "selected" || len(token.Repositories) != 1 || token.Repositories[0].ID != repository ||
-		!maps.Equal(token.Permissions, permissions) || !installationToken(token.Token) || !m.now().Before(token.ExpiresAt) {
+	if minted.RepositorySelection != "selected" || len(minted.Repositories) != 1 || minted.Repositories[0].ID != repository ||
+		!maps.Equal(minted.Permissions, permissions) || !installationToken(minted.Token) || !m.now().Before(minted.ExpiresAt) {
 		err := errors.New("GitHub did not verify the exact repository read token scope")
-		m.giveBackUnusable(ctx, mint, appID, installation, token.Token, err)
-		return "", err
+		m.giveBackUnusable(ctx, mint, appID, installation, minted.Token, err)
+		return "", "", err
 	}
-	repoOwner, name, ok := strings.Cut(token.Repositories[0].FullName, "/")
+	repoOwner, name, ok := strings.Cut(minted.Repositories[0].FullName, "/")
 	if !ok || !strings.EqualFold(repoOwner, owner) || !githubname.ValidRepositoryName(name) {
 		err := errors.New("GitHub did not verify the configured repository owner")
-		m.giveBackUnusable(ctx, mint, appID, installation, token.Token, err)
-		return "", err
+		m.giveBackUnusable(ctx, mint, appID, installation, minted.Token, err)
+		return "", "", err
 	}
-	return token.Token, nil
+	return minted.Token, minted.Repositories[0].FullName, nil
 }
 
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)

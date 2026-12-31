@@ -147,13 +147,13 @@ func (f *rosterFixture) recordProducer(t *testing.T, admission ordinarygrade.Ins
 	}
 }
 
-func (f *rosterFixture) forwards(t *testing.T) int {
+// ledger reads the window's writer forwards and roster tip reads.
+func (f *rosterFixture) ledger(t *testing.T) (forwards, rosterReads int) {
 	t.Helper()
-	var forwards int
-	if err := f.st.Pool.QueryRow(t.Context(), `select forwards from ordinary_grade_budgets where installation_id = 123`).Scan(&forwards); err != nil {
+	if err := f.st.Pool.QueryRow(t.Context(), `select forwards, roster_reads from ordinary_grade_budgets where installation_id = 123`).Scan(&forwards, &rosterReads); err != nil {
 		t.Fatal(err)
 	}
-	return forwards
+	return forwards, rosterReads
 }
 
 func rosterRef(sha string) string {
@@ -181,7 +181,8 @@ func TestOrdinaryGradeEmptyPopulationIsAVerifiedEmptyRoster(t *testing.T) {
 
 // A fresh admission has a row and a ticket, no pending grade and no unavailable evidence. The
 // cutoff is the broker's clock in whole seconds. The tip read is one leased request when the tip
-// is the installation push, and two when it moved: the moved tip's caller joins the row.
+// is the installation push, and two when it moved: the moved tip's caller joins the row. Tip
+// reads spend the installation's allowance and not the writer's forward ceiling.
 func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
@@ -209,8 +210,11 @@ func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
 	if row.Cutoff.Nanosecond() != 0 || row.Cutoff.Before(before.Truncate(time.Second)) || row.Cutoff.After(time.Now()) {
 		t.Fatalf("cutoff %v is not the roster's clock in whole seconds (roster started at %v)", row.Cutoff, before)
 	}
-	if len(f.calls) != 1 || f.calls[0] != rosterRefURI || f.forwards(t) != 1 || roster.Remaining != 5999 || roster.WriterRemaining != 1999 {
-		t.Fatalf("tip read: calls %v, ledger forwards %d, remaining %d/%d; want one leased ref read", f.calls, f.forwards(t), roster.Remaining, roster.WriterRemaining)
+	if roster.Remaining != 5999 || roster.WriterRemaining != 2000 {
+		t.Fatalf("after one tip read remaining = %d, writer_remaining = %d; want 5999 and 2000: a tip read spends the installation allowance, not the writer's forwards", roster.Remaining, roster.WriterRemaining)
+	}
+	if forwards, reads := f.ledger(t); len(f.calls) != 1 || f.calls[0] != rosterRefURI || forwards != 0 || reads != 1 {
+		t.Fatalf("tip read: calls %v, ledger forwards %d and roster reads %d; want one leased ref read", f.calls, forwards, reads)
 	}
 	contents := "/repos/example/grades/contents/.github/workflows/example.yml?ref=" + tip
 	f.upstream = func(uri string) (int, string) {
@@ -223,18 +227,25 @@ func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
 		return http.StatusNotFound, ""
 	}
 	roster, _ = f.roster(t)
+	forwards, reads := f.ledger(t)
 	if len(roster.Rows) != 1 || roster.Rows[0].CallerBlobs[tip] != tipCaller || roster.Rows[0].CallerBlobs[head] != caller ||
-		len(f.calls) != 3 || f.calls[2] != contents || f.forwards(t) != 3 {
-		t.Fatalf("moved tip: roster %+v, calls %v, ledger forwards %d", roster, f.calls, f.forwards(t))
+		len(f.calls) != 3 || f.calls[2] != contents || forwards != 0 || reads != 3 || roster.WriterRemaining != 2000 {
+		t.Fatalf("moved tip: roster %+v, calls %v, ledger forwards %d and roster reads %d", roster, f.calls, forwards, reads)
 	}
 }
 
 // When the budget refuses the tip read, the admission is deferred: no row, no GitHub request,
-// and no unavailable-evidence signal. The admission the budget allowed keeps its row.
+// and no unavailable-evidence signal. The admission the budget allowed keeps its row. A
+// deferred admission with a pending grade is the roster's oldest_deferred, so the writer still
+// sees the age of the grade it waits on.
 func TestOrdinaryGradeRosterDefersAnAdmissionTheBudgetRefuses(t *testing.T) {
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	first, second := f.admit(t, at, 1), f.admit(t, at, 2)
+	older := ordinarygrade.PendingGrade{RunID: 71, JobID: 72, ProducerAttempt: 1, Push: first.Install.Push.After, CompletedAt: at.Add(10 * time.Second)}
+	newer := ordinarygrade.PendingGrade{RunID: 81, JobID: 82, ProducerAttempt: 1, Push: second.Install.Push.After, CompletedAt: at.Add(20 * time.Second)}
+	f.recordProducer(t, first, older)
+	f.recordProducer(t, second, newer)
 	// One lease above the reserve floor: the first tip read spends it, the second is refused.
 	f.seedBudget(t, 5001)
 	f.upstream = func(uri string) (int, string) {
@@ -246,9 +257,14 @@ func TestOrdinaryGradeRosterDefersAnAdmissionTheBudgetRefuses(t *testing.T) {
 		return http.StatusNotFound, ""
 	}
 	roster, _ := f.roster(t)
-	if len(roster.Rows) != 1 || roster.Rows[0].AdmissionID != first.AdmissionID || roster.PendingEvidenceUnavailable ||
-		len(f.calls) != 1 || f.forwards(t) != 1 {
-		t.Fatalf("roster with one lease = %+v, calls %v, ledger forwards %d; want the first row alone and no signal", roster, f.calls, f.forwards(t))
+	if len(roster.Rows) != 1 || roster.Rows[0].AdmissionID != first.AdmissionID || roster.PendingEvidenceUnavailable || len(f.calls) != 1 {
+		t.Fatalf("roster with one lease = %+v, calls %v; want the first row alone and no signal", roster, f.calls)
+	}
+	if deferred := roster.OldestDeferred; deferred == nil || deferred.RunUUID != second.Install.RunUUID || !deferred.PendingGrade.SameJob(newer) {
+		t.Fatalf("oldest_deferred = %+v; want the budget-deferred run %s and its pending grade", deferred, second.Install.RunUUID)
+	}
+	if forwards, reads := f.ledger(t); forwards != 0 || reads != 1 {
+		t.Fatalf("ledger forwards %d and roster reads %d; want one roster read", forwards, reads)
 	}
 }
 
