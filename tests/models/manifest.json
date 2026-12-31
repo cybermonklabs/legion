@@ -550,6 +550,7 @@
         { "name": "readsOnEachPush", "kind": "hold" },
         { "name": "noTriggerLost", "kind": "hold" },
         { "name": "told", "kind": "hold", "temporal": true },
+        { "name": "guardsAgree", "kind": "hold", "temporal": true, "depths": ["ci"] },
         { "name": "toldCurrent", "kind": "hold", "temporal": true, "timeout": "25m" },
         { "name": "toldBeforeTheChange", "kind": "violate", "temporal": true },
         { "name": "toldDespiteALostEvent", "kind": "violate", "temporal": true },
@@ -699,6 +700,7 @@
             "heap": "4G",
             "main": "stall_notice_envoy_checks.qnt",
             "module": "stall_notice_envoy_fast",
+            "temporal_main": "stall_notice_envoy_fast_liveness.qnt",
             "temporal_module": "stall_notice_envoy_fast_liveness",
             "timeout": "1m",
             "timeouts": {

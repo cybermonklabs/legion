@@ -38,6 +38,10 @@ bounds that [Fairness](#fairness) and the premise table below state.
 `told` and `toldCurrent` hold under eight premises, each a conjunct a control removes alone.
 The six fairness premises are weak fairness of the actions they name.
 
+The exhaustive CI stage runs `guardsAgree` on the same graph as `told` for all 13 guard/action pairs.
+Every reachable state can stutter forever. On that suffix, weak fairness holds exactly when the action has no enabled nonstuttering step.
+`guardsAgree` requires the guard to agree with that enablement in both directions.
+
 | Premise | Actions or bound | Control without it |
 | --- | --- | --- |
 | `fairEvents` | `applyHeadEvent`, `applyBaseEvent`: each webhook delivery reaches the listener | `toldWithoutEvents` |

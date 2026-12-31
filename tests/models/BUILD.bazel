@@ -392,6 +392,7 @@ filegroup(
         "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+        "stall-notice-envoy/stall_notice_envoy_scenarios.qnt",
     ],
     visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )

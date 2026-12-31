@@ -312,6 +312,26 @@ func TestWorstCaseCountsEachTranspileAndThePatch(t *testing.T) {
 	}
 }
 
+func TestTemporalSearchUsesItsOwnMain(t *testing.T) {
+	f := newFixture(t)
+	f.declareTemporal()
+	f.write(fixtureDir+"/temporal.qnt", "module live { temporal live = always(true) }\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["temporal_main"] = "temporal.qnt"
+	f.refused("depths.deep.exhaustive.temporal_main", "requires temporal_module")
+	ex["temporal_module"] = "live"
+	model := f.load().Models()[0]
+	if got := model.Depths["deep"].Exhaustive.Entry(model.Quint, "exhaustive", Property{Temporal: true}); got.Main != "temporal.qnt" || got.Module != "live" {
+		t.Fatalf("temporal entry = %+v, want temporal.qnt and live", got)
+	}
+	if got := model.Depths["deep"].Exhaustive.Entry(model.Quint, "exhaustive", Property{Kind: "hold"}); got.Main != model.Quint.Main || got.Module != model.Quint.Module {
+		t.Fatalf("regular entry = %+v, want the model defaults", got)
+	}
+	if got := WorstCase(model, "deep", []string{"typecheck"}, 1); got != 20*time.Minute {
+		t.Fatalf("typechecking both entries takes %s, want 20m", got)
+	}
+}
+
 // A Job's deadline reads WorstCase of the stage it runs, with each run at its own bound.
 func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
 	f := newFixture(t)
