@@ -226,6 +226,9 @@ type buildPush struct {
 	IntendedAt time.Time     `json:"intended_at,omitempty"`
 	SentAt     *time.Time    `json:"sent_at,omitempty"`
 	Build      *buildService `json:"build,omitempty"`
+	// Named are the targets a second run runs, and NamedOf the push whose failed targets they are.
+	Named   []string `json:"named,omitempty"`
+	NamedOf int      `json:"named_of,omitempty"`
 }
 
 type buildMainRead struct {

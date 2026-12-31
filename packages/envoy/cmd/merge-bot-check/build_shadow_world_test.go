@@ -1,0 +1,627 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+// The build-shadow world is two stage-mode groups of acme/widgets on the build service, read on
+// 2026-12-26 at 12:00 UTC. The first group (--group) is staging 01…01 at 5a5a…, members #101 and
+// #102, size 2, started 2026-12-24 10:00. The planted group (--planted) is staging 01…02 at
+// 6b6b…, members #103 and #104, size 2, started 11:00. Both stage on base b0b0…, whose run of
+// main staging 01…00 launched after its landing. A comment on INFRA-7964 at 10:30 names the
+// planted break: #104 makes //c:c_test fail. The train's full run of the first group's pull
+// requests is one part at 5a5a….
+//
+// Each run tests //a:a_test, //b:b_test and //c:c_test (sh_test) and builds //a:lib: part 1 holds
+// packages a and b, part 2 package c. A second run names its targets and runs them alone.
+const (
+	shadowGroupStaging   = "01a2a77e-4500-7000-8000-000000000001"
+	shadowPlantedStaging = "01a2a77e-4600-7000-8000-000000000002"
+	shadowLandStaging    = "01a2a77e-4400-7000-8000-000000000000"
+	shadowGroupID        = "e05a272a-0909-5a1f-8bbb-000000000001"
+	shadowPlantedGroupID = "e05a272a-0909-5a1f-8bbb-000000000002"
+	shadowPrincipal      = "dispatch@build-project.iam.gserviceaccount.com"
+	shadowCache          = "grpcs://cache.example"
+	shadowTrainRun       = "gs://train-runs/out/legion/run-1/run-record.json"
+	shadowTrainArchive   = "gs://train-runs/out/legion/run-1/artifacts.tar.gz"
+	shadowA              = "//a:a_test"
+	shadowB              = "//b:b_test"
+	shadowC              = "//c:c_test"
+)
+
+var (
+	shadowGroupCommit   = sha("5a5a")
+	shadowPlantedCommit = sha("6b6b")
+	shadowBaseCommit    = sha("b0b0")
+	shadowReadAt        = shadowTime("2026-12-26T12:00:00Z")
+	shadowQuery         = []queryTarget{
+		{Label: shadowA, Class: "sh_test", Tags: []string{}},
+		{Label: "//a:lib", Class: "sh_library", Tags: []string{}},
+		{Label: shadowB, Class: "sh_test", Tags: []string{}},
+		{Label: shadowC, Class: "sh_test", Tags: []string{}},
+	}
+)
+
+func shadowTime(value string) time.Time {
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		panic(err)
+	}
+	return at.UTC()
+}
+
+// withLiveStandIns gives run the stand-in APIs and command runner for its live read.
+func withLiveStandIns(ctx context.Context, client *apiClient, command commandRunner) context.Context {
+	return context.WithValue(ctx, liveStandInsKey{}, liveStandIns{client: client, command: command})
+}
+
+type shadowWorldPart struct {
+	read buildPartRead
+	// targets is the part's failed-targets.json; nil where the part lists none.
+	targets []shadowFailedTarget
+}
+
+type shadowWorldTrain struct {
+	url, archive, commit string
+	bep                  *bepRead
+	// logs are the test.log of each failed test.
+	logs map[string]string
+}
+
+type shadowWorld struct {
+	stagings []shadowStaging
+	groups   []shadowGroup
+	// groupSizes are served as each group's size; a group with none is served without one.
+	groupSizes map[string]int
+	journal    []dispatchJournalEntry
+	checks     map[string][]shadowCheckRun
+	refRuns    map[string][]workflowRun
+	window     []shadowWindowRun
+	parts      map[string]shadowWorldPart
+	reports    map[string][]targetReportBatch
+	principals map[string]string
+	train      []shadowWorldTrain
+	comments   []shadowComment
+	queries    map[string][]queryTarget
+	failOn     string
+	answer     func(w http.ResponseWriter, r *http.Request) bool
+	group      string
+	planted    string
+}
+
+// newShadowWorld is passing control (a): the first group's first run passes and it has no second
+// run; the planted group's first run fails //c:c_test, a failure the base does not have, and its
+// second run runs //c:c_test alone and fails it again, so #104 leaves for its own failure.
+func newShadowWorld(t *testing.T) *shadowWorld {
+	t.Helper()
+	w := &shadowWorld{
+		groupSizes: map[string]int{shadowGroupID: 2, shadowPlantedGroupID: 2},
+		journal:    []dispatchJournalEntry{},
+		checks:     map[string][]shadowCheckRun{},
+		refRuns:    map[string][]workflowRun{},
+		window:     []shadowWindowRun{},
+		parts:      map[string]shadowWorldPart{},
+		reports:    map[string][]targetReportBatch{},
+		principals: map[string]string{},
+		queries:    map[string][]queryTarget{shadowGroupCommit: shadowQuery, shadowPlantedCommit: shadowQuery},
+		group:      shadowGroupCommit,
+		planted:    shadowPlantedCommit,
+	}
+	member := func(n int, head string) goalMember { return goalMember{Number: n, Head: sha(head)} }
+	staging := func(id, group, commit, started, verdict string, members ...goalMember) shadowStaging {
+		ended := shadowTime(started).Add(time.Hour)
+		return shadowStaging{
+			buildStaging: buildStaging{ID: id, BaseSHA: shadowBaseCommit, SHA: commit, Tree: sha("8e8e"), StartedAt: shadowTime(started), EndedAt: &ended,
+				Verdict: verdict, Tester: "build", Members: members},
+			GroupID: group, Left: []dispatchStagingLeft{},
+		}
+	}
+	w.stagings = []shadowStaging{
+		staging(shadowGroupStaging, shadowGroupID, shadowGroupCommit, "2026-12-24T10:00:00Z", "passed", member(101, "a1a1"), member(102, "a2a2")),
+		staging(shadowPlantedStaging, shadowPlantedGroupID, shadowPlantedCommit, "2026-12-24T11:00:00Z", "leaves", member(103, "a3a3"), member(104, "a4a4")),
+		staging(shadowLandStaging, "e05a272a-0909-5a1f-8bbb-000000000000", sha("b0b0"), "2026-12-23T09:00:00Z", "passed", member(100, "a0a0")),
+	}
+	w.stagings[1].Left = []dispatchStagingLeft{{Number: 104, Head: sha("a4a4"), Reason: mergebot.LeftOwnFailure, Test: shadowC, Told: true}}
+	w.stagings[2].BaseSHA = sha("9f9f")
+	w.groups = []shadowGroup{
+		{ID: shadowGroupID, PassAt: shadowTime("2026-12-24T09:59:00Z"), Mode: "stage", Members: []goalMember{member(101, "a1a1"), member(102, "a2a2")}, LeftOut: []goalLeftOut{}},
+		{ID: shadowPlantedGroupID, PassAt: shadowTime("2026-12-24T10:59:00Z"), Mode: "stage", Members: []goalMember{member(103, "a3a3"), member(104, "a4a4")}, LeftOut: []goalLeftOut{}},
+	}
+	for _, s := range w.stagings[:2] {
+		for _, m := range s.Members {
+			w.checks[m.Head] = []shadowCheckRun{}
+		}
+	}
+	w.push(shadowGroupStaging, 1, "first", nil, 0, nil, nil)
+	w.push(shadowPlantedStaging, 1, "first", nil, 0, map[string]string{shadowC: "FAILED"}, map[string][]string{shadowC: {"planted-c"}})
+	w.push(shadowPlantedStaging, 2, "second_run", []string{shadowC}, 1, map[string]string{shadowC: "FAILED"}, map[string][]string{shadowC: {"planted-c"}})
+	w.mainRun(1, nil, nil)
+	w.trainRun(nil, nil)
+	w.comments = []shadowComment{w.comment("c-1", "2026-12-24T10:30:00Z", "Planted break for the rehearsal: #104 makes //c:c_test fail.")}
+	return w
+}
+
+// newShadowWorldB is passing control (b): the base's run of main fails //b:b_test with record
+// base-b. The first group's first run fails //b:b_test with that record and //a:a_test, a new
+// failure, so its target set is //a:a_test alone. Its second run runs //a:a_test and fails it
+// again, so the bot fails the group, and the train fails //a:a_test and //b:b_test.
+func newShadowWorldB(t *testing.T) *shadowWorld {
+	t.Helper()
+	w := newShadowWorld(t)
+	w.resetMainRuns()
+	w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+	w.resetPushes(shadowGroupStaging)
+	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+	s := w.staging(shadowGroupStaging)
+	s.Verdict = "leaves"
+	s.Left = []dispatchStagingLeft{{Number: 101, Head: sha("a1a1"), Reason: mergebot.LeftOwnFailure, Test: shadowA, Told: true}}
+	w.train = nil
+	w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string]string{shadowA: "new-a", shadowB: "base-b"})
+	return w
+}
+
+// newShadowWorldC is passing control (c): Dispatch lists two accepted runs of main at the base,
+// so, like the bot, the check takes no failure records from the base, and the first group's
+// target set holds each target its first run failed: //a:a_test and //b:b_test.
+func newShadowWorldC(t *testing.T) *shadowWorld {
+	t.Helper()
+	w := newShadowWorldB(t)
+	w.mainRun(2, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+	w.resetPushes(shadowGroupStaging)
+	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+	return w
+}
+
+func (w *shadowWorld) staging(id string) *shadowStaging {
+	i := slices.IndexFunc(w.stagings, func(s shadowStaging) bool { return s.ID == id })
+	if i < 0 {
+		panic("no staging " + id)
+	}
+	return &w.stagings[i]
+}
+
+func (w *shadowWorld) groupOf(id string) *shadowGroup {
+	i := slices.IndexFunc(w.groups, func(g shadowGroup) bool { return g.ID == id })
+	if i < 0 {
+		panic("no group " + id)
+	}
+	return &w.groups[i]
+}
+
+func (w *shadowWorld) resetPushes(id string) {
+	s := w.staging(id)
+	for _, p := range s.Pushes {
+		for _, job := range p.Build.Jobs {
+			delete(w.parts, job.Name)
+		}
+	}
+	s.Pushes = nil
+	delete(w.reports, s.SHA)
+}
+
+func (w *shadowWorld) resetMainRuns() {
+	s := w.staging(shadowLandStaging)
+	for _, run := range s.MainRuns {
+		for _, job := range run.Build.Jobs {
+			delete(w.parts, job.Name)
+		}
+	}
+	s.MainRuns = nil
+}
+
+// shadowPartOf is the part of a run that tests label: part 1 holds packages a and b, part 2 c.
+func shadowPartOf(label string) int {
+	if strings.HasPrefix(label, "//c:") {
+		return 2
+	}
+	return 1
+}
+
+var shadowTests = []string{shadowA, shadowB, shadowC}
+
+func shadowCaseName(label string) string {
+	pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+	return pkg + ".TestOne"
+}
+
+func shadowBaseFiles() map[string]string {
+	files := map[string]string{}
+	for path, text := range stubBaseFiles {
+		sum := sha256.Sum256([]byte(text))
+		files[path] = hex.EncodeToString(sum[:])
+	}
+	return files
+}
+
+// runParts makes the parts of a run at commit on base that tests labels with the status results
+// gives each (PASSED where it gives none), and that builds //a:lib where it runs every test.
+func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, results map[string]string, records map[string][]string) (jobs []buildJob, outcome string, reports []targetReport) {
+	byPart := map[int][]string{}
+	for _, label := range labels {
+		byPart[shadowPartOf(label)] = append(byPart[shadowPartOf(label)], label)
+	}
+	outcome = "passed"
+	for _, part := range slices.Sorted(maps.Keys(byPart)) {
+		name := fmt.Sprintf("%s-p%d", prefix, part)
+		read := buildPartRead{Job: name, BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
+			Complete: true, Command: "test", Commit: commit, Base: base, Options: map[string]string{"remote_cache": shadowCache, "remote_upload_local_results": "true"},
+			Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{},
+		}}
+		exit := 0
+		var failed []shadowFailedTarget
+		for _, label := range byPart[part] {
+			status := cmp.Or(results[label], "PASSED")
+			read.BEP.Built = append(read.BEP.Built, label)
+			read.BEP.Tests[label] = bepTest{Status: status, Ran: true}
+			cases := []testCase{{Name: shadowCaseName(label), Status: status}}
+			read.TestXML[label] = cases
+			reports = append(reports, targetReport{Target: label, Result: status, Cases: cases})
+			if status != "PASSED" {
+				exit, outcome = 3, "failed"
+				failed = append(failed, shadowFailedTarget{Label: label, Status: "FAILED", Records: records[label]})
+			}
+		}
+		if part == 1 && len(labels) == len(shadowTests) {
+			read.BEP.Built = append(read.BEP.Built, "//a:lib")
+		}
+		slices.Sort(read.BEP.Built)
+		read.Exit = &exit
+		w.parts[name] = shadowWorldPart{read: read, targets: failed}
+		jobs = append(jobs, buildJob{Name: name, Run: name, Role: "part", Part: part, ManagerUID: "uid-" + name, End: "complete", GroupExit: strconv.Itoa(exit), Objects: []buildObject{}})
+	}
+	return jobs, outcome, reports
+}
+
+// push adds push n of a staging, with the status of each test it ran and the failure records of
+// each failed test in its part's failed-targets.json. A push that names no target runs each test.
+func (w *shadowWorld) push(id string, n int, reason string, named []string, namedOf int, results map[string]string, records map[string][]string) {
+	s := w.staging(id)
+	labels := named
+	if len(named) == 0 {
+		labels = shadowTests
+	}
+	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
+	plan := buildJob{Name: prefix + "-plan", Run: prefix + "-plan", Role: "plan", ManagerUID: "uid-" + prefix + "-plan", End: "complete", Objects: []buildObject{}}
+	parts, outcome, reports := w.runParts(prefix, s.SHA, s.BaseSHA, labels, results, records)
+	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
+	recorded := intended.Add(10 * time.Minute)
+	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
+		Build: &buildService{Jobs: append([]buildJob{plan}, parts...), Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
+	members := make([]dispatchReportMember, 0, len(s.Members))
+	for _, m := range s.Members {
+		members = append(members, dispatchReportMember{Number: m.Number, Head: m.Head})
+	}
+	for i := range reports {
+		reports[i].Members = members
+	}
+	reached := slices.Sorted(slices.Values(labels))
+	w.reports[s.SHA] = append(w.reports[s.SHA], targetReportBatch{Run: fmt.Sprintf("%s/%d", id, n), Commit: s.SHA, Reports: reports,
+		Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: reached, NotSelected: []string{}, Members: members}})
+}
+
+// noResult adds push n of a staging whose run gave no result: its plan Job alone, and outcome none.
+func (w *shadowWorld) noResult(id string, n int, reason string, named []string, namedOf int) {
+	s := w.staging(id)
+	name := fmt.Sprintf("mbb-%s-%d-plan", id[len(id)-4:], n)
+	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
+	recorded := intended.Add(10 * time.Minute)
+	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
+		Build: &buildService{Jobs: []buildJob{{Name: name, Run: name, Role: "plan", ManagerUID: "uid-" + name, End: "lost", Objects: []buildObject{}}},
+			Result: &buildResult{Outcome: "none", Reason: "lost", RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
+}
+
+// mainRun adds run k of main at the base, launched by the staging that landed it.
+func (w *shadowWorld) mainRun(k int, results map[string]string, records map[string][]string) {
+	s := w.staging(shadowLandStaging)
+	jobs, outcome, _ := w.runParts(fmt.Sprintf("mbm-0000-%d", k), shadowBaseCommit, sha("9f9f"), shadowTests, results, records)
+	intended := shadowTime("2026-12-23T09:40:00Z").Add(time.Duration(k) * time.Minute)
+	recorded := intended.Add(10 * time.Minute)
+	s.MainRuns = append(s.MainRuns, buildMainRead{Commit: shadowBaseCommit, IntendedAt: &intended, Build: &buildService{Jobs: jobs, Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}})
+}
+
+// trainRun sets the train's full run: one part at the first group's commit that runs each test
+// with the status results gives it, and the test.log of each failed test.
+func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string) {
+	bep := &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+	for _, label := range shadowTests {
+		bep.Built = append(bep.Built, label)
+		bep.Tests[label] = bepTest{Status: cmp.Or(results[label], "PASSED"), Ran: true}
+	}
+	slices.Sort(bep.Built)
+	w.train = append(w.train, shadowWorldTrain{url: shadowTrainRun, archive: shadowTrainArchive, commit: shadowGroupCommit, bep: bep, logs: logs})
+}
+
+func (w *shadowWorld) comment(id, created, body string) shadowComment {
+	issue := "INFRA-7964"
+	return shadowComment{ID: id, IssueKey: &issue, CreatedAt: shadowTime(created), Author: shadowAuthor{Kind: "session", ID: "01a2a77e-0000-7000-8000-000000000099"}, Body: body}
+}
+
+func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{"bep.json": bepLines(t, part.read.BEP)}
+	if part.read.Exit != nil {
+		files["group.exit"] = fmt.Appendf(nil, "%d 0\n", *part.read.Exit)
+	}
+	files["part.json"] = mustJSON(t, map[string]any{"commit": commit, "base": base, "base_files": part.read.BaseFiles})
+	for label, cases := range part.read.TestXML {
+		files[testLogDir(label)+"test.xml"] = junitXML(cases)
+	}
+	if part.targets != nil {
+		file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
+			Packages: []string{}, BazelOptions: []string{"--config=ci"}}
+		for _, target := range part.targets {
+			file.Targets = append(file.Targets, mergebot.FailedTarget{Label: target.Label, Status: target.Status, Inputs: []string{}, Class: "sh_test", Records: target.Records})
+		}
+		files[mergebot.FailedTargetsName] = mustJSON(t, file)
+	}
+	return files
+}
+
+// shadowArchive is a train part's artifacts.tar.gz, with members under ./ as the runner writes it.
+func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zipped := gzip.NewWriter(&buf)
+	archive := tar.NewWriter(zipped)
+	add := func(name string, body []byte) {
+		if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("./ordinary/bep.json", bepLines(t, train.bep))
+	for _, label := range slices.Sorted(maps.Keys(train.logs)) {
+		add("./ordinary/"+testLogDir(label)+"test.log", []byte(train.logs[label]+"\n"))
+		add("./ordinary/"+testLogDir(label)+"test.xml", junitXML([]testCase{{Name: shadowCaseName(label), Status: "FAILED"}}))
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipped.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func servedComment(c shadowComment) map[string]any {
+	author := map[string]any{"kind": c.Author.Kind, "id": c.Author.ID}
+	if c.Author.Proven {
+		author["proven"] = true
+	}
+	return map[string]any{"id": c.ID, "issue_key": c.IssueKey, "artifact_id": nil, "author": author, "body": c.Body, "anchor": nil,
+		"resolved": false, "edited_at": c.EditedAt, "deleted_at": c.DeletedAt, "created_at": c.CreatedAt, "mentions": []any{}}
+}
+
+type shadowServed struct {
+	client  *apiClient
+	stub    *stubRunner
+	queries string
+	mu      sync.Mutex
+	reads   []string
+}
+
+// serve gives the world's evidence through stand-ins for Dispatch, GitHub, the audit log, the
+// objects, git and the query files. Each object of a Job takes the size and digest of its bytes.
+func (w *shadowWorld) serve(t *testing.T) *shadowServed {
+	t.Helper()
+	s := &shadowServed{stub: &stubRunner{objects: map[string][]byte{}, failOn: w.failOn}, queries: filepath.Join(t.TempDir(), "queries")}
+	if err := os.Mkdir(s.queries, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for commit, query := range w.queries {
+		scratch := t.TempDir()
+		run := writeQueryRun(t, scratch, &queryRun{Commit: commit, Exit: new(int), Targets: new(len(query))})
+		for from, to := range map[string]string{writeQueryFile(t, scratch, query): commit + ".jsonl", run: commit + ".json"} {
+			if err := os.Rename(from, filepath.Join(s.queries, to)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	generation := int64(1000)
+	serveJobs := func(jobs []buildJob, commit, base string) {
+		for i := range jobs {
+			part, ok := w.parts[jobs[i].Name]
+			if !ok {
+				continue
+			}
+			files := shadowObjects(t, part, commit, base)
+			jobs[i].Objects = []buildObject{}
+			for _, name := range slices.Sorted(maps.Keys(files)) {
+				generation++
+				sum := sha256.Sum256(files[name])
+				o := buildObject{Name: name, Generation: generation, Size: int64(len(files[name])), SHA256: hex.EncodeToString(sum[:])}
+				jobs[i].Objects = append(jobs[i].Objects, o)
+				s.stub.objects[objectURL(stubObjects, jobs[i].Run, o)] = files[name]
+			}
+		}
+	}
+	var audit []buildAuditCreate
+	for i := range w.stagings {
+		staging := &w.stagings[i]
+		for _, p := range staging.Pushes {
+			if p.Build == nil {
+				continue
+			}
+			serveJobs(p.Build.Jobs, staging.SHA, staging.BaseSHA)
+			for _, job := range p.Build.Jobs {
+				audit = append(audit, buildAuditCreate{Job: job.Name, UID: job.ManagerUID, Principal: cmp.Or(w.principals[job.Name], shadowPrincipal),
+					Timestamp: staging.StartedAt.Add(30 * time.Second)})
+			}
+		}
+		for _, run := range staging.MainRuns {
+			serveJobs(run.Build.Jobs, run.Commit, sha("9f9f"))
+		}
+	}
+	s.stub.audit = auditEntries(audit)
+	for _, train := range w.train {
+		archive := shadowArchive(t, train)
+		sum := sha256.Sum256(archive)
+		s.stub.objects[train.archive] = archive
+		s.stub.objects[train.url] = mustJSON(t, map[string]any{
+			"runner": map[string]any{"version": "1"},
+			"test_run": map[string]any{"commit": train.commit, "base_sha": shadowBaseCommit, "base_rule": "merge-base", "labels": []string{"//..."},
+				"flags": []string{"--build_metadata=COMMIT_SHA=" + train.commit}, "exit": 0,
+				"evidence": map[string]any{"object": train.archive, "sha256": hex.EncodeToString(sum[:])}, "job": map[string]any{"name": "train-1", "namespace": "train"}},
+		})
+	}
+	stagings := mustJSON(t, w.stagings)
+	var served []map[string]json.RawMessage
+	if err := json.Unmarshal(stagings, &served); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		s.mu.Lock()
+		s.reads = append(s.reads, r.URL.Path+"?"+r.URL.RawQuery)
+		s.mu.Unlock()
+		if w.answer != nil && w.answer(rw, r) {
+			return
+		}
+		q := r.URL.Query()
+		day := q.Get("day")
+		encode := func(v any) { _ = json.NewEncoder(rw).Encode(v) }
+		switch path := r.URL.Path; {
+		case strings.HasPrefix(path, "/api/v2/merge-bot/") && q.Get("repo") != "acme/widgets":
+			t.Errorf("read of another repository: %s", r.URL)
+			http.NotFound(rw, r)
+		case path == "/api/v2/merge-bot/staging":
+			listed := []map[string]json.RawMessage{}
+			for i, staging := range w.stagings {
+				if staging.StartedAt.Format(time.DateOnly) == day {
+					listed = append(listed, served[i])
+				}
+			}
+			encode(map[string]any{"stagings": listed})
+		case path == "/api/v2/merge-bot/groups":
+			listed := []map[string]any{}
+			for _, g := range w.groups {
+				if g.PassAt.Format(time.DateOnly) != day {
+					continue
+				}
+				group := map[string]any{"id": g.ID, "pass_at": g.PassAt, "judgement": 7, "base_sha": shadowBaseCommit, "members": g.Members, "left_out": g.LeftOut, "waits": nil}
+				if size, ok := w.groupSizes[g.ID]; ok {
+					group["size"] = size
+				}
+				if g.Mode != "" {
+					group["mode"] = g.Mode
+				}
+				listed = append(listed, group)
+			}
+			encode(map[string]any{"groups": listed})
+		case path == "/api/v2/merge-bot/journal":
+			entries := []dispatchJournalEntry{}
+			for _, e := range w.journal {
+				if e.IntendedAt.UTC().Format(time.DateOnly) == day {
+					entries = append(entries, e)
+				}
+			}
+			encode(map[string]any{"entries": entries})
+		case path == "/api/v2/merge-bot/target-reports":
+			batches := w.reports[q.Get("commit")]
+			if batches == nil {
+				batches = []targetReportBatch{}
+			}
+			encode(map[string]any{"batches": batches})
+		case path == "/repos/acme/widgets/actions/runs" && q.Has("branch"):
+			listed := []map[string]any{}
+			for _, run := range w.refRuns[q.Get("branch")] {
+				listed = append(listed, map[string]any{"id": run.ID, "path": run.Path, "head_branch": q.Get("branch")})
+			}
+			encode(map[string]any{"total_count": len(listed), "workflow_runs": listed})
+		case path == "/repos/acme/widgets/actions/runs" && q.Has("created"):
+			encode(map[string]any{"total_count": len(w.window), "workflow_runs": w.window})
+		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/check-runs") && q.Get("check_name") == "merge-bot":
+			head := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/check-runs")
+			runs := w.checks[head]
+			if runs == nil {
+				runs = []shadowCheckRun{}
+			}
+			encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+		case path == "/api/v2/issues/INFRA-7964/comments" && q.Get("limit") == "200":
+			offset, err := strconv.Atoi(q.Get("offset"))
+			if err != nil || offset < 0 {
+				http.Error(rw, "bad offset", http.StatusBadRequest)
+				return
+			}
+			items := []any{}
+			for _, c := range w.comments[min(offset, len(w.comments)):min(offset+200, len(w.comments))] {
+				items = append(items, servedComment(c))
+			}
+			encode(map[string]any{"items": items, "total": len(w.comments), "limit": 200, "offset": offset})
+		default:
+			t.Errorf("unexpected read %s", r.URL)
+			http.NotFound(rw, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	s.client = &apiClient{http: server.Client(), clock: clocktest.New(shadowReadAt), github: server.URL, dispatch: server.URL}
+	return s
+}
+
+func (w *shadowWorld) args(queries string) []string {
+	args := []string{"build-shadow", "--repo", "acme/widgets", "--group", w.group, "--planted", w.planted,
+		"--objects", stubObjects, "--query-dir", queries, "--cluster", "build-cluster", "--project", "build-project", "--namespace", "builds-ns", "--principal", shadowPrincipal}
+	urls := []string{}
+	for _, train := range w.train {
+		if !slices.Contains(urls, train.url) {
+			urls = append(urls, train.url)
+		}
+	}
+	for _, url := range urls {
+		args = append(args, "--train-run", url)
+	}
+	return args
+}
+
+// live runs build-shadow live against the world's stand-ins, recording what it read, and gives
+// the exit, the output and the recording.
+func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, record string, served *shadowServed) {
+	t.Helper()
+	served = w.serve(t)
+	record = filepath.Join(t.TempDir(), "record.json")
+	var stdout, stderr bytes.Buffer
+	args := append(append(w.args(served.queries), "--record", record), extra...)
+	code = run(withLiveStandIns(t.Context(), served.client, served.stub.run), args, &stdout, &stderr)
+	return code, stdout.String() + stderr.String(), record, served
+}
+
+// checkShadowWorld runs the world live and then from --from-file of its recording: both give the
+// exit and the output tc names, and the same exit and output as each other.
+func checkShadowWorld(t *testing.T, w *shadowWorld, tc fixtureCase, several severalLines) string {
+	t.Helper()
+	code, text, record, _ := w.live(t)
+	checkResult(t, tc, code, text)
+	checkVerdictLines(t, tc, text, several)
+	var stdout, stderr bytes.Buffer
+	replayed := run(t.Context(), []string{"build-shadow", "--from-file", record}, &stdout, &stderr)
+	if replay := stdout.String() + stderr.String(); replayed != code || replay != text {
+		t.Errorf("the replay of the recording exits %d with\n%s\nwhere the live run exited %d with\n%s", replayed, replay, code, text)
+	}
+	return text
+}

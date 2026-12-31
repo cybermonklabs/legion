@@ -282,13 +282,16 @@ func mirrorElem(typ reflect.Type) reflect.Type {
 // main_runs, which this branch's Dispatch does not serve and legion#15158 serves at 5088277b. The
 // test walks the vendored schemas from MergeBotStagingV2 through each $ref and holds each mirror
 // shape it reaches to the schema: the same properties, and a field required where the producer
-// requires it. It must reach every vendored schema, so a schema no mirror holds fails.
+// requires it. It must reach every vendored schema, so a schema no mirror holds fails. A field
+// the ahead-of-the-producer list names for another producer, such as the second run's named and
+// named_of, is one legion#15158 does not publish: the walk adds it to the schema it names.
 func TestStagingShapesHoldTheSchemasPR15158Publishes(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(pr15158Schemas)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("the vendored schemas are unreadable or none (%v), so this test enumerated nothing", err)
 	}
+	ahead := readAheadOfProducer(t)
 	reached := map[string]reflect.Type{}
 	var walk func(name string, typ reflect.Type)
 	walk = func(name string, typ reflect.Type) {
@@ -312,7 +315,21 @@ func TestStagingShapesHoldTheSchemasPR15158Publishes(t *testing.T) {
 		}
 		properties, required := shapeFields(typ)
 		published := slices.Sorted(maps.Keys(schema.Properties))
-		publishedRequired := slices.Sorted(slices.Values(schema.Required))
+		publishedRequired := slices.Clone(schema.Required)
+		for _, field := range ahead.Fields {
+			if field.Schema != name || field.Producer == "legion#15158" {
+				continue
+			}
+			if slices.Contains(published, field.Field) {
+				t.Errorf("legion#15158's %s now holds %s, which the ahead-of-the-producer list names for %s: delete the entry", name, field.Field, field.Producer)
+			}
+			published = append(published, field.Field)
+			if field.Required {
+				publishedRequired = append(publishedRequired, field.Field)
+			}
+		}
+		slices.Sort(published)
+		slices.Sort(publishedRequired)
 		if !slices.Equal(properties, published) {
 			t.Errorf("legion#15158's %s holds %v where the mirror %s reads %v", name, published, typ, properties)
 		}
@@ -344,7 +361,7 @@ func TestStagingShapesHoldTheSchemasPR15158Publishes(t *testing.T) {
 }
 
 // The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
-// test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
+// test of that head for three stagings, reads clean through the closed mirror:
 // each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
 // staging, and a GitHub staging carries none.
 func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {

@@ -1,308 +1,333 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// Each test target needs a result for each member at its tested head. A report that holds no
-// result because the target's output is missing is no result, whatever its missing_output says.
-func TestBuildShadowFailsATargetWithNoResultForAMember(t *testing.T) {
-	t.Parallel()
-	r := readFixture[map[string]any](t, "build-shadow", "pass")
-	recordDelete(r, "//a:a_test", "groups", 0, "evidence", "parts", 0, "test_xml")
-	placeholders := 0
-	for _, raw := range stackValue(r, "groups", 0, "batches", 0, "reports").([]any) {
-		if report := raw.(map[string]any); report["target"] == "//a:a_test" {
-			report["result"], report["cases"], report["cached"], report["missing_output"] = "", []any{}, false, true
-			placeholders++
-		}
-	}
-	if placeholders != 1 {
-		t.Fatalf("the fixture holds %d reports of //a:a_test, want 1", placeholders)
-	}
-	code, text := replayRecord(t, "build-shadow", r)
-	checkResult(t, fixtureCase{"target-placeholder-with-no-result", 1,
-		"FAIL: run " + shadowPassed + "/1: //a:a_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"}, code, text)
-}
+const shadowOther = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 
-// A failed group is held to a result of each test target for each member too: only a target that
-// a failure kept from running may lack one, and its report names that failure.
-func TestBuildShadowFailsATargetWithNoResultInAFailedGroup(t *testing.T) {
-	t.Parallel()
-	const failed = "01a2a77e-4600-7000-8000-000000000002"
-	r := readFixture[map[string]any](t, "build-shadow", "pass")
-	if code, text := replayRecord(t, "build-shadow", r); code != 0 {
-		t.Fatalf("the fixture itself: exit %d, want 0: %s", code, text)
-	}
-	recordDelete(r, "//d:d_test", "groups", 1, "evidence", "parts", 1, "test_xml")
-	edited := 0
-	for _, raw := range stackValue(r, "groups", 1, "batches", 0, "reports").([]any) {
-		if report := raw.(map[string]any); report["target"] == "//d:d_test" {
-			report["result"], report["cases"], report["missing_output"] = "", []any{}, true
-			edited++
-		}
-	}
-	if edited != 1 {
-		t.Fatalf("the failed group holds %d reports of //d:d_test, want 1", edited)
-	}
-	code, text := replayRecord(t, "build-shadow", r)
-	checkResult(t, fixtureCase{"failed-group-target-with-no-result", 1,
-		"FAIL: run " + failed + "/1: //d:d_test has no result for #103 at " + sha("a3a3") + ": its report holds no result, and its output is missing"}, code, text)
-}
-
-// GitHub's created range is inclusive and to the second. The window ends before --until, so the
-// range ends in the second that holds the last instant before it: the cutover's own second when
-// the cutover is not a whole second, the second before it when it is.
-func TestBuildShadowListsActionsRunsUpToTheSecondOfTheCutover(t *testing.T) {
-	t.Parallel()
-	at := func(sec, nsec int) time.Time { return time.Date(2026, 12, 24, 12, 0, sec, nsec, time.UTC) }
-	for _, tc := range []struct {
-		name         string
-		since, until time.Time
-		created      []string
-	}{
-		{"fractional cutover", at(0, 0).Add(-2 * time.Hour), at(0, 500_000_000), []string{"2026-12-24T10:00:00Z..2026-12-24T12:00:00Z"}},
-		{"whole-second cutover", at(0, 0).Add(-2 * time.Hour), at(0, 0), []string{"2026-12-24T10:00:00Z..2026-12-24T11:59:59Z"}},
-		{"fractional start", at(0, 250_000_000).Add(-2 * time.Hour), at(0, 0), []string{"2026-12-24T10:00:00Z..2026-12-24T11:59:59Z"}},
-		{"window within one second", at(0, 100_000_000), at(0, 900_000_000), []string{"2026-12-24T12:00:00Z..2026-12-24T12:00:00Z"}},
-		{"empty window", at(0, 0), at(0, 0), nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var mu sync.Mutex
-			var got []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repos/acme/widgets/actions/runs" {
-					http.NotFound(w, r)
-					return
-				}
-				mu.Lock()
-				got = append(got, r.URL.Query().Get("created"))
-				mu.Unlock()
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-			}))
-			t.Cleanup(server.Close)
-			c := &apiClient{http: server.Client(), github: server.URL}
-			runs, err := c.windowActionsRuns(t.Context(), "acme/widgets", tc.since, tc.until)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(runs) != 0 || !slices.Equal(got, tc.created) {
-				t.Fatalf("listed %d runs with created ranges %q, want 0 runs and %q", len(runs), got, tc.created)
-			}
-		})
-	}
-}
-
-// No GitHub Actions run may start on a test branch of the build service, whether or not the
-// journal holds that branch: the live read lists every run created in the window and judges each
-// one on a branch under the test-branch prefix.
-func TestBuildShadowReadsActionsRunsOnTestBranchesTheJournalDoesNotHold(t *testing.T) {
-	t.Parallel()
-	const unjournaled = "checks/staged-build/" + shadowAbsent + "/1"
-	l := newShadowLive(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/repos/acme/widgets/actions/runs" || r.URL.Query().Get("created") == "" {
-			return false
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []map[string]any{
-			{"id": 777, "path": ".github/workflows/ci.yaml", "head_branch": unjournaled},
-			{"id": 778, "path": ".github/workflows/ci.yaml", "head_branch": "main"},
-		}})
-		return true
-	})
-	got, err := l.collect(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(recordJSON(t, got)), &raw); err != nil {
-		t.Fatal(err)
-	}
-	code, text := replayRecord(t, "build-shadow", raw)
-	checkResult(t, fixtureCase{"actions-run-on-an-unjournaled-test-branch", 1,
-		"FAIL: GitHub Actions run 777 (.github/workflows/ci.yaml) ran on " + unjournaled + ", a ref of the build-service tester"}, code, text)
-}
-
-// Only a link to a pull request on the GitHub host build-shadow reads names the test repository's
-// stack; a link to another host is no link to that stack.
-func TestBuildShadowTakesTheStackLinkOnlyOnItsGitHubHost(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, host, link string
-		code             int
-		line             string
-	}{
-		{"another-host", "", "https://example.invalid/acme/stack-test/pull/12", 1,
-			"FAIL: the session's record links https://example.invalid/acme/stack-test/pull/12, a pull request on example.invalid, not on github.com, the GitHub host that build-shadow reads"},
-		{"github-com", "", "https://github.com/acme/stack-test/pull/12", 0, "PASS: build-shadow"},
-		{"recorded-enterprise-host", "ghe.example", "https://ghe.example/acme/stack-test/pull/12", 0, "PASS: build-shadow"},
-		{"github-com-under-an-enterprise-host", "ghe.example", "https://github.com/acme/stack-test/pull/12", 1,
-			"FAIL: the session's record links https://github.com/acme/stack-test/pull/12, a pull request on github.com, not on ghe.example, the GitHub host that build-shadow reads"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
-			stackSet(r, tc.link, "session", "merged_stack")
-			if tc.host != "" {
-				r["github_host"] = tc.host
-			}
-			code, text := replayRecord(t, "build-shadow", r)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.line}, code, text)
-		})
-	}
-}
-
-// A staging is a stage-mode group only when the bot admitted its group in stage mode, as
-// Dispatch's groups give the group's mode; the bot records a group in stage or land mode. A
-// staging of a group admitted in land mode is left out, even at the head of a stage-mode group. A
-// later staging of a stage-mode group counts, as the work a stage group owes goes on after the bot
-// starts to drain. A build-service staging whose group's mode the record does not give, gives as
-// drain (whose work a stage-mode group may owe) or gives as no mode of the bot's makes the result
-// UNKNOWN, since the session's record may name it; a GitHub-tested staging needs no mode.
-func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
+// Each case plants one fault of the check text's negative controls in a passing world and reads
+// it live through the stand-ins and again from the recording: both give the same exit and output.
+func TestBuildShadowNegativeControls(t *testing.T) {
 	t.Parallel()
 	const (
-		window    = "from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"
-		landing   = "01a2a77e-4a00-7000-8000-000000000005"
-		landGroup = "5d3c1e7a-0b2f-5a4e-9c61-7f8e2d4b6a05"
-		owed      = "01a2a77e-4b00-7000-8000-000000000006"
+		g       = shadowGroupStaging
+		p       = shadowPlantedStaging
+		comment = "no comment on INFRA-7964 written before the planted group " + shadowPlantedStaging + " started at 2026-12-24T11:00:00Z names "
 	)
-	// landAtThePassedHead adds a build-service staging at the head of the group that passed, whose
-	// group the bot admitted in land mode.
-	landAtThePassedHead := func(r map[string]any) {
-		s := recordCopy(r, "stagings", 1)
-		s["id"], s["group_id"], s["started_at"], s["ended_at"] = landing, landGroup, "2026-12-24T10:40:00Z", "2026-12-24T10:55:00Z"
-		stackSet(s, "checks/staged-build/"+landing+"/1", "pushes", 0, "ref")
-		recordAppend(r, s, "stagings")
-		recordAppend(r, map[string]any{"id": landGroup, "pass_at": "2026-12-24T10:39:00Z", "mode": "land"}, "group_modes")
+	setPart := func(w *shadowWorld, job string, edit func(*buildPartRead)) {
+		part, ok := w.parts[job]
+		if !ok {
+			panic("no part " + job)
+		}
+		bep := *part.read.BEP
+		bep.Options, bep.Tests = map[string]string{}, map[string]bepTest{}
+		for k, v := range part.read.BEP.Options {
+			bep.Options[k] = v
+		}
+		for k, v := range part.read.BEP.Tests {
+			bep.Tests[k] = v
+		}
+		part.read.BEP = &bep
+		edit(&part.read)
+		w.parts[job] = part
 	}
-	leftOut := "1 build-service stagings " + window + " left out, as their groups are not in stage mode: 1 in land mode"
+	left := func(w *shadowWorld, entries ...dispatchStagingLeft) { w.staging(p).Left = entries }
+	own := func(number int, head, test string) dispatchStagingLeft {
+		return dispatchStagingLeft{Number: number, Head: sha(head), Reason: mergebot.LeftOwnFailure, Test: test, Told: true}
+	}
+	several := severalLines{
+		"first-run-omits-a-test":                        {3, "the test's report also claims a result and output that its part no longer holds"},
+		"failed-first-run-with-a-set-and-no-second-run": {2, "with no second run no failure is left, so the train's new failure is on one side only"},
+		"second-runs-that-name-other-pushes":            {2, "the counted second run also names another first run"},
+		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
+			"result no failure is left, so the train's new failure is on one side only"},
+	}
 	for _, tc := range []struct {
-		name   string
-		edit   func(map[string]any)
-		code   int
-		lines  []string
-		absent string
+		name  string
+		world func(*testing.T) *shadowWorld
+		edit  func(*shadowWorld)
+		code  int
+		fault string
 	}{
-		{"recorded-groups", nil, 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, "left out"},
-		{"land-mode-group-at-the-passed-head", landAtThePassedHead, 0,
-			[]string{leftOut, "2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
-		{"land-mode-group-named-as-passed", func(r map[string]any) {
-			landAtThePassedHead(r)
-			recordAppend(r, landing, "session", "passed")
-		}, 1, []string{leftOut, "FAIL: the session's record names " + landing + " as a group that passed, but the journal holds no stage-mode group " + landing + " on the build service " + window}, ""},
-		{"failed-group-admitted-in-land-mode", func(r map[string]any) { stackSet(r, "land", "group_modes", 2, "mode") }, 1,
-			[]string{leftOut, "1 stage-mode groups on the build service " + window + ": 1 passed, 0 failed, 0 with no accepted result",
-				"FAIL: the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
-		{"later-staging-of-a-stage-mode-group", func(r map[string]any) {
-			s := recordCopy(r, "stagings", 2)
-			s["id"], s["started_at"], s["ended_at"], s["verdict"] = owed, "2026-12-24T11:45:00Z", nil, ""
-			s["members"], s["pushes"], s["left"] = []any{stackValue(s, "members", 0)}, []any{}, []any{}
-			recordAppend(r, s, "stagings")
-		}, 0, []string{"3 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 1 with no accepted result", "PASS: build-shadow"}, "left out"},
-		{"github-tested-group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 1, "mode") }, 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
-		{"group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 2, "mode") }, 3,
-			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records no mode, so whether it is a stage-mode group is unread"}, ""},
-		{"group-with-a-mode-the-bot-has-not", func(r map[string]any) { stackSet(r, "stage:1", "group_modes", 2, "mode") }, 3,
-			[]string{`UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging ` + shadowFailed + ` records mode "stage:1", which is not stage or land, so whether it is a stage-mode group is unread`}, ""},
-		{"group-in-drain-mode", func(r map[string]any) { stackSet(r, "drain", "group_modes", 2, "mode") }, 3,
-			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records mode drain, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread"}, ""},
-		{"group-not-read", func(r map[string]any) { stackDrop(r, 0, "group_modes") }, 3,
-			[]string{"UNKNOWN: staging " + shadowPassed + "'s group efb01f24-12f8-5876-8e52-3a40fae0143c is not among the groups Dispatch gave from 2026-12-23 through 2026-12-24, so whether it is a stage-mode group is unread"}, ""},
-		{"staging-names-no-group", func(r map[string]any) { stackSet(r, "", "stagings", 2, "group_id") }, 3,
-			[]string{"UNKNOWN: staging " + shadowFailed + " names no group, so whether it is a stage-mode group is unread"}, ""},
-		{"groups-unread", func(r map[string]any) { stackSet(r, nil, "group_modes") }, 3,
-			[]string{"UNKNOWN: the record holds no read of the bot's groups"}, ""},
-		{"group-given-twice", func(r map[string]any) {
-			recordAppend(r, map[string]any{"id": "efb01f24-12f8-5876-8e52-3a40fae0143c", "pass_at": "2026-12-24T09:59:00Z", "mode": "land"}, "group_modes")
-		}, 3, []string{"UNKNOWN: Dispatch's groups: group_modes[3] duplicates the key efb01f24-12f8-5876-8e52-3a40fae0143c, so efb01f24-12f8-5876-8e52-3a40fae0143c is unread"}, ""},
+		// The first group holds the largest number of members, or every ready pull request.
+		{"first-group-fewer-than-its-size-while-one-was-ready", nil, func(w *shadowWorld) {
+			w.groupSizes[shadowGroupID] = 3
+			w.groupOf(shadowGroupID).LeftOut = []goalLeftOut{{Number: 105, Head: sha("a5a5"), Reason: "beyond_size"}}
+		}, 1, "group " + shadowGroupID + " holds 2 members, fewer than its size 3, while #105 was ready"},
+		{"first-group-misses-a-member-of-its-group", nil, func(w *shadowWorld) {
+			w.groupSizes[shadowGroupID] = 4
+			grp := w.groupOf(shadowGroupID)
+			grp.Members = append(grp.Members, goalMember{Number: 105, Head: sha("a5a5")}, goalMember{Number: 106, Head: sha("a6a6")})
+		}, 1, "group " + shadowGroupID + " holds 2 members, fewer than its size 4, while #105, #106 were ready"},
+		{"first-group-above-its-size", nil, func(w *shadowWorld) { w.groupSizes[shadowGroupID] = 1 }, 1,
+			"group " + shadowGroupID + " holds 2 members, more than its size 1"},
+
+		// The verdict and the failed tests left after the second run match the train's full run.
+		{"verdict-differs-from-the-train", nil, func(w *shadowWorld) {
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
+		}, 1, "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //a:a_test"},
+		{"left-failed-test-differs-from-the-train", newShadowWorldB, func(w *shadowWorld) {
+			w.train = nil
+			w.trainRun(map[string]string{shadowB: "FAILED", shadowC: "FAILED"}, map[string]string{shadowB: "base-b", shadowC: "new-c"})
+		}, 1, "the failed tests left after the second run of staging " + g + " differ from the train's new failures: //a:a_test only after the second run; //c:c_test only in the train's full run"},
+
+		// The planted group: the bot failed it, and named the member and the test the comment names.
+		{"planted-group-passed", nil, func(w *shadowWorld) {
+			w.resetPushes(p)
+			w.push(p, 1, "first", nil, 0, map[string]string{shadowC: "FAILED"}, map[string][]string{shadowC: {"planted-c"}})
+			w.push(p, 2, "second_run", []string{shadowC}, 1, nil, nil)
+			s := w.staging(p)
+			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
+		}, 1, "the bot passed the planted group " + p},
+		{"planted-group-failed-with-another-member", nil, func(w *shadowWorld) { left(w, own(103, "a3a3", shadowC)) }, 1,
+			comment + "#103 and //c:c_test: comment c-1 names //c:c_test but not #103"},
+		{"planted-group-failed-with-two-members", nil, func(w *shadowWorld) { left(w, own(103, "a3a3", shadowC), own(104, "a4a4", shadowC)) }, 1,
+			"the bot failed the planted group " + p + " with members #103, #104"},
+		{"planted-group-failed-naming-no-member", nil, func(w *shadowWorld) { left(w) }, 1,
+			"the bot failed the planted group " + p + " and named no member"},
+		{"planted-group-failed-with-another-test", nil, func(w *shadowWorld) { left(w, own(104, "a4a4", shadowB)) }, 1,
+			comment + "#104 and //b:b_test: comment c-1 names #104 but not //b:b_test"},
+		{"planted-group-failed-naming-no-test", nil, func(w *shadowWorld) { left(w, own(104, "a4a4", "")) }, 1,
+			"the bot failed the planted group " + p + " with #104 and named no failed test"},
+
+		// A comment names the planted break before the group starts.
+		{"no-comment-before-the-start", nil, func(w *shadowWorld) { w.comments[0].CreatedAt = shadowTime("2026-12-24T11:30:00Z") }, 1,
+			comment + "#104 and //c:c_test\n"},
+		{"comment-edited-after-the-start", nil, func(w *shadowWorld) { w.comments[0].EditedAt = new(shadowTime("2026-12-24T11:05:00Z")) }, 1,
+			comment + "#104 and //c:c_test: comment c-1 was edited at 2026-12-24T11:05:00Z, at or after the start"},
+		{"comment-deleted", nil, func(w *shadowWorld) { w.comments[0].DeletedAt = new(shadowTime("2026-12-24T10:40:00Z")) }, 1,
+			comment + "#104 and //c:c_test: comment c-1 was deleted at 2026-12-24T10:40:00Z"},
+		{"comment-names-another-member", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: #103 makes //c:c_test fail." }, 1,
+			comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
+		{"comment-names-a-longer-number", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: #1040 makes //c:c_test fail." }, 1,
+			comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
+		{"comment-names-another-test", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: #104 makes //c:c_test2 fail." }, 1,
+			comment + "#104 and //c:c_test: comment c-1 names #104 but not //c:c_test"},
+
+		// The bot made no merge call and no merge-bot post for a stage group.
+		{"merge-call-for-a-stage-group", nil, func(w *shadowWorld) {
+			w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
+				IntendedAt: shadowTime("2026-12-24T10:21:00Z")})
+		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g + ": a stage-mode group gets no merge call and no merge-bot post"},
+		{"merge-bot-post-for-a-stage-group", nil, func(w *shadowWorld) {
+			w.journal = append(w.journal, dispatchJournalEntry{ID: 4, Staging: p, Action: mergebot.MergeFailurePosted, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
+				IntendedAt: shadowTime("2026-12-24T11:21:00Z")})
+		}, 1, "the merge journal holds entry 4, a merge-bot post (action failure_posted), for stage group " + p},
+		{"merge-bot-check-run-at-a-member-head", nil, func(w *shadowWorld) {
+			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z")}}
+			w.checks[sha("a1a1")][0].App.ID = 42
+		}, 1, "GitHub holds merge-bot check run 9 of App 42 at #101's head " + sha("a1a1") + ", a member of stage group " + g +
+			", started at 2026-12-24T10:21:00Z, before 2026-12-26T12:00:00Z, and its external ID \"\" names no merge journal entry of another group and no sweep of #101"},
+
+		// An audit row shows Dispatch's identity created each Job.
+		{"job-of-another-identity", nil, func(w *shadowWorld) { w.principals["mbb-0001-1-p1"] = "someone@example.com" }, 1,
+			"run " + g + "/1: Job mbb-0001-1-p1 (UID uid-mbb-0001-1-p1) was created by someone@example.com, not Dispatch's principal " + shadowPrincipal},
+
+		// The first run tested the staging commit and covered each target.
+		{"first-run-part-on-another-commit", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
+		}, 1, "run " + g + "/1: part mbb-0001-1-p1's BEP names commit \"" + shadowOther + "\", not the staging commit " + shadowGroupCommit},
+		{"first-run-omits-a-target", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.BEP.Built = []string{shadowA, shadowB} })
+		}, 1, "run " + g + "/1: no part built //a:lib, a target of //..."},
+		{"first-run-omits-a-test", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p2", func(r *buildPartRead) {
+				r.BEP.Built = []string{}
+				delete(r.BEP.Tests, shadowC)
+				r.TestXML = map[string][]testCase{}
+			})
+		}, 1, "run " + g + "/1: no part tested //c:c_test, a test of //..."},
+
+		// A failed first run with a target set gets one second run that runs exactly that set.
+		{"failed-first-run-with-a-set-and-no-second-run", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, 1, "the first run of staging " + g + " failed with target set //a:a_test and has no second run"},
+		{"second-run-at-another-commit", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
+		}, 1, "run " + g + "/2: part mbb-0001-2-p1's BEP names commit \"" + shadowOther + "\", not the staging commit " + shadowGroupCommit},
+		{"second-run-omits-a-target-of-its-set", newShadowWorldC, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
+		}, 1, "staging " + g + ": the second run omits //b:b_test of its set"},
+		{"second-run-runs-a-target-outside-its-set", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(g, 2, "second_run", []string{shadowA, shadowC}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": the second run runs //c:c_test outside its set"},
+		{"second-run-tests-a-target-it-does-not-name", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) {
+				r.BEP.Tests[shadowB] = bepTest{Status: "PASSED", Ran: true}
+				r.BEP.Built = []string{shadowA, shadowB}
+			})
+		}, 1, "staging " + g + ": the second run tested //b:b_test outside its set"},
+		{"second-run-has-no-result-of-a-named-target", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) { r.BEP.Tests = map[string]bepTest{} })
+		}, 1, "staging " + g + ": the second run has no result of //a:a_test of its set"},
+		{"set-omits-a-target-with-no-matching-base-record", newShadowWorldB, func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, nil, nil)
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
+		}, 1, "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit},
+		{"set-omits-a-new-failure-in-a-target-that-failed-at-the-base", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"new-b"}})
+			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
+		{"second-run-with-an-empty-set", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", []string{shadowA}, 1, nil, nil) }, 1,
+			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
+		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(g, 2, "second_run", []string{shadowA}, 3, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": the second run names push 3 as its first run, not push 1"},
+		{"second-runs-that-name-other-pushes", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.noResult(g, 2, "second_run", []string{shadowA}, 1)
+			w.push(g, 3, "runs_again", []string{shadowA}, 2, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": push 3 names //a:a_test of push 2, but push 2 names //a:a_test of push 1"},
+		{"named-push-with-another-reason", newShadowWorldB, func(w *shadowWorld) { w.staging(g).Pushes[1].Reason = "retry" }, 1,
+			"staging " + g + ": push 2 names targets, but its reason is retry, not second_run or runs_again"},
+		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 0, nil, nil) }, 1,
+			"staging " + g + ": push 2 has reason second_run, but names no target"},
+
+		// A result for each member at its tested head for each target the run owed.
+		{"target-without-result-for-a-member", nil, func(w *shadowWorld) {
+			batch := &w.reports[shadowGroupCommit][0]
+			batch.Reports[0].Members = batch.Reports[0].Members[:1]
+		}, 1, "run " + g + "/1: //a:a_test has no report for member #102 at " + sha("a2a2")},
+		{"second-run-target-without-result-for-a-member", newShadowWorldB, func(w *shadowWorld) {
+			batch := &w.reports[shadowGroupCommit][1]
+			batch.Reports[0].Members = batch.Reports[0].Members[1:]
+		}, 1, "run " + g + "/2: //a:a_test has no report for member #101 at " + sha("a1a1")},
+
+		// No GitHub Actions run on a test branch of the build service.
+		{"actions-run-on-a-test-branch", nil, func(w *shadowWorld) {
+			w.refRuns["checks/staged-build/"+g+"/1"] = []workflowRun{{ID: 77, Path: ".github/workflows/ci.yaml"}}
+		}, 1, "GitHub Actions run 77 (.github/workflows/ci.yaml) ran on checks/staged-build/" + g + "/1, a ref of the build-service tester"},
+		{"actions-run-on-a-test-branch-the-journal-does-not-hold", nil, func(w *shadowWorld) {
+			branch := "checks/staged-build/01a2a77e-4900-7000-8000-000000000009/1"
+			w.window = []shadowWindowRun{{ID: 78, Path: ".github/workflows/ci.yaml", HeadBranch: &branch}}
+		}, 1, "GitHub Actions run 78 (.github/workflows/ci.yaml) ran on checks/staged-build/01a2a77e-4900-7000-8000-000000000009/1, a ref of the build-service tester"},
+
+		// One shared remote cache.
+		{"two-remote-caches", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0002-1-p1", func(r *buildPartRead) { r.BEP.Options["remote_cache"] = "grpcs://other-cache.example" })
+		}, 1, `the parts name 2 remote caches, "grpcs://cache.example" and "grpcs://other-cache.example", not one shared cache`},
+
+		// The build service tested both groups, in stage mode.
+		{"github-tester-staging", nil, func(w *shadowWorld) {
+			w.resetPushes(g)
+			s := w.staging(g)
+			s.Tester = "github"
+			s.Pushes = []buildPush{{N: 1, Ref: "checks/staged/" + g + "/1", Reason: "first", IntendedAt: s.StartedAt}}
+		}, 1, "staging " + g + " was tested by github, not the build service"},
+		{"group-in-land-mode", nil, func(w *shadowWorld) { w.groupOf(shadowGroupID).Mode = "land" }, 1,
+			"group " + shadowGroupID + " of staging " + g + " was admitted in land mode, not stage"},
+
+		// The train's full run tested the first group's commit and covered each test.
+		{"train-part-at-another-commit", nil, func(w *shadowWorld) {
+			w.train[0].commit = shadowOther
+			w.train[0].bep.Commit = shadowOther
+		}, 1, "train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
+		{"train-bep-at-another-commit", nil, func(w *shadowWorld) { w.train[0].bep.Commit = shadowOther }, 1,
+			"train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
+		{"train-parts-not-covering-a-test", nil, func(w *shadowWorld) {
+			delete(w.train[0].bep.Tests, shadowC)
+			w.train[0].bep.Built = []string{shadowA, "//a:lib", shadowB}
+		}, 1, "the train's full run: no part tested //c:c_test, a test of //..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
-			if tc.edit != nil {
-				tc.edit(r)
+			world := tc.world
+			if world == nil {
+				world = newShadowWorld
 			}
-			code, text := replayRecord(t, "build-shadow", r)
-			checkResult(t, fixtureCase{tc.name, tc.code, ""}, code, text)
-			checkVerdictLines(t, fixtureCase{tc.name, tc.code, ""}, text, nil)
-			for _, line := range tc.lines {
-				if !strings.Contains(text, line+"\n") {
-					t.Errorf("output lacks the line %q: %s", line, text)
-				}
-			}
-			if tc.absent != "" && strings.Contains(text, tc.absent) {
-				t.Errorf("output names %q: %s", tc.absent, text)
-			}
+			w := world(t)
+			tc.edit(w)
+			checkShadowWorld(t, w, fixtureCase{tc.name, tc.code, tc.fault}, several)
 		})
 	}
 }
 
-// A stage-mode group's outcome is the result Dispatch accepted before the cutover: the check reads
-// the bot's stage-mode groups before it, and its record must name a group that passed by then. A
-// result recorded at or after --until does not count, and one with no time makes the result
-// UNKNOWN, as whether it came before the cutover is unread.
-func TestBuildShadowCountsOnlyResultsAcceptedBeforeTheCutover(t *testing.T) {
+// Evidence that cannot be read reads UNKNOWN, naming what was not read.
+func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 	t.Parallel()
-	const window = "from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"
-	// passedAt records the passed group's sole result at recorded, the staging ending at ended.
-	passedAt := func(recorded, ended string) func(map[string]any) {
-		return func(r map[string]any) {
-			stackSet(r, recorded, "stagings", 1, "pushes", 0, "build", "result", "recorded_at")
-			stackSet(r, ended, "stagings", 1, "ended_at")
-		}
-	}
-	late := func(recorded string) []string {
-		return []string{
-			"push 1 of stage-mode group " + shadowPassed + " has a passed result recorded at " + recorded + ", not before 2026-12-24T12:00:00Z, so it is not counted",
-			"2 stage-mode groups on the build service " + window + ": 0 passed, 1 failed, 1 with no accepted result",
-			"FAIL: the session's record names " + shadowPassed + " as a group that passed, but the journal records its run with no accepted result in the window",
-		}
-	}
 	for _, tc := range []struct {
-		name   string
-		edit   func(map[string]any)
-		code   int
-		lines  []string
-		absent string
+		name  string
+		world func(*testing.T) *shadowWorld
+		edit  func(*shadowWorld)
+		fault string
 	}{
-		{"passed-result-recorded-after-the-cutover", passedAt("2026-12-24T12:03:00Z", "2026-12-24T12:04:00Z"), 1, late("2026-12-24T12:03:00Z"), "PASS"},
-		{"passed-result-recorded-at-the-cutover", passedAt("2026-12-24T12:00:00Z", "2026-12-24T12:01:00Z"), 1, late("2026-12-24T12:00:00Z"), "PASS"},
-		{"passed-result-with-no-time", func(r map[string]any) { recordDelete(r, "recorded_at", "stagings", 1, "pushes", 0, "build", "result") }, 3,
-			[]string{"UNKNOWN: push 1 of stage-mode group " + shadowPassed + " has a passed result with no time, so whether Dispatch accepted it before 2026-12-24T12:00:00Z is unread"}, "PASS"},
-		// The control: a result recorded a second before the cutover counts.
-		{"passed-result-recorded-a-second-before-the-cutover", passedAt("2026-12-24T11:59:59Z", "2026-12-24T12:00:30Z"), 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, "not counted"},
+		{"staging-commit-not-found-in-14-days", nil, func(w *shadowWorld) {
+			w.staging(shadowGroupStaging).StartedAt = shadowTime("2026-12-12T10:00:00Z")
+			w.groupOf(shadowGroupID).PassAt = shadowTime("2026-12-12T09:59:00Z")
+		}, "UNKNOWN: Dispatch lists no staging at the --group commit " + shadowGroupCommit + " on any day from 2026-12-13 through 2026-12-26"},
+		{"two-stagings-at-one-commit", nil, func(w *shadowWorld) {
+			s := *w.staging(shadowLandStaging)
+			s.ID, s.SHA, s.MainRuns = "01a2a77e-4300-7000-8000-00000000000f", shadowPlantedCommit, nil
+			w.stagings = append(w.stagings, s)
+		}, "UNKNOWN: Dispatch lists 2 stagings at the --planted commit " + shadowPlantedCommit + " (01a2a77e-4300-7000-8000-00000000000f, " + shadowPlantedStaging + "), not one"},
+		{"part-object-unread", nil, func(w *shadowWorld) { w.failOn = "mbb-0001-1-p1/bep.json" },
+			"UNKNOWN: part mbb-0001-1-p1's object bep.json at " + stubObjects + "mbb-0001-1-p1/bep.json#"},
+		{"failed-part-lists-no-failed-targets", newShadowWorldB, func(w *shadowWorld) {
+			part := w.parts["mbb-0001-1-p1"]
+			part.targets = nil
+			w.parts["mbb-0001-1-p1"] = part
+		}, "UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1 failed, and its failed-targets.json was not read, so the second run's target set is unread"},
+		{"base-run-object-unread", newShadowWorldB, func(w *shadowWorld) { w.failOn = "mbm-0000-1-p1/bep.json" },
+			"UNKNOWN: the run of main at " + shadowBaseCommit + " was not read: part mbm-0000-1-p1's object bep.json at " + stubObjects + "mbm-0000-1-p1/bep.json#"},
+		{"train-url-unread", nil, func(w *shadowWorld) { w.failOn = "run-1/run-record.json" },
+			"UNKNOWN: train run " + shadowTrainRun + " was not read: exit status 1"},
+		{"train-archive-unread", nil, func(w *shadowWorld) { w.failOn = "run-1/artifacts.tar.gz" },
+			"UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " + shadowTrainArchive + " was not read: exit status 1"},
+		{"train-test-with-results-in-two-parts", nil, func(w *shadowWorld) {
+			second := w.train[0]
+			second.url, second.archive = "gs://train-runs/out/legion/run-2/run-record.json", "gs://train-runs/out/legion/run-2/artifacts.tar.gz"
+			second.bep = &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{shadowC},
+				Failed: map[string]string{}, Tests: map[string]bepTest{shadowC: {Status: "PASSED", Ran: true}}}
+			w.train = append(w.train, second)
+		}, "UNKNOWN: the train's full run has results of //c:c_test in 2 parts"},
+		{"comments-unread", nil, func(w *shadowWorld) {
+			w.answer = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/api/v2/issues/INFRA-7964/comments" {
+					return false
+				}
+				http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+				return true
+			}
+		}, "UNKNOWN: the comments of INFRA-7964 were not read: "},
+		{"group-size-unread", nil, func(w *shadowWorld) { delete(w.groupSizes, shadowGroupID) },
+			"UNKNOWN: group " + shadowGroupID + " of staging " + shadowGroupStaging + " records no size"},
+		{"group-mode-unread", nil, func(w *shadowWorld) { w.groupOf(shadowGroupID).Mode = "" },
+			"UNKNOWN: group " + shadowGroupID + " of staging " + shadowGroupStaging + " records no mode"},
+		{"group-not-listed", nil, func(w *shadowWorld) { w.groupOf(shadowGroupID).PassAt = shadowTime("2026-12-22T10:00:00Z") },
+			"UNKNOWN: Dispatch's groups of 2026-12-23 and 2026-12-24 hold no group " + shadowGroupID + " of staging " + shadowGroupStaging},
+		{"second-run-with-no-result", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
+		}, "UNKNOWN: staging " + shadowGroupStaging + ": no push of the second run has an accepted result, so its tests are unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
-			if stackValue(r, "stagings", 1, "id") != shadowPassed || stackValue(r, "stagings", 1, "pushes", 0, "build", "result", "outcome") != "passed" {
-				t.Fatal("the fixture's second staging is not the passed group with a passed result, so this case judges nothing")
+			world := tc.world
+			if world == nil {
+				world = newShadowWorld
 			}
-			tc.edit(r)
-			code, text := replayRecord(t, "build-shadow", r)
-			checkResult(t, fixtureCase{tc.name, tc.code, ""}, code, text)
-			checkVerdictLines(t, fixtureCase{tc.name, tc.code, ""}, text, nil)
-			for _, line := range tc.lines {
-				if !strings.Contains(text, line+"\n") {
-					t.Errorf("output lacks the line %q: %s", line, text)
-				}
-			}
-			if strings.Contains(text, tc.absent) {
-				t.Errorf("output names %q: %s", tc.absent, text)
-			}
+			w := world(t)
+			tc.edit(w)
+			checkShadowWorld(t, w, fixtureCase{tc.name, 3, tc.fault}, nil)
 		})
 	}
 }

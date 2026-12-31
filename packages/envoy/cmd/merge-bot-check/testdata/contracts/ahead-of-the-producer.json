@@ -27,6 +27,24 @@
       "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "source": "packages/envoy/internal/dispatch/api/merge_bot_staging.go",
       "read": "2026-12-30"
+    },
+    {
+      "schema": "MergeBotStagingPushV2",
+      "field": "named",
+      "required": false,
+      "producer": "scratch/INFRA-7964-second-run-rebased",
+      "commit": "95cf3688a4f4efa5c37d31ecea71eb43ec5721b4",
+      "source": "packages/envoy/internal/dispatch/api/delivery/merge_bot_staging.go",
+      "read": "2026-12-31"
+    },
+    {
+      "schema": "MergeBotStagingPushV2",
+      "field": "named_of",
+      "required": false,
+      "producer": "scratch/INFRA-7964-second-run-rebased",
+      "commit": "95cf3688a4f4efa5c37d31ecea71eb43ec5721b4",
+      "source": "packages/envoy/internal/dispatch/api/delivery/merge_bot_staging.go",
+      "read": "2026-12-31"
     }
   ],
   "shapes": [

@@ -91,6 +91,7 @@ go_test(
         "build_run_test.go",
         "build_shadow_faults_test.go",
         "build_shadow_test.go",
+        "build_shadow_world_test.go",
         "build_time_test.go",
         "cause_test.go",
         "contract_test.go",

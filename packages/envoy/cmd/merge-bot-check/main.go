@@ -25,6 +25,16 @@ var requestTimeout = 2 * time.Minute
 
 var requestClock = clock.Real()
 
+// liveStandIns stand in for the APIs and the command runner of a live run: a test puts them in
+// the context, so run itself reads, records and judges through them. A run whose context holds
+// none reads the real APIs.
+type liveStandIns struct {
+	client  *apiClient
+	command commandRunner
+}
+
+type liveStandInsKey struct{}
+
 type result struct {
 	failures, unknown, summary []string
 	decisiveFailure            bool
@@ -222,6 +232,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	} else {
 		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		if standIns, ok := ctx.Value(liveStandInsKey{}).(liveStandIns); ok {
+			client, o.command = standIns.client, standIns.command
+		}
 		if err := command.collect(ctx, client, o, data); err != nil {
 			collection.ReadError = err.Error()
 		}
