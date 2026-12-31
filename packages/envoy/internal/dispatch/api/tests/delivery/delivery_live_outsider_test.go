@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -246,13 +247,20 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 		requireNothingOfVault(t, "a frame to the outsider after VAULT turned private", frame, []string{"Ibex"})
 	}
 	for view, body := range outside.bodies {
-		requireNothingOfVault(t, "the "+view+" that the outsider's page holds", body, world.vaultMarkers)
+		requireNothingOfVault(t, "the outsider's open page: its "+view, body, world.vaultMarkers)
 	}
 }
 
+var clockTimes = regexp.MustCompile(`"(from|to|computed_at)":"[^"]*"`)
+
+func withoutClock(body json.RawMessage) string {
+	return clockTimes.ReplaceAllString(string(body), `"$1":"now"`)
+}
+
 // TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate: with VAULT public both
-// members are sent the same bytes in each of the three views. The listed member is sent them again while
-// VAULT is private, and the outsider once it is public again.
+// members are sent the same bytes in each of the three views, but for the window's ends and the time of
+// the read, which are the clock's. The listed member is sent them again while VAULT is private, and the
+// outsider once it is public again.
 func TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -260,8 +268,8 @@ func TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate(t *t
 	same := func(what string, page *outsiderPage) {
 		t.Helper()
 		for view, want := range listed.bodies {
-			if got := page.bodies[view]; string(got) != string(want) {
-				t.Errorf("%s: the %s is\n%s\nwant the bytes the listed member was sent first\n%s", what, view, got, want)
+			if got, want := withoutClock(page.bodies[view]), withoutClock(want); got != want {
+				t.Errorf("%s: but for the clock's times the %s is\n%s\nwant the bytes the listed member was sent first\n%s", what, view, got, want)
 			}
 		}
 	}
