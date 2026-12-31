@@ -1,8 +1,8 @@
 # nats-loss-restore-keeps-a-kept-full: a restored database still says that somebody is a full member who was limited after the backup.
 # package: ./cmd/cipherd/
 # must fail: TestARestoredBrokerDatabaseGivesNothingBack
---- a/packages/envoy/cmd/cipherd/after_restore.go
-+++ b/packages/envoy/cmd/cipherd/after_restore.go
+--- a/packages/envoy/internal/cipher/store/after_restore.go
++++ b/packages/envoy/internal/cipher/store/after_restore.go
 @@ -20,7 +20,6 @@
  	{"read tokens ended", `update oauth_narrowed_access_tokens set active = false where active`},
  	{"result grants deleted", `delete from result_grants`},

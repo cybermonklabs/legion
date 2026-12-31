@@ -30,8 +30,9 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 var start = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
 type brokerRoute struct {
-	asked  chan []cipherwire.AccessLoss
-	answer chan int
+	asked           chan []cipherwire.AccessLoss
+	answer          chan int
+	page, elsewhere string
 }
 
 func (b brokerRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +44,9 @@ func (b brokerRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.asked <- body.Losses
 	select {
 	case status := <-b.answer:
+		w.Header().Set("Location", b.elsewhere)
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, http.StatusText(status))
+		_, _ = io.WriteString(w, b.page)
 	case <-r.Context().Done():
 	}
 }
@@ -60,7 +62,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	r := &rig{
-		T: t, brokerRoute: brokerRoute{asked: make(chan []cipherwire.AccessLoss, 1), answer: make(chan int)},
+		T: t, brokerRoute: brokerRoute{asked: make(chan []cipherwire.AccessLoss, 1), answer: make(chan int), page: "a page"},
 		database: storetest.Open(t), clock: clocktest.New(start), registry: metrics.New(), logs: &logtest.Recorder{},
 	}
 	logtest.SetDefault(t, r.logs)
@@ -247,6 +249,30 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.answered(http.StatusNoContent)
 	r.wantKept("after each yes")
 	r.wantOldest("after each yes", 0)
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestAnEmptyAnswerOtherThan204LeavesTheNote(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer elsewhere.Close()
+	r := newRig(t)
+	r.page, r.elsewhere = "", elsewhere.URL
+	note := r.note(start)
+	r.run(r.broker())
+	for _, status := range []int{
+		http.StatusOK, http.StatusAccepted, http.StatusPartialContent, http.StatusMovedPermanently,
+		http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	} {
+		r.wantAsked(fmt.Sprintf("the request that gets an empty %d", status), note)
+		r.answered(status)
+		r.wantKept(fmt.Sprintf("after an empty %d", status), note)
+		r.clock.Advance(lookEvery)
+	}
+	r.wantAsked("the request that gets its yes", note)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after the yes")
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
