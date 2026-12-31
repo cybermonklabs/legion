@@ -66,6 +66,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
+  While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
@@ -1864,6 +1865,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
+  The role service asks about each connection that it makes, and no reconnect follows, because none is made again in place.
   The read service of the heartbeats has no gate.
   It writes and removes a presence on no condition and reads none, so the fault cannot touch one.
   Its own record is the only thing that it reads, and the only one that it writes on a condition.
