@@ -303,6 +303,10 @@ func stamps(ctx context.Context, root string, questions []question) map[string]s
 				add(at)
 			}
 			out[q.of+" is "+at] = stamp{}
+		case q.kind == "own" && q.of == kindHeads:
+			for _, name := range testFiles(root, q.name) {
+				add(filepath.Join(q.name, name))
+			}
 		case q.kind == "own" && q.of == kindNames:
 			for _, file := range indexFiles(ctx, q.name) {
 				add(file)
@@ -383,17 +387,18 @@ var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
 
 // restsOn lists what the analysis of a binary looked at, and says why the list is not complete, where it is
 // not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
-// the directory of each package, because a new file can. The files of the module cache and of the standard
+// the directory of each package, because a new file can. Of the test files that the build does not compile it rests on their
+// heads alone (heads). The files of the module cache and of the standard
 // library are fixed by the sums of go.sum and by the version of Go.
 func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[string]string) (rests []question, complete any, err error) {
 	seen := map[question]bool{}
-	add := func(kind, name string) {
-		q := question{kind: kind, of: within(root, name)}
+	rest := func(q question) {
 		if !seen[q] {
 			seen[q] = true
 			rests = append(rests, q)
 		}
 	}
+	add := func(kind, name string) { rest(question{kind: kind, of: within(root, name)}) }
 	complete = true
 	for _, p := range b.Packages {
 		if !p.Own {
@@ -407,6 +412,7 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[
 			}
 		}
 		add("dir", p.Dir)
+		rest(own(kindHeads, within(root, p.Dir)))
 		for _, file := range slices.Concat(p.GoFiles, p.Others) {
 			add("file", file)
 		}

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// The plug-in's own questions. Each but the last five names a test binary (analysis.Options.Name), which is
+// The plug-in's own questions. Each that says nothing else here names a test binary (analysis.Options.Name), which is
 // also the asker of all its tests, and rests on the first.
 //
 //	binary   the analysis of the test binary; it rests on every file that the analysis read, and on every
@@ -24,6 +24,7 @@ import (
 //	dir      the directory in which the tests run
 //	code     what one declaration is to a test that executed it (keys.Use); it names the declaration
 //	packages the test binaries of the packages that the plug-in was given; it names their patterns
+//	heads    what the go command reads of the test files of an imported package; it names the package's directory
 //	names    the names of the files that a repository tracks, which an include of C or assembly code could
 //	         find; it names a directory in the repository
 //	processors how many processors Go code uses here
@@ -41,6 +42,7 @@ const (
 	kindDir        = "dir"
 	kindCode       = "code"
 	kindPackages   = "packages"
+	kindHeads      = "heads"
 	kindNames      = "names"
 	kindProcessors = "processors"
 	kindTotal      = "total"
@@ -160,6 +162,8 @@ func (a *answering) one(q question) (any, error) {
 		return total(), nil
 	case kindLimit:
 		return a.limits.String(), nil
+	case kindHeads:
+		return heads(a.root, q.name), nil
 	case kindNames:
 		return names(a.ctx, q.name), nil
 	case kindBinary:
