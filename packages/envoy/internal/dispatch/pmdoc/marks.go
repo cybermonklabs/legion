@@ -339,8 +339,7 @@ func inlineElement(node *Node) (element InlineElement, ok bool) {
 	return element, true
 }
 
-// InlineElementsWithin returns the inline elements of doc that lie inside r.
-func InlineElementsWithin(doc *Node, r Range) []InlineElement {
+func inlineElementsWithin(doc *Node, r Range) []InlineElement {
 	var elements []InlineElement
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if r.From <= pos && end <= r.To {
@@ -356,7 +355,7 @@ func InlineElementsWithin(doc *Node, r Range) []InlineElement {
 // InlineElementsWithin returns the inline elements of the textblock that lie inside r.
 func (at TextblockAt) InlineElementsWithin(r Range) []InlineElement {
 	before := at.Content.From - boundaryTokens(at.Node.Type)/2
-	return InlineElementsWithin(at.Node, Range{From: r.From - before, To: r.To - before})
+	return inlineElementsWithin(at.Node, Range{From: r.From - before, To: r.To - before})
 }
 
 // LostElements returns the elements of held that the quote does not write in their order and that the text written in
@@ -387,7 +386,7 @@ func LostElements(held []InlineElement, quoted Spelling, written *Node) []Inline
 }
 
 func inlineElements(doc *Node) []InlineElement {
-	return InlineElementsWithin(doc, Range{To: math.MaxInt})
+	return inlineElementsWithin(doc, Range{To: math.MaxInt})
 }
 
 func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {

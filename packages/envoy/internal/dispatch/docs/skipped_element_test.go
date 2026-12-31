@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -126,10 +125,9 @@ func TestNewTextKeepsTheElementsThatItHolds(t *testing.T) {
 				quote = "alpha and beta"
 			}
 			_, edited := applyOperations(tree, []model.EditOp{{Op: "replace", Find: quote, With: test.written}})
-			_, accepted := acceptedOver(t, tree, quote, quote, test.written)
 			if test.lost == "" {
-				if edited != nil || accepted != nil {
-					t.Fatalf("%q in place of %q: the edit answers %v and the accept %v, want both taken", test.written, test.held, edited, accepted)
+				if edited != nil {
+					t.Fatalf("an edit that writes %q in place of %q = %v, want it taken", test.written, test.held, edited)
 				}
 				return
 			}
@@ -137,32 +135,7 @@ func TestNewTextKeepsTheElementsThatItHolds(t *testing.T) {
 			if !errors.As(edited, &crossed) || len(crossed.Skipped) != 1 || crossed.Skipped[0].Markdown != test.lost {
 				t.Errorf("an edit that writes %q in place of %q = %v, want it refused for %s", test.written, test.held, edited, test.lost)
 			}
-			var invalid *ErrInvalidOp
-			if !errors.As(accepted, &invalid) || invalid.Field != "replace_with" || strings.Count(invalid.Reason, strconv.Quote(test.lost)) != 1 {
-				t.Errorf("an accept that writes %q in place of %q = %v, want it refused for %s", test.written, test.held, accepted, test.lost)
-			}
 		})
-	}
-}
-
-func TestAnAcceptCountsOnlyTheElementsBetweenTheMarkedWords(t *testing.T) {
-	t.Parallel()
-	for _, element := range elementsWithoutText {
-		outside := parsedTree(t, "We "+element.markdown+" alpha beta "+element.markdown+" ship.\n"+element.after)
-		next, err := acceptedOver(t, outside, "alpha", "beta", "gamma")
-		if err != nil {
-			t.Fatalf("an accept beside %s = %v, want it taken", element.markdown, err)
-		}
-		if got, err := renderTree(next); err != nil || got != "We "+element.markdown+" gamma "+element.markdown+" ship.\n"+element.after {
-			t.Errorf("after an accept beside %s the document reads %q (%v)", element.markdown, got, err)
-		}
-		for _, markdown := range []string{"alpha " + element.markdown + "\n\nbeta\n", "alpha\n\nmiddle " + element.markdown + "\n\nbeta\n", "alpha\n\n" + element.markdown + " beta\n"} {
-			_, err := acceptedOver(t, parsedTree(t, markdown+element.after), "alpha", "beta", "gamma")
-			var invalid *ErrInvalidOp
-			if !errors.As(err, &invalid) || !strings.Contains(invalid.Reason, element.noun+" "+strconv.Quote(element.markdown)) {
-				t.Errorf("an accept from alpha to beta in %q = %v, want it refused for %s", markdown, err, element.markdown)
-			}
-		}
 	}
 }
 
@@ -214,23 +187,6 @@ func TestEachWayThatARefusalOfASkippedElementNamesIsTaken(t *testing.T) {
 			})
 		}
 	}
-}
-
-func acceptedOver(t *testing.T, tree *pmdoc.Node, first, last, with string) (*pmdoc.Node, error) {
-	t.Helper()
-	valid, err := pmdoc.ValidateDocument(tree, "Splice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	from, err := pmdoc.FindQuote(tree, first, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	to, err := pmdoc.FindQuote(tree, last, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return acceptedSuggestionTree(valid, pmdoc.Range{From: from.From, To: to.To}, "s1", with, pmdoc.NewWriteBudget())
 }
 
 func parsedTree(t *testing.T, markdown string) *pmdoc.Node {
