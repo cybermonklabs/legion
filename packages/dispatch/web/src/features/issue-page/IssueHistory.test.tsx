@@ -727,6 +727,35 @@ test("a later read of the activity that gets no answer keeps its entries and say
   }
 });
 
+test.each([401, 403])(
+  "a later read of the activity that Dispatch refuses with %d puts its error in the place of the entries, and Retry brings them back",
+  async (status) => {
+    const user = userEvent.setup();
+    let readLog = async (): Promise<DispatchEvent[]> => [claim(2), claim(1)];
+    const { restore } = stubHistoryReads(() => readLog());
+    const { queryClient, unmount } = drawHistory(undefined);
+    try {
+      const history = within(await screen.findByTestId("issue-history"));
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      readLog = async () => {
+        throw new ApiError(status, { error: "Not yours" });
+      };
+      await act(() => queryClient.refetchQueries({ queryKey: HISTORY_LOG }));
+      await history.findByText(ANSWER_LINES.history_unreadable);
+      expect(history.queryByText(ANSWER_LINES.history_not_refreshed)).toBeNull();
+      expect(drawnIds()).toEqual([]);
+
+      readLog = async () => [claim(2), claim(1)];
+      await user.click(history.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      expect(history.queryByText(ANSWER_LINES.history_unreadable)).toBeNull();
+    } finally {
+      unmount();
+      restore();
+    }
+  }
+);
+
 function upload(seq: number, ago: number, name: string): DispatchEvent {
   const artifact: Artifact = {
     created_at: new Date(Date.now() - ago * 1000).toISOString(),
