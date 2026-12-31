@@ -158,7 +158,7 @@ export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive un
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
 
 export const TOO_MANY_VIEWS_TEXT =
-  "Too many live views are open in Dispatch, so this one waits. New turns appear here when there is room.";
+  "Too many live views are open in Dispatch at the moment, so this one waits. New turns appear here when there is room.";
 
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";

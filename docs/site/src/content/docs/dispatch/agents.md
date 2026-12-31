@@ -620,9 +620,9 @@ It differs in these points:
   To-do list, subagents and context use start empty.
 
 - **Too many open views.**
-  Dispatch can have a limited number of these views open at the same time.
+  Dispatch can have only so many of these views open at one time, and fewer while a connection to Envoy is lost.
   When there is no room for one more, the header reads **Too many open views**.
-  The agent is not affected, and the view opens when another one closes.
+  The agent is not affected, and the view opens when there is room.
 
 ### A Claude Code session in the live view
 

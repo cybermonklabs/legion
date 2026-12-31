@@ -19,7 +19,7 @@ const (
 	agentStreamBufferBytes   = 8 << 20
 	agentStreamRetry         = time.Second
 
-	tooManyViews = "too many live views are open in Dispatch, so nothing was sent. Try again when one is closed."
+	tooManyViews = "too many live views are open in Dispatch at the moment, so nothing was sent. Try again."
 )
 
 func agentStreamSessionID(raw string) (string, string) {

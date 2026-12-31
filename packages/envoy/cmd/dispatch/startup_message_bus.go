@@ -211,7 +211,7 @@ func dispatchViews(boot bootConfig, urls []string, env settingValues) (*acprelay
 		return nil, err
 	}
 	return &acprelay.Dialer{Connect: func() (*natsgo.Conn, error) {
-		return bus.Dial("dispatch-views", urls, env.lookup, credential)
+		return bus.Dial("dispatch-views", urls, env.lookup, credential, bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
 	}}, nil
 }
 
