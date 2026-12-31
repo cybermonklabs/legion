@@ -4,6 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -20,7 +21,7 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
@@ -609,13 +610,19 @@ function CommentDeliveryList({
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!canRetry || !safeRetry ? null : (
-              <button
-                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery, recipient))}
-                type="button"
-              >
-                {retrying ? "Retrying…" : "Retry"}
-              </button>
+              <div className="flex min-h-8 any-pointer-coarse:min-h-11">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onRetry(delivery, recipient);
+                  }}
+                  pending={retrying}
+                  variant="link"
+                  wrap
+                >
+                  {retrying ? "Retrying…" : "Retry"}
+                </Button>
+              </div>
             )}
             {canRetry ? null : (
               <span className={textMutedOnSurface}>
@@ -823,17 +830,19 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <button
-            aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
-            disabled={currentExpanded && replySending}
-            onClick={toggleThread}
-            type="button"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button
+              aria-expanded={currentExpanded}
+              onClick={toggleThread}
+              pending={currentExpanded && replySending}
+              variant="link"
+              wrap
+            >
+              {currentExpanded ? "Collapse thread" : "Expand thread"}
+            </Button>
+          </div>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (

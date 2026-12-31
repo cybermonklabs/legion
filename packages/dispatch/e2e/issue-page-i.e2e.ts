@@ -56,7 +56,14 @@ import {
   retractCheckResult,
 } from "./api";
 import { PRESS_SQUARE } from "./design-audits";
-import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import {
+  barAction,
+  composer,
+  countDocumentSockets,
+  cursorLabel,
+  holdFirstRequest,
+  selectEditorText,
+} from "./editor";
 import {
   expectStillOnBody,
   nextFrames,
@@ -1578,6 +1585,65 @@ test("a row that edits a statement is no taller than the window, and the page ar
       )
       .toBeLessThanOrEqual(DESKTOP.height);
   });
+});
+
+// SLOW(>=2s): a spec written, one load of the issue, and its row's editor opened.
+test("the keys of priority and pin stay with a focused checkbox of a question about the spec", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ["## Requirements", "", ":::requirement{#r-fox}", "The quick brown fox.", ":::", ""].join(
+      "\n"
+    ),
+    title: "A question about the spec",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const statement = blockNodeId(await primarySlug(issue.key), "r-fox");
+    await enterNode(page, issue.key, statement, "the statement", { enter: true });
+    await selectEditorText(page, "brown");
+    await barAction(page, "Ask");
+    const multiple = composer(page).getByRole("checkbox", { name: "Allow multiple" });
+    await multiple.focus();
+    await expect(multiple).toBeFocused();
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "PATCH" && pathname === `/api/v1/issues/${issue.key}`) {
+        writes.push("priority");
+      }
+      if (
+        request.method() === "PUT" &&
+        pathname === `/api/v1/me/issues/${issue.key}/state` &&
+        request.postDataJSON().pinned !== undefined
+      ) {
+        writes.push("pin");
+      }
+    });
+    const pin = page.locator('[data-issue-header] [data-issue-action="pin"]');
+    await page.keyboard.press("1");
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
+    await expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(writes, "a key pressed on the checkbox wrote to the issue").toEqual([]);
+
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press("1");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
+    await page.keyboard.press("Shift+P");
+    await expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(writes).toEqual(["priority", "pin"]);
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing

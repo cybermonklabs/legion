@@ -31,7 +31,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -1747,9 +1747,9 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry).not.toHaveAttribute("disabled");
+    expect(retry).not.toHaveAttribute("aria-disabled");
     const sameMode = within(planner).getByRole("button", { name: "Retry" });
-    expect(sameMode).not.toHaveAttribute("disabled");
+    expect(sameMode).not.toHaveAttribute("aria-disabled");
     await user.click(retry);
     await waitFor(() =>
       expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
@@ -1914,7 +1914,7 @@ test.each([
   }
 );
 
-test("Use Send instead is disabled when the target does not advertise steer", async () => {
+test("Use Send instead is refused when the target does not advertise steer", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     deliveries: [failedAttempt("message-1", "btw")],
@@ -1924,11 +1924,17 @@ test("Use Send instead is disabled when the target does not advertise steer", as
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry.hasAttribute("disabled")).toBe(true);
-    expect(retry).not.toHaveAttribute("title");
-    await within(planner).findByText(wholeText("Planner does not support Send — use BTW."));
-    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute("disabled");
+    const retry = await within(planner).findByRole<HTMLButtonElement>("button", {
+      name: "Use Send instead",
+    });
+    const reason = "Planner does not support Send — use BTW.";
+    expect(heldNotDisabled(retry, "Use Send instead")).toBe(true);
+    expect(retry).toHaveAccessibleDescription(reason);
+    expect(retry).toHaveAttribute("title", reason);
+    await within(planner).findByText(wholeText(reason));
+    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     page.view.unmount();
     page.restore();
@@ -2887,11 +2893,13 @@ test("a root targeted-message retry on the Agents page checks the role's current
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();
@@ -2965,11 +2973,13 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

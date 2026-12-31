@@ -1,15 +1,11 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
-import { checkboxAccent, focusRing } from "../../theme/classes";
-import {
-  borderStrong,
-  linkHoverText,
-  linkText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
 export function ComposerAskSettings({
   children,
@@ -47,27 +43,19 @@ export function ComposerAskSettings({
           ))}
         </div>
       </fieldset>
-      <label className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}>
-        {}
-        <input
-          aria-disabled={sending || undefined}
-          checked={multiple}
-          className={`size-4 rounded aria-disabled:opacity-50 ${borderStrong} ${checkboxAccent} ${focusRing}`}
-          onChange={(event) => onMultipleChange(event.target.checked)}
-          type="checkbox"
-        />
-        Allow multiple
-      </label>
+      <ComposerAllowMultiple
+        multiple={multiple}
+        onMultipleChange={onMultipleChange}
+        sending={sending}
+      />
       <section aria-label="Options" className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
-          <button
-            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-            onClick={onAddOption}
-            type="button"
-          >
-            Add option
-          </button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={onAddOption} variant="link" wrap>
+              Add option
+            </Button>
+          </div>
         </div>
         {children}
       </section>
