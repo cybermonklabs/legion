@@ -13,7 +13,7 @@ var (
 	AskAnswered         = both("ASK_ANSWERED", http.StatusConflict, "The ask is already answered, so it does not move to the state the request names.")
 	AskApprovalReview   = both("ASK_APPROVAL_REVIEW", http.StatusConflict, "An approval request's answer is not changed: an approval is a review of a document version, so record a new review on the document.")
 	AskBlockText        = both("ASK_BLOCK_TEXT", http.StatusBadRequest, "The ask's question or options cannot be written as the text of its ask block.")
-	AskEdited           = both("ASK_EDITED", http.StatusConflict, "The ask's question changed after the caller read it. Review the latest wording and confirm the answer.")
+	AskEdited           = both("ASK_EDITED", http.StatusConflict, "The ask's question changed after the caller read it. Review the latest wording and confirm the answer or the decline.")
 	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "An ask id is malformed: for example an ask id in the path is neither a whole UUID nor a prefix of one of 8 characters or more, or a comment's ask_id is not a full UUID.")
 	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict, "An approval request's question and options are Dispatch's own, so they are not edited or rewritten.")
 	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest, "The ask's kind is not question: only the server opens an approval request, and the action kind was removed.")
@@ -35,7 +35,7 @@ var (
 
 var (
 	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask or a comment thread only for itself; acting for another session needs the person scope.")
-	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, or is not one literal notification address token.")
+	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, or is over 1,024 bytes for a new follower.")
 	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
 )
 
