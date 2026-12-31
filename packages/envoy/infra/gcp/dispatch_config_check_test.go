@@ -133,6 +133,14 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"Legion state tokens", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
+		{"meaning graph builds and meaning search", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.MeaningGraphBuildMemory, a.MeaningGraphBuildCpus, a.MeaningGraphBuildWorkers = pulumi.StringRef("1GB"), pulumi.IntRef(4), pulumi.IntRef(3)
+			a.MeaningVectorArms, a.MeaningSlots = pulumi.BoolRef(true), pulumi.IntRef(8)
+			a.MeaningPrewarmScope, a.MeaningPrewarmSessions = pulumi.StringRef("rerank"), pulumi.IntRef(2)
+		}), []string{
+			"DISPATCH_MEANING_GRAPH_BUILD_MEMORY", "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "DISPATCH_MEANING_VECTOR_ARMS",
+			"DISPATCH_MEANING_SLOTS", "DISPATCH_MEANING_PREWARM_SCOPE", "DISPATCH_MEANING_PREWARM_SESSIONS",
+		}},
 		{"connection budget", func() *gcp.DispatchArgs {
 			budget := exampleConnectionBudget(7*perPod, 0)
 			budget.MaxConnections = 3 + 7*perPod + 3
