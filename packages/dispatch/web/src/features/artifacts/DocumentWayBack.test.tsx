@@ -578,7 +578,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -603,7 +603,7 @@ test("a delete refused as deleted shows the server's words in the dialog", async
     const dialog = await deleteThrough(user);
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -991,7 +991,7 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
         stopped: new SendStoppedError(),
       })
     );
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
@@ -96,7 +97,9 @@ export function documentSurfaceHandlers({
     http.get("/api/v2/artifacts/:id/versions", ({ request }) =>
       Response.json(pageOf(artifact.versions ?? [], request.url))
     ),
-    http.get("/api/v1/dashboard/builds", () => Response.json({ live: [], serving: "" })),
+    http.get("/api/v2/dashboard-builds", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+    ),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];

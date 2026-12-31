@@ -338,7 +338,7 @@ var storedTextReads = map[string]storedTextRead{
 // table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
 // stored text of the registry stands in the Go type the route answers. For each such path, on each
 // variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
+// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed

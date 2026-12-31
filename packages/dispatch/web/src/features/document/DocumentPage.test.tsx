@@ -717,6 +717,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const { queryClient, runtime, view } = renderDocumentPage();
   const opener = () =>
     within(screen.getByTestId("artifact-header")).getByRole<HTMLButtonElement>("button", {
+      hidden: true,
       name: /^(?:Name version|Naming…)$/,
     });
   try {

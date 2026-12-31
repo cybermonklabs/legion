@@ -194,7 +194,7 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 }
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
+	// refuseLimitedToken holds an approve-only token to the routes whose RouteRow.ApproveOnly is set.
 	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {

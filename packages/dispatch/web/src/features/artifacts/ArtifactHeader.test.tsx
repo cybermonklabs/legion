@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -8,8 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 import { pageOf } from "../../__tests__/document-rows";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
+import { answerVersionReviews } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
+import type { Artifact, ArtifactReview, Version } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 
@@ -211,4 +212,52 @@ test("a file draws the version its address names, and says when it has no such v
   } finally {
     absent.unmount();
   }
+});
+
+test("a document's page of an old version reviews nothing and says how to review the current one", async () => {
+  const user = userEvent.setup();
+  const review = answerVersionReviews().mockImplementation(
+    () => Promise.withResolvers<ArtifactReview>().promise
+  );
+  const header = (shown: number | undefined) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ArtifactHeader
+          artifact={{
+            ...artifact,
+            approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          }}
+          highlight={false}
+          showVersionPicker
+          version={shown}
+        >
+          {null}
+        </ArtifactHeader>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const client = new QueryClient();
+  const view = render(header(3));
+  const reason = "This page shows version 3. Open the current version to review it.";
+  for (const name of ["Approve", "Request changes"]) {
+    const button = screen.getByRole("button", { description: reason, name });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("title", reason);
+    await user.click(button);
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+  }
+  expect(screen.getByText(reason)).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(review).not.toHaveBeenCalled();
+
+  for (const shown of [4, undefined]) {
+    view.rerender(header(shown));
+    expect(screen.queryByText(/^This page shows version/u)).toBeNull();
+    for (const name of ["Approve", "Request changes"]) {
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    }
+  }
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
 });

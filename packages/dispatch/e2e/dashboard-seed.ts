@@ -368,7 +368,6 @@ function quotedWords(words: string): string {
 
 interface DecisionRead {
   readonly id: string;
-  readonly heading: string;
   readonly kept: boolean;
   readonly textSha256: string;
   readonly waiting: boolean;
@@ -381,7 +380,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
     if (blockId === undefined) return [];
     return [
       {
-        heading: "",
         id: blockId,
         kept: entry.kept !== null,
         textSha256: entry.text_sha256,
@@ -604,11 +602,11 @@ export async function seedDashboard(
   const written = await writeDecisions(key, specArtifactId, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
-  await keepDecision(written.documentId, keptId, kept?.textSha256 ?? "");
+  await keepDecision(specArtifactId, keptId, kept?.textSha256 ?? "");
   await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
   );
-  const second = await writeSecondDecision(key, specArtifactId, written.documentId, words);
+  const second = await writeSecondDecision(key, specArtifactId, words);
 
   await reviewArtifact(specArtifactId, { state: "approved" }, { login: READER });
   await editArtifact(
@@ -678,7 +676,7 @@ export async function seedDashboard(
       replied: replied.id,
       urgent: byOption.id,
     },
-    decisionsDocumentId: written.documentId,
+    decisionsDocumentId: specArtifactId,
     decisions: {
       author: PLANNER.origin?.session_title ?? "",
       first: {
@@ -752,7 +750,6 @@ async function writeDecisions(
   specArtifactId: string,
   words: SeededDecisions
 ): Promise<{
-  readonly documentId: string;
   readonly ids: {
     readonly first: string;
     readonly kept: string;
@@ -779,7 +776,6 @@ async function writeDecisions(
     ["d-kept", "d-first", "d-replaced"].every((id) => decisions.some((one) => one.id === id))
   );
   return {
-    documentId: specArtifactId,
     ids: { first: "d-first", kept: "d-kept", person, replaced: "d-replaced" },
     read,
   };
@@ -790,19 +786,14 @@ interface DecisionWrite extends SeededDecision {
   readonly shaped: string;
 }
 
-interface DecisionDocuments {
-  readonly spec: string;
-}
-
 export async function writeDecision(
-  _key: string,
-  documents: DecisionDocuments,
+  documentId: string,
   decision: DecisionWrite,
   writer: { readonly actor: Actor; readonly as: "agent" }
 ): Promise<void> {
   const block = decisionBlock(decision.id, decision.shaped, decision);
   await editArtifact(
-    documents.spec,
+    documentId,
     { ops: [{ after: "end", markdown: block, op: "insert" }] },
     writer
   );
@@ -811,12 +802,10 @@ export async function writeDecision(
 async function writeSecondDecision(
   key: string,
   specArtifactId: string,
-  _documentId: string,
   words: SeededDecisions
 ): Promise<string> {
   await writeDecision(
-    key,
-    { spec: specArtifactId },
+    specArtifactId,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );

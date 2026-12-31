@@ -429,9 +429,6 @@ test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the 
   }
 });
 
-// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as `main`'s server answers
-// them (`model.BlockAttributeValue`'s MarshalJSON writes a `minutes` value as a JSON number), for
-// a plan written with the sizes 45m, 2h and 1h30m and a fourth task with none.
 test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m, and a task with none", () => {
   const answered: ArtifactBlock[] = [
     { id: "t1", attributes: [{ name: "size", value: 45, kind: "minutes" }] },

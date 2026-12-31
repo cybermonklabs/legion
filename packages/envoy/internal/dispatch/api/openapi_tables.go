@@ -88,9 +88,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.ReferenceLinkRead{}):                "ReferenceLink",
 	reflect.TypeOf(core.ProposedExcerptRead{}):              "GraphExcerpt",
 
-	reflect.TypeOf(core.ArtifactReferencesRead{}): "ArtifactReferences",
-	reflect.TypeOf(core.MyReviewRead{}):           "MyReviewRow",
-	reflect.TypeOf(core.MyReviewsRead{}):          "MyReviewsResponse",
+	reflect.TypeOf(core.ArtifactReferencesRead{}):  "ArtifactReferences",
+	reflect.TypeOf(core.MyReviewRead{}):            "MyReviewRow",
+	reflect.TypeOf(core.MyReviewsRead{}):           "MyReviewsResponse",
+	reflect.TypeOf(core.Page[core.MyReviewRead]{}): "PageOfMyReviewRow",
 
 	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
 	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
@@ -304,7 +305,7 @@ func MultipartSchema(writesContent bool) map[string]any {
 		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"description": "Only an upload to an agent's conversation uses this field, for access log attribution. " +
 				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	}

@@ -2,15 +2,18 @@ package documents
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:        core.SightPathForAPI,
-		Read:         core.ArtifactIncludeRead,
+		Sight: core.SightPathForAPI,
+		Read: core.AnswersAtACut(core.ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. "+
+			documentListAtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND."),
 		Judge:        &core.JudgeAdmission{Queries: []string{"include=text&slug=spec"}},
 		VariesOnAsks: true,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + core.ArtifactRowText +
@@ -20,11 +23,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueArtifactsV2,
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:         artifactListV2Query{},
-		List:          core.V2ArtifactList,
-		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
+		Query: artifactListV2Query{},
+		List:  core.V2ArtifactList,
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.OutsideSchemaText{}}},
+		},
 		DocumentOwner: core.DocumentOwnerIssueForAPI,
-		Refusals:      core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
+		Refusals:      documentAtACutRefusals(core.ListRefusals(core.IssueMissingRefusal, core.FormNotServedAtACutRefusal)...),
 		RefusalForm:   core.RefusalProblem,
 	}
 })
