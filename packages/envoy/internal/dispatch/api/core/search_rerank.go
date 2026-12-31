@@ -108,6 +108,15 @@ func (r SearchReranking) finishPage(ctx context.Context, params SearchParameters
 	return nil
 }
 
+// holdsCallersPage says whether the page that the caller asked for holds a hit. A page read for the
+// reranker starts at place 0 and is cut to the caller's page only after the rerank.
+func (p searchPage) holdsCallersPage(params SearchParameters) bool {
+	if params.rerank {
+		return len(p.Results) > params.Offset
+	}
+	return len(p.Results) > 0
+}
+
 func (p *searchPage) cut(params SearchParameters) {
 	start := min(params.Offset, len(p.Results))
 	end := min(params.Offset+params.Limit, len(p.Results))

@@ -390,6 +390,54 @@ func TestSearchPastItsDeadlineKeepsItsPageWithoutTheReranker(t *testing.T) {
 	}
 }
 
+// A meaning search that runs out of time answers 503 SEARCH_TIMEOUT when the page that its caller
+// asked for starts after the last hit of its words, with the reranker as without it. The words'
+// fallback reads the reranker's page from place 0, but the caller's page is the one cut from it, and
+// that page holds nothing: the search did not finish, and its answer is not an empty result.
+func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		hedge    time.Duration
+		reranker bool
+	}{
+		{"the fallback after the meaning statement, reranked", 0, true},
+		{"the words read beside a hedged meaning statement, reranked", 10 * time.Millisecond, true},
+		{"the fallback after the meaning statement, with no reranker", 0, false},
+		{"the words read beside a hedged meaning statement, with no reranker", 10 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: tc.hedge}},
+				"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
+				w.Comment(t, body)
+			}
+			fused := apitest.SearchResponse(t, w.handler, "q=navigation&keywords_only=true")
+			if fused.Total == 0 || fused.Total >= 48 || len(fused.Results) != fused.Total {
+				t.Fatalf("the words find %d hits on a page of %d; want all of them on one page, and fewer than 48", fused.Total, len(fused.Results))
+			}
+			(*api.ServerSearchFallbackBudgetForTest(w.served)) = 3 * time.Second
+			w.served.MeaningStatementBound = 50 * time.Millisecond
+			var calls atomic.Int32
+			if tc.reranker {
+				api.ServerDepsForTest(w.served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: 10 * time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+					calls.Add(1)
+					return reverseRerank(ctx, q, inputs)
+				})}
+			}
+			release := apitest.HoldMeaningStatements(t, w.database)
+			query := fmt.Sprintf("q=navigation&limit=2&offset=%d", fused.Total)
+			response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", query))
+			release()
+			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) || calls.Load() != 0 {
+				t.Errorf("%s, past the %d hits of its words, answered %d %s after %d reranker calls; want 503 SEARCH_TIMEOUT and no call",
+					query, fused.Total, response.Code, response.Body.String(), calls.Load())
+			}
+		})
+	}
+}
+
 func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

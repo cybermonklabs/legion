@@ -1753,7 +1753,7 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	if outcome == SearchOutcomeFailed {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.LogKey, "search_shape", shape)
 	}
-	if fallbackErr != nil || len(response.Results) == 0 {
+	if fallbackErr != nil || !response.holdsCallersPage(parameters) {
 		return searchPage{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
@@ -1840,7 +1840,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	if keyword.outcome == SearchOutcomeFailed {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.LogKey, "search_shape", shape)
 	}
-	if keyword.err != nil || len(keyword.response.Results) == 0 {
+	if keyword.err != nil || !keyword.response.holdsCallersPage(parameters) {
 		return searchPage{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
