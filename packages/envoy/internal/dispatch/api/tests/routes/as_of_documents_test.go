@@ -431,8 +431,6 @@ func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *
 	}
 }
 
-// onlyMembersOf drops from held each member that old lacks, so that a difference that is left is a
-// fact of old which held does not give.
 func onlyMembersOf(old, held any) {
 	switch held := held.(type) {
 	case map[string]any:
@@ -556,8 +554,6 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 	}
 	v2 := func(path string) string { return strings.Replace(path, "/api/v1/", "/api/v2/", 1) }
 	of := func(document model.Artifact) string { return "/api/v2/artifacts/" + document.ID }
-	atPresent := apitest.DispatchRequest(t, handler, http.MethodGet, of(handbook)+"?include=text", nil, "alice")
-	_, countsDeletes := apitest.DecodeBody[map[string]any](t, atPresent)["delete_count"]
 	for _, old := range []struct {
 		target string
 		under  string
@@ -581,10 +577,6 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 			then, thenAbsent := world.ReadAt(t, old.target, cut)
 			if listed, isList := then.([]any); isList && len(listed) == 0 {
 				t.Fatalf("GET %s as of the cut lists nothing, so this row proves nothing", old.target)
-			}
-			if answer, isObject := then.(map[string]any); isObject && !countsDeletes {
-				// A document row that gives no delete_count at the present gives none at a cut.
-				delete(answer, "delete_count")
 			}
 			held, absent := old.facts(t)
 			onlyMembersOf(then, held)
@@ -702,9 +694,9 @@ func TestAnAPIV2ListAtACutPagesAtOneInstant(t *testing.T) {
 		http.StatusBadRequest, "POSITION_INVALID")
 }
 
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
+// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that holds an ask block, on an
+// issue or on a project alone, shows its ask, open as it was then, though the ask was answered since.
+// The text of a document that copies the block names the ask it copies.
 func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
@@ -723,12 +715,14 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := apitest.AskLines(apitest.DecodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
+		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			asks := apitest.AskLines(apitest.DecodeBody[struct {
+				Asks []model.TextAsk `json:"asks"`
+			}](t, then).Asks)
+			if then.Code != http.StatusOK || !strings.Contains(asks, want) {
+				t.Errorf("the text on %s as of the cut: status=%d with these asks, want %s:\n%s", owner, then.Code, want, asks)
+			}
 		}
 	}
 }
