@@ -41,9 +41,8 @@ const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b0
 var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
 type ownServer struct {
-	once    sync.Once
-	started *Server
-	uri     string
+	once sync.Once
+	uri  string
 }
 
 var own = struct {
@@ -85,31 +84,13 @@ func URL(t testing.TB) string {
 		})
 	}
 	server.once.Do(func() {
-		started, address := StartConfig(t, ownConfig, []string{"-js"}, false)
-		server.started = started
-		server.uri = ownURI(strings.TrimPrefix(address, "nats://"))
+		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
 	})
 	if server.uri == "" {
 		t.Fatalf("testnats: an earlier call by %s failed to start its NATS server", name)
 	}
 	return server.uri
-}
-
-func ownURI(address string) string {
-	return fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, address)
-}
-
-func DirectURL(t testing.TB) string {
-	t.Helper()
-	URL(t)
-	own.Lock()
-	started := own.servers[t.Name()].started
-	own.Unlock()
-	address, err := started.address()
-	if err != nil {
-		t.Fatalf("read where the test's own NATS server listens: %v", err)
-	}
-	return ownURI(address)
 }
 
 type unboundTB struct {
@@ -1377,6 +1358,7 @@ type logCapture struct {
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
+	also                       io.Writer
 }
 
 const (
@@ -1391,6 +1373,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	if c.also != nil {
+		fmt.Fprintf(c.also, "%s [%s] %s\n", time.Now().UTC().Format("15:04:05.000"), level, line)
+	}
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
 		c.jetStreamFrom = observeBegin()

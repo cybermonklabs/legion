@@ -46,6 +46,10 @@ var (
 )
 
 func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createDefinition)
+		return
+	}
 	started := s.Clock().Now()
 	deadline := started.Add(s.DefineBound())
 	bounded, cancel := s.Clock().WithDeadline(r.Context(), deadline)

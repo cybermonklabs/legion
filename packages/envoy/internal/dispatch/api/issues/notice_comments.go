@@ -75,6 +75,10 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createNoticeCommentV2)
+		return
+	}
 	caller, _, _ := core.AdmittedCallerOf(r)
 	input := core.V2Body[noticeCommentInput](r)
 	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {

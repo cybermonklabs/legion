@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -575,11 +574,11 @@ type verifySim struct {
 	readBarriers     atomic.Int64
 	placementDelay   time.Duration
 	placementReads   atomic.Int64
-	recordAllBut     int64
 
 	readListingFailure error
 	storage            *simStorage
 	placementFailure   error
+	recordFirst        bool
 }
 
 type slowReadWatches struct {
@@ -714,7 +713,7 @@ func newVerifySim(t *testing.T, processes int) *verifySim {
 
 func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOpens time.Duration) *verifySim {
 	t.Helper()
-	h := newVerifyHarnessOn(t, verdictAppID, testnats.DirectURL(t))
+	h := newVerifyHarness(t, verdictAppID)
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	sim := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: h.github.serve})
@@ -816,12 +815,12 @@ func (s *verifySim) askAt(at time.Time, kind simKind, pulls ...fakePull) []simRe
 	asked := make([]simRequest, len(pulls))
 	for i, pull := range pulls {
 		head := ciHeadOf(pull)
+		if s.recordFirst {
+			s.h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{})
+		}
 		s.answers.mu.Lock()
 		s.answers.asked[head] = at
 		s.answers.mu.Unlock()
-		if s.recordAllBut != 0 && pull.number != s.recordAllBut {
-			s.h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{})
-		}
 		asked[i] = simRequest{kind: kind, pull: pull, head: head, revision: s.h.mustPutVerifyRequest(s.kv, head, 1), written: at}
 	}
 	if len(asked) > 0 {
@@ -1330,6 +1329,11 @@ func (s *verifySim) overThirtyMinutes(between func()) {
 		}
 	}
 	s.longestWaits()
+	for _, request := range s.tested {
+		if request.kind == openKind {
+			s.verifiedRecord(request)
+		}
+	}
 }
 
 func (s *verifySim) owed() int {
@@ -1348,6 +1352,7 @@ func (s *verifySim) owed() int {
 func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiting(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	s.heldThroughout(10000, 10, "open", openHeldKind)
 	s.heldThroughout(11000, 10, "closed", closedHeldKind)
 	s.opened(12000, 100, "closed", closedKind)
@@ -1363,7 +1368,7 @@ func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiti
 func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesBehindHeldOpenHeads(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
-	s.recordAllBut = 13260
+	s.recordFirst = true
 	s.heldThroughout(10000, 40, "open", openHeldKind)
 	s.opened(13000, 450, "open", openKind)
 	s.arriving(20000, 63)
@@ -1538,7 +1543,7 @@ func (s *verifySim) noFailedAttemptHolds(faulty []simFaulty) {
 func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFifteen(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
-	s.recordAllBut = 13260
+	s.recordFirst = true
 	until := s.start.Add(15 * time.Minute)
 	faulty := slices.Concat(
 		s.faulty(50000, 10, false, hangs, false),
@@ -1616,6 +1621,7 @@ func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFiftee
 func TestEveryRequestIsAnsweredWithinTheBoundAfterAThreeMinuteQuickOutage(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	for process, r := range s.processes {
 		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
 			t.Fatalf("mint the installation token process %d's answers share: %v", process, err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if err != nil {
 		t.Fatalf("read the spec before growing its history: %v", err)
 	}
-	grown, err := pmdoc.ParseForWrite(seed+"\n"+strings.Repeat("a\n\n", historyParagraphs), original)
+	grown, _, _, err := pmdoc.ParseWritten(seed+"\n"+strings.Repeat("a\n\n", historyParagraphs), original)
 	if err != nil {
 		t.Fatalf("parse a version over the spec's preceding tree: %v", err)
 	}
@@ -178,7 +179,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	t.Run("an ordinary live writer has no rebuild permission", func(t *testing.T) {
 		err := joinedWrite(service, func(ctx context.Context) error {
 			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-				next, err := pmdoc.ParseForWrite(seed+"\n"+body, current.Node())
+				next, _, _, err := pmdoc.ParseWritten(seed+"\n"+body, current.Node())
 				if err != nil {
 					return err
 				}
@@ -227,12 +228,17 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
 
+	logs, logger := testLogger(slog.LevelInfo)
+	issue.logger = logger
 	result := issue.run(true)
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
 		t.Fatalf("the conversion did %+v, want both sections converted to decisions, none left and the document retired", result)
 	}
 	if len(result.Rebuilt) != 1 || result.Rebuilt[0].Artifact != issue.spec || result.Rebuilt[0].RemovedUpdates <= 0 {
 		t.Errorf("the committed pass reports the rebuilds %+v, want the spec's alone, with its removed updates", result.Rebuilt)
+	}
+	if again := linesHolding(logs.String(), "rebuilt a document's history"); again != "" {
+		t.Errorf("the step logged %q for a rebuild that committed, want only the rebuild's own line", again)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
 	markdown := issue.latest(issue.spec)

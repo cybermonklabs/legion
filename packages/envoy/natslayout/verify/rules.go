@@ -63,6 +63,7 @@ var rules = []func(*judge){
 
 var (
 	holdCensus            = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
+	connectionCut         = natslayout.Occupant{Kind: natsgrant.KindConnectionCut, User: natscred.ConnectionCutUser}
 	fanoutStream          = kvStream + native.FanoutBucket
 	contextStream         = kvStream + native.ContextRecordsBucket
 	contextKeys           = kvKeys + native.ContextRecordsBucket + ".>"
@@ -132,17 +133,19 @@ func staticUserAccount(j *judge) {
 	}
 }
 
+func inSystemAccount(o natslayout.Occupant) bool { return o == holdCensus || o == connectionCut }
+
 func systemAccount(j *judge) {
 	for _, o := range j.occupants() {
-		if o.account == natslayout.SystemAccount && o.Occupant != holdCensus {
-			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user sits in the system account")
+		if o.account == natslayout.SystemAccount && !inSystemAccount(o.Occupant) {
+			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user and the connection-cut login sit in the system account")
 		}
 	}
 }
 
 func placementAccount(j *judge) {
 	for _, o := range j.occupants() {
-		if j.account(o.account) == nil && !(o.account == natslayout.SystemAccount && o.Occupant == holdCensus) {
+		if j.account(o.account) == nil && !(o.account == natslayout.SystemAccount && inSystemAccount(o.Occupant)) {
 			j.refuse(RulePlacementAccount, o.account, occupantName(o.Occupant), "the step places it in an account it does not declare")
 		}
 	}
