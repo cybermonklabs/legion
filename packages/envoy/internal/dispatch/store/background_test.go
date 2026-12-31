@@ -19,7 +19,7 @@ import (
 )
 
 var quickTurns = TurnLimits{
-	Wait: 10 * time.Second, Requests: 32, Places: 8,
+	Release: 10 * time.Second, Requests: 32, Places: 8,
 	GiveWay: 300 * time.Millisecond, Round: 600 * time.Millisecond, Partial: 200 * time.Millisecond, Hold: 5 * time.Second,
 }
 
@@ -1098,13 +1098,12 @@ func (b *secondBegin) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 func TestAWriteWhoseTimeEndsBeforeItStandsInLineNamesTheBusyIssue(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(2)
-	limits := refusingTurnLimits
-	limits.Wait = time.Second
+	const limit = time.Second
 	began := time.Now()
-	process := newTracedTurnProcess(t, database, "late-line", limits, &secondBegin{hold: func() { time.Sleep(time.Until(began.Add(limits.Wait + 100*time.Millisecond))) }})
+	process := newTracedTurnProcess(t, database, "late-line", defaultTurnLimits, &secondBegin{hold: func() { time.Sleep(time.Until(began.Add(limit + 100*time.Millisecond))) }})
 	defer holdOutside(t, database, issues[1])()
 	began = time.Now()
-	result := testwait.Receive(t, "the write to be refused", process.start(turnRequestContext(t), "a write", func(ctx context.Context, tx pgx.Tx) error {
+	result := testwait.Receive(t, "the write to be refused", process.start(WithTurnRequest(WithTurnWait(turnBackground(t), limit)), "a write", func(ctx context.Context, tx pgx.Tx) error {
 		return LockOwners(ctx, tx, issues...)
 	}))
 	var refused *TurnRefusedError

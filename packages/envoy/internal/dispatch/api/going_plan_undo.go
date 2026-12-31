@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
@@ -402,7 +403,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 			return err
 		}
