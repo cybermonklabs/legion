@@ -33,6 +33,7 @@ type Kube struct {
 	namespace string
 	client    *http.Client
 	stream    *http.Client
+	limit     time.Duration
 	// WorkloadAPIVersion is the served version of Kueue's Workload API, v1beta2 where unset.
 	WorkloadAPIVersion string
 }
@@ -67,6 +68,7 @@ func newKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource, lim
 	return &Kube{endpoint: endpoint, namespace: namespace,
 		client: &http.Client{Timeout: limit, Transport: transport},
 		stream: &http.Client{Transport: transport},
+		limit:  limit,
 	}, nil
 }
 
@@ -407,7 +409,9 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 		"resourceVersion":     {version},
 		"allowWatchBookmarks": {"true"},
 	}
-	resp, err := k.request(ctx, k.stream, http.MethodGet, path+"&"+params.Encode(), nil)
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resp, err := k.request(streamCtx, k.stream, http.MethodGet, path+"&"+params.Encode(), nil)
 	if err != nil {
 		return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, err)
 	}
@@ -416,9 +420,13 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 		return mergebot.ErrBuildWatchExpired
 	}
 	if resp.StatusCode/100 != 2 {
+		bounded, stop := context.WithTimeout(streamCtx, k.limit)
+		defer stop()
+		stopCancel := context.AfterFunc(bounded, cancel)
 		data, err := io.ReadAll(io.LimitReader(resp.Body, kubeStatusTextLimit))
+		stopCancel()
 		if err != nil {
-			return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, err)
+			return fmt.Errorf("%w: HTTP %d: %w", mergebot.ErrBuildWatchNotOpened, resp.StatusCode, err)
 		}
 		return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, statusError{code: resp.StatusCode, body: string(bytes.TrimSpace(data))})
 	}
