@@ -7,6 +7,7 @@ import {
   commentCall,
   documentEditCall,
   issueCall,
+  newIssueCall,
   planRow,
 } from "./plan-fixture";
 import {
@@ -31,6 +32,20 @@ function shown(row: Parameters<typeof rowView>[0], rows = [row], edits = {}) {
     view,
   };
 }
+
+test("a new issue's row holds its spec while it waits, while it files and once it is filed, and the spec as the person edits it", () => {
+  const made = newIssueCall(0, { spec: "Say each move aloud.", title: "Announce moves" });
+  expect(shown(made).view.spec).toBe("Say each move aloud.");
+  expect(shown({ ...made, state: "approved" }).view.spec).toBe("Say each move aloud.");
+  expect(shown({ ...made, created: "DEMO-20", state: "done" }).view.spec).toBe(
+    "Say each move aloud."
+  );
+  expect(shown(made, [made], { 0: { spec: "Say each move and its column." } }).view.spec).toBe(
+    "Say each move and its column."
+  );
+  expect(shown(newIssueCall(0, { title: "Announce moves" })).view.spec).toBeUndefined();
+  expect(shown(planRow(0)).view.spec).toBeUndefined();
+});
 
 test("a priority row names the issue by its title and key and shows the priority as the issue page does", () => {
   expect(shown(planRow(0))).toMatchObject({
