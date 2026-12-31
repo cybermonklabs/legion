@@ -89,7 +89,7 @@ func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][
 			"repo", repo, "sha", sha, "event", event, "error", err)
 		return nil, false
 	}
-	if !stored.Whole || len(stored.Attempts) == 0 {
+	if len(stored.Attempts) == 0 {
 		return nil, false
 	}
 	var runs [][]cievents.StoredAttempt
