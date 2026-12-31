@@ -256,6 +256,13 @@ func (c Claim) StopHolds() bool {
 	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
 }
 
+// StopHoldsTake reports whether the claim's stop holds the first start of a task whose take the outbox reserved at
+// takePosition: the stop holds, and the take was reserved before it. A take reserved after the stop is a new task,
+// which lifts the stop (LiftStopBefore).
+func (c Claim) StopHoldsTake(takePosition int64) bool {
+	return c.StopHolds() && takePosition <= max(c.StoppedStartRow, 0)
+}
+
 func stopMarkOf(row int64) int64 {
 	if row > 0 {
 		return row
@@ -317,7 +324,7 @@ func (m *Machine) liftStopAt(ctx context.Context, takePosition *int64) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if takePosition != nil && m.claim.StopHolds() && *takePosition <= max(m.claim.StoppedStartRow, 0) {
+	if takePosition != nil && m.claim.StopHoldsTake(*takePosition) {
 		return ErrStopHolds
 	}
 	if m.claim.StoppedStartRow == 0 {
