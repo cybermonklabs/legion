@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -40,7 +42,7 @@ type contractRoles struct{ told *toldRoles }
 
 func (contractRoles) MaxPayload() int64 { return native.RoleServiceRequestMaxBytes }
 
-func (s contractRoles) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+func (s contractRoles) Request(ctx context.Context, body []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
 	sent, err := native.DecodeRoleSendRequest(body)
 	if err != nil {
 		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
@@ -381,10 +383,18 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		if len(copies) != 1 {
 			t.Fatalf("the role's kept lane holds %d copies of the comment, want one", len(copies))
 		}
-		for range 2 {
-			expire(t, rig.client, rig.mention, copies[0])
-			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		notice, err := json.Marshal(expire(t, rig.client, rig.mention, copies[0]))
+		if err != nil {
+			t.Fatal(err)
 		}
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(rig.mention), notice, natsgo.MsgId("the same notice again")); err != nil {
+			t.Fatalf("store the same notice under a second message id: %v", err)
+		}
+		if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(rig.mention)); notices != 2 {
+			t.Fatalf("the stream holds %d notices of the copy, want the two that the test stored", notices)
+		}
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
 		rig.requirePostTold(t, post, notDelivered, "(`expired`)", sendAgain)
 
 		event := rig.event(t)
@@ -591,6 +601,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	}{
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
+		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
 		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
@@ -607,6 +618,9 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			rig.pass(t)
 			rig.pass(t)
 			rig.requireEventTold(t, event, row.opens, row.says, row.advice, written(event))
+			if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 2 {
+				t.Errorf("the event was sent %d times, want no send after the final answer to the second", sends)
+			}
 		})
 	}
 }
@@ -893,8 +907,16 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 		})
 	}
 
-	for name, stops := range map[string]bool{"a lost answer of its second keep": false, "a stop while its second keep was on its way": true} {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		stops bool
+		last  rolesend.Answer
+	}{
+		{"a lost answer of its second keep", false, stored},
+		{"a stop while its second keep was on its way", true, stored},
+		{"a lost answer of its second keep, then a refusal", false, rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, sender := newStoppingRig(t)
 			event := rig.event(t)
@@ -907,16 +929,18 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			rig.told.tell(maybeStored)
-			if stops {
+			if row.stops {
 				sender.stop = stop
 			}
 			expired(ctx)
 			sender.stop = nil
-			rig.told.tell(stored)
+			rig.told.tell(row.last)
 			rig.exec(t, `update outbox_role_copy_expiries set next_attempt_at = now() where settled_at is null`)
 			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
-			for range maxRoleKeeps - 1 {
-				expired(t.Context())
+			if row.last == stored {
+				for range maxRoleKeeps - 1 {
+					expired(t.Context())
+				}
 			}
 			rig.requireEventTold(t, event, lost...)
 		})

@@ -750,15 +750,16 @@ The four share one module, which pins their dependency versions, and one image; 
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 
-- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
+- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
+  A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
-  The exception is `DISPATCH_ROLE_DELIVERY=service`, off by default: there a process with the `worker` role opens it, since that role runs the outbox, and every role send leaves from there.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
   The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
   It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
   It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
   It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  It asks its caller's limit right before that publish, so a request that waited for its connection does not leave after the outbox has lost its hold.
   A request that meets a reconnect can still go out before the new connection's probe, and then reads as one that the service can have taken.
   Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.

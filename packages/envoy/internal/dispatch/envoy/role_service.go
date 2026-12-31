@@ -59,7 +59,7 @@ func NewRoleCaller(machineID string) (RoleCaller, error) {
 // RoleServiceClient is what a RoleSender needs of envoybus.RoleService, whose comments say what each
 // error of Request means.
 type RoleServiceClient interface {
-	Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error)
+	Request(ctx context.Context, body []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error)
 	MaxPayload() int64
 }
 
@@ -94,15 +94,18 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
 	}
 	defer func() { <-s.places }()
-	if request.Deadline != nil && !s.clock.Now().Before(request.Deadline()) {
+	limitPassed := func() bool { return request.Deadline != nil && !s.clock.Now().Before(request.Deadline()) }
+	if limitPassed() {
 		return rolesend.Answer{Outcome: rolesend.NotSent}
 	}
 	asking, cancel := s.clock.WithTimeout(ctx, roleSendWait)
 	defer cancel()
-	reply, err := s.service.Request(asking, body)
+	reply, err := s.service.Request(asking, body, limitPassed)
 	switch {
 	case err == nil:
 		return s.answered(message, reply)
+	case errors.Is(err, envoybus.ErrLimitPassed):
+		return rolesend.Answer{Outcome: rolesend.NotSent}
 	case errors.Is(err, envoybus.ErrTooLarge):
 		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
 	case errors.Is(err, envoybus.ErrRefused), errors.Is(err, envoybus.ErrNobodyListens),
@@ -171,8 +174,7 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 	switch {
 	case answer.Outcome == rolesend.Unavailable:
 		s.waits.unavailable(message, words)
-	case answer.Outcome == rolesend.Refused &&
-		(answer.Reason == native.RoleSendRefusalForbiddenCaller || answer.Reason == native.RoleSendRefusalTopicNotInProject):
+	case answer.LacksRight():
 		s.waits.fault(answer.Reason, words)
 	default:
 		s.waits.taken()

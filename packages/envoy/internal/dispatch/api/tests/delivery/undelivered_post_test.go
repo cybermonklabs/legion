@@ -340,8 +340,10 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 func TestATryThatStoppedBeforeItsRecordIsJudgedByWhatItFound(t *testing.T) {
 	t.Parallel()
 	const nobody = "no holder for role " + servedRole
-	for _, row := range []struct{ name, session, failure, want string }{
+	for _, row := range []struct{ name, session, failure, age, want string }{
 		{name: "nobody, by the listener's own read", failure: nobody, want: nobody},
+		{name: "nobody, by the listener's own read, and then its limit", failure: nobody, age: "25 hours",
+			want: "not sent: the relay could not send it within 24 hours of its write"},
 		{name: "a session that has gone since", session: "s-gone", want: rolesend.UnconfirmedCause},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -350,7 +352,9 @@ func TestATryThatStoppedBeforeItsRecordIsJudgedByWhatItFound(t *testing.T) {
 			post := rig.Seed(t, listenerwire.DispatchPostComment)
 			rig.Exec(t, `update comment_deliveries set session_id = nullif($2, ''), resolve_error = nullif($3, '') where comment_id = $1`,
 				post.ID, row.session, row.failure)
-			rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
+			rig.Exec(t, `
+				update delivery_intents set created_at = created_at - $2::interval, first_tried_at = now() - $2::interval + interval '1 minute' where post_id = $1
+			`, post.ID, cmp.Or(row.age, "1 minute"))
 			requireRelayed(t, rig.server, post.ID)
 			if got := cmp.Or(core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError), attemptOfPost(t, rig.database, post, 1).failure); got != row.want {
 				t.Errorf("the mention reads %q, want %q", got, row.want)

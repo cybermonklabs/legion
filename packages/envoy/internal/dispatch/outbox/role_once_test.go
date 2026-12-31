@@ -268,6 +268,25 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a-session-that-never-had-the-mention-holds-the-issues-role", func(t *testing.T) {
+		issue, reader, holder := d.issue(t), p.newSession(t), p.newSession(t)
+		d.route(t, issue, issue.other)
+		p.takeRole(t, reader, issue.role)
+		p.takeRole(t, holder, issue.other)
+		comment := dispatch.comment(t, issue, "role:"+issue.role)
+		dispatch.passLosing(t)
+		dispatch.pass(t)
+		dispatch.pass(t)
+		d.requireDelivery(t, comment, "role:"+issue.role, model.DeliveryStateSent)
+		p.logHeld(t, issue.other, holder)
+		requireShownOnce(t, p.shown(t, reader), comment)
+		copies := p.shown(t, holder)
+		requireShownOnce(t, copies, comment)
+		if key := "envoy.role.forward.publish." + comment + ":role:" + issue.role + ":steer"; copies[0].DedupeKey != key {
+			t.Errorf("the copy for the issue's role goes under %q, want the mention's key %q", copies[0].DedupeKey, key)
+		}
+	})
 }
 
 func (p *oncePrograms) olderBuild(t *testing.T) {

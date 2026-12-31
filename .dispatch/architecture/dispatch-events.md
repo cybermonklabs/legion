@@ -8,6 +8,7 @@ depends_on:
   dispatch-github: build
   dispatch-lib: build
   dispatch-model: build
+  dispatch-outbox: build
   dispatch-store: build
   envoy: build
   envoy-listener: build

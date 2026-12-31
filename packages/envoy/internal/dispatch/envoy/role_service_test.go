@@ -45,7 +45,7 @@ type toldRoleService struct {
 
 func (s toldRoleService) MaxPayload() int64 { return s.maxPayload }
 
-func (s toldRoleService) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+func (s toldRoleService) Request(ctx context.Context, body []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
 	return s.answer(ctx, body)
 }
 
@@ -235,6 +235,7 @@ func TestEachErrorOfTheClientHasItsOutcome(t *testing.T) {
 		{"nobody listens", envoybus.ErrNobodyListens, unavailable},
 		{"reconnecting", envoybus.ErrReconnecting, unavailable},
 		{"closed", envoybus.ErrClosed, unavailable},
+		{"its limit passed before it left", envoybus.ErrLimitPassed, rolesend.Answer{Outcome: rolesend.NotSent}},
 		{"no answer in time", context.DeadlineExceeded, maybeStored},
 		{"lost with its connection", envoybus.ErrLostWithConnection, maybeStored},
 		{"an error that nobody knows", errors.New("a later error"), maybeStored},
@@ -246,7 +247,7 @@ func TestEachErrorOfTheClientHasItsOutcome(t *testing.T) {
 				return envoybus.RoleServiceAnswer{}, failed
 			}}, clock.Real())
 			require.Equal(t, row.want, sender.Send(testwait.Context(t), roleRequest("INFRA.reviewer", "publish.failed", "")))
-			if row.want.Outcome == rolesend.Refused {
+			if row.want.Outcome != rolesend.Unavailable {
 				require.Empty(t, roleLines(logged))
 				return
 			}
@@ -502,13 +503,47 @@ type heldRoleService struct {
 
 func (heldRoleService) MaxPayload() int64 { return roleConnectionMax }
 
-func (s heldRoleService) Request(ctx context.Context, _ []byte) (envoybus.RoleServiceAnswer, error) {
+func (s heldRoleService) Request(ctx context.Context, _ []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
 	s.asked <- struct{}{}
 	select {
 	case answer := <-s.answers:
 		return answer, nil
 	case <-ctx.Done():
 		return envoybus.RoleServiceAnswer{}, ctx.Err()
+	}
+}
+
+// slowRoleService takes two seconds to get its connection, and then asks whether the send may still leave.
+type slowRoleService struct{ clock *clocktest.Fake }
+
+func (slowRoleService) MaxPayload() int64 { return roleConnectionMax }
+
+func (s slowRoleService) Request(_ context.Context, _ []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error) {
+	s.clock.Advance(2 * time.Second)
+	if limitPassed() {
+		return envoybus.RoleServiceAnswer{}, envoybus.ErrLimitPassed
+	}
+	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
+}
+
+func TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		holds time.Duration
+		want  rolesend.Outcome
+	}{
+		{"the hold ends first", time.Second, rolesend.NotSent},
+		{"the hold stands", 3 * time.Second, rolesend.Unavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+			sender, _ := newRoleSender(t, slowRoleService{fake}, fake)
+			request, ends := roleRequest("INFRA.reviewer", "publish.slow", ""), fake.Now().Add(row.holds)
+			request.Deadline = func() time.Time { return ends }
+			require.Equal(t, row.want, sender.Send(testwait.Context(t), request).Outcome)
+		})
 	}
 }
 

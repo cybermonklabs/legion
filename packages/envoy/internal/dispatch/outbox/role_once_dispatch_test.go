@@ -245,7 +245,7 @@ func connectCutService(t *testing.T, told onceDeployment, caller dispatchenvoy.R
 	return &cutService{RoleService: connection, losing: losing}
 }
 
-func (c *cutService) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+func (c *cutService) Request(ctx context.Context, body []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error) {
 	asked, err := native.DecodeRoleSendRequest(body)
 	if err != nil {
 		return envoybus.RoleServiceAnswer{}, err
@@ -258,7 +258,7 @@ func (c *cutService) Request(ctx context.Context, body []byte) (envoybus.RoleSer
 			return envoybus.RoleServiceAnswer{}, ctx.Err()
 		}
 	}
-	reply, err := c.RoleService.Request(ctx, body)
+	reply, err := c.RoleService.Request(ctx, body, limitPassed)
 	if err != nil {
 		return reply, err
 	}

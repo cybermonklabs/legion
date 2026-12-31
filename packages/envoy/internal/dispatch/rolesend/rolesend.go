@@ -136,15 +136,20 @@ const (
 	Ended Decision = "ended"
 )
 
-// DecidePost decides on the answer to a comment or a message. Every refusal ends it, but not one for
-// a right that Dispatch lacks: that is a fault of the deployment, and must end no message.
+// LacksRight says that Envoy refused a message for a right that Dispatch lacks. That is a fault of the
+// deployment, and must end no message.
+func (a Answer) LacksRight() bool {
+	return a.Outcome == Refused && (a.Reason == forbiddenCaller || a.Reason == topicNotInProject)
+}
+
+// DecidePost decides on the answer to a comment or a message. Every refusal ends it but one for a right
+// that Dispatch lacks (LacksRight).
 func DecidePost(answer Answer) Decision {
 	switch answer.Outcome {
 	case Delivered, Stored:
 		return Settled
 	case Refused:
-		switch answer.Reason {
-		case forbiddenCaller, topicNotInProject:
+		if answer.LacksRight() {
 			return TryAgain
 		}
 		return Ended
