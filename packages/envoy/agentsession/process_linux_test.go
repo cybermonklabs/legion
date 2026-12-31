@@ -2,6 +2,7 @@ package agentsession_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,15 +27,17 @@ const (
 )
 
 type report struct {
-	PID        int
-	PPID       int
-	Under      int
-	Processes  []agentsession.Process
-	Err        string
-	Agent      bool
-	Session    string
-	Harness    agentsession.Harness
-	HarnessPID int
+	PID             int
+	PPID            int
+	Under           int
+	Processes       []agentsession.Process
+	Err             string
+	Agent           bool
+	Session         string
+	UnknownIdentity bool
+	Harness         agentsession.Harness
+	HarnessPID      int
+	NSpid           string
 }
 
 func TestMain(m *testing.M) {
@@ -48,11 +51,11 @@ func helper(role string) int {
 	switch role {
 	case "report":
 		return writeReport(0)
-	case "harness", "harness-of-a-namespace":
+	case "parent", "parent-of-a-namespace":
 		child := exec.Command(os.Getenv(binaryVar))
 		child.Env = append(os.Environ(), roleVar+"=report")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
-		if role == "harness-of-a-namespace" {
+		if role == "parent-of-a-namespace" {
 			child.SysProcAttr = &syscall.SysProcAttr{
 				Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
 				UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
@@ -101,7 +104,14 @@ func writeReport(under int) int {
 		r.Err = err.Error()
 	}
 	d := agentsession.Detect(os.LookupEnv, func() ([]agentsession.Process, error) { return processes, err })
-	r.Agent, r.Session, r.Harness, r.HarnessPID = d.Agent, d.Session, d.Harness, d.HarnessPID
+	r.Agent, r.Session, r.UnknownIdentity, r.Harness, r.HarnessPID = d.Agent, d.Session, d.UnknownIdentity, d.Harness, d.HarnessPID
+	if status, err := os.ReadFile("/proc/self/status"); err == nil {
+		for line := range strings.Lines(string(status)) {
+			if strings.HasPrefix(line, "NSpid:") {
+				r.NSpid = strings.TrimSpace(line)
+			}
+		}
+	}
 	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
 		return 1
 	}
@@ -149,7 +159,7 @@ func runUnder(t *testing.T, name, role string, env ...string) (report, int) {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if role == "harness-of-a-namespace" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == noNamespaceExit {
+	if role == "parent-of-a-namespace" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == noNamespaceExit {
 		t.Skipf("this system starts no process in a user and PID namespace of its own: %s", strings.TrimSpace(stderr.String()))
 	}
 	if err != nil {
@@ -165,7 +175,8 @@ func runUnder(t *testing.T, name, role string, env ...string) (report, int) {
 func TestThisProcesssOwnAncestry(t *testing.T) {
 	t.Parallel()
 	got, err := agentsession.ProcessAncestry()
-	if err != nil || len(got) == 0 {
+	nested := errors.Is(err, agentsession.ErrNestedPIDNamespace)
+	if (err != nil && !nested) || len(got) == 0 {
 		t.Fatalf("ProcessAncestry = %+v, %v; want this process's ancestors", got, err)
 	}
 	if got[0].PID != os.Getppid() || got[len(got)-1].PID != 1 {
@@ -184,12 +195,18 @@ func TestThisProcesssOwnAncestry(t *testing.T) {
 			under = fmt.Sprintf("%s (pid %d)", p.Comm, p.PID)
 		}
 	}
-	t.Logf("this test's ancestry: %+v", got)
+	t.Logf("this test's ancestry: %+v (error %v)", got, err)
 	if under != "" {
 		t.Skipf("this test runs under the harness %s, so its own ancestry has one", under)
 	}
 	env := agentsessiontest.Case{Env: map[string]string{"OMP_SESSION_ID": agentsessiontest.SessionA, "DISPATCH_SESSION_ID": agentsessiontest.SessionB}}
 	d := agentsession.Detect(env.Lookup(), agentsession.ProcessAncestry)
+	if nested {
+		if !d.Agent || !d.UnknownIdentity || d.Session != "" || d.Harness != "" || !errors.Is(d.AncestryErr, agentsession.ErrNestedPIDNamespace) {
+			t.Fatalf("Detect under go test in a nested PID namespace = %+v; want an agent session of unknown identity: no harness was found and OMP_SESSION_ID is set", d)
+		}
+		return
+	}
 	if d.Agent || d.Session != "" || d.Harness != "" || d.AncestryErr != nil {
 		t.Fatalf("Detect under go test = %+v; want no agent and no session: no harness is an ancestor", d)
 	}
@@ -197,7 +214,7 @@ func TestThisProcesssOwnAncestry(t *testing.T) {
 
 func TestAChildOfAProcessNamedOmpIsInItsSession(t *testing.T) {
 	t.Parallel()
-	r, harnessPID := runAs(t, "harness")
+	r, harnessPID := runAs(t, "parent")
 	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
 		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
 	}
@@ -213,7 +230,7 @@ func TestAChildOfAProcessNamedOmpIsInItsSession(t *testing.T) {
 
 func TestAChildOfCodexsEarlyNativeBinaryIsInItsSession(t *testing.T) {
 	t.Parallel()
-	r, harnessPID := runUnder(t, "codex-x86_64-unknown-linux-musl", "harness", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
+	r, harnessPID := runUnder(t, "codex-x86_64-unknown-linux-musl", "parent", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
 	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
 		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
 	}
@@ -226,17 +243,44 @@ func TestAChildOfCodexsEarlyNativeBinaryIsInItsSession(t *testing.T) {
 
 func TestAChildInAPIDNamespaceOfItsOwnIsInItsHarnesssSession(t *testing.T) {
 	t.Parallel()
-	r, harnessPID := runUnder(t, "codex", "harness-of-a-namespace", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
-	t.Logf("the child's parent in its own PID namespace is %d; its ancestry as read: %+v (error %q)", r.PPID, r.Processes, r.Err)
+	r, harnessPID := runUnder(t, "codex", "parent-of-a-namespace", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
+	t.Logf("the child's parent in its own PID namespace is %d, its %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
 	if r.PPID == harnessPID {
 		t.Fatalf("the child names its parent %d, the harness's process id here: it runs in no PID namespace of its own", r.PPID)
 	}
 	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
 		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
 	}
-	if !r.Agent || r.Session != agentsessiontest.SessionB || r.Harness != agentsession.Codex || r.HarnessPID != harnessPID {
-		t.Fatalf("the child decided agent %t, session %q, harness %q (pid %d); want an agent in session %s under codex (pid %d)",
-			r.Agent, r.Session, r.Harness, r.HarnessPID, agentsessiontest.SessionB, harnessPID)
+	if r.NSpid != "" && !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) {
+		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (%s)", r.Err, r.NSpid)
+	}
+	if !r.Agent || r.Session != agentsessiontest.SessionB || r.UnknownIdentity || r.Harness != agentsession.Codex || r.HarnessPID != harnessPID {
+		t.Fatalf("the child decided agent %t, session %q, unknown identity %t, harness %q (pid %d); want an agent in session %s under codex (pid %d)",
+			r.Agent, r.Session, r.UnknownIdentity, r.Harness, r.HarnessPID, agentsessiontest.SessionB, harnessPID)
+	}
+}
+
+func TestAChildInANestedPIDNamespaceWithNoHarnessHasAnUnknownIdentity(t *testing.T) {
+	t.Parallel()
+	r, parentPID := runUnder(t, "unshare", "parent-of-a-namespace", "OMP_SESSION_ID="+agentsessiontest.SessionA)
+	t.Logf("the child's parent in its own PID namespace is %d, its %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
+	if r.PPID == parentPID {
+		t.Fatalf("the child names its parent %d, the parent's process id here: it runs in no PID namespace of its own", r.PPID)
+	}
+	for _, p := range r.Processes {
+		if _, harness := harnessComm(p.PID); harness {
+			t.Skipf("the child's ancestry holds the harness %s (pid %d), which decides its session", p.Comm, p.PID)
+		}
+	}
+	if r.NSpid == "" {
+		t.Skip("this system's /proc/self/status has no NSpid line, so no process can see that it runs in a nested PID namespace")
+	}
+	if !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) || !strings.Contains(r.Err, strings.Join(strings.Fields(strings.TrimPrefix(r.NSpid, "NSpid:")), " ")) {
+		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (%s)", r.Err, r.NSpid)
+	}
+	if !r.Agent || !r.UnknownIdentity || r.Session != "" || r.Harness != "" {
+		t.Fatalf("the child decided agent %t, session %q, unknown identity %t, harness %q; want an agent session of unknown identity: OMP_SESSION_ID is set and the walk from a nested PID namespace found no harness",
+			r.Agent, r.Session, r.UnknownIdentity, r.Harness)
 	}
 }
 

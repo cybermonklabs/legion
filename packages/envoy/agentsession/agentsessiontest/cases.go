@@ -6,6 +6,7 @@ package agentsessiontest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -136,14 +137,27 @@ var (
 		{PID: 8990, Comm: "sshd", Exe: "/usr/sbin/sshd"},
 		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
 	}
+	// InNestedNamespace is a shell in a PID namespace of its own (unshare --user --pid --fork)
+	// under a job no harness started, read through the /proc of the outer namespace, which shows
+	// no executable of a process outside the shell's user namespace.
+	InNestedNamespace = []agentsession.Process{
+		{PID: 2496292, Comm: "unshare"},
+		{PID: 812, Comm: "bash"},
+		{PID: 1, Comm: "systemd"},
+	}
 )
 
 // ErrUnreadable is the error of a fake ancestry that cannot be read.
 var ErrUnreadable = errors.New("open /proc/4021/stat: permission denied")
 
+// ErrNestedNamespace is the error of a fake ancestry read in a PID namespace nested below the one
+// /proc shows, as ProcessAncestry gives it with the whole chain it read.
+var ErrNestedNamespace = fmt.Errorf("%w: /proc/self/status gives NSpid 2496317 2", agentsession.ErrNestedPIDNamespace)
+
 // Case is one input of the predicate and what it must decide. Required names the required case
 // of the design that the case holds (C1, C2, C3), or is empty. AncestryErr, when not nil, is the
-// error of the ancestry read after Processes. WantReason holds parts that Reason must contain.
+// error of the ancestry read after Processes. WantUnknownIdentity is an agent session whose
+// identity cannot be read. WantReason holds parts that Reason must contain.
 type Case struct {
 	Name        string
 	Required    string
@@ -151,10 +165,11 @@ type Case struct {
 	Processes   []agentsession.Process
 	AncestryErr error
 
-	WantAgent   bool
-	WantSession string
-	WantHarness agentsession.Harness
-	WantReason  []string
+	WantAgent           bool
+	WantSession         string
+	WantUnknownIdentity bool
+	WantHarness         agentsession.Harness
+	WantReason          []string
 }
 
 // Lookup reads c.Env.
@@ -182,7 +197,7 @@ func (c Case) Environ() []string {
 }
 
 // Cases are the cases of the predicate without a socket: those of the design's section "The
-// session predicate" and the required cases C1, C2 and C3.
+// session predicate", its detection outcomes 2 to 5, and the required cases C1, C2 and C3.
 func Cases() []Case {
 	return []Case{
 		{
@@ -356,31 +371,34 @@ func Cases() []Case {
 			WantHarness: agentsession.OhMyPi,
 		},
 		{
-			Name:        "a marker with no identifier",
-			Env:         map[string]string{"OMPCODE": "1"},
-			Processes:   UnderOhMyPi,
-			WantAgent:   true,
-			WantHarness: agentsession.OhMyPi,
-			WantReason:  []string{"OMPCODE", "no variable names a session"},
+			Name:                "a marker with no identifier",
+			Env:                 map[string]string{"OMPCODE": "1"},
+			Processes:           UnderOhMyPi,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.OhMyPi,
+			WantReason:          []string{"OMPCODE", "no variable names a session", "unknown identity"},
 		},
 		{
-			Name:        "Claude Code's marker with no identifier",
-			Env:         map[string]string{"CLAUDECODE": "1"},
-			Processes:   UnderClaudeCode,
-			WantAgent:   true,
-			WantHarness: agentsession.ClaudeCode,
+			Name:                "Claude Code's marker with no identifier",
+			Env:                 map[string]string{"CLAUDECODE": "1"},
+			Processes:           UnderClaudeCode,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.ClaudeCode,
 		},
 		jobCase("memory-experiment-job"),
 		jobCase("trial-measurement-job"),
 		jobCase("staging-run-evidence"),
 		jobCase("image-check"),
 		{
-			Name:        "a name in ENVOY_SESSION_ID that is not a session id names no session",
-			Env:         map[string]string{"ENVOY_SESSION_ID": "claude-qa"},
-			Processes:   UnderClaudeCode,
-			WantAgent:   true,
-			WantHarness: agentsession.ClaudeCode,
-			WantReason:  []string{"ENVOY_SESSION_ID not a session id", "no variable names a session"},
+			Name:                "a name in ENVOY_SESSION_ID that is not a session id names no session",
+			Env:                 map[string]string{"ENVOY_SESSION_ID": "claude-qa"},
+			Processes:           UnderClaudeCode,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.ClaudeCode,
+			WantReason:          []string{"ENVOY_SESSION_ID not a session id", "no variable names a session"},
 		},
 		{
 			Name:        "a name in ENVOY_SESSION_ID that is not a session id is passed over",
@@ -416,9 +434,12 @@ func Cases() []Case {
 			Processes: Terminal,
 		},
 		{
-			Name:        "a shell under Oh My Pi with no session variable or marker",
-			Processes:   UnderOhMyPi,
-			WantHarness: agentsession.OhMyPi,
+			Name:                "a shell under Oh My Pi with no session variable or marker",
+			Processes:           UnderOhMyPi,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.OhMyPi,
+			WantReason:          []string{"omp (pid 346)", "no session variable or marker is set", "unknown identity"},
 		},
 		{
 			Name:        "an Oh My Pi subagent names its parent's session",
@@ -429,11 +450,37 @@ func Cases() []Case {
 			WantHarness: agentsession.OhMyPi,
 		},
 		{
-			Name:        "scripts/agentbox clears the session variables",
-			Env:         map[string]string{"OMP_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": "", "DISPATCH_SESSION_ID": "", "OMPCODE": "1"},
-			Processes:   UnderOhMyPi,
-			WantAgent:   true,
-			WantHarness: agentsession.OhMyPi,
+			Name:                "scripts/agentbox clears the session variables",
+			Env:                 map[string]string{"OMP_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": "", "DISPATCH_SESSION_ID": "", "OMPCODE": "1"},
+			Processes:           UnderOhMyPi,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.OhMyPi,
+		},
+		{
+			Name:                "scripts/agentbox clears the session variables and the markers",
+			Env:                 map[string]string{"OMP_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": "", "DISPATCH_SESSION_ID": "", "OMPCODE": "", "CLAUDECODE": ""},
+			Processes:           UnderOhMyPi,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.OhMyPi,
+		},
+		{
+			Name:                "a Codex child with CODEX_THREAD_ID cleared and no registered thread",
+			Env:                 map[string]string{"CODEX_THREAD_ID": "", "OMP_SESSION_ID": SessionC, "OMPCODE": "1"},
+			Processes:           UnderCodex,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.Codex,
+			WantReason:          []string{"codex (pid 6100)", "unknown identity"},
+		},
+		{
+			Name:                "Codex's native binary before 0.41.0 on darwin with no session variable",
+			Processes:           UnderEarlyNativeCodexOnDarwin,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantHarness:         agentsession.Codex,
+			WantReason:          []string{"codex (pid 7101)", "unknown identity"},
 		},
 		{
 			Name:        "a session id in upper case",
@@ -460,26 +507,26 @@ func Cases() []Case {
 			WantHarness: agentsession.ClaudeCode,
 		},
 		{
-			Name:        "ancestry unreadable: the variables are trusted",
-			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionB},
-			AncestryErr: ErrUnreadable,
-			WantAgent:   true,
-			WantSession: SessionA,
-			WantReason:  []string{"could not be read", "permission denied", "OMP_SESSION_ID"},
+			Name:                "ancestry unreadable with a session variable: unknown identity",
+			Env:                 map[string]string{"OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionB},
+			AncestryErr:         ErrUnreadable,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantReason:          []string{"could not be read", "permission denied", "OMP_SESSION_ID", "unknown identity"},
 		},
 		{
-			Name:        "ancestry unreadable: ENVOY_SESSION_ID first",
-			Env:         map[string]string{"ENVOY_SESSION_ID": SessionC, "OMP_SESSION_ID": SessionA, "CODEX_THREAD_ID": SessionB},
-			AncestryErr: ErrUnreadable,
-			WantAgent:   true,
-			WantSession: SessionC,
+			Name:                "ancestry unreadable with Codex's thread alone: unknown identity",
+			Env:                 map[string]string{"CODEX_THREAD_ID": SessionB},
+			AncestryErr:         ErrUnreadable,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantReason:          []string{"CODEX_THREAD_ID"},
 		},
 		{
-			Name:        "ancestry unreadable: Codex's variables before DISPATCH_SESSION_ID",
-			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "DISPATCH_SESSION_ID": SessionA},
+			Name:        "ancestry unreadable with a variable that names no session: no session",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": "image-check", "OMPCODE": "1"},
 			AncestryErr: ErrUnreadable,
-			WantAgent:   true,
-			WantSession: SessionB,
+			WantReason:  []string{"could not be read", "DISPATCH_SESSION_ID", "no variable names a session"},
 		},
 		{
 			Name:        "ancestry unreadable and no variable",
@@ -496,25 +543,52 @@ func Cases() []Case {
 			WantHarness: agentsession.OhMyPi,
 		},
 		{
-			Name:        "a read that fails below any harness: the variables are trusted",
-			Env:         map[string]string{"CLAUDE_CODE_SESSION_ID": SessionB},
-			Processes:   UnderOhMyPi[:1],
-			AncestryErr: ErrUnreadable,
+			Name:                "a read that fails below any harness with a session variable: unknown identity",
+			Env:                 map[string]string{"CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:           UnderOhMyPi[:1],
+			AncestryErr:         ErrUnreadable,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantReason:          []string{"could not be read", "CLAUDE_CODE_SESSION_ID"},
+		},
+		{
+			Name:                "a nested PID namespace with no harness in the walk and a session variable: unknown identity",
+			Env:                 map[string]string{"OMP_SESSION_ID": SessionA, "OMPCODE": "1"},
+			Processes:           InNestedNamespace,
+			AncestryErr:         ErrNestedNamespace,
+			WantAgent:           true,
+			WantUnknownIdentity: true,
+			WantReason:          []string{"nested", "NSpid", "OMP_SESSION_ID", "unknown identity"},
+		},
+		{
+			Name:        "a nested PID namespace with no harness in the walk and no session variable: no session",
+			Env:         map[string]string{"OMPCODE": "1"},
+			Processes:   InNestedNamespace,
+			AncestryErr: ErrNestedNamespace,
+			WantReason:  []string{"nested", "no variable names a session"},
+		},
+		{
+			Name:        "a nested PID namespace whose walk reaches the harness: the harness decides",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionC},
+			Processes:   UnderCodexSandbox,
+			AncestryErr: ErrNestedNamespace,
 			WantAgent:   true,
 			WantSession: SessionB,
-			WantReason:  []string{"could not be read"},
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 1312721)", "CODEX_THREAD_ID"},
 		},
 	}
 }
 
 func jobCase(name string) Case {
 	return Case{
-		Name:        "a job that sets DISPATCH_SESSION_ID to " + name,
-		Env:         map[string]string{"DISPATCH_SESSION_ID": name},
-		Processes:   UnderOhMyPi,
-		WantAgent:   true,
-		WantHarness: agentsession.OhMyPi,
-		WantReason:  []string{"DISPATCH_SESSION_ID", "not a session id"},
+		Name:                "a job that sets DISPATCH_SESSION_ID to " + name,
+		Env:                 map[string]string{"DISPATCH_SESSION_ID": name},
+		Processes:           UnderOhMyPi,
+		WantAgent:           true,
+		WantUnknownIdentity: true,
+		WantHarness:         agentsession.OhMyPi,
+		WantReason:          []string{"DISPATCH_SESSION_ID", "not a session id"},
 	}
 }
 
