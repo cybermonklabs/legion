@@ -88,8 +88,9 @@ type Groups struct {
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
 // group that does not move. StartedAt is when a move that is not finished yet began, zero for none: the side
-// can have changed already.
+// can have changed already. Number is that of the record, by which a reader tells two states apart.
 type Group struct {
+	Number       uint64
 	Side         Side
 	From         Side
 	StartedAt    time.Time
