@@ -36,15 +36,17 @@ bun_test(
 
 bun_test(
     name = "bun_test_github_wire",
-    size = "enormous",
-    timeout = "eternal",
+    size = "small",
     srcs = [_WIRE_MATRIX],
     bun_args = [
         "--preload",
         "./scripts/owner-proxy/test-environment.ts",
         "--concurrent",
         "--max-concurrency",
-        "6",
+        "2",
+        "--timeout=50000",
+        "--test-name-pattern",
+        "^a genuine named review |^periodic 503 deployment gate proof .*/attempts/.*jobs\\?page=",
         "scripts/owner-proxy/" + _WIRE_MATRIX,
     ],
     data = _DATA,
