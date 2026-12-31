@@ -20,6 +20,11 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	facts.LetRowsDiffer(t, store.Pool)
+	if _, err := store.Pool.Exec(ctx, `do $$ declare v text := pg_get_viewdef('graph_edges'::regclass); w text := replace(v, 'node_kind IS NULL', 'node_kind = ''none'''); begin
+		if v = w then raise exception 'the view has no old arm'; end if;
+		execute 'create or replace view graph_edges as ' || w; end $$`); err != nil {
+		t.Fatal(err)
+	}
 	var ids struct {
 		Spec, ProjectDoc, BlockAsk, AnchoredAsk, ProjectAsk, PlainAsk, AnchoredComment, ProjectComment, Reply, AskReply, Message, MessageReply string
 	}
