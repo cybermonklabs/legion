@@ -66,7 +66,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
 		case oldest > 0 && seq < oldest-1:
-		case frame.MissesProject:
+		case answeredByAReadAlone(spec.kind, frame.MissesProject):
 		default:
 			held = &frame.Resume.Revs
 		}
@@ -109,7 +109,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
-	case sub.missesProject && !LegionLiveView(view.spec.kind):
+	case answeredByAReadAlone(view.spec.kind, sub.missesProject):
 		h.awaitReadLocked(g, sub, now)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
@@ -117,6 +117,10 @@ func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
+}
+
+func answeredByAReadAlone(kind string, missesProject bool) bool {
+	return missesProject && !LegionLiveView(kind)
 }
 
 func (h *DeliveryHub) awaitReadLocked(g *hubGeneration, sub *deliverySub, now time.Time) {

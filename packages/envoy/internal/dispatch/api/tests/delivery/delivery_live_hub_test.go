@@ -2575,6 +2575,28 @@ func TestAChangeOutsideAWindowRecomputesNothing(t *testing.T) {
 	}
 }
 
+// TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore: a read finds no settings, and they are
+// written before the hub answers it. A reader who misses a project joins meanwhile. The page that asked
+// is told that delivery is not configured. The one that joined gets the timeline.
+func TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	refused := pause.At(testserver.NoteIs("recompute read"))
+	view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
+	asked, joined := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(asked, testserver.SubscribeFrame("p", view))
+	refused.Wait(t, "of the read without settings")
+	apitest.SeedHubSettings(t, rig.Database)
+	joining := testserver.SubscribeFrame("p", view)
+	joining.MissesProject = true
+	rig.Hub.Subscribe(joined, joining)
+	refused.proceed()
+
+	asked.Refusal(t, "p", "DELIVERY_NOT_CONFIGURED")
+	joined.Snapshot(t, "p")
+}
+
 func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2599,7 +2621,8 @@ func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 // TestALegionBoardsSnapshotAndDeltasLandOnItsGET: the fourth view kind holds the hub's own rule —
 // the snapshot plus every delta a page applies is the GET route's body — through a record of the
 // daemon the Legion intake announces (legion.StateChannel) and through a write of one of the
-// board's issues, the two things that move it.
+// board's issues, the two things that move it. A reader who does not see every project resumes the
+// board with a delta, as each other reader does.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2635,6 +2658,11 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	if !strings.Contains(string(held), "The reviewer's child") {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}
+
+	resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
+	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
+	rig.Hub.Subscribe(resumed, frame)
+	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"), "")
 }
 
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is

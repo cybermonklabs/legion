@@ -102,7 +102,7 @@ func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Que
 	if err != nil {
 		return err
 	}
-	seen, err := SeenIssues(ctx, q, distinct(keys))
+	hidden, err := HiddenIssueKeys(ctx, q, keys)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Que
 		return len(ran) > 0 && !slices.ContainsFunc(ran, func(number int) bool {
 			sight, told := sights[number]
 			return !told || sight.Hidden
-		}) && !slices.ContainsFunc(issuesOfBranch(run), func(key string) bool { return !seen[key] })
+		}) && !slices.ContainsFunc(issuesOfBranch(run), func(key string) bool { return hidden[key] })
 	})
 	return nil
 }

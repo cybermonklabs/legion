@@ -171,7 +171,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		for sub := range view.subs {
-			if h.joinedUncheckedLocked(g, sub, checked, now) || sub.told == code {
+			if sub.awaitsRead || h.joinedUncheckedLocked(g, sub, checked, now) || sub.told == code {
 				continue
 			}
 			sub.conn.Send(LiveRefusal(sub.id, code, message))
