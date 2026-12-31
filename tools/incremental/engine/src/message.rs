@@ -182,6 +182,8 @@ pub enum Question {
     Own(String, String),
     /// `{"load": "project"}`: all that the load program read ([`Reply::Plugin::load`]), with what it started. A plug-in
     /// names it among what an answer rests on, where that answer comes from its load of the project. The engine answers it.
+    /// Where the plug-in names no load program, it has no answer: then what rests on it counts for this run alone, and the plug-in
+    /// promises that it looks at nothing for it and says the same for as long as it runs.
     Load(String),
     /// `{"view": "name"}`: a list of questions that a unit names ([`Unit::views`]). In another list it stands for all that the
     /// list has. What is known of a unit before it runs can rest on a list that the unit sees: such an answer holds while

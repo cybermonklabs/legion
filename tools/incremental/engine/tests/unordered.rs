@@ -1045,6 +1045,53 @@ fn an_answer_on_a_list_that_gets_entries_after_the_decision_is_asked_for_in_the_
     }
 }
 
+/// Answers that rest on the load of the project, of a plug-in that names no program that loads it. They count for one run: its end
+/// does not ask for them again after a unit ran, and the next run asks for them anew, so what the plug-in says otherwise there
+/// starts the unit.
+#[test]
+fn an_answer_on_a_load_without_a_program_is_asked_for_once_in_each_run() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let says_now = Cell::new("1");
+    let load = || vec![Question::Load("project".to_owned())];
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => layer(says_now.get(), &load()),
+        Question::MayKeep(_) => layer("yes", &load()),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asked = match name {
+            "use" => vec![got(own("param", ""), says_now.get())],
+            "other" => vec![Asked::Alone(file("in"))],
+            _ => vec![],
+        };
+        let to = format!("{name}.txt");
+        scratch.write(&to, name);
+        with_path(done(name, asked), "text", &to)
+    };
+    let units = vec![unit("first"), needs("use", &["first"]), needs("other", &["first"])];
+    let mut plugin = Closures::new(units, answer, run);
+    // So `use` is decided while `other` runs.
+    (plugin.takes, plugin.slowest) = (2, Some("other".to_owned()));
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    let mut count = |starts: &[&str]| {
+        plugin.asked.borrow_mut().clear();
+        plugin.started.borrow_mut().clear();
+        assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+        let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
+        assert_eq!(started, starts);
+        let asked = plugin.asked.borrow();
+        let is_one = |asked: &Question| matches!(asked, Question::Own(..) | Question::MayKeep(_));
+        asked.iter().filter(|(_, asked)| is_one(asked)).count()
+    };
+    let nothing_ran = count(&[]);
+    assert!(nothing_ran > 0, "a new run asks for them");
+    scratch.write("in", "2");
+    assert_eq!(count(&["other"]), nothing_ran, "the end asks for none of them again");
+    says_now.set("2");
+    count(&["use"]);
+}
+
 /// `make` writes another `made.txt` after `use` was kept, and then it fails, or the run ends with an error there, as it does where
 /// a host is interrupted. After a unit that failed the plug-in is asked as after each other one, and `use` runs in that run. An
 /// error ends the run at once: the plug-in is asked nothing more, the run says nothing of `use`, and the next one runs it.

@@ -22,6 +22,7 @@ use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::ability::{Ability, Sign};
+use incremental::load::PROJECT;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
@@ -701,20 +702,20 @@ impl Lake {
             // Nobody compares it. The units themselves come by [`Plugin::units`].
             Question::Units(_) => answer(Some("the units".to_owned())),
             // What it asks comes by [`Plugin::asks`].
-            Question::Asks(name) => answer(Some(match shared.node(name) {
+            Question::Asks(name) => as_loaded(Some(match shared.node(name) {
                 Some(node) => shared.steady(node).asks.clone(),
                 None => digest_of(&self.asks_of(name)),
             })),
             Question::MayKeep(name) => {
                 let is_refused = |work: &Work| matches!(work, Work::Module(node) if shared.refused(*node).is_some());
-                answer(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
+                as_loaded(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
             }
             Question::Own(kind, name) if kind == "native" => {
                 Given::Answer(shared.step_of.get(name).map_or(Answer::Unknown, |step| shared.native(*step)))
             }
             Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {
-                answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
+                as_loaded(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
                 resting(opens::answer(&shared.project.root.join(path)), opens::rests_on(path))
@@ -722,6 +723,14 @@ impl Lake {
             _ => Given::Answer(Answer::Unknown),
         }
     }
+}
+
+/// An answer that comes from [`Shared::project`] and [`Shared::graph`] alone, which are read before the run begins and stay as they
+/// are. It looks at no file, so nothing that a unit does makes it another one in this run. No program says what the load read
+/// ([`incremental::message::Reply::Plugin::load`]), so the engine asks for it anew in the next run.
+fn as_loaded(text: Option<String>) -> Given {
+    let rests_on = || vec![Question::Load(PROJECT.to_owned())];
+    text.map_or(Given::Answer(Answer::Unknown), |text| resting(Answer::Found(text), rests_on()))
 }
 
 /// An answer that rests on these questions and on nothing else. The engine keeps it for as long as theirs stay the same.

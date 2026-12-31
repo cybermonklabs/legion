@@ -414,6 +414,99 @@ fn names(ran: &BTreeMap<String, String>) -> Vec<&str> {
     ran.keys().map(String::as_str).collect()
 }
 
+/// At the end of a run in which a module compiled, what the project said as it was loaded is asked for no second time. So such a run
+/// asks as many questions more than one in which nothing compiled, however many modules there are.
+#[test]
+fn a_run_asks_no_more_at_its_end_the_more_modules_there_are() {
+    let more_of = |count: usize| {
+        let project = Project::new(&format!("asked-once-{count}"), "-- one\n", count);
+        project.run();
+        let asked = |compiles: &[&str]| {
+            let (ran, _, said) = project.run_with(&[("INCREMENTAL_PROFILE", "1")]);
+            assert_eq!(names(&ran), compiles, "{said}");
+            let line =
+                said.lines().find(|line| line.contains("\"profile\"")).unwrap_or_else(|| panic!("no line: {said}"));
+            let profile: Value = serde_json::from_str(line).unwrap();
+            profile["profile"]["counts"]["questions_to_the_plug_in"].as_u64().unwrap()
+        };
+        let nothing_ran = asked(&[]);
+        project.write("Use.M3", "import Fast\n-- two\n");
+        let one_ran = asked(&["Use.M3"]);
+        println!("{count} modules: {nothing_ran} questions, and {one_ran} where one compiled");
+        assert!(nothing_ran > count as u64, "it asks something for each module: {nothing_ran}");
+        one_ran - nothing_ran
+    };
+    // Of only four all are in the row of the one that compiled.
+    assert_eq!(more_of(32), more_of(8));
+}
+
+/// What a module asks, whether it can be kept, and what its compile gets come from the project as the program loaded it. A compile
+/// of the run writes what Lake loads the project from, so that one of the three is another one from then on, and neither of the
+/// other two. The run goes on with the project that it has, and says that it changed. The next run keeps no module.
+mod a_project_that_a_compile_of_the_run_changes {
+    use super::*;
+
+    /// The project, built once more after a compile gave the library of its modules this `value` for `part`.
+    fn after(part: &str, value: impl Fn(&Path) -> Value) -> (Project, [String; 2]) {
+        let project = Project::new(&format!("loaded-{part}"), "-- one\n", 4);
+        let (file, needed) = (project.file_of_lake(), project.0.join("root/needed"));
+        fs::write(&needed, "1").unwrap();
+        let mut json = project.of_count(4);
+        json["loaded"] = json!([file]);
+        project.says(&json);
+        project.run();
+        assert_eq!(project.compiled(), [""; 0], "nothing changed");
+        json["libs"][1][part] = value(&needed);
+        project.write("Use.M3", &format!("import Fast\n-- writes {} with {json}\n", file.display()));
+        let (ran, _, said) = project.run_said();
+        assert_eq!(names(&ran), ["Use.M3"], "{said}");
+        assert!(said.contains("project.json changed while this run had it loaded"), "{said}");
+        let said = project.try_with(&[]).3;
+        (project, said)
+    }
+
+    fn compiles_all_once((project, [ends, said]): (Project, [String; 2])) {
+        let compiled = (0..4).filter(|at| ends.contains(&format!("ran       Use.M{at}:"))).count();
+        assert_eq!(compiled, 4, "{ends}{said}");
+        assert_eq!(project.compiled(), [""; 0], "nothing changed since");
+    }
+
+    #[test]
+    fn so_that_each_module_asks_for_one_file_more() {
+        compiles_all_once(after("needs", |needed| json!([[needed, false]])));
+    }
+
+    #[test]
+    fn so_that_no_module_can_be_kept() {
+        let (_project, [ends, _]) = after("unsupported", |_| json!("this program can not compile it"));
+        let refused = |at: &i32| ends.contains(&format!("failed    Use.M{at}: this program can not compile it"));
+        // The others need the first one.
+        assert_eq!((0..4).filter(refused).collect::<Vec<_>>(), [0, 3], "{ends}");
+        assert!(!ends.lines().any(|line| line.starts_with("kept ") && line.contains(" Use.M")), "{ends}");
+    }
+
+    #[test]
+    fn so_that_each_compile_gets_something_else() {
+        compiles_all_once(after("identity", |_| json!({"package": "p", "more": 1})));
+    }
+
+    /// The source of a module that was kept by then, with other imports. What the module asks and what its compile gets are of the source
+    /// as the program read it, and stay so. But the module asks for its source too, so it does not stay kept: its compile finds
+    /// that the source changed.
+    #[test]
+    fn so_that_a_kept_module_has_another_source() {
+        let project = Project::new("loaded-source", "-- one\n", 4);
+        project.run();
+        let source = project.source("Use.M0");
+        project.write("Use.M3", &format!("import Fast\n-- writes {} with -- another\n", source.display()));
+        let (is_good, ran, _, [ends, _]) = project.try_with(&[]);
+        assert_eq!((is_good, names(&ran)), (false, vec!["Use.M3"]), "{ends}");
+        assert!(ends.contains("failed    Use.M0: its source changed since its header was read"), "{ends}");
+        assert_eq!(project.compiled(), ["Use.M0"]);
+        assert_eq!(project.compiled(), [""; 0], "nothing changed since");
+    }
+}
+
 /// A compile that adds an import is told of the modules below the new one: what is below each module is of the graph, and
 /// the next build reads the graph anew. The module below does not say all that its compile read, so the one that imports it
 /// compiles again as soon as that one gives something else, as it does in a build from nothing. What the module below gives

@@ -495,6 +495,17 @@ Name a program that loads the project in the same way:
 - `status` starts no load program, so it cannot know about a unit whose record rests on the load.
   It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.
 
+You can say `{"load": "project"}` without naming a load program.
+Then it is a promise of yours that nobody checks: the answer comes from what your program had read before its first answer, your program looks at nothing when it is asked for it, and it gives the same answer for as long as it runs, whatever the units do.
+The engine asks for such an answer once in a run, and not again at its end, as it does for others after a unit ran.
+It keeps none of them for the next run, which asks your program anew.
+
+So the engine can't see from such an answer that a unit wrote what your program had read.
+Where a unit can do that, name the file as a question of its own in each unit whose answers come from it, such as `{"file": "a.src"}`.
+Else those units stay kept in this run on what was there when it began, and only the next run decides them on what is there now.
+
+An answer for which your program looks at a file, an output or anything else once it is asked is no such answer: say what it looked at, or say nothing of what it rests on.
+
 ### What does not know where it is
 
 A result can be used in another checkout, and an output in another directory, because a record says what is below a place and not where the place is.
