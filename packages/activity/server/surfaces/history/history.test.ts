@@ -927,4 +927,55 @@ describe("assembleHistory: pull requests read and not read", () => {
       )
     ).toBe(true);
   });
+
+  test("a pull request whose link time the records do not show adds no waits there and is named among the unknowns", () => {
+    const issues = new Map<string, IssueRecord>([
+      [
+        "DEMO-9",
+        issue("DEMO-9", {
+          children: ["DEMO-10"],
+          pulls: [
+            { id: "acme/app#5", linkedAt: null },
+            { id: "acme/app#6", linkedAt: h(10) },
+            // GitHub did not return it: it is named once, for that.
+            { id: "acme/app#8", linkedAt: null },
+          ],
+        }),
+      ],
+      [
+        "DEMO-10",
+        issue("DEMO-10", {
+          parent: "DEMO-9",
+          // Its event log was not read: its open time is unknown already, and no link time shows.
+          unread: "Dispatch did not return its event log",
+          pulls: [{ id: "acme/app#7", linkedAt: null }],
+        }),
+      ],
+    ]);
+    const pulls = new Map<string, PullRecord>([
+      ...["acme/app#5", "acme/app#6", "acme/app#7"].map((id): [string, PullRecord] => [
+        id,
+        pull(id, {}),
+      ]),
+      ["acme/app#8", parsePull("acme/app#8", null, "API rate limit exceeded")],
+    ]);
+    const history = assembleHistory({ root: "DEMO-9", issues, pulls, now: h(100), workHours: 2 });
+    const waited = new Set(history.rows.flatMap((row) => row.waits).map((w) => w.ref.label));
+    expect(["acme/app#5", "acme/app#6", "acme/app#7"].map((id) => waited.has(id))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(history.unknowns.filter((item) => item.what.startsWith("Pull request"))).toEqual([
+      {
+        what: "Pull request acme/app#5 on DEMO-9",
+        reason:
+          "The issue's records do not show when it named this pull request, so its waits there are not counted.",
+      },
+      {
+        what: "Pull request acme/app#8",
+        reason: "GitHub did not return it (API rate limit exceeded); its time shows as not known.",
+      },
+    ]);
+  });
 });

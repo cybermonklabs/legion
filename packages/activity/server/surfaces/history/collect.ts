@@ -9,6 +9,7 @@ import type { History } from "../../../shared/history";
 import {
   type IssueRecord,
   issueRecord,
+  pullLink,
   type RawEvent,
   type RawIssue,
   skippedEventTypes,
@@ -138,6 +139,24 @@ export function trimEvent(raw: WireEvent): RawEvent {
         typeof payload[field] === "string"
           ? (payload[field] as string).slice(0, 300)
           : payload[field];
+  // A record of the issue's links (its creation, or an update of its links) lists them all: keep
+  // the pull request links, so the history knows when the issue first named each one.
+  const links = payload.external_links;
+  const changed = Array.isArray(payload.changed) ? payload.changed : [];
+  if (
+    Array.isArray(links) &&
+    (raw.type === "issue.created" ||
+      (raw.type === "issue.updated" && changed.includes("external_links")))
+  )
+    keep.external_links = links
+      .map((link: unknown) =>
+        typeof link === "string"
+          ? link
+          : link !== null && typeof link === "object" && "url" in link
+            ? link.url
+            : null
+      )
+      .filter((url): url is string => typeof url === "string" && pullLink.test(url));
   return {
     seq: raw.seq,
     type: raw.type,
@@ -224,7 +243,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   let logs = 0;
   await pool([...raws.keys()], 4, async (key) => {
     // The cache name carries the form of the kept fields: a change of that form reads anew.
-    const path = join(cacheDir, `events-v3-${safe(key)}.json`);
+    const path = join(cacheDir, `events-v4-${safe(key)}.json`);
     const cached = (await readJson<RawEvent[]>(path)) ?? [];
     const events = [...cached];
     let after = events.at(-1)?.seq ?? 0;

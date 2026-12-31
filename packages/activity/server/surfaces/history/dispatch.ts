@@ -94,7 +94,12 @@ export type IssueRecord = {
   comments: { at: number; by: string; ref: Ref }[];
   /** The events by a person or an agent session, and the document versions they wrote. */
   work: { at: number; ref: Ref }[];
-  pulls: { id: string; linkedAt: number }[];
+  /**
+   * The pull requests the issue names now, each with when the issue first named it: the first
+   * record of its links that holds it (its creation, or an update of its links) or an attribution
+   * to it. `null` when no record shows it: its time on this issue is not known.
+   */
+  pulls: { id: string; linkedAt: number | null }[];
   children: string[];
   /**
    * When each issue that is under this one now was put under it after it was created: the last
@@ -109,7 +114,7 @@ export type IssueRecord = {
   unread?: string;
 };
 
-const pullLink = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
+export const pullLink = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
 const time = (value: string) => Date.parse(value);
 const working = (actor: Actor) => actor.kind === "user" || actor.kind === "session";
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -243,18 +248,19 @@ export function issueRecord(
 
   const approvals: IssueRecord["approvals"] = [];
   const comments: IssueRecord["comments"] = [];
-  const pulls = new Map<string, number>();
-  const addPull = (owner: string, repo: string, number: number, at: number) => {
-    const id = `${owner}/${repo}#${number}`;
-    if (!pulls.has(id)) pulls.set(id, at);
+  const pulls = new Set<string>();
+  const named = new Map<string, number>();
+  const name = (id: string, at: number) => {
+    if (!named.has(id)) named.set(id, at);
   };
+  const idOf = (match: RegExpExecArray) => `${match[1]}/${match[2]}#${match[3]}`;
   for (const link of issue.external_links) {
     const match = pullLink.exec(link.url);
-    if (match) addPull(match[1] as string, match[2] as string, Number(match[3]), createdAt);
+    if (match) pulls.add(idOf(match));
   }
   if (issue.pull_request) {
     const [owner, repo] = issue.pull_request.repo.split("/");
-    if (owner && repo) addPull(owner, repo, issue.pull_request.number, createdAt);
+    if (owner && repo) pulls.add(`${owner}/${repo}#${issue.pull_request.number}`);
   }
   for (const item of sorted) {
     const at = time(item.created_at);
@@ -286,11 +292,23 @@ export function issueRecord(
         },
       });
     }
+    // Each record of the issue's links (its creation, or an update of its links) lists them all:
+    // a pull request counts from the first that holds it.
+    if (
+      (item.type === "issue.created" || item.type === "issue.updated") &&
+      Array.isArray(payload.external_links)
+    )
+      for (const url of payload.external_links) {
+        const match = pullLink.exec(text(url));
+        if (match) name(idOf(match), at);
+      }
     if (item.type === "issue.pull_request_attribution_changed") {
       const [owner, repo] = text(payload.repo).split("/");
       const id = `${payload.repo}#${payload.number}`;
-      if (payload.to === key && owner && repo) addPull(owner, repo, Number(payload.number), at);
-      else if (payload.from === key) pulls.delete(id);
+      if (payload.to === key && owner && repo) {
+        pulls.add(id);
+        name(id, at);
+      } else if (payload.from === key) pulls.delete(id);
     }
   }
 
@@ -332,7 +350,7 @@ export function issueRecord(
     approvals,
     comments,
     work: work.sort((a, b) => a.at - b.at),
-    pulls: [...pulls].map(([id, linkedAt]) => ({ id, linkedAt })),
+    pulls: [...pulls].map((id) => ({ id, linkedAt: named.get(id) ?? null })),
     children: issue.children.map((child) => child.key),
     childJoins,
     sessions: [...sessions].map(([id, times]) => ({ id, times })),

@@ -306,7 +306,7 @@ describe("issueRecord", () => {
     ]);
   });
 
-  test("pull requests come from links, the issue's pull request and attribution, minus those moved away", () => {
+  test("pull requests come from links, the issue's pull request and attribution, minus those moved away; one no record names has no link time", () => {
     const record = issueRecord(
       issue({
         created_at: t(0),
@@ -338,10 +338,61 @@ describe("issueRecord", () => {
       ],
       origin
     );
+    // #3 and #5 are on the issue now, but no record of its links or attribution names them.
+    expect(record.pulls).toEqual([
+      { id: "acme/app#3", linkedAt: null },
+      { id: "acme/app#5", linkedAt: null },
+      { id: "acme/app#7", linkedAt: ms(2) },
+    ]);
+  });
+
+  test("a pull request counts from the first record of the issue's links that holds it, or an earlier attribution to it", () => {
+    const link = (number: number) => ({
+      url: `https://github.com/acme/app/pull/${number}`,
+      kind: "url",
+    });
+    // The reader keeps a record's pull request links as their addresses (trimEvent).
+    const snapshot = (changed: string[], numbers: number[]) => ({
+      changed,
+      status: "in_progress",
+      closed_at: null,
+      external_links: numbers.map((number) => link(number).url),
+    });
+    const record = issueRecord(
+      issue({
+        created_at: t(0),
+        external_links: [link(3), link(4), link(6), link(9)],
+      }),
+      [
+        event("issue.created", 0, person, snapshot(["status"], [3])),
+        event("issue.updated", 2, person, {
+          changed: ["title"],
+          status: "in_progress",
+          closed_at: null,
+        }),
+        event("issue.pull_request_attribution_changed", 3, system, {
+          to: "DEMO-1",
+          from: null,
+          repo: "acme/app",
+          number: 6,
+        }),
+        event("issue.updated", 5, agent, snapshot(["external_links"], [3, 4])),
+        // A later attribution does not move the time of a link the issue already had.
+        event("issue.pull_request_attribution_changed", 6, system, {
+          to: "DEMO-1",
+          from: null,
+          repo: "acme/app",
+          number: 4,
+        }),
+        event("issue.updated", 7, agent, snapshot(["external_links"], [3, 4, 6])),
+      ],
+      origin
+    );
     expect(record.pulls).toEqual([
       { id: "acme/app#3", linkedAt: ms(0) },
-      { id: "acme/app#5", linkedAt: ms(0) },
-      { id: "acme/app#7", linkedAt: ms(2) },
+      { id: "acme/app#4", linkedAt: ms(5) },
+      { id: "acme/app#6", linkedAt: ms(3) },
+      { id: "acme/app#9", linkedAt: null },
     ]);
   });
 

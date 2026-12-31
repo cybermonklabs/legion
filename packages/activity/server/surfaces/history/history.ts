@@ -266,11 +266,13 @@ export function assembleHistory({
       const found = pulls.get(link.id);
       if (!found) continue;
       // A pull request's waits count only from when the issue named it: before that, what it
-      // waited on was not this issue's.
-      for (const item of pullWaits(found, now, link.linkedAt)) {
-        const from = Math.max(item.from, link.linkedAt);
-        if (item.to === null || item.to > from) waits.push({ ...item, from });
-      }
+      // waited on was not this issue's. When the records do not show that time, none count.
+      const linkedAt = link.linkedAt;
+      if (linkedAt !== null)
+        for (const item of pullWaits(found, now, linkedAt)) {
+          const from = Math.max(item.from, linkedAt);
+          if (item.to === null || item.to > from) waits.push({ ...item, from });
+        }
       work.push(...pullWork(found));
       const end = pullEnd(found);
       if (end !== null && found.node) {
@@ -835,6 +837,17 @@ export function assembleHistory({
           what: `Issue ${item.record.key}`,
           reason: `${item.record.unread}; its ${item.openMs >= day ? `${tenths(item.openMs)} days` : `${Math.max(1, Math.round(item.openMs / hour))} hours`} open show as not known.`,
         })),
+      ...order
+        .filter((item) => item.record.unread === undefined)
+        .flatMap((item) =>
+          item.record.pulls
+            .filter((link) => link.linkedAt === null && pulls.get(link.id)?.node)
+            .map((link) => ({
+              what: `Pull request ${link.id} on ${item.record.key}`,
+              reason:
+                "The issue's records do not show when it named this pull request, so its waits there are not counted.",
+            }))
+        ),
       ...links
         .filter((found) => found.node === null)
         .map((found) => ({

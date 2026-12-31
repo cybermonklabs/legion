@@ -418,6 +418,30 @@ describe("trimEvent", () => {
     });
     expect(event.payload).toEqual({ asked_of: "kim@example.test", assignee: "avery@example.test" });
   });
+
+  test("keeps the pull request links of the issue's creation and of an update of its links; other updates keep none", () => {
+    const links = [
+      { url: "https://github.com/acme/app/pull/3", kind: "github" },
+      { url: "https://github.com/acme/app/actions/runs/99", kind: "url" },
+      "https://github.com/acme/lib/pull/4#discussion",
+      { kind: "url" },
+    ];
+    const kept = (type: string, changed: string[]) =>
+      trimEvent({
+        ...base,
+        type,
+        actor: { kind: "user", id: "a" },
+        payload: { changed, external_links: links },
+      }).payload.external_links;
+    const pulls = [
+      "https://github.com/acme/app/pull/3",
+      "https://github.com/acme/lib/pull/4#discussion",
+    ];
+    expect(kept("issue.created", ["status"])).toEqual(pulls);
+    expect(kept("issue.updated", ["external_links", "title"])).toEqual(pulls);
+    expect(kept("issue.updated", ["title"])).toBeUndefined();
+    expect(kept("comment.created", ["external_links"])).toBeUndefined();
+  });
 });
 
 describe("readTree: event logs", () => {
@@ -443,7 +467,7 @@ describe("readTree: event logs", () => {
     }
     expect(first.issues.get("EX-1")?.comments).toHaveLength(450);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v3-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached).toHaveLength(450);
     expect(cached.some((event) => event.type === "check.state_changed")).toBe(false);
@@ -467,7 +491,7 @@ describe("readTree: event logs", () => {
     expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["453"]);
     expect(second.issues.get("EX-1")?.comments).toHaveLength(453);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v3-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached.map((event) => event.seq).slice(-4)).toEqual([453, 454, 455, 456]);
   });
@@ -752,5 +776,64 @@ describe("readTree: pull requests", () => {
     const third = fakeGitHub(onGitHub);
     await read(third.graphql);
     expect(third.batches).toEqual([]);
+  });
+
+  test("a pull request linked after the issue was created counts from the update that linked it, read through Dispatch's whole snapshots", async () => {
+    const early = "example-org/example-repo#81";
+    const late = "example-org/example-repo#82";
+    const url = (id: string) => `https://github.com/${id.replace("#", "/pull/")}`;
+    // Dispatch's issue.created and issue.updated payloads hold the whole issue, links included.
+    const snapshot = (
+      seq: number,
+      type: string,
+      minutes: number,
+      changed: string[],
+      ids: string[]
+    ) => ({
+      seq,
+      type,
+      created_at: iso(minutes),
+      actor: { kind: "user", id: "avery.lee@example.test" },
+      payload: {
+        changed,
+        status: "in_progress",
+        closed_at: null,
+        external_links: [
+          ...ids.map((id) => ({ url: url(id), kind: "github" })),
+          { url: "https://github.com/example-org/example-repo/actions/runs/9", kind: "url" },
+        ],
+      },
+    });
+    const records = world({
+      "EX-1": {
+        pulls: [early, late],
+        events: [
+          snapshot(1, "issue.created", 0, ["status"], [early]),
+          snapshot(2, "issue.updated", 10, ["title"], [early]),
+          snapshot(3, "issue.updated", 30, ["external_links"], [early, late]),
+          snapshot(4, "issue.updated", 50, ["status"], [early, late]),
+        ],
+      },
+    });
+    const cache = cacheDir();
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(records).get,
+      github: fakeGitHub({ [early]: pullOnGitHub("OPEN"), [late]: pullOnGitHub("OPEN") }).graphql,
+      cacheDir: cache,
+    });
+    expect(read.issues.get("EX-1")?.pulls).toEqual([
+      { id: early, linkedAt: t0 },
+      { id: late, linkedAt: t0 + 30 * 60_000 },
+    ]);
+    // The cache keeps the pull request links of the creation and the update of the links only.
+    const cached = JSON.parse(
+      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
+    ) as RawEvent[];
+    expect(cached.map((event) => event.payload.external_links)).toEqual([
+      [url(early)],
+      undefined,
+      [url(early), url(late)],
+      undefined,
+    ]);
   });
 });
