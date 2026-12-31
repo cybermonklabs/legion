@@ -281,19 +281,31 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
+	const childRevision = 6
+	child := record.Issue{Key: "LEGION-209", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo, Project: root.Project, Tree: root.Key, Parent: &parent, Title: "Child",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: childRevision, HandedOver: true}
+	putOutboxIssue(t, pool, records, child)
+	trees := outboxTreeStore(t, pool, root.Key)
 	sup, rt = newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, trees, false)
+	sup.deps.Specs = custodyPlacementSpecs{}
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = trees.HasTaskClaim, trees.TaskProcessHeld
 	architect = launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
-	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
+	implementer = launchedClaim(t, sup, root.Key, child.Key, claim.RoleImplementer)
 	suspend(sup, architect)
 	suspend(sup, implementer)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	var childRead bool
+	admission.UseTaskReader(func(key string) {
+		if key == child.Key {
+			childRead = true
+		}
+	})
 	var clock time.Time
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
@@ -321,10 +333,84 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: root.Rank, HandedOver: true, StatusChanged: true}, engine, admission)
 		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+		if !childRead {
+			t.Fatalf("readmission of %s asked for no read of %s's tasks", root.Key, child.Key)
+		}
 		tick(0)
 		tick(0)
+		if got := len(resumesOf(rt, implementer)); got != 0 {
+			t.Fatalf("the outbox resumed %s %d times before task reconciliation", implementer, got)
+		}
+		resumeReadmittedChild(t, runner, trees, admission, child)
+		machine, _ := sup.Machine(implementer)
+		testwait.Returns(t, "the decisions in flight of "+string(implementer)+"'s machine to end", machine.Wait)
 	}
 	return rt, sup, architect, implementer, readmit, tick
+}
+
+func resumeReadmittedChild(t *testing.T, runner *outbox, st *store.Store, admission *admit.Admission, child record.Issue) {
+	t.Helper()
+	ctx := t.Context()
+	const task, attempt, plan = "build", custodyTestAttempt, "selected"
+	take, err := st.ReserveTaskTake(ctx, child.Key, task, child.LastDispatchSeq-1)
+	if err != nil {
+		t.Fatalf("reserve the saved task take of %s: %v", child.Key, err)
+	}
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatalf("record the taken attempt of %s: %v", child.Key, err)
+	}
+	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer), Type: "implementation",
+		Text: "Continue implementing the child."}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: child.Key, Project: child.Project, Status: child.Status, Revision: child.LastDispatchSeq,
+		Open: true, Labeled: true, Repository: &child.Repo, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Parent: &dispatch.WorkflowTaskReference{Issue: child.Tree, TaskKey: "child"},
+		Plan:   &dispatch.WorkflowPlan{ID: plan, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{definition}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: definition.Role, TeamRun: take.TeamRun, Attempt: attempt,
+			ReadinessRevision: child.LastDispatchSeq, LaunchReady: true}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: task, TaskKey: task, TeamRun: take.TeamRun, TeamProject: child.Project,
+			PlanID: plan, Definition: definition, Current: true}},
+	}
+	tasks := &pacedLaunchDispatch{snapshot: &snapshot, refuse: func(report.Binding) error { return nil }}
+	work := &workflowRuntime{pool: runner.pool, bootStore: st, records: runner.records, dispatch: tasks,
+		dispatchProject: runner.dispatchProject, projectID: runner.project, outbox: runner, admission: admission, log: runner.log}
+	queue, err := newTaskIssueQueue(work, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return work.applyTaskSnapshot(ctx, snapshot, tasks, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work.taskIssues = queue
+	admission.UseTaskAdmission(tasks.WorkflowSnapshot, work.wakeIssueReconcile)
+	admission.UseTaskWorkReadiness(work.taskWorkNeedsSlot)
+	admission.UseTaskGrantFence(func(ctx context.Context, reservation record.SlotReservation) (int64, error) {
+		current, err := tasks.WorkflowSnapshot(ctx, reservation.Issue)
+		if err != nil || current.Issue != reservation.Issue || current.Revision != reservation.Revision ||
+			!current.Open || !current.Admission.Eligible || reservation.MoveToActive {
+			return 0, err
+		}
+		return current.Revision, nil
+	})
+	gate := openSpecGate(child.Tree, 1)
+	gate.EverOpened = true
+	putOutboxGate(t, runner.pool, runner.records, gate)
+	seedFixtureRank(t, runner.pool, child.Project, []string{child.Key}, nil, nil)
+	for _, pass := range []string{"reserve-returning-child-slot", "grant-returning-child-slot"} {
+		readings, err := work.readTaskGrantChecks(admission.ReadTaskAdmission(ctx, []string{child.Key}))
+		if err != nil {
+			t.Fatalf("read the task admission of %s: %v", child.Key, err)
+		}
+		if _, err := work.applyAdmissionFact(readings, "controller", pass, intake.ControllerTick{}); err != nil {
+			t.Fatalf("%s for %s: %v", pass, child.Key, err)
+		}
+	}
+	local, err := work.readLocalTaskIssueFacts(ctx, child.Key)
+	if err != nil || !local.admitted {
+		t.Fatalf("returning child %s has an admission slot = %t, error = %v, want a granted slot", child.Key, local.admitted, err)
+	}
+	if err := queue.reconcile(ctx, intake.IssueHint{Issue: child.Key, Reload: true}); err != nil {
+		t.Fatalf("reconcile the readmission wake of %s: %v", child.Key, err)
+	}
 }
 
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
