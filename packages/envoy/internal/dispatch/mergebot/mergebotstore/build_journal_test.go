@@ -230,24 +230,24 @@ func TestBuildJournalTakesANULInATerminationMessage(t *testing.T) {
 
 // TestBuildCauseTakesANULInATestLog: a cause copies the text of a test's log, which can carry a
 // NUL. RecordBuildCause journals it with U+FFFD in its place and gives back that journaled cause,
-// the first time and each time after.
+// the first time and to a later call that brings another cause.
 func TestBuildCauseTakesANULInATestLog(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	staging := newID(t)
-	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
 		t.Fatal(err)
 	}
-	cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: "FAIL\x00 here"}}}
-	for i := range 2 {
+	for i, log := range []string{"FAIL\x00 here", "a later cause's log"} {
+		cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: log}}}
 		got, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
 		if err != nil {
-			t.Fatalf("record %d of a cause with a NUL: %v", i+1, err)
+			t.Fatalf("record %d, with log %q: %v", i+1, log, err)
 		}
 		if len(got.Targets) != 1 || got.Targets[0].Log != "FAIL\uFFFD here" {
-			t.Fatalf("record %d gave back %+v, want the log with U+FFFD for the NUL", i+1, got)
+			t.Fatalf("record %d gave back %+v, want the first cause's log with U+FFFD for the NUL", i+1, got)
 		}
 	}
 }

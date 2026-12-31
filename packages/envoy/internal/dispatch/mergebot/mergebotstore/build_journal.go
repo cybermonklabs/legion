@@ -22,13 +22,8 @@ func stagingTester(tester string) string {
 
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
-// jsonNUL is how encoding/json writes a NUL character in a string, and journalNUL is
-// mergebot.JournalNUL as a JSON escape.
 var jsonNUL, journalNUL = []byte(`\u0000`), fmt.Appendf(nil, `\u%04x`, mergebot.JournalNUL)
 
-// buildEventPayload is e as the journal stores it: its JSON, with mergebot.JournalNUL for each NUL
-// character in its text. jsonb holds no U+0000, and a container's termination message or a test's
-// log can carry one; the insert would fail, and the run's every later step with it.
 func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
 	payload, err := json.Marshal(e)
 	if err != nil || !bytes.Contains(payload, jsonNUL) {
@@ -43,8 +38,6 @@ func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
 			out = append(out, journalNUL...)
 			i += len(jsonNUL) - 1
 		default:
-			// Any other escape: its backslash and the byte after it go over together, so the
-			// second backslash of an escaped one never starts an escape of its own.
 			out = append(out, payload[i], payload[i+1])
 			i++
 		}
@@ -225,7 +218,8 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run.
+// RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal
+// keeps it, the first time too.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -265,7 +259,6 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	if _, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload); err != nil {
 		return mergebot.Cause{}, err
 	}
-	// The cause as journaled, so this first answer is the one each later call reads back.
 	var journaled mergebot.BuildEvent
 	if err := json.Unmarshal(payload, &journaled); err != nil {
 		return mergebot.Cause{}, err

@@ -312,8 +312,6 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	return nil
 }
 
-// keptAsTheStoreKeepsIt is e with each NUL of a termination message as U+FFFD, as the store keeps
-// it, since PostgreSQL's jsonb holds no U+0000.
 func keptAsTheStoreKeepsIt(e BuildEvent) BuildEvent {
 	if e.Pod == nil {
 		return e

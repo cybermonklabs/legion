@@ -76,8 +76,6 @@ func (p BuildPod) progress() int {
 	return 0
 }
 
-// sameEnd says whether p and o show the same end, with the test container's message as the journal
-// keeps it: one side is often the journal's copy and the other the pod the watch holds.
 func (p BuildPod) sameEnd(o BuildPod) bool {
 	end, ended := p.end(buildTestContainer)
 	other, otherEnded := o.end(buildTestContainer)
