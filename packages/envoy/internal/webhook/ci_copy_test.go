@@ -498,10 +498,10 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				!strings.Contains(text, metric+"_sum"+labels+" "+strconv.FormatUint(info.State.Bytes, 10)+"\n") {
 				t.Fatalf("histogram does not count exactly one %s of %d stored bytes:\n%s", kind, info.State.Bytes, text)
 			}
-			if len(receipts) != 2 || receipts[0].Subject != referenceSubject || receipts[1].Subject != receiptSubject {
-				t.Fatalf("notification stream holds %v; want one body-free reference then one receipt", receipts)
+			if len(receipts) != 2 || receipts[0].Subject != receiptSubject || receipts[1].Subject != referenceSubject {
+				t.Fatalf("notification stream holds %v; want one receipt then one body-free reference", receipts)
 			}
-			raw, reference, receipt := copies[0], receipts[0], receipts[1]
+			raw, receipt, reference := copies[0], receipts[0], receipts[1]
 			const namespace = "envoy-ci-publish-id\x00"
 			for _, msg := range []*nats.RawStreamMsg{raw, reference, receipt} {
 				if got := msg.Header.Get("Nats-TTL"); got != "" {

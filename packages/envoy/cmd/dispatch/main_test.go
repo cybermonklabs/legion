@@ -2921,6 +2921,24 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.T) {
+	t.Parallel()
+	keywordFillTableReadsAtADeploymentsBounds(t, benchtime.EveryRun)
+}
+
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock times the boot's read of the
+// keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a
+// read that runs on, against the client's deadline on the machine's clock. It needs no seeded
+// database, only a Postgres server in DISPATCH_TEST_DATABASE_URL, and its gate is
+// DISPATCH_BENCH_TIMING: it skips without it.
+// TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds makes the same reads at the same
+// bounds in each CI run of dispatch_test, with the client's deadline on a frozen clock. dispatch_test
+// leaves this test out with -test.skip, and dispatch_measurements, which is no test target, runs it
+// from Bazel in the shell's environment (go_test_by_hand):
+//
+//	DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
+//	  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+//
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
@@ -2971,12 +2989,13 @@ func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
 func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var base bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	var started time.Time
 	if lane == benchtime.OnTheClock {
-		deadline = clock.Real()
+		base = clock.Real()
 		started = time.Now()
 	}
+	deadline := &armedDeadlines{bootClock: base}
 	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
 	var took time.Duration
 	if lane == benchtime.OnTheClock {
@@ -2991,6 +3010,9 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
+	if len(deadline.armed) != 1 || deadline.armed[0] != bounds.client {
+		t.Errorf("the read of %s armed the client's deadlines %v; want one, %v", table, deadline.armed, bounds.client)
+	}
 	state := store.ReadSQLState(err)
 	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
@@ -3001,6 +3023,16 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
 		}
 	}
+}
+
+type armedDeadlines struct {
+	bootClock
+	armed []time.Duration
+}
+
+func (c *armedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.armed = append(c.armed, d)
+	return c.bootClock.WithTimeout(ctx, d)
 }
 
 type readBounds struct {

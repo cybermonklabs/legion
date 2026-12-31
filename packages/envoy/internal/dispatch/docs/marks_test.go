@@ -1582,7 +1582,7 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

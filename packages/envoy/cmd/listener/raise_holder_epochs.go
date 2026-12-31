@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -93,7 +94,9 @@ func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, erro
 }
 
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
-	raise, err := registry.RaiseHolderEpochs(ctx)
+	var stops kvwatch.ScanStops
+	defer stops.Wait() // the caller closes the connection, and a scan that stops after that warns of a failure
+	raise, err := registry.RaiseHolderEpochs(stops.Context(ctx))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
