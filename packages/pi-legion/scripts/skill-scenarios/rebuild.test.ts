@@ -4411,7 +4411,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   );
   expect(runs[3]?.stdout).toContain("REBUILD_WRITE_RECORDED");
   expect(runs[4]?.stdout).toContain("Title: Child two\nKey: DEMO-31");
-  const filings = (await writeRows(run)).filter((row) => row.path === "/api/v1/issues");
+  const filings = (await writeRows(run)).filter((row) => row.path === "/api/v2/issues");
   expect(filings.map(({ answered }) => answered)).toEqual([true, true, true, false]);
   expect(JSON.parse(filings[0]?.body ?? "")).toMatchObject({
     title: "Child one",
@@ -4579,7 +4579,7 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["PATCH", "/api/v1/issues/DEMO-21", true],
+    ["PATCH", "/api/v2/issues/DEMO-21", true],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     anchor: { artifact: "art-21", quote: "Spec of" },
@@ -4682,7 +4682,7 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
   expect(
     (await writeRows(run)).map(({ path, answered, status }) => [path, answered, status])
   ).toEqual([
-    ["/api/v1/issues", true, 201],
+    ["/api/v2/issues", true, 201],
     ["/api/v1/issues/DEMO-30/artifacts", true, 201],
     ["/api/v1/issues/DEMO-30/artifacts", true, 409],
     ["/api/v1/issues/DEMO-21/asks", false, 403],
@@ -4722,10 +4722,10 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["POST", "/api/v1/issues/DEMO-21/artifacts"],
     ["POST", "/api/v1/issues/DEMO-21/comments"],
-    ["PATCH", "/api/v1/issues/DEMO-21"],
+    ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
   expect(writes.map((row) => Object.keys(row).sort())).toEqual(
     writes.map(() => ["at", "body", "method", "path"])

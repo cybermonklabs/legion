@@ -446,7 +446,7 @@ def main():
     status, raw, _, _ = call("POST", "/api/v1/projects", {"key": "TCR", "name": "Carriage returns"})
     if status not in (200, 201):
         raise SystemExit(f"create project: {status} {raw[:300]!r}")
-    status, raw, issue, _ = call("POST", "/api/v1/issues", {"project": "TCR", "title": "Carriage returns"})
+    status, raw, issue, _ = call("POST", "/api/v2/issues", {"project": "TCR", "title": "Carriage returns"})
     if status not in (200, 201):
         raise SystemExit(f"create issue: {status} {raw[:300]!r}")
     key = issue["key"]

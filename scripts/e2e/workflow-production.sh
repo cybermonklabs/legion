@@ -500,8 +500,9 @@ take_in_release_refusal() {
       const { requestNumber, wholeRequestLine } = await import(parser);
       for (const line of (await Bun.file(log).text()).split("\n")) {
         const request = wholeRequestLine(line);
-        if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
-            request.path === `/api/v1/issues/${issue}` && request.caller === session &&
+        if (request?.method === "PATCH" && ["v1", "v2"].some((version) =>
+              request.route === `/api/${version}/issues/{key}` &&
+              request.path === `/api/${version}/issues/${issue}`) && request.caller === session &&
             requestNumber(request.status) === 403 && request.credential === "shared-token") {
           console.log(line);
           process.exit(0);

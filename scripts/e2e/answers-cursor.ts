@@ -345,7 +345,7 @@ await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "What a session's answers read after a cursor answers.\n",
@@ -353,8 +353,8 @@ await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor
   }).catch((error: unknown) => setupFailed(`issue ${issue}`, error))) as Json;
   if (created.key !== issue) setupFailed(`issue ${issue}`, `the issue was made as ${created.key}`);
 }
-await asPerson("PATCH", issuePath(issue), { route: `session:${session}` }).catch((error: unknown) =>
-  setupFailed(`the route of ${issue}`, error)
+await asPerson("PATCH", `/api/v2/issues/${issue}`, { route: `session:${session}` }).catch(
+  (error: unknown) => setupFailed(`the route of ${issue}`, error)
 );
 const options = [{ label: "Postgres" }, { label: "SQLite" }];
 const asks: string[] = [];
