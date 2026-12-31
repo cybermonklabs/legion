@@ -1830,7 +1830,9 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names and the previous claimant's notice. For a marked event those recipients are
-// the rows recorded for it, in their places, with no lookup of any of them (addRecipients). A
+// the rows recorded for it, in their places, with no lookup of any of them (addRecipients), also when
+// this build does not decode its payload. An unmarked event that it does not decode goes to its owner's
+// topics alone, and one that notifies and is of a type it does not declare to its owner's route too. A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
 // route that does not parse, ends the list there: the destinations before it are returned with the
@@ -1845,15 +1847,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
-	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded && event.Type != model.ControllerFeedEventType {
-		if !model.DeclaresEventPayload(event.Type) {
-			if item.marked {
-				d.addRecipients(item.recipients)
-				return d, nil
-			}
-			if event.Notify {
-				return d, addRoute(d, item.routing.route)
-			}
+	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded && !item.marked && event.Type != model.ControllerFeedEventType {
+		if event.Notify && !model.DeclaresEventPayload(event.Type) {
+			return d, addRoute(d, item.routing.route)
 		}
 		return d, nil
 	}

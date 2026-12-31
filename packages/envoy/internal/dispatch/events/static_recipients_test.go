@@ -136,15 +136,13 @@ func TestARecordingBrokerWritesARunsEventsAsQueueDoes(t *testing.T) {
 		owner.Payload = model.CommentEventPayload{Comment: model.Comment{ID: id, Body: "The route reads this."}}
 		return owner
 	}
-	named := func(kind string) model.Event {
-		return model.Event{ProjectKey: new("PP"), Type: kind, Actor: alice, Payload: map[string]any{"kind": kind}}
-	}
 	issue, document := model.Event{IssueKey: new("PP-1")}, model.Event{ArtifactID: new(artifactID)}
 	events := []model.Event{
 		comment(issue, "00000000-0000-4000-8000-000000007343"), comment(issue, "00000000-0000-4000-8000-000000007344"),
 		comment(issue, "00000000-0000-4000-8000-000000007345"),
 		comment(document, "00000000-0000-4000-8000-000000007346"), comment(document, "00000000-0000-4000-8000-000000007347"),
-		named("test.first"), named("test.second"),
+		model.ProjectUpdated.New(model.Event{ProjectKey: new("PP")}, alice, model.ProjectUpdatedEventPayload{}),
+		{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: alice, Payload: model.SpecSourceEventPayload{}},
 	}
 	for _, by := range []string{"Queue", "QueueRun"} {
 		tx, err := database.Pool.Begin(ctx)
