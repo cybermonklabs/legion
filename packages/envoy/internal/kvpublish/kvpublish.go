@@ -29,6 +29,19 @@ func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, 
 	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
+// UpdateHeaders conditionally stores value and the writer's headers. Headers in the server's Nats-
+// namespace and KV-Operation are refused, so they cannot replace the condition or remove another key.
+func UpdateHeaders(ctx context.Context, conn *nats.Conn, subject string, value []byte, fields map[string][]string, revision uint64) (uint64, error) {
+	header := expectedAt(revision)
+	for name, values := range fields {
+		if strings.HasPrefix(strings.ToLower(name), "nats-") || strings.EqualFold(name, operationHeader) {
+			return 0, fmt.Errorf("publish to %s: header %s is reserved for the store", subject, name)
+		}
+		header[name] = slices.Clone(values)
+	}
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header})
+}
+
 // UpdateExpiring is Update for a value that the stream removes once ttl, whole seconds, has passed.
 func UpdateExpiring(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64, ttl time.Duration) (uint64, error) {
 	header := expectedAt(revision)
@@ -43,6 +56,11 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	header := expectedAt(revision)
 	header.Set(operationHeader, deleteOperation)
 	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header})
+	return err
+}
+
+func Remove(ctx context.Context, conn *nats.Conn, subject string) error {
+	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: nats.Header{operationHeader: []string{deleteOperation}}})
 	return err
 }
 

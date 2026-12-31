@@ -227,6 +227,13 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   Then start the previous daemon with its matching plugin and worker image.
   This step is needed only when that previous daemon lacks the explicit `checkOpenedAt` request field.
 
+- `tree_stalled_notice_way_back.sql`, for a rollback below the release that tells a root's architect its tree has stopped.
+  That release queues the `tree-stalled` notice, sent after `stalled_tree_notice_hours` without movement while no agent of the tree is at work, as a `notice` row for the root's architect, where the release before queued a `controller_notice`.
+  The release before knows no `notice` of that kind, so such a row fails its decode at every attempt and is retried on its backoff for good, and while its retry is due later, that release's state read of the project fails on it (`pacedCatchUps` decodes every waiting `notice` row).
+  Run it with every daemon of the database stopped and before the earlier image is pinned.
+  It deletes that project's queued `tree-stalled` notices for an architect and, in the same statement, clears each of their roots' quiet-tree markers (`issues.tree_stalled_told_at`), so the earlier daemon tells the controller of each tree that is still quiet; it leaves a queued `controller_notice` of the kind, other notices and every other project's rows as they are.
+  What it costs is the notices that had not reached their architects: the controller is told of those trees again, by the rule of the release before.
+
 *The procedures below are retired: a rollback from this release meets no row they take.*
 Each is kept because a checkout of an older release still holds it, and its own release's rollback still runs it from that checkout.
 `stalled_merge_way_back.sql` takes `stalledMerges` off a queued controller tick; this release writes no such key (`record.ControllerTick` has none) and `20261228153529_admission_timer_notices_dropped` takes it off every queued tick it found, so no row of this release can carry it.

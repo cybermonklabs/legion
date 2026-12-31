@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  When the plugin's server was away for more than about half a minute, a session in a terminal did
+  not use a server that was started again: a person's message waited until the session itself was
+  started again. The session now finds the new server and first tells it what happened in the
+  meantime, so a Stop at that moment reaches the turn that runs. The message shows once where only
+  one terminal has the session open. After a `/clear` or a resume, a session did not find a server
+  that was started again at all, however short the time without one. It now does. It leaves the
+  server of another terminal alone, unless that terminal is in the same session. A terminal that had
+  resumed a session of another terminal also finds its own server once it goes on to a new session.
+  Outside tmux, a message that had waited over a minute for a running turn could come twice after
+  such a restart, as the person's words and as a card. With one terminal in the session it now comes
+  once.
+time: 2026-12-31T20:00:00Z
+custom:
+  Issue: INFRA-8612

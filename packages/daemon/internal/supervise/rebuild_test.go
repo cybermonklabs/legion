@@ -352,6 +352,11 @@ var rebuildFields = map[string]string{
 	"startMu":               "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
+	"cancelRow":             "kept: goes with cancelStart; the outbox row of the start in flight, since an end asked from an older row does not cut that start short",
+	"startGeneration":       "kept: goes with cancelStart; the generation of the start in flight, the one start a project release's cut names",
+	"startAttempt":          "kept: goes with cancelStart; the start in flight, which an end that names another start does not cut short",
+	"cutStartNoProcess":     "kept: the generation whose start a project release cut before it started a process, which the row does not record; the release's settle reads it",
+	"cutStartAttempt":       "kept: the start a project release cut; the cut stands only while that start is still the latest",
 	"turnOutcomeDecided":    "kept: a test's hook",
 	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
@@ -453,6 +458,7 @@ var rebuildFields = map[string]string{
 	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
 	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
 	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
+	"endAsk":                "kept: the request the decision acts on, which ended() of that decision records as the claim's end cause; the decision's close drops it",
 }
 
 func fieldValue(v reflect.Value, i int) any {

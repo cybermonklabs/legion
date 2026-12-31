@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -46,7 +45,9 @@ func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Confi
 func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	reopened, opened := reopenedPool(t, database.Pool, configure)
-	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
+	second := &store.Store{Pool: reopened}
+	second.FileSearch = database.FileSearch
+	return withTestDeadline(t, second), opened
 }
 
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {
@@ -91,44 +92,6 @@ func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
-}
-
-func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	last, since := counter.Count(), time.Now()
-	for time.Since(since) < quiet {
-		if time.Now().After(deadline) {
-			t.Fatalf("statements did not stop for %v within %v", quiet, within)
-		}
-		time.Sleep(20 * time.Millisecond)
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-	}
-}
-
-func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Duration, why string) {
-	t.Helper()
-	if strings.TrimSpace(why) == "" {
-		t.Fatal("storetest.AwaitQuietBecause needs a why: say which of the state, synctest.Wait and a later action's effect does not reach the code")
-	}
-	last, since := counter.Count(), time.Now()
-	testwait.Until(t, fmt.Sprintf("the statements counted to stop for %v (%s)", quiet, why), func() (int64, bool) {
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-		return last, time.Since(since) >= quiet
-	})
-}
-
-func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Duration, what string) {
-	t.Helper()
-	before := counter.Count()
-	time.Sleep(window)
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("%s: %d statements over %v, want none", what, made, window)
-	}
 }
 
 func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
