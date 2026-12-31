@@ -122,13 +122,13 @@ var (
 
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 const (
