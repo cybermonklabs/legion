@@ -13,7 +13,6 @@ go_library(
         "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
-        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
@@ -39,7 +38,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "census_test.go",
-        "generation_test.go",
         "main_test.go",
         "reads_test.go",
     ],
@@ -88,8 +86,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natslayout",
-        "//packages/envoy/rolegeneration",
-        "//packages/envoy/rolegeneration/rolegenerationtest",
         "@com_github_stretchr_testify//require",
         "@io_k8s_client_go//kubernetes",
     ],

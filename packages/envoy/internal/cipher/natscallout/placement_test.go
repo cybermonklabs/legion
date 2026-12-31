@@ -232,8 +232,9 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
-// a store without a step. The one exception is the hold's census user, placed in the system account
-// while the hold row reads held and refused otherwise.
+// a store without a step. Two users are the exception, both placed in the system account: the hold's
+// census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
+// is refused while the row reads held.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := hubServiceKinds(t)
@@ -241,7 +242,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
-		if kind == config.NATSOperator {
+		if kind == config.NATSOperator || kind == config.NATSConnectionCut {
 			continue
 		}
 		t.Run(string(kind), func(t *testing.T) {
@@ -277,6 +278,10 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
 		r.refusedAs(t, "operator_user_not_held", holdCensus)
 	})
+	t.Run("connection-cut", func(t *testing.T) {
+		r.setPhase(t, natsgrant.OperatorPhaseReleased)
+		require.Equal(t, "$SYS", r.account(t, connectionCut))
+	})
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
@@ -310,14 +315,19 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 			}
 			require.ElementsMatch(t, undecidedPlacements, undecided, "the reviewed placements at %s this auth service decides none of", step)
 			r := newPlacementRig(t, kinds...)
-			r.setPhase(t, natsgrant.OperatorPhaseHeld)
 			for _, row := range rows {
 				if slices.Contains(undecidedPlacements, row.Kind) {
 					continue
 				}
+				phase := natsgrant.OperatorPhaseHeld
+				if row.Kind == natsgrant.KindConnectionCut {
+					phase = natsgrant.OperatorPhaseReleased
+				}
+				r.setPhase(t, phase)
 				occupant := natslayout.Occupant{Kind: row.Kind, User: row.User}
 				require.Equal(t, row.Account, r.account(t, occupant, tag), "%+v at %s", occupant, step)
 			}
+			r.setPhase(t, natsgrant.OperatorPhaseHeld)
 			require.Equal(t, "$SYS", r.account(t, holdCensus), "the census user with no step tag")
 		})
 	}
@@ -507,15 +517,16 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 }
 
 // Under a step, the operator entry's user service sits in CLIENTS, which holds no store, so while
-// the hold row reads held it is answered with the prepare phase's grant and none of the rows only
-// the held phase adds: those go to each store account's operator user. With no step tag, its held
-// grant is the full list (natsgrant.Operator), as before any step, with the global account's side
-// of the first hold's moves (noTagOperatorGrant).
+// the hold row reads held it is answered with natsgrant.HeldClientsOperator and none of the rows only
+// the held phase adds: those go to each store account's operator user. Once the row reads released
+// again, it holds Operator(released) whole at the same step, the deletes of the role service's stores
+// included. With no step tag, its held grant is the full list (natsgrant.Operator), as before any
+// step, with the global account's side of the first hold's moves (noTagOperatorGrant).
 func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	t.Parallel()
-	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
+	clients := natsgrant.HeldClientsOperator()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
-	heldOnly := slices.DeleteFunc(slices.Clone(held.Publish), func(entry string) bool { return slices.Contains(prepare.Publish, entry) })
+	heldOnly := slices.DeleteFunc(slices.Clone(held.Publish), func(entry string) bool { return slices.Contains(clients.Publish, entry) })
 	require.NotEmpty(t, heldOnly, "the held phase adds no row")
 	r := newPlacementRig(t, config.NATSOperator)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
@@ -523,7 +534,7 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 		decision, user, refused := r.placed(t, operatorService, tag)
 		require.Nil(t, refused, "the operator's service user at %s", step)
 		require.Equal(t, "CLIENTS", user.Audience, "the operator's service user at %s", step)
-		require.Equal(t, prepare, decision.Grant, "the operator's service user's held grant at %s", step)
+		require.Equal(t, clients, decision.Grant, "the operator's service user's held grant at %s", step)
 		for _, row := range heldOnly {
 			require.NotContains(t, decision.Grant.Publish, row, "the operator's service user at %s", step)
 		}
@@ -532,6 +543,15 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	require.Nil(t, refused)
 	require.Equal(t, placementAccount, user.Audience)
 	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's held grant with no step tag")
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	for step, tag := range stepTags {
+		decision, _, refused := r.placed(t, operatorService, tag)
+		require.Nil(t, refused, "the operator's service user at %s after the hold", step)
+		require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), decision.Grant, "the operator's service user's grant at %s after the hold", step)
+		for _, store := range roleServiceStores {
+			require.Contains(t, decision.Grant.Publish, "$JS.API.STREAM.DELETE."+store, "the operator's service user at %s after the hold", step)
+		}
+	}
 }
 
 // with is grant with publish and subscribe added to its allow lists.
@@ -542,14 +562,16 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 }
 
 // The guard admits a grant that names a system subject only as the hold census's exact grant
-// (natsgrant.IsHoldCensus) placed in the system account, and places nothing else there. It
-// refuses the census's grant in any other account, the callout account included, whether that is
-// the configured account or a step's CLIENTS, the census's grant without its JSZ, and the census's
-// grant with anything added: a $NRG or a reply-inbox subscribe, any $SYS subscribe, or another
-// system request. It refuses the PING requests' wildcard form, the census's literals or its KICK in
-// another kind's grant, and another kind placed in $SYS. The one other exception is a connection's
-// request about its own login, in the exact grants of the role service's two sign-ins
-// (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
+// (natsgrant.IsHoldCensus) or as the connection cut's (natsgrant.IsConnectionCut), each placed in the
+// system account, and places nothing else there. It refuses the census's grant in any other account,
+// the callout account included, whether that is the configured account or a step's CLIENTS, the
+// census's grant without its JSZ, and the census's grant with anything added: a $NRG or a reply-inbox
+// subscribe, any $SYS subscribe, or another system request. It refuses the PING requests' wildcard
+// form, the census's literals or its KICK in another kind's grant, and another kind placed in $SYS. It
+// holds the connection cut's grant to the same: any other account, and any subject more or less, is
+// refused.
+// The one other exception is a connection's request about its own login, in the exact grants of the
+// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -557,6 +579,11 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
 	withoutJsz := census
 	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
+	cut := natsgrant.ConnectionCut()
+	cutWithoutKick := cut
+	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
+	cutPingWildcard := cut
+	cutPingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", "$SYS.REQ.SERVER.*.KICK"}
 	for _, row := range []struct {
 		name string
 		// account is the decision's; "" places it in the configured callout account.
@@ -577,6 +604,17 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
 		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
+		{"cut-in-sys", "$SYS", cut, true},
+		{"cut-in-callout-account", "", cut, false},
+		{"cut-in-clients", "CLIENTS", cut, false},
+		{"cut-in-another-account", "JETSTREAM", cut, false},
+		{"cut-with-ldm", "$SYS", with(cut, []string{"$SYS.REQ.SERVER.*.LDM"}, nil), false},
+		{"cut-with-accountz", "$SYS", with(cut, []string{"$SYS.REQ.SERVER.PING.ACCOUNTZ"}, nil), false},
+		{"cut-with-a-plain-publish", "$SYS", with(cut, []string{"notifications.example"}, nil), false},
+		{"cut-with-sys-subscribe", "$SYS", with(cut, nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"cut-with-inbox-subscribe", "$SYS", with(cut, nil, []string{"_INBOX.>"}), false},
+		{"cut-ping-wildcard", "$SYS", cutPingWildcard, false},
+		{"cut-without-kick", "$SYS", cutWithoutKick, false},
 		{"role-storage", "ROLE", natsgrant.RoleStorage(), true},
 		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
 		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
@@ -713,6 +751,9 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
 	for _, kind := range kinds {
+		if kind == config.NATSConnectionCut {
+			continue
+		}
 		if admitted := admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare}); len(admitted) > 0 {
 			grants[string(kind)] = admitted
 			occupants[string(kind)] = serviceOccupant(kind)
