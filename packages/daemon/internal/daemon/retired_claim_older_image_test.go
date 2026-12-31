@@ -45,7 +45,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
 	// An operator's deliver reaches a task worker only once Dispatch holds its task's report (reportTask).
-	rig.reportTask(issue)
+	rig.reportTask(t, issue)
 
 	older := api.DaemonAPIVersion() - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {

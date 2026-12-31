@@ -251,7 +251,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
-	r.reportTask(issue)
+	r.reportTask(t, issue)
 	at, status := phase.Done, "done"
 	var until *time.Time
 	if standing == "verifying" {

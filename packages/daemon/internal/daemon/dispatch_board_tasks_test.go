@@ -750,48 +750,50 @@ func (a *liveTaskAttempt) latest() *liveTaskLaunch {
 // The board stores both events at the issue's next two revisions and publishes them as Dispatch's outbox does
 // (publishLocked). The snapshot answers the receipt as the attempt's report, so the attempt may confirm no launch
 // (workflowstore/task_custody.go:318), and its pass stands (passStands). Dispatch keeps a report on a closed issue as
-// historical (workflow_tasks.go:1334), which this board does not model, so it takes none.
-func (b *liveDispatch) reportTask(key, role, head string) report.Receipt {
+// historical (workflow_tasks.go:1334), which this board does not model, so it takes none. Each failure of the report
+// and of its publication goes through t, the test that asked for it.
+func (b *liveDispatch) reportTask(t testing.TB, key, role, head string) report.Receipt {
+	t.Helper()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	work := b.taskWork[key]
 	if work == nil {
-		b.t.Fatalf("report the %s task of %s, an issue whose plan the board holds no task of", role, key)
+		t.Fatalf("report the %s task of %s, an issue whose plan the board holds no task of", role, key)
 	}
 	if b.issues[key].status == record.DoneStatus {
-		b.t.Fatalf("report the %s task of %s, a closed issue, whose report Dispatch keeps as historical", role, key)
+		t.Fatalf("report the %s task of %s, a closed issue, whose report Dispatch keeps as historical", role, key)
 	}
 	if _, fed := b.fed[key]; !fed {
-		b.t.Fatalf("report the %s task of %s, whose log the board does not feed", role, key)
+		t.Fatalf("report the %s task of %s, whose log the board does not feed", role, key)
 	}
 	i := slices.IndexFunc(work.slots, func(slot *liveTaskSlot) bool { return slot.task.Role == role && slot.task.ChildIssue == "" })
 	if i < 0 {
-		b.t.Fatalf("report the %s task of %s, whose plan holds no task of that role", role, key)
+		t.Fatalf("report the %s task of %s, whose plan holds no task of that role", role, key)
 	}
 	slot := work.slots[i]
 	attempt := work.attempt(slot.attempt)
 	if attempt == nil || attempt.report != nil {
-		b.t.Fatalf("report the %s task of %s: no current attempt without a report holds it (%+v)", role, key, attempt)
+		t.Fatalf("report the %s task of %s: no current attempt without a report holds it (%+v)", role, key, attempt)
 	}
 	launch := attempt.latest()
 	if launch == nil || launch.retired || launch.session == "" || launch.bindingID == "" {
-		b.t.Fatalf("report the %s task of %s: attempt %s holds no bound launch with a session (%+v)", role, key, attempt.id, launch)
+		t.Fatalf("report the %s task of %s: attempt %s holds no bound launch with a session (%+v)", role, key, attempt.id, launch)
 	}
 	commit := launch.placement.Revision
 	if !commitid.Valid(commit) {
 		commit = head
 	}
 	if !commitid.Valid(commit) {
-		b.t.Fatalf("report the %s task of %s: neither the launch's placed revision %q nor the head %q is an exact commit", role, key, launch.placement.Revision, head)
+		t.Fatalf("report the %s task of %s: neither the launch's placed revision %q nor the head %q is an exact commit", role, key, launch.placement.Revision, head)
 	}
 	summary := "The " + role + " task of " + key + " is done."
 	body, err := json.Marshal(map[string]string{"summary": summary, "commit": commit})
 	if err != nil {
-		b.t.Fatalf("encode the handoff of the %s task of %s: %v", role, key, err)
+		t.Fatalf("encode the handoff of the %s task of %s: %v", role, key, err)
 	}
 	phase := report.HandoffPhase(role)
 	if phase == "" {
-		b.t.Fatalf("report the %s task of %s, a role whose report carries no handoff, which the board does not model", role, key)
+		t.Fatalf("report the %s task of %s, a role whose report carries no handoff, which the board does not model", role, key)
 	}
 	receipt := report.Receipt{ID: fmt.Sprintf("00000000-0000-4000-8002-%012d", len(b.reportReceipts)+1), Issue: key, Run: attempt.id,
 		Launch: launch.number, Session: launch.session, Status: report.Accepted,
@@ -821,11 +823,11 @@ func (b *liveDispatch) reportTask(key, role, head string) report.Receipt {
 	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, "handoff.recorded", author, func() map[string]any {
 		return map[string]any{"handoff_id": receipt.HandoffID, "phase": phase, "version": receipt.HandoffVersion}
 	})
-	b.publishLocked(b.t, key, "handoff.recorded", raw, id)
+	b.publishLocked(t, key, "handoff.recorded", raw, id)
 	_, raw, id = b.writeEventLocked(key, b.lastSeq(key)+1, report.Event, author, func() map[string]any {
 		return map[string]any{"run": attempt.id, "receipt": receipt.ID}
 	})
-	b.publishLocked(b.t, key, report.Event, raw, id)
+	b.publishLocked(t, key, report.Event, raw, id)
 	return receipt
 }
 
