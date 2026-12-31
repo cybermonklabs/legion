@@ -354,7 +354,7 @@ def prior_results(repository, run, attempt, client):
                         continue
                     raise Unreadable(record.message)
                 mismatch = None
-                if record.attempt > earlier:
+                if record.attempt != job.get('run_attempt'):
                     mismatch = 'the log belongs to a later attempt'
                 elif not matches_job(record, job.get('name')):
                     mismatch = 'the log belongs to a different job'
