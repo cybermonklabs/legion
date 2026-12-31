@@ -267,19 +267,17 @@ func admitEventLogReader(t *testing.T, rig *testserver.PrivateProjectRig, reader
 // TestTheEventLogLeavesOutEveryControllerFeed: the commit of an issue created in a project whose
 // controller a daemon published stores a controller.feed event, in a public project and in a private
 // one alike, and neither version of the event log returns one to any reader: not in a page, not at a
-// cut, and not as the one event of a page that starts or ends beside it. Each reader still reads, of
-// each project it sees, the issue's events before and after its feed, and every
-// github_repository.invalidated event, the one whose actor is the feed's own among them.
+// cut, and not as the one event of a page that starts or ends beside it. Every page holds exactly the
+// other events it should: the issues' events before and after their feeds and every
+// github_repository.invalidated event, the one whose actor is the feed's own among them. The log's
+// routes answer no restricted member and narrow no row by project (SightUntilPrivateForAPI), so each
+// reader here reads both projects' events.
 func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig, readers := newEventLogRig(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	public, private := apitest.BrokerTestProject, apitest.PrivateTestProject
-	sees := map[string][]string{
-		"the server": {public, private}, "the private project's owner": {public, private},
-		"a member outside the private project": {public}, "a token cut to one project": {public},
-		"a token naming the private project": {private}, "the shared token": {public}, "a service account": {public},
-	}
+	projects := []string{public, private}
 	serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	for _, extra := range []eventLogReader{
 		{name: "a token naming the private project", request: func(target string) *http.Request {
@@ -351,19 +349,27 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 	}
 	var system []int64
 	for _, actor := range []model.Actor{{Kind: "system", ID: "github-events"}, model.ControllerFeedActor} {
-		apitest.AccessWrite(t, rig.Database, "append a repository's invalidation as "+actor.ID, func(tx pgx.Tx) error {
-			_, err := rig.Deps.Events.Append(t.Context(), tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Actor: actor,
+		var appended model.Event
+		apitest.AccessWrite(t, rig.Database, "append a repository's invalidation as "+actor.ID, func(tx pgx.Tx) (err error) {
+			appended, err = rig.Deps.Events.Append(t.Context(), tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Actor: actor,
 				Payload: wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
 			return err
 		})
-		system = append(system, apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events where type = $1`,
-			wireevents.GitHubRepositoryInvalidatedEvent))
+		if appended.ID == 0 {
+			t.Fatalf("the repository's invalidation as %s was appended with no id", actor.ID)
+		}
+		system = append(system, appended.ID)
 	}
 	testserver.SettleServed(t, rig.Served)
 	head := apitest.EventHead(t, rig.Database)
 	feeds := []int64{written[public].feed, written[private].feed}
 
-	check := func(what string, events []apitest.FeedEvent, exact bool, want []int64, absent ...int64) {
+	ordinary := slices.Clone(system)
+	for _, project := range projects {
+		ordinary = append(ordinary, written[project].created, written[project].renamed)
+	}
+	slices.Sort(ordinary)
+	check := func(what string, events []apitest.FeedEvent, want []int64) {
 		t.Helper()
 		ids := make([]int64, 0, len(events))
 		for _, event := range events {
@@ -372,13 +378,11 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 			}
 			ids = append(ids, event.ID)
 		}
-		missing := slices.ContainsFunc(want, func(id int64) bool { return !slices.Contains(ids, id) })
-		extra := slices.ContainsFunc(absent, func(id int64) bool { return slices.Contains(ids, id) })
-		if missing || extra || exact && !slices.Equal(ids, want) {
-			t.Errorf("%s returned events %v, want %v (exactly: %t) and none of %v", what, ids, want, exact, absent)
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s returned events %v, want exactly %v", what, ids, want)
 		}
 	}
-	read := func(what string, events []model.Event, err error, exact bool, want ...int64) {
+	read := func(what string, events []model.Event, err error, want ...int64) {
 		t.Helper()
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
@@ -387,46 +391,38 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 		for index, event := range events {
 			page[index] = apitest.FeedEvent{ID: event.ID, Type: event.Type}
 		}
-		check(what, page, exact, want)
+		check(what, page, want)
 	}
 	type route struct {
-		target       string
-		v2, exact    bool
-		cut          string
-		want, absent []int64
+		target string
+		v2     bool
+		cut    string
+		want   []int64
 	}
 	for _, reader := range readers {
-		seen, held := sees[reader.name]
-		if !held {
-			t.Fatalf("no row says which projects %s sees", reader.name)
-		}
-		want := slices.Clone(system)
-		for _, project := range seen {
-			want = append(want, written[project].created, written[project].renamed)
-		}
 		logged, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, since, head, core.MaxEventReplay)
-		read(reader.name+" reading the log", logged, err, false, want...)
-		for _, project := range seen {
+		read(reader.name+" reading the log", logged, err, ordinary...)
+		for _, project := range projects {
 			first, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, written[project].created, head, 1)
-			read(fmt.Sprintf("%s reading one event after %d", reader.name, written[project].created), first, err, true, written[project].renamed)
+			read(fmt.Sprintf("%s reading one event after %d", reader.name, written[project].created), first, err, written[project].renamed)
 		}
 		if reader.request == nil {
 			continue
 		}
 		routes := []route{
-			{target: fmt.Sprintf("/api/v1/events/log?after=%d", since), want: want},
-			{target: fmt.Sprintf("/api/v2/events?after=%d", since), v2: true, want: want},
+			{target: fmt.Sprintf("/api/v1/events/log?after=%d", since), want: ordinary},
+			{target: fmt.Sprintf("/api/v2/events?after=%d", since), v2: true, want: ordinary},
 		}
-		for _, project := range seen {
+		for _, project := range projects {
 			at, cut := written[project], cuts[project]
+			atCut := slices.DeleteFunc(slices.Clone(ordinary), func(id int64) bool { return id > at.created })
 			routes = append(routes,
-				route{target: fmt.Sprintf("/api/v1/events/log?limit=1&after=%d", at.created), exact: true, want: []int64{at.renamed}},
-				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d", at.created), v2: true, exact: true, want: []int64{at.renamed}},
-				route{target: fmt.Sprintf("/api/v2/events?limit=1&before=%d", at.renamed), v2: true, exact: true, want: []int64{at.created}},
-				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d&before=%d", at.created, at.renamed), v2: true, exact: true},
-				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", since), cut), cut: cut.String(),
-					want: []int64{at.created}, absent: []int64{at.renamed}},
-				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", at.created), cut), cut: cut.String(), exact: true},
+				route{target: fmt.Sprintf("/api/v1/events/log?limit=1&after=%d", at.created), want: []int64{at.renamed}},
+				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d", at.created), v2: true, want: []int64{at.renamed}},
+				route{target: fmt.Sprintf("/api/v2/events?limit=1&before=%d", at.renamed), v2: true, want: []int64{at.created}},
+				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d&before=%d", at.created, at.renamed), v2: true, want: []int64{}},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", since), cut), cut: cut.String(), want: atCut},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", at.created), cut), cut: cut.String(), want: []int64{}},
 			)
 		}
 		for _, route := range routes {
@@ -441,7 +437,7 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 			} else {
 				page = apitest.DecodeBody[[]apitest.FeedEvent](t, response)
 			}
-			check(reader.name+" reading "+route.target, page, route.exact, route.want, route.absent...)
+			check(reader.name+" reading "+route.target, page, route.want)
 		}
 	}
 }
