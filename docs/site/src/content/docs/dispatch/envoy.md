@@ -1256,9 +1256,10 @@ topics.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
 session's id, from one read of the listener's session copy: each session comes once, however
-sessions register, leave or change meanwhile. With `include=unresponsive` that holds also for the
-sessions that run with no entry in the copy, which the listener reads from their records: those name
-no directory and no machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
+sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
+no entry in the copy. The listener reads those from their records after it has read the copy, so a
+session that registers again during the request can be missing. They name no directory and no
+machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
 and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the

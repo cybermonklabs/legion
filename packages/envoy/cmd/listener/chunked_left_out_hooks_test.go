@@ -182,6 +182,10 @@ func TestAPrincipalClearNeverPromotesASynthesizedManifestWildcard(t *testing.T) 
 				return nil
 			})
 			t.Cleanup(func() { clearing.known.SetRegistrationWriteFault(nil) })
+			standing, found, err := clearing.deps.sessions.ReadEntry(testwait.Context(t), s.id)
+			if err != nil || !found || standing.AdmissionToken == "" {
+				t.Fatalf("read the entry of the prior principal's registration: admission %q, found %t, %v", standing.AdmissionToken, found, err)
+			}
 			entryFault.arm(s.id, fmt.Errorf("the new principal's entry is refused after its admission: %w", bus.ErrRefused))
 			body := s.body.with("title", "the new registration never recorded").with("capabilities", []string{"not-recorded"})
 			got := clearing.send(http.MethodPost, subscribeRoute, s.encoded(t, body), &next)
@@ -193,8 +197,8 @@ func TestAPrincipalClearNeverPromotesASynthesizedManifestWildcard(t *testing.T) 
 			if revision <= originalRevision || record.Principal != "" || record.PrincipalRecorded {
 				t.Fatalf("the admission did not clear the old principal: revision %d -> %d, %+v", originalRevision, revision, record)
 			}
-			if record.Title != original.Title || !slices.Equal(record.Capabilities, original.Capabilities) || record.LastSeen != original.LastSeen || record.KeyThumbprint != original.KeyThumbprint || record.ProofHash != original.ProofHash || record.Scope == nil || record.Scope.Principal() != original.Scope.Principal() || record.Scope.Registration() != original.Scope.Registration() || !slices.Equal(record.ScopeProjects(), original.ScopeProjects()) || record.ScopeRecorded() {
-				t.Errorf("the principal clear changed safe head metadata: before %+v, after %+v", original, record)
+			if record.Title != original.Title || !slices.Equal(record.Capabilities, original.Capabilities) || record.LastSeen != original.LastSeen || record.KeyThumbprint != original.KeyThumbprint || record.ProofHash != original.ProofHash || record.Scope == nil || record.Scope.Principal() != original.Scope.Principal() || record.Scope.Registration() != standing.AdmissionToken || !slices.Equal(record.ScopeProjects(), original.ScopeProjects()) || record.ScopeRecorded() {
+				t.Errorf("the principal clear changed safe head metadata: before %+v, after %+v; want the scope to name the standing entry's admission %q", original, record, standing.AdmissionToken)
 			}
 			if damaged && len(record.Topics) != 0 {
 				t.Errorf("the damaged clear promoted unverified summary topics %v; want none", record.Topics)

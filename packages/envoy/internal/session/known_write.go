@@ -106,9 +106,7 @@ func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSe
 		topics := slices.DeleteFunc(slices.Clone(held.rowTopics), func(topic string) bool {
 			return !slices.Contains(next.Topics, topic) && !slices.Contains(w.restored, topic)
 		})
-		if len(topics) > len(next.Topics) {
-			next.Topics, changed = topics, true
-		}
+		next.Topics, changed = topics, true
 	}
 	seen := (w.rowChanged || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds()) && !expired && next.ScopeRecorded() && next.covers(w.registration)
 	if seen {

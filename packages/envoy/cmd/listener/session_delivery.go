@@ -1512,10 +1512,14 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 }
 
 func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	entry, _ := d.sessions.Get(sessionID)
+	entry, copyErr := d.sessions.Get(sessionID)
 	if len(restored) > 0 {
-		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
+		stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+		switch {
+		case err == nil && found:
 			entry = stored
+		case copyErr != nil:
+			entry = d.sessions.LastSeenEntry(sessionID)
 		}
 	}
 	judged := false

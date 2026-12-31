@@ -319,6 +319,178 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 	}
 }
 
+func (c *accessCase) openBuckets(t *testing.T, onRows, onEntries, onRecords func(bus.KeyValue) bus.KeyValue) {
+	t.Helper()
+	conn := c.rig.harness.client.Conn
+	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithBucketWrap(onRows))
+	if err != nil {
+		t.Fatalf("open the listener's interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1), session.WithSessionBucketWrap(onEntries))
+	if err != nil {
+		t.Fatalf("open the listener's session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	c.rig.deps.registry, c.rig.deps.sessions = registry, sessions
+	c.rig.deps.known = openKnownSessionsOn(t, conn, time.Now, session.WithKnownSessionBucketWrap(onRecords))
+}
+
+func (c *accessCase) requireRowFollowsPriv(t *testing.T, want bool) {
+	t.Helper()
+	row, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+	if follows := slices.Contains(row.Topics, c.topics("PRIV")[0]); err != nil || follows != want {
+		t.Fatalf("the session's row names %v (%v); want PRIV's records among them: %t", row.Topics, err, want)
+	}
+}
+
+// TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt: a refused registration removes
+// PRIV's topic from the session's row while a newer registration, whose token names both projects, is
+// about to write its record. The newer one completes its record from the row without the topic, and the
+// refused one then stores the topic again. The record names it again, also where the session stops
+// before the refused registration completes the record, since a stopped session sends no heartbeat that
+// would repair it.
+func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T) {
+	t.Parallel()
+	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	for _, row := range []struct {
+		name  string
+		stops bool
+	}{
+		{"the session goes on", false},
+		{"the session stops once the topic is stored again", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var armed, started, reached, removed, newerEnded, restored, stopped atomic.Bool
+			atRecord, release := make(chan struct{}), make(chan struct{})
+			ended := make(chan *httptest.ResponseRecorder, 1)
+			var newer *httptest.ResponseRecorder
+			records := &bucketWriteProbe{beforeSend: func(_, key string) error {
+				if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
+					close(atRecord)
+					<-release
+				}
+				return nil
+			}}
+			entries := &knownLeaderReads{}
+			const firstReadAfterTheTopicIsJudgedAgain = 2
+			stop := func(_ context.Context, read int) error {
+				if read != firstReadAfterTheTopicIsJudgedAgain {
+					return nil
+				}
+				if err := c.rig.deps.sessions.Delete(testwait.Context(t), accessSession); err != nil {
+					t.Fatalf("stop the session: %v", err)
+				}
+				testwait.Eventually(t, "the listener's copy to drop the stopped session's entry", func() bool {
+					_, err := c.rig.deps.sessions.Get(accessSession)
+					return err != nil
+				})
+				stopped.Store(true)
+				return nil
+			}
+			rows := &bucketWriteProbe{beforeUpdate: func(key string) {
+				if key != accessSession || !armed.Load() || !started.CompareAndSwap(false, true) {
+					return
+				}
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				go func() {
+					ended <- c.rig.subscribe(t, c.token(both...), accessSession, c.topics(both...)...)
+				}()
+				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord)
+			}, after: func(write observedBucketWrite) {
+				switch {
+				case write.key != accessSession || !reached.Load():
+				case removed.CompareAndSwap(false, true):
+					close(release)
+					newer = testwait.Receive(t, "the newer registration to end", ended)
+					c.requireRecordFollowsPriv(t, false)
+					newerEnded.Store(true)
+				case newerEnded.Load() && restored.CompareAndSwap(false, true) && row.stops:
+					entries.arm(accessSession, stop, nil)
+				}
+			}}
+			c.openBuckets(t, rows.wrap, entries.wrap, records.wrap)
+			entries.openBucket(t, c.rig.url, bus.SessionBucket)
+			c.registerForProof(t, both...)
+			c.requireRecordFollowsPriv(t, true)
+
+			armed.Store(true)
+			c.rig.harness.sessionClock.Advance(time.Millisecond)
+			refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
+
+			if !restored.Load() || stopped.Load() != row.stops {
+				t.Fatalf("UNKNOWN: the refused registration stored the topic again: %t; the session stopped: %t, want %t", restored.Load(), stopped.Load(), row.stops)
+			}
+			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
+			requireStatus(t, newer, http.StatusOK, "the newer registration")
+			if !row.stops {
+				c.requireStoredProjects(t, both...)
+			}
+			c.requireRowFollowsPriv(t, true)
+			c.requireRecordFollowsPriv(t, true)
+		})
+	}
+}
+
+// TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow: a refused registration has removed PRIV's
+// topic and cannot read the session's entry, so it stores the topic again, and the row can refuse that
+// write. It answers 503, and the session's record names what the row holds.
+func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
+	t.Parallel()
+	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	for _, row := range []struct {
+		name             string
+		unread, restores bool
+	}{
+		{"control: every read and write is answered", false, false},
+		{"the topic is stored again", true, true},
+		{"the row refuses the topic", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var armed, removed atomic.Bool
+			entries := &knownLeaderReads{}
+			rows := &bucketWriteProbe{beforeSend: func(_, key string) error {
+				if key == accessSession && removed.Load() && !row.restores {
+					return fmt.Errorf("the row's second write: %w", bus.ErrRefused)
+				}
+				return nil
+			}, after: func(write observedBucketWrite) {
+				if write.key != accessSession || !armed.Load() || !removed.CompareAndSwap(false, true) || !row.unread {
+					return
+				}
+				entries.arm(accessSession, func(_ context.Context, read int) error {
+					if read > 1 {
+						return nil
+					}
+					return natsgo.ErrTimeout
+				}, nil)
+			}}
+			c.openBuckets(t, rows.wrap, entries.wrap, func(kv bus.KeyValue) bus.KeyValue { return kv })
+			entries.openBucket(t, c.rig.url, bus.SessionBucket)
+			c.registerForProof(t, both...)
+
+			armed.Store(true)
+			c.rig.harness.sessionClock.Advance(time.Millisecond)
+			refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
+
+			if !removed.Load() {
+				t.Fatal("UNKNOWN: the refused registration removed no topic")
+			}
+			want := http.StatusForbidden
+			if row.unread {
+				want = http.StatusServiceUnavailable
+			}
+			requireStatus(t, refused, want, "the registration that asks for a project its token does not name")
+			c.requireRowFollowsPriv(t, row.restores)
+			c.requireRecordFollowsPriv(t, row.restores)
+		})
+	}
+}
+
 // TestATopicStoredAgainIsOneThatTheSessionMayRead: a session follows INFRA's and PRIV's records, and a
 // registration of it with a token for INFRA alone is refused and removes PRIV's topic. The session
 // leaves PRIV with a newer registration before the topic is stored again, or with a role claim right
