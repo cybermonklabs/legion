@@ -1366,6 +1366,8 @@ A page waits for no event that another transaction holds, since an older publish
 It copies the free events, keeps the cursor in front of the held one and tries again after 250 milliseconds.
 At the 40th try for one event the pass logs `dispatch: seed event delivery state` with that event's id at ERROR and ends, and a later pass tries again.
 An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
+An append writes its event's state row in its own statement, and an older build's append gets it from the bridge.
+The bridge queues either event from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
 The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
 Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
 The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.

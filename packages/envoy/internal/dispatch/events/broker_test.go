@@ -794,7 +794,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 	}
 }
 
-func seedEventOwners(t *testing.T, database *store.Store) string {
+func seedEventOwners(t testing.TB, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `

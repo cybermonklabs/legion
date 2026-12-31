@@ -67,6 +67,7 @@ SMALL_PARTS = {
         "TestTheBacklogServesAnAgeToItsFraction",
     ],
     "outbox_delivery_state_test": [
+        "TestDeliveryStateAppendSchedulesItsEventOnce",
         "TestDeliveryStateBridgePreservesOldWriterAndRollback",
         "TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions",
         "TestDeliveryStateControllerWakeInBothPhases",

@@ -733,14 +733,14 @@ func TestDeliveryStateInsertScheduleWorksWithEveryTriggerPair(t *testing.T) {
 							t.Fatal(err)
 						}
 						assertInsertedDeliverySchedule(t, database, id, row.queued, row.publication)
-						before := deliveryScheduleVersion(t, database, id)
+						before := deliveryScheduleVersion(t, database.Pool, id)
 						if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 							_, err := tx.Exec(t.Context(), `select event_delivery_schedule($1)`, id)
 							return err
 						}); err != nil {
 							t.Fatal(err)
 						}
-						if after := deliveryScheduleVersion(t, database, id); after != before {
+						if after := deliveryScheduleVersion(t, database.Pool, id); after != before {
 							t.Fatalf("queue-expression drift or redundant scheduling rewrote queue/publication rows: before=%v after=%v", before, after)
 						}
 					})
@@ -795,10 +795,10 @@ func assertInsertedDeliverySchedule(t *testing.T, database *store.Store, id int6
 	}
 }
 
-func deliveryScheduleVersion(t *testing.T, database *store.Store, id int64) [2]string {
+func deliveryScheduleVersion(t *testing.T, reader store.Queryer, id int64) [2]string {
 	t.Helper()
 	var version [2]string
-	if err := database.Pool.QueryRow(t.Context(), `select
+	if err := reader.QueryRow(t.Context(), `select
 		coalesce((select jsonb_build_array(q.xmin::text, to_jsonb(q))::text from event_delivery_queue q where id = $1), 'missing'),
 		coalesce((select jsonb_build_array(p.xmin::text, to_jsonb(p))::text from event_delivery_publications p where id = $1), 'missing')`,
 		id).Scan(&version[0], &version[1]); err != nil {
@@ -837,6 +837,100 @@ func TestDeliveryStateInsertKeepsPreexistingPublishedStateAuthoritative(t *testi
 	}
 	if after != before || queued != 0 {
 		t.Fatalf("unconditional insert return ignored conflicting published state: before=%s after=%s queued=%d", before, after, queued)
+	}
+}
+
+func TestDeliveryStateAppendSchedulesItsEventOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	if _, err := database.Pool.Exec(t.Context(), `select nextval('events_id_seq')`); err != nil {
+		t.Fatal(err)
+	}
+	issue, alice := model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"}
+	comment := issue
+	comment.Type, comment.Actor = "comment.created", alice
+	comment.Payload = model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000000001", Body: "Queued once."}}
+	pending := model.SubscriptionRemoveRequested.New(issue, alice, model.SubscriptionRemovedEventPayload{SessionID: "session-asked", Pending: true})
+	withdrawn := model.MessageWithdrawn.New(issue, alice, model.MessageWithdrawnEventPayload{})
+	for _, row := range []struct {
+		name     string
+		before   []string
+		appended []model.Event
+		calls    *int
+		queued   int
+	}{
+		{name: "an append", appended: []model.Event{comment}, calls: new(0), queued: 1},
+		{name: "a run of appends in one statement", appended: []model.Event{comment, comment, comment}, calls: new(0), queued: 1},
+		{name: "an append once legacy writes are off", before: []string{`update event_delivery_rollout set legacy_writes = false`},
+			appended: []model.Event{comment}, calls: new(0), queued: 1},
+		{name: "an older build's append", calls: new(0), queued: 1},
+		{name: "an append over a state row with another retry time", before: []string{
+			`insert into event_delivery_state (id, next_attempt_at) select last_value + 1, now() + interval '1 hour' from events_id_seq`,
+		}, appended: []model.Event{comment}, calls: new(1), queued: 1},
+		{name: "an append over the state and queue rows of an earlier event", before: []string{
+			`insert into event_delivery_state (id) select last_value + 1 from events_id_seq`,
+			`insert into event_delivery_queue (id, owner, feed, created_at) select last_value + 1, 'T-9', true, now() - interval '1 day' from events_id_seq`,
+		}, appended: []model.Event{comment}, calls: new(1), queued: 1},
+		{name: "a pending append", appended: []model.Event{pending}},
+		{name: "an append stored as published", appended: []model.Event{withdrawn}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			for _, statement := range append([]string{`set local track_functions = 'pl'`}, row.before...) {
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			schedules := func() (calls int) {
+				t.Helper()
+				if err := tx.QueryRow(t.Context(), `select coalesce(sum(calls), 0)::int from pg_stat_xact_user_functions
+					where schemaname = 'public' and funcname = 'event_delivery_schedule'`).Scan(&calls); err != nil {
+					t.Fatal(err)
+				}
+				return calls
+			}
+			before := schedules()
+			var ids []int64
+			if row.appended == nil {
+				var id int64
+				if err := tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+					values ('T-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', true) returning id`).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, id)
+			} else if err := store.RunWrite(t.Context(), tx, func(batch *store.WriteBatch) error {
+				return events.NewBroker().OwnerAppends(batch).QueueRun(row.appended, func(event model.Event) { ids = append(ids, event.ID) })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if calls := schedules() - before; row.calls != nil && calls != *row.calls {
+				t.Errorf("the append of %d events ran event_delivery_schedule %d times, want %d", len(ids), calls, *row.calls)
+			}
+			for _, id := range ids {
+				var stated bool
+				var queued, publications int
+				if err := tx.QueryRow(t.Context(), `select exists (select from event_delivery_state where id = $1),
+					(select count(*) from event_delivery_queue where id = $1),
+					(select count(*) from event_delivery_publications where id = $1)`, id).Scan(&stated, &queued, &publications); err != nil {
+					t.Fatal(err)
+				}
+				if !stated || queued != row.queued || publications != 0 {
+					t.Errorf("event %d has a state row: %t, %d queue rows and %d publications, want a state row, %d and none", id, stated, queued, publications, row.queued)
+				}
+				left := deliveryScheduleVersion(t, tx, id)
+				if _, err := tx.Exec(t.Context(), `select event_delivery_schedule($1)`, id); err != nil {
+					t.Fatal(err)
+				}
+				if scheduled := deliveryScheduleVersion(t, tx, id); scheduled != left {
+					t.Errorf("the append left event %d the queue and publication rows %v, where a schedule of it writes %v", id, left, scheduled)
+				}
+			}
+		})
 	}
 }
 

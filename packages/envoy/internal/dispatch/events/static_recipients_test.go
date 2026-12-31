@@ -120,22 +120,24 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	requireStaticIntents(t, "after its rollback,", intents, marked, nil, false)
 }
 
-func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t *testing.T) {
+func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		broker   *Broker
+		queue    func(*OwnerAppender, []model.Event, func(model.Event)) error
 		recorded bool
 		inserts  int
 	}{
-		{name: "recipients recorded", broker: NewBroker().RecordRecipients(), recorded: true, inserts: 3},
-		{name: "recipients not recorded", broker: NewBroker(), inserts: 1},
+		{name: "one at a time, recipients recorded", broker: NewBroker().RecordRecipients(), queue: queueEach, recorded: true, inserts: 10},
+		{name: "in runs, recipients recorded", broker: NewBroker().RecordRecipients(), queue: (*OwnerAppender).QueueRun, recorded: true, inserts: 8},
+		{name: "in runs, recipients not recorded", broker: NewBroker(), queue: (*OwnerAppender).QueueRun, inserts: 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
-			seedEventOwners(t, database)
+			artifactID := seedEventOwners(t, database)
 			const routed = "session-run-route"
 			if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'PP-1'`, "session:"+routed); err != nil {
 				t.Fatalf("route PP-1 to %s: %v", routed, err)
@@ -144,17 +146,24 @@ func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t
 				t.Fatalf("leave the delivery state to the append's own statement: %v", err)
 			}
 			alice := model.Actor{Kind: "user", ID: "alice"}
-			comment := func(kind string) model.Event {
-				return model.Event{
-					IssueKey: new("PP-1"), Type: kind, Actor: alice,
-					Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000007361", Body: "The route reads this."}},
-				}
+			issue, document, project := model.Event{IssueKey: new("PP-1")}, model.Event{ArtifactID: new(artifactID)}, model.Event{ProjectKey: new("PP")}
+			comment := func(owner model.Event, kind string) model.Event {
+				owner.Type, owner.Actor = kind, alice
+				owner.Payload = model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000007361", Body: "The route reads this."}}
+				return owner
 			}
-			withdrawn := model.MessageWithdrawn.New(model.Event{IssueKey: new("PP-1")}, alice, model.MessageWithdrawnEventPayload{})
+			undeclared := func(kind string) model.Event {
+				event := project
+				event.Type, event.Actor, event.Payload = kind, alice, map[string]any{"kind": kind}
+				return event
+			}
+			withdrawn := model.MessageWithdrawn.New(issue, alice, model.MessageWithdrawnEventPayload{})
 			planned := []model.Event{
-				comment("comment.anchor_refreshed"), withdrawn,
-				comment("comment.created"),
-				withdrawn, comment("comment.anchor_refreshed"),
+				comment(issue, "comment.anchor_refreshed"), withdrawn,
+				comment(issue, "comment.created"), comment(issue, "comment.created"),
+				withdrawn, comment(issue, "comment.anchor_refreshed"),
+				comment(document, "comment.created"), comment(document, "comment.created"),
+				undeclared("test.first"), undeclared("test.second"),
 			}
 
 			log := &statementLog{}
@@ -167,12 +176,12 @@ func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t
 			since := log.mark()
 			var appended []model.Event
 			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-				return test.broker.OwnerAppends(batch).QueueRun(planned, func(event model.Event) { appended = append(appended, event) })
+				return test.queue(test.broker.OwnerAppends(batch), planned, func(event model.Event) { appended = append(appended, event) })
 			}); err != nil {
-				t.Fatalf("append the run: %v", err)
+				t.Fatalf("append the events: %v", err)
 			}
 			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the run: %v", err)
+				t.Fatalf("commit the events: %v", err)
 			}
 			if inserts := log.count(since, "insert into events ("); inserts != test.inserts {
 				t.Errorf("the %d events were written by %d inserts, want %d", len(planned), inserts, test.inserts)
@@ -181,9 +190,15 @@ func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t
 				t.Fatalf("%d callbacks for %d events", len(appended), len(planned))
 			}
 
+			ownerSeqs := map[string]int{}
 			for index, event := range appended {
-				if event.Type != planned[index].Type || event.Seq != index+1 {
-					t.Errorf("callback %d is %s at sequence %d, want %s at %d", index, event.Type, event.Seq, planned[index].Type, index+1)
+				owner, err := eventOwnerKey(planned[index])
+				if err != nil {
+					t.Fatalf("name the owner of event %d: %v", index, err)
+				}
+				ownerSeqs[owner]++
+				if event.Type != planned[index].Type || event.Seq != ownerSeqs[owner] {
+					t.Errorf("callback %d is %s at sequence %d, want %s at %d", index, event.Type, event.Seq, planned[index].Type, ownerSeqs[owner])
 				}
 				var stated, sameTime, published, queued bool
 				if err := database.Pool.QueryRow(ctx, `
@@ -198,7 +213,7 @@ func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t
 						index, event.Type, stated, sameTime, published, queued, complete, !complete)
 				}
 				var want []staticIntent
-				if test.recorded && event.Type == "comment.created" {
+				if test.recorded && event.IssueKey != nil && event.Type == "comment.created" {
 					want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
 				}
 				when := "for event " + strconv.Itoa(index) + " (" + event.Type + ")"
@@ -209,70 +224,13 @@ func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t
 	}
 }
 
-func TestARecordingBrokerWritesARunsEventsAsQueueDoes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := seedEventOwners(t, database)
-	const routed = "session-run-route"
-	if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'PP-1'`, "session:"+routed); err != nil {
-		t.Fatalf("route PP-1 to %s: %v", routed, err)
-	}
-	broker := NewBroker().RecordRecipients()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	comment := func(owner model.Event, id string) model.Event {
-		owner.Type, owner.Actor = "comment.created", alice
-		owner.Payload = model.CommentEventPayload{Comment: model.Comment{ID: id, Body: "The route reads this."}}
-		return owner
-	}
-	named := func(kind string) model.Event {
-		return model.Event{ProjectKey: new("PP"), Type: kind, Actor: alice, Payload: map[string]any{"kind": kind}}
-	}
-	issue, document := model.Event{IssueKey: new("PP-1")}, model.Event{ArtifactID: new(artifactID)}
-	events := []model.Event{
-		comment(issue, "00000000-0000-4000-8000-000000007343"), comment(issue, "00000000-0000-4000-8000-000000007344"),
-		comment(issue, "00000000-0000-4000-8000-000000007345"),
-		comment(document, "00000000-0000-4000-8000-000000007346"), comment(document, "00000000-0000-4000-8000-000000007347"),
-		named("test.first"), named("test.second"),
-	}
-	for _, by := range []string{"Queue", "QueueRun"} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the write by %s: %v", by, err)
-		}
-		defer tx.Rollback(ctx)
-		var written []model.Event
-		sink := func(event model.Event) { written = append(written, event) }
-		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-			appends := broker.OwnerAppends(batch)
-			if by == "QueueRun" {
-				return appends.QueueRun(events, sink)
-			}
-			for _, event := range events {
-				if err := appends.Queue(event, sink); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("append the events by %s: %v", by, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the write by %s: %v", by, err)
-		}
-		if len(written) != len(events) {
-			t.Fatalf("%s wrote %d events, want %d", by, len(written), len(events))
-		}
-		for index, event := range written {
-			when := "event " + strconv.Itoa(index+1) + " by " + by
-			var want []staticIntent
-			if event.IssueKey != nil {
-				want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
-			}
-			intents, marked := readStaticIntents(t, database.Pool, event.ID, when)
-			requireStaticIntents(t, when+",", intents, marked, want, true)
+func queueEach(appends *OwnerAppender, events []model.Event, appended func(model.Event)) error {
+	for _, event := range events {
+		if err := appends.Queue(event, appended); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
