@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -117,7 +119,7 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
-	tour := witnessedTour(t)
+	tour := witnessed(t, testserver.NewRouteTourServingWithDocumentClock(t, apptest.RegisterModules, clocktest.New(time.Now())))
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -110,27 +111,32 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, nil, nil)
+	return newRouteTourOn(t, nil, nil, nil)
 }
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, nil)
+	return newRouteTourOn(t, register, nil, nil)
+}
+
+func NewRouteTourServingWithDocumentClock(t *testing.T, register RegisterServer, documentClock clock.Clock) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, register, nil, documentClock)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, nil, queryTracer)
+	return newRouteTourOn(t, nil, queryTracer, nil)
 }
 
 // NewRouteTourTimed is NewRouteTourServing with gates, which sees each request's access reads and
 // the timer that is open on them.
 func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, gates)
+	return newRouteTourOn(t, register, gates, nil)
 }
 
-func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
+func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, documentClock clock.Clock) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
@@ -163,6 +169,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	requests := apitest.NewRouteRequests()
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		Register:                 register,
+		DocumentClock:            documentClock,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
