@@ -478,6 +478,10 @@ const rebuildNotice =
 const rebuiltPart = "This answer comes from the part of the index it has rebuilt so far.";
 const fileRecord = "  CodeGraph not initialized in /example.ts";
 const fileParams = { action: "files", format: "flat", no_metadata: true };
+// The F rows name the empty project: without it the plugin reads the
+// cwd, and from a linked worktree with no index it refuses before the
+// stub CLI runs.
+const streamArgs = { ...fileParams, project_path: projectDir };
 const theme = { fg: (_style: string, text: string) => text };
 
 function truncationPath(result: Result, kind: string) {
@@ -523,13 +527,13 @@ describe("F — streams and saved output", () => {
     },
   ])
     test(row.label, async () => {
-      const { result } = await stub(fileParams, row);
+      const { result } = await stub(streamArgs, row);
       expect(textOf(result)).toBe(row.expected);
       expect(formatted({ ...row, action: "files" })).toBe(row.expected);
     });
   for (const glyph of ["⚠", "[!]"])
     test(`success puts filtered ${glyph} stderr before stdout`, async () => {
-      const { result } = await stub(fileParams, {
+      const { result } = await stub(streamArgs, {
         stdout: "normal output",
         stderr: `${glyph} ${rebuildNotice}`,
       });
@@ -541,7 +545,7 @@ describe("F — streams and saved output", () => {
     });
   test("cancellation via AbortSignal", async () => {
     const controller = new AbortController();
-    const pending = stub(fileParams, { signal: controller.signal });
+    const pending = stub(streamArgs, { signal: controller.signal });
     controller.abort();
     const { result } = await pending;
     expect(textOf(result)).toBe("CodeGraph execution was cancelled.");
@@ -549,7 +553,7 @@ describe("F — streams and saved output", () => {
   test("CLI unavailable on PATH", async () => {
     const missing = join(scratch, "no-cli");
     mkdirSync(missing);
-    const result = await withEnv({ PATH: missing, TMPDIR: scratch }, () => route(fileParams));
+    const result = await withEnv({ PATH: missing, TMPDIR: scratch }, () => route(streamArgs));
     expect(textOf(result)).toStartWith("CodeGraph CLI is unavailable on PATH:");
   });
   for (const [kind, lines] of [
@@ -558,13 +562,13 @@ describe("F — streams and saved output", () => {
   ] as const) {
     const stdout = ["stdout-start.ts", fileRecord, ...lines, "stdout-end.ts", ""].join("\n");
     test(`${kind} truncation saves all stdout and rewrites stderr`, async () => {
-      const { result } = await stub(fileParams, {
+      const { result } = await stub(streamArgs, {
         stdout,
         stderr: `✗ CodeGraph not initialized in /proj\n⚠ ${rebuildNotice}\n`,
         exit: 1,
       });
       const path = truncationPath(result, kind);
-      const rendered = render(result, { expanded: true }, theme, fileParams).render(256).join("\n");
+      const rendered = render(result, { expanded: true }, theme, streamArgs).render(256).join("\n");
       const saved = readFileSync(path, "utf8");
       clean(saved, "saved output");
       expect(saved).toEndWith(stdout);
@@ -577,7 +581,7 @@ describe("F — streams and saved output", () => {
     });
     for (const glyph of ["⚠", "[!]"])
       test(`${kind} truncation keeps ${glyph} warning at the front`, async () => {
-        const { result } = await stub(fileParams, {
+        const { result } = await stub(streamArgs, {
           stdout,
           stderr: `${glyph} ${rebuildNotice}\n`,
         });
