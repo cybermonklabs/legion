@@ -132,8 +132,9 @@ Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, fol
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
-A session follows a single notification stream: its listener resolves the stored reference to the available body or marker on the existing topic, then delivers the body-free receipt.
-If the body or marker has expired, a session that already followed the receipt when the message was stored, as `ci.>` does, receives the receipt alone.
+A session follows a single notification stream: its listener delivers the body-free receipt, then resolves the stored reference to the available body or marker on the existing topic.
+If the body or marker has expired, a session that already followed the receipt when it was stored, as `ci.>` does, receives the receipt alone.
+While the listener holds no record of such a session, as when its store of session records is not open, the session can get both.
 Any other session receives the message without its body: one that follows only `ci.<event>.>` or one exact topic, one whose `ci.>` is newer than the message, and one that follows `ci.>` under a repository's former name, since the receipt goes out under the current name alone.
 Its payload then has `body_omitted` and no `body_bytes`, and its `event_id`, `source_event_id` and deduplication key are those of the whole message.
 Each is kept for up to 72 hours, and a session that has not received it by then is told that messages may be missing.
@@ -1124,6 +1125,9 @@ An edge listener runs the retry by name in its ordinary single-pod holder work, 
 A shared listener without a lease still runs the sweep passes and installs the observers.
 A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
 records no resume point: only the listener's own delete records one.
+A session that comes back after that is given a new consumer that starts no later than the oldest
+old message that the listener has on record as unanswered and that the stream still holds. So it is
+handed that message, and is told that messages may be missing only for those that are gone.
 What outlives the consumer is the place in the stream the session had reached: before each delete
 the listener records that place on a lane of the stream
 only it reads, `notifications.envoy.resume.<session_id>`, which the stream keeps for its 72 hours,

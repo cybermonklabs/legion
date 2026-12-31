@@ -43,10 +43,10 @@ var factsChanges = []factsChange{
 	}},
 }
 
-func (r *expiryRig) nextListener(t *testing.T) *expiryRig {
+func (r *expiryRig) nextListener(t *testing.T, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
-	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax))
+	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOnAs(t, client, r.url, relayPauseFirst, relayPauseMax, r.relays.cfg.edge), options...)
 	next.sessionID, next.resume = r.sessionID, r.resume
 	return next
 }
