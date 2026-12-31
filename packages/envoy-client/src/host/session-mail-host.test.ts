@@ -15,14 +15,14 @@ import { readRoleCopy } from "../native/read-copy";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
-import { type HostRecordPayloads, projectRecords } from "./records";
+import { type ConfirmedOutcome, type HostRecordPayloads, projectRecords } from "./records";
 import {
   type NativeSessionPayload,
   newsOf,
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
-import { BINDING, found, HOUR, T0 } from "./records-test-fixtures";
+import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import {
   AT,
@@ -2655,6 +2655,61 @@ describe("a record that its schema refuses", () => {
     expect(await cut).toBe("InvalidRecordError");
     expect((await world.view()).native.list).toBeUndefined();
   });
+
+  const elsewhere = { ...BINDING, sessionId: "other-c" };
+  const endsAs =
+    (outcome: ConfirmedOutcome): World["accept"] =>
+    async () => ({ kind: "ended", outcome });
+  const misfits: readonly {
+    readonly what: string;
+    readonly gives: SessionItem;
+    readonly accept?: World["accept"];
+  }[] = [
+    {
+      what: "an end that the program names",
+      gives: personsMessage("m-1", "one"),
+      accept: endsAs({
+        kind: "refused",
+        shown: false,
+        reason: "no",
+        refusal: { kind: "agent_input_refused" },
+      }),
+    },
+    {
+      what: "a row in another session's conversation",
+      gives: personsMessage("m-1", "one"),
+      accept: endsAs({
+        kind: "conversation",
+        shown: true,
+        effect: {
+          ...EFFECT,
+          row: { ...ROW, binding: elsewhere, person: undefined },
+          receipt: { ...RECEIPT, binding: elsewhere },
+        },
+      }),
+    },
+    {
+      what: "the name of a message",
+      gives: message("m-1", "one", { mail: { publication_digest: "" } }),
+    },
+  ];
+  test.each(misfits)(
+    "is not tried again where it is $what, and the next message arrives",
+    async ({ gives, accept }) => {
+      const world = new World();
+      const process = await world.start();
+      if (accept !== undefined) world.accept = accept;
+      const words: unknown[] = [];
+      do {
+        words.push(await process.handle(gives));
+      } while (words.at(-1) === "not-now" && words.length < 3);
+      expect(words).toEqual(["never"]);
+      expect(world.logged).toEqual([expect.stringContaining("fits no record")]);
+      expect((await world.view()).completions).toEqual([]);
+      expect(await process.handle(message("m-2", "two"))).toBe("handled");
+      expect(world.read).toEqual(["two"]);
+    }
+  );
 
   test("ends its message for good, and the next one arrives", async () => {
     const world = new World();
