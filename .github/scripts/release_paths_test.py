@@ -72,6 +72,15 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertEqual(sorted(package for package in packages
                                 if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
 
+    def test_cli_npm_packages_are_the_ones_the_targets_build(self):
+        targets = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["targets"]
+        built = []
+        for target in targets:
+            os, arch = target.split("/")
+            built.append(f"@sjawhar/legion-cli-{os}-{'x64' if arch == 'amd64' else arch}")
+        self.assertEqual(len(built), 4)
+        self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
+
     def test_cli_pull_requests_check_every_release_path(self):
         text = (SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text()
         block = text.split("\n  pull_request:\n", 1)[1].split("\n    paths:\n", 1)[1]
