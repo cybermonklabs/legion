@@ -16,7 +16,7 @@ type rowWrite struct {
 	named string
 }
 
-func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int) ([]rowWrite, []agentwire.EndRequest) {
+func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int, lastClaim bool) ([]rowWrite, []agentwire.EndRequest) {
 	t.Helper()
 	clock := newClock()
 	var mu sync.Mutex
@@ -37,7 +37,7 @@ func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int) ([]rowWrite
 		}
 		return agentwire.CallAnswer{Status: 200}, nil
 	}
-	run := agentwire.ClaimedRun{ID: "run-rows", LeaseToken: "lease-rows", Person: "person@example.com"}
+	run := agentwire.ClaimedRun{ID: "run-rows", LeaseToken: "lease-rows", Person: "person@example.com", LastClaim: lastClaim}
 	for row := range rows {
 		run.Rows = append(run.Rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: 7, Row: row},
 			Tool: "dispatch_issue", Arguments: json.RawMessage(`{"issue":"DEMO-1","status":"done"}`)})
@@ -65,15 +65,15 @@ func TestAWriteTriesLastOnceItsRowTimePassesAndNamesItsRefusal(t *testing.T) {
 	newer := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the document is newer", Reason: "DOC_NEWER_CONTENT"}
 	contended := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the parent is contended", Reason: "PARENT_CONTENDED"}
 	unavailable := &agentwire.Error{Code: agentwire.CodeSignInUnavailable, Message: "sign-in is unavailable"}
-	t.Run("the last try carries over to the next row", func(t *testing.T) {
+	t.Run("each change of the last claim gets its retries before its final call", func(t *testing.T) {
 		t.Parallel()
-		writes, ends := carriedOut(t, []*agentwire.Error{newer, unavailable, nil, contended, nil}, 2)
+		writes, ends := carriedOut(t, []*agentwire.Error{newer, unavailable, nil, contended, nil}, 2, true)
 		want := []rowWrite{
 			{row: 0},
 			{row: 0, named: "DOC_NEWER_CONTENT"},
 			{row: 0, last: true, named: "DOC_NEWER_CONTENT"},
 			{row: 1},
-			{row: 1, last: true, named: "PARENT_CONTENDED"},
+			{row: 1, named: "PARENT_CONTENDED"},
 		}
 		if len(writes) != len(want) {
 			t.Fatalf("writes = %+v, want %+v", writes, want)
@@ -87,9 +87,25 @@ func TestAWriteTriesLastOnceItsRowTimePassesAndNamesItsRefusal(t *testing.T) {
 			t.Errorf("ends = %+v, want one done", ends)
 		}
 	})
+	t.Run("a claim before the last makes no final call once its row time passes", func(t *testing.T) {
+		t.Parallel()
+		writes, ends := carriedOut(t, []*agentwire.Error{unavailable, unavailable}, 2, false)
+		want := []rowWrite{{row: 0}, {row: 0}}
+		if len(writes) != len(want) {
+			t.Fatalf("writes = %+v, want %+v", writes, want)
+		}
+		for i := range want {
+			if writes[i] != want[i] {
+				t.Errorf("write %d = %+v, want %+v", i+1, writes[i], want[i])
+			}
+		}
+		if len(ends) != 1 || ends[0].State != agentwire.StateUnfinished || ends[0].Reason != "" {
+			t.Errorf("ends = %+v, want one unfinished", ends)
+		}
+	})
 	t.Run("a last try refused again leaves the run unfinished", func(t *testing.T) {
 		t.Parallel()
-		writes, ends := carriedOut(t, []*agentwire.Error{unavailable, unavailable, unavailable}, 2)
+		writes, ends := carriedOut(t, []*agentwire.Error{unavailable, unavailable, unavailable}, 2, true)
 		want := []rowWrite{{row: 0}, {row: 0}, {row: 0, last: true}}
 		if len(writes) != len(want) {
 			t.Fatalf("writes = %+v, want %+v", writes, want)

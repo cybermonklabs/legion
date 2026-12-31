@@ -430,17 +430,17 @@ func (a *AgentListener) storeContext(ctx context.Context) context.Context {
 	return goingrun.WithRecordLogger(ctx, a.S.Log(), a.S.Deps.BuildCommit)
 }
 
+// step saves a step of a leased run. A planner's model step is saved with the sources the run
+// read in place of the agent's body; any other step is saved without the fields only the server
+// writes.
 func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (agentwire.StepAnswer, *agentwire.Error) {
-	return a.saveStep(ctx, req, true)
-}
-
-func (a *AgentListener) saveStep(ctx context.Context, req agentwire.StepRequest, fromWorker bool) (agentwire.StepAnswer, *agentwire.Error) {
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
 	if req.Step < 1 || req.Kind == "" || !json.Valid(req.Body) || !goingFramesValid(req.Frames) {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step needs a positive number, a kind, a JSON body and valid frames")
 	}
+	serverBody := false
 	if req.Kind == agentwire.StepModel && a.Plans {
 		if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
 			if err := lease.sources.passOnFrames(req.Frames...); err != nil {
@@ -450,13 +450,13 @@ func (a *AgentListener) saveStep(ctx context.Context, req agentwire.StepRequest,
 			if err != nil {
 				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
 			}
-			req.Body = body
+			req.Body, serverBody = body, true
 		}
 	}
 	if req.Kind == agentwire.StepPerson || req.Kind == agentwire.StepReview {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "only the server records plan reviews")
 	}
-	if fromWorker {
+	if !serverBody {
 		if body, held := goingWithoutServerFields(req.Body); held {
 			req.Body = body
 		}
