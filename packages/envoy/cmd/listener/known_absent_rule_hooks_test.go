@@ -158,6 +158,10 @@ func TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead(t *testing.T) {
 	}
 }
 
+func refusedRead(context.Context, int) error {
+	return fmt.Errorf("read the session's entry: %w", bus.ErrRefused)
+}
+
 func removesNothingUnread(t *testing.T, listener storelessListener, own bool) {
 	t.Helper()
 	c := listener.start(t)
@@ -229,14 +233,36 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 // TestARefusedRegistrationFreesNoRoleThatANewerOneHolds: a session holds a role of PRIV. A
 // registration without PRIV is refused, and a newer one with PRIV is stored before the refused one
 // starts to free the role. A third session claims the role whenever it finds it free. The role stays
-// with the first session.
+// with the first session, also where the leader refuses the read of the entry from then on. In the
+// control the newer one is without PRIV too, and the role is freed.
 func TestARefusedRegistrationFreesNoRoleThatANewerOneHolds(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		newer  []string
+		unread bool
+		answer int
+		holder string
+	}{
+		{"the newer registration names the role's project", []string{"INFRA", "PRIV"}, false, http.StatusForbidden, accessSession},
+		{"the leader refuses to read the newer one's entry", []string{"INFRA", "PRIV"}, true, http.StatusServiceUnavailable, accessSession},
+		{"control: the newer registration does not name it", []string{"INFRA"}, false, http.StatusForbidden, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			refusedAfterANewerOne(t, row.newer, row.unread, row.answer, row.holder)
+		})
+	}
+}
+
+func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int, holder string) {
+	t.Helper()
 	const peer = "ses_access_peer"
 	c := newPrivateAccessCase(t, 20*time.Millisecond)
 	var refusing, stored, claimed atomic.Bool
-	entries := &bucketWriteProbe{}
-	c.reopenSessions(t, entries.wrap)
+	entries, reads := &bucketWriteProbe{}, &knownLeaderReads{}
+	reads.openBucket(t, c.rig.url, bus.SessionBucket)
+	c.reopenSessions(t, func(kv bus.KeyValue) bus.KeyValue { return reads.wrap(entries.wrap(kv)) })
 	c.registerForProof(t, "INFRA", "PRIV")
 	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
 	peerToken := c.rig.personToken(peer, "PRIV")
@@ -246,7 +272,10 @@ func TestARefusedRegistrationFreesNoRoleThatANewerOneHolds(t *testing.T) {
 		entries.after = func(write observedBucketWrite) {
 			if write.key == accessSession && refusing.Load() && stored.CompareAndSwap(false, true) {
 				c.rig.harness.sessionClock.Advance(time.Millisecond)
-				c.storeNewerEntry(t, "INFRA", "PRIV")
+				c.storeNewerEntry(t, newer...)
+				if unread {
+					reads.arm(accessSession, refusedRead, nil)
+				}
 			}
 		}
 	})
@@ -260,13 +289,14 @@ func TestARefusedRegistrationFreesNoRoleThatANewerOneHolds(t *testing.T) {
 	})
 
 	refusing.Store(true)
-	requireStatus(t, c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...), http.StatusForbidden, "the registration that asks for a project its token does not name")
+	requireStatus(t, c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...), answer, "the registration that asks for a project its token does not name")
 	refusing.Store(false)
+	reads.disarm()
 	if !stored.Load() {
 		t.Fatal("UNKNOWN: the refused registration did not narrow the entry, so no newer registration was stored before it freed the role")
 	}
-	c.requireStoredProjects(t, "INFRA", "PRIV")
-	c.requireHolder(t, accessRole, accessSession)
+	c.requireStoredProjects(t, newer...)
+	c.requireHolder(t, accessRole, holder)
 }
 
 // TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.

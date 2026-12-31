@@ -45,8 +45,9 @@ import (
 // A role claim's revision can: a newer registration renews the claims of the session after it wrote
 // its entry, and a newer role claim writes the role's. So only a claim that still stands as it did
 // when this registration was judged is released (readRecorded, store.Registry.
-// ReleaseUnrenewedRoleClaims). One released between a newer registration's entry and its renewal is
-// given back by the same read of the entry. That step alone decides about a claim: the removal of the
+// ReleaseUnrenewedRoleClaims), and none that a newer registration may hold by the entry as it stands
+// before the release. One released between a newer registration's entry and its renewal is given back
+// by a read of the entry after the release. That step alone decides about a claim: the removal of the
 // topics writes none, since a claim it marked as handed back would not be renewed, and the newer
 // registration would lose the role to the reaper. A role claim writes the role's claim before the row
 // and its entry last, so the lane of a role that the session holds after the removal is stored again,
@@ -162,7 +163,11 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 }
 
 func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) error {
-	released, err := d.registry.ReleaseUnrenewedRoleClaims(ctx, held.roles)
+	leaving, err := rolesNoNewerHolds(ctx, d, hold, held)
+	if err != nil {
+		return errors.Join(held.rolesErr, err)
+	}
+	released, err := d.registry.ReleaseUnrenewedRoleClaims(ctx, leaving)
 	err = errors.Join(held.rolesErr, err)
 	for len(released) > 0 {
 		hold.logReleased(released)
@@ -199,12 +204,25 @@ func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHol
 	return err
 }
 
+func rolesNoNewerHolds(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (map[string]store.RoleClaim, error) {
+	if len(held.roles) == 0 {
+		return nil, nil
+	}
+	entry, newer, err := newerEntry(ctx, d, hold, held)
+	if err != nil {
+		return nil, fmt.Errorf("read the entry of %s before its roles are released: %w", hold.sessionID, err)
+	}
+	leaving := maps.Clone(held.roles)
+	maps.DeleteFunc(leaving, func(role string, _ store.RoleClaim) bool { return newer && !leavesRoleOut(entry, role) })
+	return leaving, nil
+}
+
 func leavesRoleOut(entry session.SessionEntry, role string) bool {
 	return entry.BrokerToken && !roleOfProjects(role, entry.TokenProjects().Received())
 }
 
 func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (entry session.SessionEntry, newer bool, err error) {
-	entry, found, err := d.sessions.StoredByWriter(ctx, hold.sessionID)
+	entry, found, err := d.sessions.ReadEntry(ctx, hold.sessionID)
 	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 

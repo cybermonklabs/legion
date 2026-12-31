@@ -3986,11 +3986,14 @@ turn, or, where a registration of the session is under way there, once that has 
 does not know `narrowed_until` does not move it on, and is then still seen where it names other
 projects, but not where it names the same ones. Where a newer one is found, the refused registration
 narrows nothing, releases and renews no role and removes no topic, and its answer is the same. One
-that lands while a refusal releases a role keeps the role: the refusal releases only a claim that
+that lands while a refusal releases a role keeps the role: the refusal reads the entry first and releases
+no role whose project a newer entry names. It releases only a claim that
 nobody wrote since the judgement read it
 (`store.Registry.ReleaseUnrenewedRoleClaims`), and gives it back, with the grant and the epoch it
 had, where the entry, read after the release, is a newer one that names the role's project
-(`releaseJudgedRoles`, `cmd/listener/private_projects.go`). One that lands while a refusal removes a
+(`releaseJudgedRoles`, `cmd/listener/private_projects.go`). Another session gets the role only where
+the newer registration lands between the first read and the release, and the other session claims the
+role before it is given back. One that lands while a refusal removes a
 topic keeps the topic: the refusal
 stores it again where the entry, read after the removal, is a newer one that names its project, but only
 while the row stands as the removal left it, so a topic that the session unsubscribed from stays out
