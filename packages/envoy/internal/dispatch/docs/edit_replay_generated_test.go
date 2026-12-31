@@ -109,9 +109,9 @@ func TestGeneratedRetypeTurnsItsBlockIntoATypedBlock(t *testing.T) {
 			continue
 		}
 		source, op := live.Children[at[0]], step.ops[0]
-		out, err := pmdoc.RetypeBlock(live, op.Block, op.Type, replayAttributeValues(op.Attributes))
+		out, err := replayRetyped(live, op)
 		if err != nil {
-			t.Fatalf("%s: pmdoc.RetypeBlock refused it: %v", step.describe, err)
+			t.Fatalf("%s: the document refused to retype it: %v", step.describe, err)
 		}
 		retyped := out.Children[at[0]]
 		if retyped.ID() != source.ID() || retyped.Type != op.Type || !pmdoc.IsTypedBlock(retyped.Type) {
