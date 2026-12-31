@@ -119,6 +119,7 @@ go_test(
         "//packages/envoy/loadtest:cluster/scratch.sh",  # keep
         "//packages/envoy/loadtest:cluster/shapes.sh",  # keep
         "//packages/envoy/loadtest:cluster/standins.sh",  # keep
+        "//packages/envoy/loadtest:cluster/trial.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
     ],
     deadline = 1800,  # keep

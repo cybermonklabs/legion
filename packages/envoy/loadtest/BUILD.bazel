@@ -1193,6 +1193,7 @@ go_test(
         "cluster/scratch.sh",  # keep
         "cluster/shapes.sh",  # keep
         "cluster/standins.sh",  # keep
+        "cluster/trial.sh",  # keep
         "common.sh",  # keep
         "job/continuation-run.sh",  # keep
         "job/issue-list-job.yaml",  # keep
@@ -3367,6 +3368,7 @@ go_test(
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",
+        "cluster/trial.sh",
         "common.sh",
         "testdata/production-listener-env.txt",
         "//packages/envoy:go_tree",
@@ -3947,6 +3949,7 @@ go_test(
 # gazelle:exclude campaign_facts_test.go
 # gazelle:exclude campaign_run_state_test.go
 # gazelle:exclude campaign_start_test.go
+# gazelle:exclude campaign_trial_test.go
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
@@ -4384,6 +4387,41 @@ go_test(
     ],
 )
 
+# keep
+go_test(
+    name = "loadtest_campaign_trial_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_trial_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    data = [
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/run-state.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "cluster/trial.sh",
+        "common.sh",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
 # gazelle:exclude recall_observe_collect_test.go
 # gazelle:exclude recall_observe_fixture_test.go
 # gazelle:exclude recall_observe_inputs_test.go
@@ -4713,6 +4751,30 @@ tool_harness_test(
     tools = ["tar"],
 )
 
+# keep
+tool_harness_test(
+    name = "trial_sh_test",
+    size = "small",
+    src = "cluster/trial.test.sh",
+    data = [
+        "cluster/cilane.sh",
+        "cluster/cluster-trial.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/run-state.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "cluster/trial.sh",
+        "common.sh",
+        ":loadtest",
+    ],
+    deadline = 120,
+    env = {"TRIAL_TEST_LOADGEN": "$(rootpath :loadtest)"},
+)
+
 # gazelle:exclude pacing_test.go
 # keep
 go_test(
@@ -4773,6 +4835,7 @@ exports_files(
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",
+        "cluster/trial.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )

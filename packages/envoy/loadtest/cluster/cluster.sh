@@ -10712,6 +10712,9 @@ source "$here/failover.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/run-state.sh disable=SC1091
 source "$here/run-state.sh"
 
+# shellcheck source=packages/envoy/loadtest/cluster/trial.sh disable=SC1091
+source "$here/trial.sh"
+
 scratch_delete_exit() {
   local rc=$?
   trap - EXIT
@@ -10745,6 +10748,7 @@ main() {
   CMD=${1:-}
   [ -z "$RUN_NAME" ] || [[ ${#RUN_NAME} -le $RUN_NAME_MAX && $RUN_NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
     die "LOADTEST_RUN_NAME '$RUN_NAME' is not lower-case letters, digits and '-' of at most $RUN_NAME_MAX characters, beginning and ending with a letter or digit, which every object name of the run takes ahead of its own"
+  trial_alone "$CMD"
   [ $# -eq 0 ] || shift
   case $CMD in
     up) cmd_up "$@" ;;
@@ -10781,6 +10785,7 @@ main() {
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;
     failover) cmd_failover "$@" ;;
+    trial) cmd_trial "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;
