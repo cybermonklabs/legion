@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "intake-backlog_lib",
+    srcs = [
+        "counts.go",
+        "main.go",
+        "native.go",
+        "service.go",
+        "state.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/intake-backlog",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/buildversion",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//monitoring/v3:monitoring",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//pubsub/v1:pubsub",
+    ],
+)
+
+go_binary(
+    name = "intake-backlog",
+    embed = [":intake-backlog_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "intake-backlog_test",
+    size = "small",
+    srcs = [
+        "cloud_test.go",
+        "state_test.go",
+    ],
+    embed = [":intake-backlog_lib"],
+    deps = [
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//monitoring/v3:monitoring",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//pubsub/v1:pubsub",
+    ],
+)

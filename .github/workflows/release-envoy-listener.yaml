@@ -73,13 +73,15 @@ jobs:
           pattern: '*-image-oci-*'
           path: ${{ runner.temp }}/oci
           merge-multiple: true
-      - name: Require the merge proofs archive
+      - name: Require the merge proofs and intake backlog archives
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         run: |
-          if [ ! -f "$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" ]; then
-            printf 'Missing required image archive: %s\n' "$MERGE_PROOFS_ARCHIVE" >&2
-            exit 1
-          fi
+          for archive in "$MERGE_PROOFS_ARCHIVE" envoy-intake-backlog-{amd64,arm64}.oci.tar; do
+            if [ ! -f "$RUNNER_TEMP/oci/$archive" ]; then
+              printf 'Missing required image archive: %s\n' "$archive" >&2
+              exit 1
+            fi
+          done
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -106,6 +108,11 @@ jobs:
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env: *registry
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-intake-receiver" "$RUNNER_TEMP"/oci/envoy-intake-receiver-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
+      - name: Publish the intake backlog index
+        id: intake_backlog
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
+        env: *registry
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-intake-backlog" "$RUNNER_TEMP"/oci/envoy-intake-backlog-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
       - name: Publish the merge proofs index
         id: merge_proofs
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
@@ -127,6 +134,11 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}-intake-receiver
           subject-digest: ${{ steps.intake.outputs.digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.intake_backlog.outputs.signed != 'true'
+        with:
+          subject-name: ${{ steps.image.outputs.name }}-intake-backlog
+          subject-digest: ${{ steps.intake_backlog.outputs.digest }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.merge_proofs.outputs.signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-merge-proofs
@@ -141,6 +153,8 @@ jobs:
           MERGE_WINDOW_SIGNED: ${{ steps.merge_window.outputs.signed }}
           INTAKE_DIGEST: ${{ steps.intake.outputs.digest }}
           INTAKE_SIGNED: ${{ steps.intake.outputs.signed }}
+          INTAKE_BACKLOG_DIGEST: ${{ steps.intake_backlog.outputs.digest }}
+          INTAKE_BACKLOG_SIGNED: ${{ steps.intake_backlog.outputs.signed }}
           MERGE_PROOFS_DIGEST: ${{ steps.merge_proofs.outputs.digest }}
           MERGE_PROOFS_SIGNED: ${{ steps.merge_proofs.outputs.signed }}
         run: |
@@ -152,6 +166,7 @@ jobs:
           tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
+          tag_commit "$IMAGE-intake-backlog" "$INTAKE_BACKLOG_DIGEST" "$INTAKE_BACKLOG_SIGNED"
           tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
 
   # The version tag, the release, the latest image and the release pin run after the guard in the
@@ -376,7 +391,7 @@ jobs:
           IMAGES: ${{ steps.source.outputs.images }}
         run: |
           if [[ $IMAGES == dispatch ]]; then
-            printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
+            printf 'postgres=false\nloadtest=false\nintake_backlog=false\ndist=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Read only Git object metadata from this public repository, without a token.
@@ -419,8 +434,10 @@ jobs:
           }
           postgres=$(recipe_required bazel images postgres BUILD.bazel)
           loadtest=$(recipe_required packages envoy docker loadtest.Dockerfile)
+          intake_backlog=$(recipe_required packages envoy docker intake-backlog.Dockerfile)
           dist=$(recipe_required bazel images legion-dist BUILD.bazel)
-          printf 'postgres=%s\nloadtest=%s\ndist=%s\n' "$postgres" "$loadtest" "$dist" >> "$GITHUB_OUTPUT"
+          printf 'postgres=%s\nloadtest=%s\nintake_backlog=%s\ndist=%s\n' \
+            "$postgres" "$loadtest" "$intake_backlog" "$dist" >> "$GITHUB_OUTPUT"
       # Consume only archives from the identified build run; do not check out its source.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -441,6 +458,7 @@ jobs:
           IMAGES: ${{ steps.source.outputs.images }}
           POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
           LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
+          INTAKE_BACKLOG_REQUIRED: ${{ steps.recipes.outputs.intake_backlog }}
           DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
         run: |
           digest_of() {
@@ -550,6 +568,7 @@ jobs:
             [loadtest]=loadtest-oci
             [envoy-merge-window]=merge-window-image-oci
             [envoy-intake-receiver]=intake-receiver-image-oci
+            [envoy-intake-backlog]=intake-backlog-image-oci
           )
           native_images=(envoy envoy-merge-window)
           case "$LOADTEST_REQUIRED" in
@@ -560,6 +579,11 @@ jobs:
           case "$IMAGES" in
             all)
               native_images+=(envoy-intake-receiver)
+              case "$INTAKE_BACKLOG_REQUIRED" in
+                true) native_images+=(envoy-intake-backlog) ;;
+                false) ;;
+                *) echo "::error::Intake backlog recipe applicability was not determined."; exit 1 ;;
+              esac
               stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
               stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
               ;;

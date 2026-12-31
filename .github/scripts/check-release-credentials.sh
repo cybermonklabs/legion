@@ -946,7 +946,7 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 CREDENTIAL_FREE_BUILDS = {
     "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
     "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
-    "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
+    "merge_window_docker", "intake_receiver_docker", "intake_backlog_docker", "envoy_archive_build",
     "infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
 
@@ -1460,7 +1460,7 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
 def check_release_calls() -> None:
     shapes = {
         "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
-        "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
+        "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "intake_backlog_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
     for name, (signer, builds) in shapes.items():
@@ -1471,6 +1471,8 @@ def check_release_calls() -> None:
         if job.get("uses") != f"./{signer}" or not {"plan_and_reserve", *builds}.issubset(needs_of(job)):
             problem(RELEASE, job.lines.get("needs", line), f"job '{name}' must call its local signer after plan_and_reserve and its applicable builds")
         required = (PRODUCTION, "needs.plan_and_reserve.result == 'success'")
+        if signer == LISTENER:
+            required += ("needs.intake_backlog_docker.result == 'success'",)
         if signer == INFRA:
             required += ("!cancelled()",)
             digest = "${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}"

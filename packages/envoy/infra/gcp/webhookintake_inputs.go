@@ -17,42 +17,57 @@ type WebhookIntakeArgs struct {
 	Project                     string                  `pulumi:"project"`
 	Location                    string                  `pulumi:"location"`
 	ReceiverImage               pulumi.StringInput      `pulumi:"receiverImage"`
+	BacklogImage                pulumi.StringInput      `pulumi:"backlogImage"`
+	BacklogServiceAccount       pulumi.StringInput      `pulumi:"backlogServiceAccount,optional"`
+	ReceiverServiceAccount      pulumi.StringInput      `pulumi:"receiverServiceAccount,optional"`
 	GitHubSecret                pulumi.StringInput      `pulumi:"githubSecret"`
 	SlackSecret                 pulumi.StringInput      `pulumi:"slackSecret"`
 	ListenerMember              pulumi.StringInput      `pulumi:"listenerMember"`
 	ResendMember                pulumi.StringInput      `pulumi:"resendMember"`
 	PageNotificationChannels    pulumi.StringArrayInput `pulumi:"pageNotificationChannels"`
+	PageUserLabels              pulumi.StringMapInput   `pulumi:"pageUserLabels,optional"`
 	WarningNotificationChannels pulumi.StringArrayInput `pulumi:"warningNotificationChannels"`
 	FailedNotificationChannels  pulumi.StringArrayInput `pulumi:"failedNotificationChannels"`
-	ListenerCluster             string                  `pulumi:"listenerCluster,optional"`
-	ListenerLocation            string                  `pulumi:"listenerLocation,optional"`
-	ListenerNamespace           string                  `pulumi:"listenerNamespace,optional"`
-	ListenerContainer           string                  `pulumi:"listenerContainer,optional"`
+	ListenerCluster             string                  `pulumi:"listenerCluster"`
+	ListenerLocation            string                  `pulumi:"listenerLocation"`
+	ListenerNamespace           string                  `pulumi:"listenerNamespace"`
+	ListenerContainer           string                  `pulumi:"listenerContainer"`
 }
 
 // Annotate describes the resource references and alert routing in the Pulumi schema.
 func (a *WebhookIntakeArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.Project, "Google Cloud project ID for Pub/Sub, Cloud Run and Monitoring.")
 	an.Describe(&a.Location, "Google Cloud region for the Cloud Run receiver.")
+	an.Describe(&a.ReceiverImage, "Receiver container image pinned to a SHA-256 digest.")
+	an.Describe(&a.BacklogImage, "Backlog evaluator container image pinned to a SHA-256 digest.")
+	an.Describe(&a.BacklogServiceAccount, "Email of an existing dedicated service account with monitoring.timeSeries.list in this project. If omitted, the component creates the account and grants that permission.")
+	an.Describe(&a.ReceiverServiceAccount, "Email of an existing Google Cloud service account for the receiver. If omitted, the component creates an account.")
 	an.Describe(&a.GitHubSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the GitHub webhook secret.")
 	an.Describe(&a.SlackSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the Slack signing secret.")
-	an.Describe(&a.ListenerMember, "IAM member for a single listener service account or workload identity subject.")
-	an.Describe(&a.ResendMember, "IAM member for a single resend service account or workload identity subject.")
-	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog and listener restarts.")
-	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for events failing for an hour.")
+	member := "Use serviceAccount:<email>, a single subject in an external workload identity pool, or a Google Kubernetes Engine principal by service account UID: " +
+		"principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>."
+	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member)
+	an.Describe(&a.ResendMember, "Identity that reads failed deliveries, publishes to the work queues, and publishes count records to the backlog topic. "+member)
+	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog, missing evaluator state and listener restarts.")
+	an.Describe(&a.PageUserLabels, "User labels to attach to CRITICAL Cloud Monitoring policies that page.")
+	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for repeated delivery failures, native backlog and unreconciled measurements.")
 	an.Describe(&a.FailedNotificationChannels, "Nonpaging Cloud Monitoring notification channels for the failed subscription.")
-	an.Describe(&a.ListenerCluster, "Optional GKE cluster name for listener logs and restart metrics.")
-	an.Describe(&a.ListenerLocation, "Optional GKE region or zone for listener logs and restart metrics.")
-	an.Describe(&a.ListenerNamespace, "Optional Kubernetes namespace for listener logs and restart metrics.")
-	an.Describe(&a.ListenerContainer, "Kubernetes container name for listener logs and restart metrics. Defaults to listener.")
+	an.Describe(&a.ListenerCluster, "GKE cluster name for listener logs and restart metrics.")
+	an.Describe(&a.ListenerLocation, "GKE region or zone for listener logs and restart metrics.")
+	an.Describe(&a.ListenerNamespace, "Kubernetes namespace for listener logs and restart metrics.")
+	an.Describe(&a.ListenerContainer, "Kubernetes container name for listener logs and restart metrics.")
 }
+
+const webhookIntakePoolPattern = `principal://iam\.googleapis\.com/projects/[1-9][0-9]*/locations/global/workloadIdentityPools/`
 
 var (
 	webhookIntakeProjectPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 	webhookIntakeRegionPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]*[0-9]$`)
 	webhookIntakeScopePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
 	webhookIntakeSecretPattern  = regexp.MustCompile(`^projects/([a-z][a-z0-9-]*|[0-9]+)/secrets/[A-Za-z0-9_-]{1,255}$`)
-	webhookIntakeMemberPattern  = regexp.MustCompile(`^serviceAccount:[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$|^principal://iam\.googleapis\.com/projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9.-]+/subject/[A-Za-z0-9_.:/@%-]+$`)
+	webhookIntakeAccountPattern = regexp.MustCompile(`^serviceAccount:[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$`)
+	webhookIntakeGKEUIDPattern  = regexp.MustCompile(`^` + webhookIntakePoolPattern + `[a-z][a-z0-9-]{4,28}[a-z0-9]\.svc\.id\.goog/kubernetes\.serviceaccount\.uid/[A-Za-z0-9_-]+$`)
+	webhookIntakeExternalMember = regexp.MustCompile(`^` + webhookIntakePoolPattern + `[a-z0-9-]{4,32}/subject/[A-Za-z0-9_.:/@-]+$`)
 	webhookIntakeChannelID      = regexp.MustCompile(`^[0-9]+$`)
 )
 
@@ -73,8 +88,8 @@ func validateWebhookIntakeArgs(name string, args *WebhookIntakeArgs) error {
 		{"listenerCluster", args.ListenerCluster}, {"listenerLocation", args.ListenerLocation},
 		{"listenerNamespace", args.ListenerNamespace}, {"listenerContainer", args.ListenerContainer},
 	} {
-		if field.value != "" && !webhookIntakeScopePattern.MatchString(field.value) {
-			return core.InputErrorf(field.path, "must be a Kubernetes or GKE resource name")
+		if !webhookIntakeScopePattern.MatchString(field.value) {
+			return core.InputErrorf(field.path, "%s: must be a nonempty Kubernetes or GKE resource name", field.path)
 		}
 	}
 	for _, field := range []struct {
@@ -82,26 +97,42 @@ func validateWebhookIntakeArgs(name string, args *WebhookIntakeArgs) error {
 		value pulumi.Input
 	}{
 		{"receiverImage", args.ReceiverImage}, {"githubSecret", args.GitHubSecret}, {"slackSecret", args.SlackSecret},
+		{"backlogImage", args.BacklogImage},
 		{"listenerMember", args.ListenerMember}, {"resendMember", args.ResendMember},
 		{"pageNotificationChannels", args.PageNotificationChannels}, {"warningNotificationChannels", args.WarningNotificationChannels},
 		{"failedNotificationChannels", args.FailedNotificationChannels},
 	} {
 		if field.value == nil {
-			return core.InputErrorf(field.path, "is required")
+			return core.InputErrorf(field.path, "%s: is required", field.path)
 		}
 	}
 	return nil
 }
 
-func webhookIntakeImage(image pulumi.StringInput) pulumi.StringOutput {
+func webhookIntakeImage(field string, image pulumi.StringInput) pulumi.StringOutput {
 	return image.ToStringOutput().ApplyT(func(value string) (string, error) {
 		if bus.HoldsSeed(value) {
-			return "", core.SeedRefusal("receiverImage")
+			return "", core.SeedRefusal(field)
+		}
+		if !imageRule.MatchString(value) {
+			return "", core.InputErrorf(field, "%s: must be pinned by digest as <repository>@sha256:<64 lowercase hex digits>", field)
 		}
 		if _, err := reference.ParseNormalizedNamed(value); err != nil {
-			return "", core.InputErrorf("receiverImage", "must be a container image reference")
+			return "", core.InputErrorf(field, "%s: must be a valid container image reference", field)
 		}
 		return value, nil
+	}).(pulumi.StringOutput)
+}
+
+func webhookIntakeAccountEmail(field string, input pulumi.StringInput) pulumi.StringOutput {
+	return input.ToStringOutput().ApplyT(func(email string) (string, error) {
+		if bus.HoldsSeed(email) {
+			return "", core.SeedRefusal(field)
+		}
+		if !webhookIntakeAccountPattern.MatchString("serviceAccount:" + email) {
+			return "", core.InputErrorf(field, "%s: must be a service account email", field)
+		}
+		return email, nil
 	}).(pulumi.StringOutput)
 }
 
@@ -127,15 +158,17 @@ func webhookIntakeMembers(args *WebhookIntakeArgs, receiver pulumi.StringOutput)
 	members := pulumi.All(args.ListenerMember, args.ResendMember, receiver).ApplyT(func(vals []any) ([]string, error) {
 		listener, resend, receiver := vals[0].(string), vals[1].(string), vals[2].(string)
 		for _, field := range []struct{ path, value string }{{"listenerMember", listener}, {"resendMember", resend}} {
-			if !webhookIntakeMemberPattern.MatchString(field.value) {
-				return nil, core.InputErrorf(field.path, "must be a single service account or workload identity subject")
+			if !webhookIntakeAccountPattern.MatchString(field.value) &&
+				!webhookIntakeGKEUIDPattern.MatchString(field.value) &&
+				!webhookIntakeExternalMember.MatchString(field.value) {
+				return nil, core.InputErrorf(field.path, "%s: must be a single service account, GKE service account UID principal, or external workload identity subject", field.path)
 			}
 			if field.value == receiver {
-				return nil, core.InputErrorf(field.path, "must differ from the receiver's service account")
+				return nil, core.InputErrorf(field.path, "%s: must differ from the receiver's service account", field.path)
 			}
 		}
 		if listener == resend {
-			return nil, core.InputErrorf("resendMember", "must differ from listenerMember")
+			return nil, core.InputErrorf("resendMember", "resendMember: must differ from listenerMember")
 		}
 		return []string{listener, resend}, nil
 	}).(pulumi.StringArrayOutput)

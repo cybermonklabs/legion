@@ -12,43 +12,146 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-func webhookIntakeBacklogAlarm(ctx *pulumi.Context, name, project string, access core.IntakeQueueAccess, subscription pulumi.StringOutput, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
+func webhookIntakeNativeBacklogAlarm(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, access core.IntakeQueueAccess, subscription pulumi.StringOutput, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
 	filter := pulumi.Sprintf(`metric.type = "pubsub.googleapis.com/subscription/num_undelivered_messages" AND resource.type = "pubsub_subscription" AND resource.labels.project_id = %q AND resource.labels.subscription_id = %q`,
-		project, subscription)
+		args.Project, subscription)
 	if access.Lane == core.IntakeFailedLane {
-		return webhookIntakeAlarm(ctx, name+"-backlog", project, "Webhook intake failed subscription contains deliveries", "WARNING", channels.failed,
+		return webhookIntakeAlarm(ctx, name+"-backlog", args, "Webhook intake failed subscription contains deliveries", "WARNING", channels.failed,
 			webhookIntakeThreshold(filter, "ALIGN_MAX", "60s", 0, 0), nil, child)
 	}
-	return webhookIntakeAlarm(ctx, name+"-backlog", project, "Webhook intake "+access.Lane+" backlog", "CRITICAL", channels.page,
+	return webhookIntakeAlarm(ctx, name+"-native-backlog", args, "Webhook intake "+access.Lane+" native backlog", "WARNING", channels.warning,
 		webhookIntakeThreshold(filter, "ALIGN_MIN", "60s", core.IntakeSustainedMinutes, access.PageThreshold), nil, child)
 }
 
+func webhookIntakeBacklogMetrics(ctx *pulumi.Context, name, serviceName string, args *WebhookIntakeArgs, child pulumi.ResourceOption) (*logging.Metric, *logging.Metric, error) {
+	project := pulumi.String(args.Project)
+	filter := pulumi.String(webhookIntakeCloudRunStdoutFilter(args, serviceName) +
+		` AND jsonPayload.msg = "intake backlog state" AND jsonPayload.lane = ("ci" OR "other") AND jsonPayload.state = ("open" OR "closed") AND jsonPayload.measurement = ("current" OR "unreconciled") AND jsonPayload.count >= 0`)
+	lane := logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("lane"), ValueType: pulumi.String("STRING")}
+	state, err := logging.NewMetric(ctx, name+"-state", &logging.MetricArgs{
+		Project:     project,
+		Filter:      filter,
+		Description: pulumi.String("Checkpointed webhook intake backlog state reports"),
+		MetricDescriptor: &logging.MetricMetricDescriptorArgs{
+			MetricKind: pulumi.String("DELTA"),
+			ValueType:  pulumi.String("INT64"),
+			Labels: logging.MetricMetricDescriptorLabelArray{
+				lane,
+				logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("state"), ValueType: pulumi.String("STRING")},
+				logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("measurement"), ValueType: pulumi.String("STRING")},
+			},
+		},
+		LabelExtractors: pulumi.StringMap{
+			"lane":        pulumi.String("EXTRACT(jsonPayload.lane)"),
+			"state":       pulumi.String("EXTRACT(jsonPayload.state)"),
+			"measurement": pulumi.String("EXTRACT(jsonPayload.measurement)"),
+		},
+	}, child)
+	if err != nil {
+		return nil, nil, err
+	}
+	count, err := logging.NewMetric(ctx, name+"-count", &logging.MetricArgs{
+		Project:        project,
+		Filter:         filter,
+		Description:    pulumi.String("Checkpointed webhook intake backlog counts"),
+		ValueExtractor: pulumi.String("EXTRACT(jsonPayload.count)"),
+		MetricDescriptor: &logging.MetricMetricDescriptorArgs{
+			MetricKind: pulumi.String("DELTA"), ValueType: pulumi.String("DISTRIBUTION"),
+			Labels: logging.MetricMetricDescriptorLabelArray{lane},
+		},
+		LabelExtractors: pulumi.StringMap{"lane": pulumi.String("EXTRACT(jsonPayload.lane)")},
+		BucketOptions: &logging.MetricBucketOptionsArgs{
+			ExponentialBuckets: &logging.MetricBucketOptionsExponentialBucketsArgs{
+				GrowthFactor: pulumi.Float64(2), Scale: pulumi.Float64(1), NumFiniteBuckets: pulumi.Int(16),
+			},
+		},
+	}, child)
+	return state, count, err
+}
+
+func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, service *cloudrunv2.Service, metric *logging.Metric, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
+	series := pulumi.Sprintf(`__name__="logging.googleapis.com/user/%s", monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q`,
+		metric.Name, args.Project, service.Name, args.Location)
+	latestPositive := func(selector string) string {
+		return fmt.Sprintf(`max_over_time((max(timestamp(%[1]s) and (%[1]s > 0)))[1h:30s])`, selector)
+	}
+	latest := func(base, labels string) string {
+		return latestPositive("{" + base + ", " + labels + "}")
+	}
+	lanes := []string{core.IntakeCILane, core.IntakeOtherLane}
+	for _, lane := range lanes {
+		query := series.ApplyT(func(labels string) string {
+			base := fmt.Sprintf(`%s, lane=%q`, labels, lane)
+			open := latest(base, `state="open"`)
+			closed := latest(base, `state="closed", measurement="current"`)
+			return fmt.Sprintf(`%s >= (%s or vector(0))`, open, closed)
+		}).(pulumi.StringOutput)
+		if err := webhookIntakeAlarm(ctx, name+"-"+lane+"-backlog", args,
+			"Webhook intake "+lane+" backlog", "CRITICAL", channels.page,
+			webhookIntakePrometheusCondition(query, "0s"), nil, child); err != nil {
+			return err
+		}
+	}
+	blind := series.ApplyT(func(labels string) string {
+		checks := make([]string, 0, len(lanes))
+		for _, lane := range lanes {
+			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[3m])) > 0)`, labels, lane))
+		}
+		return strings.Join(checks, " or ")
+	}).(pulumi.StringOutput)
+	if err := webhookIntakeAlarm(ctx, name+"-backlog-blind", args, "Webhook intake backlog evaluator stopped reporting a lane", "CRITICAL", channels.page,
+		webhookIntakePrometheusCondition(blind, "60s"), nil, child); err != nil {
+		return err
+	}
+	unreconciled := series.ApplyT(func(labels string) string {
+		checks := make([]string, 0, len(lanes))
+		for _, lane := range lanes {
+			base := fmt.Sprintf(`%s, lane=%q`, labels, lane)
+			stale := latest(base, `measurement="unreconciled"`)
+			current := latest(base, `measurement="current"`)
+			checks = append(checks, fmt.Sprintf(`(%s >= (%s or vector(0)))`, stale, current))
+		}
+		return strings.Join(checks, " or ")
+	}).(pulumi.StringOutput)
+	return webhookIntakeAlarm(ctx, name+"-backlog-unreconciled", args, "Webhook intake backlog measurement is unreconciled", "WARNING", channels.warning,
+		webhookIntakePrometheusCondition(unreconciled, "0s"), nil, child)
+}
+
 func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, receiver *cloudrunv2.Service, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
-	receiverLogFilter := pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "/webhook/(github|slack)([?].*)?$" AND httpRequest.status = 503`,
+	receiverLogFilter := pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "^https?://[^/]+/webhook/(github|slack)([?].*)?$" AND ((httpRequest.status >= 500 AND httpRequest.status < 600) OR httpRequest.status = 429)`,
 		args.Project, receiver.Name, args.Location)
 	refusals, err := logging.NewMetric(ctx, name+"-receiver-refusals", &logging.MetricArgs{
 		Project:     pulumi.String(args.Project),
 		Filter:      receiverLogFilter,
-		Description: pulumi.String("Cloud Run webhook requests answered with HTTP 503"),
+		Description: pulumi.String("Cloud Run webhook POSTs answered with HTTP 5xx or 429"),
 	}, child)
 	if err != nil {
 		return err
 	}
-	refusalFilter := pulumi.Sprintf(`metric.type = "logging.googleapis.com/user/%s" AND resource.type = "cloud_run_revision" AND resource.labels.project_id = %q`, refusals.Name, args.Project)
-	if err := webhookIntakeAlarm(ctx, name+"-receiver-refusals", args.Project, "Webhook intake receiver sustained refusals", "CRITICAL", channels.page,
-		webhookIntakeThreshold(refusalFilter, "ALIGN_SUM", "60s", core.IntakeSustainedMinutes, 0), nil, child); err != nil {
+	selector := pulumi.Sprintf(`{__name__="logging.googleapis.com/user/%s", monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q}`,
+		refusals.Name, args.Project, receiver.Name, args.Location)
+	query := selector.ApplyT(func(series string) string {
+		minuteChecks := make([]string, core.IntakeSustainedMinutes)
+		for minute := range minuteChecks {
+			minuteChecks[minute] = fmt.Sprintf(`(sum(sum_over_time(%s[59s] offset %dm)) > 0)`, series, minute+2)
+		}
+		return strings.Join(minuteChecks, " and ")
+	}).(pulumi.StringOutput)
+	refusalCondition := webhookIntakePrometheusCondition(query, "0s")
+	if err := webhookIntakeAlarm(ctx, name+"-receiver-refusals", args, "Webhook intake receiver sustained refusals", "CRITICAL", channels.page,
+		refusalCondition, nil, child); err != nil {
 		return err
 	}
 
 	listener := webhookIntakeListenerFilter(args)
 	restartFilter := pulumi.String(`metric.type = "kubernetes.io/container/restart_count" AND ` + listener)
-	if err := webhookIntakeAlarm(ctx, name+"-listener-restarts", args.Project, "Webhook intake listener restarted three times within an hour", "CRITICAL", channels.page,
+	if err := webhookIntakeAlarm(ctx, name+"-listener-restarts", args, "Webhook intake listener restarted three times within an hour", "CRITICAL", channels.page,
 		webhookIntakeThreshold(restartFilter, "ALIGN_DELTA", webhookIntakeSeconds(core.IntakeCrashWindowMinutes), 0, core.IntakeCrashCount-1), nil, child); err != nil {
 		return err
 	}
 
 	warningFilter := pulumi.String(listener + fmt.Sprintf(` AND jsonPayload.msg = %q`, core.IntakeFailureWarning))
-	return webhookIntakeAlarm(ctx, name+"-failure-warning", args.Project, "Webhook intake delivery failing for an hour", "WARNING", channels.warning,
+	return webhookIntakeAlarm(ctx, name+"-failure-warning", args, "Webhook intake delivery failing for an hour", "WARNING", channels.warning,
 		monitoring.AlertPolicyConditionArgs{ConditionMatchedLog: &monitoring.AlertPolicyConditionConditionMatchedLogArgs{
 			Filter: warningFilter,
 		}}, &monitoring.AlertPolicyAlertStrategyArgs{
@@ -57,21 +160,20 @@ func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookI
 		}, child)
 }
 
+func webhookIntakePrometheusCondition(query pulumi.StringInput, duration string) monitoring.AlertPolicyConditionArgs {
+	return monitoring.AlertPolicyConditionArgs{
+		ConditionPrometheusQueryLanguage: &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
+			Query:                   query.ToStringOutput(),
+			Duration:                pulumi.String(duration),
+			EvaluationInterval:      pulumi.String("30s"),
+			DisableMetricValidation: pulumi.Bool(true),
+		},
+	}
+}
+
 func webhookIntakeListenerFilter(args *WebhookIntakeArgs) string {
-	container := args.ListenerContainer
-	if container == "" {
-		container = "listener"
-	}
-	filters := []string{`resource.type = "k8s_container"`}
-	for _, label := range []struct{ key, value string }{
-		{"project_id", args.Project}, {"container_name", container},
-		{"cluster_name", args.ListenerCluster}, {"location", args.ListenerLocation}, {"namespace_name", args.ListenerNamespace},
-	} {
-		if label.value != "" {
-			filters = append(filters, fmt.Sprintf("resource.labels.%s = %q", label.key, label.value))
-		}
-	}
-	return strings.Join(filters, " AND ")
+	return fmt.Sprintf(`resource.type = "k8s_container" AND resource.labels.project_id = %q AND resource.labels.container_name = %q AND resource.labels.cluster_name = %q AND resource.labels.location = %q AND resource.labels.namespace_name = %q`,
+		args.Project, args.ListenerContainer, args.ListenerCluster, args.ListenerLocation, args.ListenerNamespace)
 }
 
 func webhookIntakeThreshold(filter pulumi.StringInput, aligner, alignmentPeriod string, sustainedMinutes, threshold int) monitoring.AlertPolicyConditionArgs {
@@ -94,11 +196,15 @@ func webhookIntakeThreshold(filter pulumi.StringInput, aligner, alignmentPeriod 
 	return monitoring.AlertPolicyConditionArgs{ConditionThreshold: thresholdCondition}
 }
 
-func webhookIntakeAlarm(ctx *pulumi.Context, name, project, title, severity string, channels pulumi.StringArrayInput, condition monitoring.AlertPolicyConditionArgs, strategy monitoring.AlertPolicyAlertStrategyPtrInput, child pulumi.ResourceOption) error {
+func webhookIntakeAlarm(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, title, severity string, channels pulumi.StringArrayInput, condition monitoring.AlertPolicyConditionArgs, strategy monitoring.AlertPolicyAlertStrategyPtrInput, child pulumi.ResourceOption) error {
 	displayName := pulumi.String(title)
 	condition.DisplayName = displayName
+	var labels pulumi.StringMapInput
+	if severity == "CRITICAL" {
+		labels = args.PageUserLabels
+	}
 	_, err := monitoring.NewAlertPolicy(ctx, name, &monitoring.AlertPolicyArgs{
-		Project:              pulumi.String(project),
+		Project:              pulumi.String(args.Project),
 		DisplayName:          displayName,
 		Enabled:              pulumi.Bool(true),
 		Severity:             pulumi.String(severity),
@@ -106,6 +212,7 @@ func webhookIntakeAlarm(ctx *pulumi.Context, name, project, title, severity stri
 		NotificationChannels: channels,
 		Conditions:           monitoring.AlertPolicyConditionArray{condition},
 		AlertStrategy:        strategy,
+		UserLabels:           labels,
 	}, child)
 	return err
 }

@@ -702,7 +702,8 @@ class ReleaseFixtures:
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
-            "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
+            "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/intake-backlog.Dockerfile",
+            "packages/envoy/docker/loadtest.Dockerfile",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -825,7 +826,7 @@ def expected_effects(sha):
         "worker_version": [("image", f"{WORKER_IMAGE}:11.2.3")],
         "legion_release": [("release", "legion-v11.2.3")],
         "dist": [("image", f"{DIST_IMAGE}:11.2.3")],
-        "listener": [(kind, f"{LISTENER_IMAGE}{part}{commit}") for part in ("", "-merge-window", "-intake-receiver", "-merge-proofs")
+        "listener": [(kind, f"{LISTENER_IMAGE}{part}{commit}") for part in ("", "-merge-window", "-intake-receiver", "-intake-backlog", "-merge-proofs")
                      for kind, commit in (("index", ""), ("image", f":{sha}"))],
         "listener_version": [("image", f"{LISTENER_IMAGE}:22.3.4"), ("release", "legion-envoy-v22.3.4"), ("pin", "legion-envoy-v22.3.4")],
         "infra": [("release", "envoy-infra-v66.7.8")],
@@ -975,13 +976,18 @@ class WorkflowRun:
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
-                    targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
+                    if job_id == "intake_backlog_docker":
+                        matrices = matrix["include"]
+                    elif isinstance(matrix, dict) and "target" in matrix:
+                        matrices = [{"target": target} for target in rendered(matrix["target"], ctx)]
+                    else:
+                        matrices = [None]
                     outcomes = []
-                    for index, target in enumerate(targets):
+                    for index, matrix_row in enumerate(matrices):
                         leg = f"{scoped}.{index}" if index else scoped
-                        if target:
+                        if matrix_row:
                             env, ctx = ctx["env"], self.context(leg, document, job, results, inputs, secrets)
-                            ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index},
+                            ctx |= {"env": env, "matrix": matrix_row, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
                     result = {"result": "failure" if "failure" in outcomes else "success",
@@ -1180,7 +1186,8 @@ class WorkflowRun:
             if job_id in ("worker_image", "worker_image_test"):
                 self.record("worker-input", revision, options.get("build-contexts", ""), *build_args, *labels)
             elif options.get("target") != "dist-input":
-                self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)), *tags, *build_args)
+                self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)),
+                            *tags, *build_args, options.get("platforms", ""), string(options.get("provenance", "")))
             if options.get("load"):
                 with (temp / "loaded-images").open("a") as stream:
                     stream.writelines(tag + "\n" for tag in tags)
@@ -1196,7 +1203,7 @@ class WorkflowRun:
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
             r"scripts/(release-(plan|build|smoke|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|INTAKE_BACKLOG_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
@@ -1316,6 +1323,7 @@ def check_test_image_tags(workflows, work):
                 ("loadtest", "loadtest-oci", "loadtest"),
                 ("envoy-merge-window", "merge-window-image-oci", "envoy-merge-window"),
                 ("envoy-intake-receiver", "intake-receiver-image-oci", "envoy-intake-receiver"),
+                ("envoy-intake-backlog", "intake-backlog-image-oci", "envoy-intake-backlog"),
             )
         },
     }
@@ -1358,7 +1366,7 @@ def check_test_image_tags(workflows, work):
         dist_tree: [("BUILD.bazel", "blob", blob)],
         packages: [("envoy", "tree", envoy)],
         envoy: [("docker", "tree", docker)],
-        docker: [("loadtest.Dockerfile", "blob", loadtest)],
+        docker: [("loadtest.Dockerfile", "blob", loadtest), ("intake-backlog.Dockerfile", "blob", blob)],
         "c" * 40: [("envoy", "tree", "d" * 40)],
         "d" * 40: [("docker", "tree", old_docker)],
         old_docker: [("envoy.Dockerfile", "blob", "e" * 40)],
@@ -1518,11 +1526,15 @@ fi
     required = recipe_requirements(selected)
     current_required = recipe_requirements(current)
     old_required = recipe_requirements(old)
-    assert required == {"RELEASE_SHA": selected, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
-    assert current_required == {"RELEASE_SHA": current, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
-    assert old_required == {"RELEASE_SHA": old, "IMAGES": "all", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert required == {"RELEASE_SHA": selected, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true",
+                        "INTAKE_BACKLOG_REQUIRED": "true", "DIST_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true",
+                                "INTAKE_BACKLOG_REQUIRED": "true", "DIST_REQUIRED": "false"}
+    assert old_required == {"RELEASE_SHA": old, "IMAGES": "all", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false",
+                            "INTAKE_BACKLOG_REQUIRED": "false", "DIST_REQUIRED": "false"}
     dispatch_required = recipe_requirements(selected, "dispatch", UNAVAILABLE_TREE=selected)
-    assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false",
+                                 "INTAKE_BACKLOG_REQUIRED": "false", "DIST_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
@@ -1661,17 +1673,19 @@ fi
     assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
     assert_signed()
     assert_published(archives.keys() - {"dist"}, current, current_required)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    old_images = archives.keys() - {"dist", "loadtest", "postgres-fixture", "envoy-intake-backlog"}
+    assert_published(old_images, old, old_required)
     check_reads_after_a_push()
-    amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
-    for missing in ((amd64, arm64), (amd64,), (arm64,)):
-        for artifact in missing:
-            artifact.rename(work / artifact.name)
-        rejected = run_publisher(**current_required)
-        assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
-        assert missing[0].name in rejected.stderr and not calls.exists(), rejected
-        for artifact in missing:
-            (work / artifact.name).rename(artifact)
+    for image in ("loadtest", "envoy-intake-backlog"):
+        amd64, arm64 = [(inputs / archive).parent for archive, _ in archives[image]]
+        for missing in ((amd64, arm64), (amd64,), (arm64,)):
+            for artifact in missing:
+                artifact.rename(work / artifact.name)
+            rejected = run_publisher(**current_required)
+            assert rejected.returncode != 0, (f"required {image} archives missing", missing, rejected)
+            assert missing[0].name in rejected.stderr and not calls.exists(), rejected
+            for artifact in missing:
+                (work / artifact.name).rename(artifact)
     postgres = inputs / archives["postgres-fixture"][0][0]
 
     def assert_no_writes(**overrides):
@@ -1737,6 +1751,7 @@ fi
 
     assert_no_writes(LOADTEST_REQUIRED="")
     assert_no_writes(IMAGES="")
+    assert_no_writes(INTAKE_BACKLOG_REQUIRED="")
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
     assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
     assert_no_writes(WRONG_CONFIG_FOR="arm64")
@@ -1755,9 +1770,10 @@ fi
     assert postgres.name in assert_no_writes().stderr
     postgres.parent.rmdir()
     assert postgres.name in assert_no_writes().stderr
-    for artifact in (amd64, arm64):
-        shutil.rmtree(artifact)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    for image in ("loadtest", "envoy-intake-backlog"):
+        for artifact, _ in archives[image]:
+            shutil.rmtree((inputs / artifact).parent)
+    assert_published(old_images, old, old_required)
     wrong = run_publisher(**old_required, WORKER_DIGEST=wrong_digest)
     assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
@@ -2260,7 +2276,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             },
             "release-envoy-listener.yaml": {
                 "Publish the Listener index": "publish_indexes", "Publish the merge-window index": "publish_indexes",
-                "Publish the intake-receiver index": "publish_indexes", "Tag the attested commit indexes": "publish_indexes",
+                "Publish the intake-receiver index": "publish_indexes", "Publish the intake backlog index": "publish_indexes",
+                "Tag the attested commit indexes": "publish_indexes",
                 "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and grants": "publish", "Advance the latest Listener image": "publish",
                 "Advance the previous-release test pin": "publish",

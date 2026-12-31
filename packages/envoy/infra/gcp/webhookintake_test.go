@@ -14,28 +14,29 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-func TestWebhookIntakeConstructLinksListenerToOtherSubscription(t *testing.T) {
-	t.Parallel()
-	const (
-		project      = "example-intake"
-		member       = "serviceAccount:listener@example-intake.iam.gserviceaccount.com"
-		component    = "envoy-infra:gcp:WebhookIntake"
-		topic        = "gcp:pubsub/topic:Topic"
-		subscription = "gcp:pubsub/subscription:Subscription"
-		subscriber   = "gcp:pubsub/subscriptionIAMMember:SubscriptionIAMMember"
-	)
-	identity := resource.URN("urn:pulumi:stack::project::gcp:serviceaccount/account:Account::example-listener")
-	inputs := map[string]property.Value{
-		"project":                     property.New(project),
-		"location":                    property.New("us-central1"),
-		"receiverImage":               property.New("us-central1-docker.pkg.dev/example-intake/images/receiver:trial"),
-		"githubSecret":                property.New("projects/example-intake/secrets/github"),
-		"slackSecret":                 property.New("projects/example-intake/secrets/slack"),
-		"listenerMember":              property.New(member).WithDependencies([]resource.URN{identity}),
-		"resendMember":                property.New("serviceAccount:resend@example-intake.iam.gserviceaccount.com"),
-		"pageNotificationChannels":    property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/1")})),
-		"warningNotificationChannels": property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/2")})),
-		"failedNotificationChannels":  property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/3")})),
+const (
+	webhookIntakeTestProject           = "example-intake"
+	webhookIntakeTestListenerEmail     = "serviceAccount:listener@example-intake.iam.gserviceaccount.com"
+	webhookIntakeTestReceiverImage     = "us-central1-docker.pkg.dev/example-intake/images/receiver@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	webhookIntakeTestBacklogImage      = "us-central1-docker.pkg.dev/example-intake/images/backlog@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	webhookIntakeTestReceiverEmail     = "receiver@example-intake.iam.gserviceaccount.com"
+	webhookIntakeTestListener          = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/kubernetes.serviceaccount.uid/f9d901a4-aa6c-450c-9a98-482c00947d54"
+	webhookIntakeTestResend            = "serviceAccount:resend@example-intake.iam.gserviceaccount.com"
+	webhookIntakeTestComponent         = "envoy-infra:gcp:WebhookIntake"
+	webhookIntakeTestTopic             = "gcp:pubsub/topic:Topic"
+	webhookIntakeTestSubscription      = "gcp:pubsub/subscription:Subscription"
+	webhookIntakeTestTopicGrant        = "gcp:pubsub/topicIAMMember:TopicIAMMember"
+	webhookIntakeTestSubscriptionGrant = "gcp:pubsub/subscriptionIAMMember:SubscriptionIAMMember"
+	webhookIntakeTestAccount           = "gcp:serviceaccount/account:Account"
+	webhookIntakeTestService           = "gcp:cloudrunv2/service:Service"
+	webhookIntakeTestAlertPolicy       = "gcp:monitoring/alertPolicy:AlertPolicy"
+)
+
+func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
+	t.Helper()
+	request := webhookIntakeTestInputs()
+	for key, value := range inputs {
+		request[key] = value
 	}
 	providers := map[tokens.Package]p.ProviderReference{
 		"gcp": {Urn: resource.URN("urn:pulumi:s::p::pulumi:providers:gcp::example"), ID: "example-id"},
@@ -43,46 +44,350 @@ func TestWebhookIntakeConstructLinksListenerToOtherSubscription(t *testing.T) {
 	m := &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		var collection string
 		switch args.TypeToken {
-		case topic:
+		case webhookIntakeTestTopic:
 			collection = "topics"
-		case subscription:
+		case webhookIntakeTestSubscription:
 			collection = "subscriptions"
-		case "gcp:serviceaccount/account:Account":
-			const email = "receiver@example-intake.iam.gserviceaccount.com"
-			return "", resource.PropertyMap{"email": resource.NewProperty(email), "member": resource.NewProperty("serviceAccount:" + email)}
+		case "gcp:logging/metric:Metric":
+			if args.Name == "example-receiver-refusals" {
+				return "", resource.PropertyMap{"name": resource.NewProperty("example-observed-refusal-metric")}
+			}
+			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-physical")}
+		case webhookIntakeTestAccount:
+			email := webhookIntakeTestReceiverEmail
+			if args.Name == "example-backlog" {
+				email = args.Inputs["accountId"].StringValue() + "@" + webhookIntakeTestProject + ".iam.gserviceaccount.com"
+			}
+			return "", resource.PropertyMap{
+				"email":  resource.NewProperty(email),
+				"member": resource.NewProperty("serviceAccount:" + email),
+			}
+		case "gcp:logging/projectSink:ProjectSink":
+			return "", resource.PropertyMap{"writerIdentity": resource.NewProperty(webhookIntakeTestSinkWriter)}
+		case "gcp:projects/iAMCustomRole:IAMCustomRole":
+			return "", resource.PropertyMap{"name": resource.NewProperty("projects/" + webhookIntakeTestProject + "/roles/" + args.Inputs["roleId"].StringValue())}
 		default:
 			return "", nil
 		}
 		name := args.Name + "-" + collection + "-physical"
-		return "projects/" + project + "/" + collection + "/" + name, resource.PropertyMap{"name": resource.NewProperty(name)}
+		return "projects/" + webhookIntakeTestProject + "/" + collection + "/" + name, resource.PropertyMap{"name": resource.NewProperty(name)}
 	}}
-	response, err := pulumitest.Construct(t, m, component, "example", inputs, false, providers)
+	response, err := pulumitest.Construct(t, m, webhookIntakeTestComponent, "example", request, false, providers)
+	return m, response, err
+}
+
+func webhookIntakeTestInputs() map[string]property.Value {
+	return map[string]property.Value{
+		"project":                     property.New(webhookIntakeTestProject),
+		"location":                    property.New("us-central1"),
+		"receiverImage":               property.New(webhookIntakeTestReceiverImage),
+		"backlogImage":                property.New(webhookIntakeTestBacklogImage),
+		"githubSecret":                property.New("projects/example-intake/secrets/github"),
+		"slackSecret":                 property.New("projects/example-intake/secrets/slack"),
+		"listenerMember":              property.New(webhookIntakeTestListener),
+		"resendMember":                property.New(webhookIntakeTestResend),
+		"pageNotificationChannels":    property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/1")})),
+		"warningNotificationChannels": property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/2")})),
+		"failedNotificationChannels":  property.New(property.NewArray([]property.Value{property.New("projects/example-intake/notificationChannels/3")})),
+		"listenerCluster":             property.New("example-cluster"),
+		"listenerLocation":            property.New("us-central1-b"),
+		"listenerNamespace":           property.New("example-listener"),
+		"listenerContainer":           property.New("webhook-listener"),
+	}
+}
+
+func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *testing.T) {
+	t.Parallel()
+	identity := resource.URN("urn:pulumi:stack::project::kubernetes:core/v1:ServiceAccount::example-listener")
+	image := resource.URN("urn:pulumi:stack::project::pulumi:pulumi:StackReference::receiver-image")
+	m, response, err := constructWebhookIntake(t, map[string]property.Value{
+		"listenerMember": property.New(webhookIntakeTestListener).WithDependencies([]resource.URN{identity}),
+		"receiverImage":  property.New(webhookIntakeTestReceiverImage).WithDependencies([]resource.URN{image}),
+	})
 	require.NoError(t, err)
-	read := response.State.Get("listenerOther").AsString()
-	write := response.State.Get("resendOther").AsString()
-	subName, ok := strings.CutPrefix(read, "pubsub://"+project+"/")
-	require.True(t, ok, "listener received an invalid Pub/Sub address %q", read)
-	topicName, ok := strings.CutPrefix(write, "pubsub://"+project+"/")
-	require.True(t, ok, "resend received an invalid Pub/Sub address %q", write)
+	m.Named(t, webhookIntakeTestAccount, "example-receiver")
+	require.Equal(t, webhookIntakeTestReceiverEmail, response.State.Get("receiverServiceAccountEmail").AsString())
+	const receiver = "serviceAccount:" + webhookIntakeTestReceiverEmail
+	lanes := []struct {
+		name, read, write, subscriber string
+		publishers                    []string
+	}{
+		{"example-ci", "listenerCi", "resendCi", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}},
+		{"example-other", "listenerOther", "resendOther", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}},
+		{"example-failed", "failedRead", "failedWrite", webhookIntakeTestResend, []string{webhookIntakeTestListener}},
+	}
+	type grant struct {
+		project, target, role, member string
+	}
+	var wantGrants, gotGrants []grant
+	for _, lane := range lanes {
+		topicName, subscriptionName := lane.name+"-topics-physical", lane.name+"-subscriptions-physical"
+		topicID := "projects/example-intake/topics/" + topicName
+		subscriptionID := "projects/example-intake/subscriptions/" + subscriptionName
+		topic := m.Named(t, webhookIntakeTestTopic, lane.name)
+		subscription := m.Named(t, webhookIntakeTestSubscription, lane.name)
+		require.Equal(t, webhookIntakeTestProject, topic.Inputs["project"].StringValue(), lane.name)
+		require.Equal(t, webhookIntakeTestProject, subscription.Inputs["project"].StringValue(), lane.name)
+		require.Equal(t, topicID, subscription.Inputs["topic"].StringValue(), lane.name)
+		require.Equal(t, "2678400s", subscription.Inputs["messageRetentionDuration"].StringValue(), lane.name)
+		require.True(t, subscription.Inputs["expirationPolicy"].IsObject(), lane.name)
+		require.Equal(t, "", subscription.Inputs["expirationPolicy"].ObjectValue()["ttl"].StringValue(), lane.name)
+		require.True(t, subscription.Inputs["retryPolicy"].IsNull(), lane.name)
+		require.True(t, subscription.Inputs["deadLetterPolicy"].IsNull(), lane.name)
+		require.True(t, subscription.RPC.GetProtect(), lane.name)
 
-	var otherSubscription pulumitest.Registration
-	for _, reg := range m.Registrations() {
-		if reg.Type == subscription && reg.Name+"-subscriptions-physical" == subName {
-			otherSubscription = reg
-			break
+		require.Equal(t, "pubsub://example-intake/"+subscriptionName, response.State.Get(lane.read).AsString(), lane.read)
+		require.Equal(t, "pubsub://example-intake/"+topicName, response.State.Get(lane.write).AsString(), lane.write)
+		wantGrants = append(wantGrants, grant{webhookIntakeTestProject, subscriptionID, "roles/pubsub.subscriber", lane.subscriber})
+		for _, publisher := range lane.publishers {
+			wantGrants = append(wantGrants, grant{webhookIntakeTestProject, topicID, "roles/pubsub.publisher", publisher})
 		}
 	}
-	require.NotNil(t, otherSubscription.RPC, "listener address %s does not name a created subscription", read)
-	require.Equal(t, "projects/"+project+"/topics/"+topicName, otherSubscription.Inputs["topic"].StringValue())
-
-	var otherGrant pulumitest.Registration
+	var topicCount, subscriptionCount int
+	countTopic := response.State.Get("backlogTopic")
+	require.True(t, countTopic.IsString())
+	countSubscription := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
+	countSubscriptionID := "projects/" + webhookIntakeTestProject + "/subscriptions/" + countSubscription.Name + "-subscriptions-physical"
 	for _, reg := range m.Registrations() {
-		if reg.Type == subscriber && reg.Inputs["subscription"].StringValue() == "projects/"+project+"/subscriptions/"+subName {
-			otherGrant = reg
-			break
+		var target string
+		switch reg.Type {
+		case webhookIntakeTestTopic:
+			if reg.Name == countSubscription.Name {
+				continue
+			}
+			topicCount++
+			continue
+		case webhookIntakeTestSubscription:
+			if reg.Name == countSubscription.Name {
+				continue
+			}
+			subscriptionCount++
+			continue
+		case webhookIntakeTestTopicGrant:
+			target = reg.Inputs["topic"].StringValue()
+			if target == countTopic.AsString() {
+				continue
+			}
+		case webhookIntakeTestSubscriptionGrant:
+			target = reg.Inputs["subscription"].StringValue()
+			if target == countSubscriptionID {
+				continue
+			}
+		case webhookIntakeTestCustomRole, webhookIntakeTestProjectIAM:
+			continue
+		default:
+			require.False(t, strings.HasPrefix(reg.Type, "gcp:pubsub/") && strings.Contains(reg.Type, "IAM"), "%s registers %s", reg.Name, reg.Type)
+			require.False(t, strings.HasPrefix(reg.Type, "gcp:projects/iAM"), "%s registers %s", reg.Name, reg.Type)
+			continue
+		}
+		member := reg.Inputs["member"].StringValue()
+		gotGrants = append(gotGrants, grant{reg.Inputs["project"].StringValue(), target, reg.Inputs["role"].StringValue(), member})
+		if member == webhookIntakeTestListener {
+			require.Contains(t, reg.RPC.GetPropertyDependencies()["member"].GetUrns(), string(identity), reg.Name)
 		}
 	}
-	require.NotNil(t, otherGrant.RPC, "no subscriber access on %s", read)
-	require.Equal(t, member, otherGrant.Inputs["member"].StringValue())
-	require.Contains(t, otherGrant.RPC.GetPropertyDependencies()["member"].GetUrns(), string(identity))
+	require.Equal(t, len(lanes), topicCount)
+	require.Equal(t, len(lanes), subscriptionCount)
+	require.ElementsMatch(t, wantGrants, gotGrants)
+
+	service := m.Named(t, webhookIntakeTestService, "example-receiver")
+	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(image))
+	containers := service.Inputs["template"].ObjectValue()["containers"].ArrayValue()
+	require.Len(t, containers, 1)
+	container := containers[0].ObjectValue()
+	require.Equal(t, webhookIntakeTestReceiverImage, container["image"].StringValue())
+	workQueues := map[string]string{}
+	for _, entry := range container["envs"].ArrayValue() {
+		env := entry.ObjectValue()
+		if value := env["value"]; value.IsString() {
+			workQueues[env["name"].StringValue()] = value.StringValue()
+		}
+	}
+	require.Equal(t, map[string]string{
+		"ENVOY_INTAKE_QUEUE_CI":    "pubsub://example-intake/example-ci-topics-physical",
+		"ENVOY_INTAKE_QUEUE_OTHER": "pubsub://example-intake/example-other-topics-physical",
+	}, workQueues)
+}
+
+func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {
+	t.Parallel()
+	m, _, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+
+	restarts := m.Named(t, webhookIntakeTestAlertPolicy, "example-listener-restarts")
+	warning := m.Named(t, webhookIntakeTestAlertPolicy, "example-failure-warning")
+	restartConditions := restarts.Inputs["conditions"].ArrayValue()
+	warningConditions := warning.Inputs["conditions"].ArrayValue()
+	require.Len(t, restartConditions, 1)
+	require.Len(t, warningConditions, 1)
+	restartFilter := restartConditions[0].ObjectValue()["conditionThreshold"].ObjectValue()["filter"].StringValue()
+	warningFilter := warningConditions[0].ObjectValue()["conditionMatchedLog"].ObjectValue()["filter"].StringValue()
+	for _, filter := range []string{restartFilter, warningFilter} {
+		terms := strings.Split(filter, " AND ")
+		require.Contains(t, terms, `resource.type = "k8s_container"`)
+		require.Contains(t, terms, `resource.labels.project_id = "example-intake"`)
+		require.Contains(t, terms, `resource.labels.cluster_name = "example-cluster"`)
+		require.Contains(t, terms, `resource.labels.location = "us-central1-b"`)
+		require.Contains(t, terms, `resource.labels.namespace_name = "example-listener"`)
+		require.Contains(t, terms, `resource.labels.container_name = "webhook-listener"`)
+	}
+}
+
+func TestWebhookIntakeConstructRejectsUnpinnedReceiverImage(t *testing.T) {
+	t.Parallel()
+	for _, image := range []string{
+		"us-central1-docker.pkg.dev/example-intake/images/receiver:trial",
+		"us-central1-docker.pkg.dev/example-intake/images/receiver@sha256:1234",
+	} {
+		t.Run(image, func(t *testing.T) {
+			_, _, err := constructWebhookIntake(t, map[string]property.Value{
+				"receiverImage":  property.New(image),
+				"listenerMember": property.New(webhookIntakeTestListenerEmail),
+			})
+			require.ErrorContains(t, err, "receiverImage: must be pinned by digest")
+		})
+	}
+}
+
+func TestWebhookIntakeConstructRequiresEveryListenerScopeField(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"listenerCluster", "listenerLocation", "listenerNamespace", "listenerContainer"} {
+		t.Run(field, func(t *testing.T) {
+			_, _, err := constructWebhookIntake(t, map[string]property.Value{
+				field:            property.New(""),
+				"listenerMember": property.New(webhookIntakeTestListenerEmail),
+			})
+			require.ErrorContains(t, err, field)
+		})
+	}
+}
+
+func TestWebhookIntakeConstructRejectsBroadQueueMembers(t *testing.T) {
+	t.Parallel()
+	for name, member := range map[string]string{
+		"GKE namespace and name":    "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/subject/ns/example-listener/sa/webhook-listener",
+		"GKE pool through subject":  "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/subject/external-workload",
+		"legacy GKE member":         "serviceAccount:example-intake.svc.id.goog[example-listener/webhook-listener]",
+		"whole external pool":       "principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/*",
+		"encoded external wildcard": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/subject/%2A",
+		"group":                     "group:agents@example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, field := range []string{"listenerMember", "resendMember"} {
+				t.Run(field, func(t *testing.T) {
+					inputs := map[string]property.Value{"listenerMember": property.New(webhookIntakeTestListenerEmail)}
+					inputs[field] = property.New(member)
+					_, _, err := constructWebhookIntake(t, inputs)
+					require.ErrorContains(t, err, field+": must be a single")
+				})
+			}
+		})
+	}
+}
+
+func TestWebhookIntakeConstructAcceptsSingleExternalWorkloadSubject(t *testing.T) {
+	t.Parallel()
+	const subject = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/subject/repo:example/receiver:ref:refs/heads/main"
+	m, _, err := constructWebhookIntake(t, map[string]property.Value{"resendMember": property.New(subject)})
+	require.NoError(t, err)
+	grant := m.Named(t, webhookIntakeTestSubscriptionGrant, "example-failed-resend")
+	require.Equal(t, subject, grant.Inputs["member"].StringValue())
+}
+
+func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
+	t.Parallel()
+	const (
+		email       = "provisioned-receiver@example-intake.iam.gserviceaccount.com"
+		secretGrant = "gcp:secretmanager/secretIamMember:SecretIamMember"
+	)
+	account := resource.URN("urn:pulumi:bootstrap::bootstrap::gcp:serviceaccount/account:Account::intake")
+	routing := resource.URN("urn:pulumi:alerts::alerts::pulumi:pulumi:StackReference::routing")
+	m, response, err := constructWebhookIntake(t, map[string]property.Value{
+		"receiverServiceAccount": property.New(email).WithDependencies([]resource.URN{account}),
+		"pageUserLabels": property.New(property.NewMap(map[string]property.Value{
+			"routing": property.New("urgent"), "team": property.New("ops"),
+		})).WithDependencies([]resource.URN{routing}),
+	})
+	require.NoError(t, err)
+
+	t.Run("receiver account", func(t *testing.T) {
+		require.Equal(t, email, response.State.Get("receiverServiceAccountEmail").AsString())
+		service := m.Named(t, webhookIntakeTestService, "example-receiver")
+		require.Equal(t, email, service.Inputs["template"].ObjectValue()["serviceAccount"].StringValue())
+		require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(account))
+
+		deps := service.RPC.GetDependencies()
+		for _, reg := range m.Registrations() {
+			require.False(t, reg.Type == webhookIntakeTestAccount && reg.Name == service.Name)
+		}
+		var topics, secrets []string
+		for _, reg := range m.Registrations() {
+			if reg.Type == webhookIntakeTestSubscription && reg.Name != "example-backlog-counts" {
+				require.Contains(t, deps, webhookIntakeChildURN(t, reg))
+			}
+			if member := reg.Inputs["member"]; !member.IsString() || member.StringValue() != "serviceAccount:"+email {
+				continue
+			}
+			switch reg.Type {
+			case webhookIntakeTestTopicGrant:
+				require.Equal(t, "roles/pubsub.publisher", reg.Inputs["role"].StringValue())
+				topics = append(topics, reg.Inputs["topic"].StringValue())
+			case secretGrant:
+				require.Equal(t, "roles/secretmanager.secretAccessor", reg.Inputs["role"].StringValue())
+				secrets = append(secrets, reg.Inputs["secretId"].StringValue())
+			default:
+				t.Fatalf("unexpected receiver grant %s %s", reg.Type, reg.Name)
+			}
+			require.Contains(t, deps, webhookIntakeChildURN(t, reg))
+			require.Contains(t, reg.RPC.GetPropertyDependencies()["member"].GetUrns(), string(account), reg.Name)
+		}
+		require.ElementsMatch(t, []string{
+			"projects/example-intake/topics/example-ci-topics-physical",
+			"projects/example-intake/topics/example-other-topics-physical",
+		}, topics)
+		require.ElementsMatch(t, []string{"projects/example-intake/secrets/github", "projects/example-intake/secrets/slack"}, secrets)
+	})
+
+	t.Run("page policies", func(t *testing.T) {
+		var pageCount, warningCount int
+		for _, reg := range m.Registrations() {
+			if reg.Type != webhookIntakeTestAlertPolicy {
+				continue
+			}
+			labels := reg.Inputs["userLabels"]
+			switch reg.Inputs["severity"].StringValue() {
+			case "CRITICAL":
+				pageCount++
+				require.True(t, labels.IsObject(), reg.Name)
+				require.Equal(t, map[string]any{"routing": "urgent", "team": "ops"}, labels.ObjectValue().Mappable(), reg.Name)
+				require.Contains(t, reg.RPC.GetPropertyDependencies()["userLabels"].GetUrns(), string(routing), reg.Name)
+			case "WARNING":
+				warningCount++
+				require.True(t, labels.IsNull(), reg.Name)
+				require.NotContains(t, reg.RPC.GetDependencies(), string(routing), reg.Name)
+			default:
+				t.Fatalf("unexpected alert severity on %s", reg.Name)
+			}
+		}
+		require.Equal(t, 5, pageCount)
+		require.Equal(t, 5, warningCount)
+	})
+}
+
+func TestWebhookIntakeConstructRejectsInvalidReceiverAccount(t *testing.T) {
+	t.Parallel()
+	t.Run("IAM member instead of email", func(t *testing.T) {
+		_, _, err := constructWebhookIntake(t, map[string]property.Value{
+			"receiverServiceAccount": property.New("serviceAccount:receiver@example-intake.iam.gserviceaccount.com"),
+		})
+		require.ErrorContains(t, err, "receiverServiceAccount: must be a service account email")
+	})
+	t.Run("shared with listener", func(t *testing.T) {
+		const email = "example-listener@example-intake.iam.gserviceaccount.com"
+		_, _, err := constructWebhookIntake(t, map[string]property.Value{
+			"listenerMember":         property.New("serviceAccount:" + email),
+			"receiverServiceAccount": property.New(email),
+		})
+		require.ErrorContains(t, err, "listenerMember: must differ from the receiver's service account")
+	})
 }

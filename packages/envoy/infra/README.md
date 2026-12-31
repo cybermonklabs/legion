@@ -185,7 +185,7 @@ Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closur
 
 ### Webhook intake
 
-Give the component an explicit provider, a queue-capable `envoy-intake-receiver` image, and references to the two signing secrets.
+Give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
 Use different identities for the listener and the resend command.
 Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
 Send one-hour failure warnings and failed-queue notices to destinations that do not page.
@@ -195,12 +195,26 @@ For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEU
 The outputs use topic addresses for writes and subscription addresses for reads on Google.
 On Amazon both operations use the queue URL.
 The AWS deployer needs `iam:GetRole` for the listener and resend roles.
-Each queue limits receipt, visibility changes and message deletion to its named reader.
+`iamPath` and `namePrefix` set the two receiver IAM roles' paths and names at creation. Later changes to these settings keep those roles' existing identities.
+The SQS queue policies restrict receiving, deleting and changing message visibility to the listener on the work queues and to the resend role on the failed queue.
+They restrict publishing to the receiver and resend roles on the work queues and to the listener on the failed queue.
+For a signing secret encrypted with a customer-managed key, supply its exact key ARN in `githubWebhookSecretKeyArn` or `slackSigningSecretKeyArn`. The key policy must permit the receiver execution role to decrypt through Secrets Manager.
+The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. The listener's long polls keep empty work queues active. Amazon can take up to 15 minutes to resume these metrics when an empty queue has had no requests for six hours. [Amazon SQS metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)
+
+For a listener running on Google Kubernetes Engine (GKE), set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
+Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
+
+On Google, supply `backlogImage` as the digest-pinned `envoy-intake-backlog` image from the release. Give the resend job the component's `backlogTopic` so it can forward its count records.
+The Google backlog program's identity can read the count-only subscription and native time series, and update its checkpoint. It cannot read stored webhook deliveries or the signing secrets.
+The program counts each publish attempt before it can store a copy. Only a definite failure cancels that attempt's count. This keeps a retry that stores another copy counted until the listener acknowledges it.
+The program reconciles against Pub/Sub because native backlog samples can arrive after the page deadline or omit work that is already queued.
+If one store is interrupted before it reaches Pub/Sub, the estimate can read 21 when 20 other deliveries are waiting and open an early page. The extra count clears when reconciliation uses a sample that covers the interruption.
+The last measured backlog state survives a program restart. Cloud Monitoring pages separately when the program stops reporting.
 
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
 Preview an existing stack before updating it.
-On Google the subscriptions have Pulumi deletion protection.
-For a planned trial teardown, unprotect only the trial subscriptions before destroying the trial stack.
+On Google, the work and failed subscriptions and the backlog checkpoint are protected.
+For a planned trial teardown, unprotect only the named trial resources before destroying that trial stack.
 
 ### The AWS provider for `aws:NatsService`
 

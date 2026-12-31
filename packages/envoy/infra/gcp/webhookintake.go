@@ -17,7 +17,7 @@ import (
 
 const webhookIntakeType = "envoy-infra:gcp:WebhookIntake"
 
-// WebhookIntake contains the receiver address and the queue addresses for the listener and resend command.
+// WebhookIntake contains the receiver address and the work, failed, and backlog count queue addresses.
 type WebhookIntake struct {
 	pulumi.ResourceState
 	ReceiverURL                 pulumi.StringOutput `pulumi:"receiverUrl"`
@@ -27,6 +27,7 @@ type WebhookIntake struct {
 	FailedRead                  pulumi.StringOutput `pulumi:"failedRead"`
 	ResendCI                    pulumi.StringOutput `pulumi:"resendCi"`
 	ResendOther                 pulumi.StringOutput `pulumi:"resendOther"`
+	BacklogTopic                pulumi.StringOutput `pulumi:"backlogTopic"`
 	ReceiverServiceAccountEmail pulumi.StringOutput `pulumi:"receiverServiceAccountEmail"`
 	ReceiverServiceName         pulumi.StringOutput `pulumi:"receiverServiceName"`
 }
@@ -46,15 +47,24 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	}
 	child := pulumi.Parent(comp)
 	accountID := sha256.Sum256([]byte(ctx.Project() + "\x00" + ctx.Stack() + "\x00" + name))
-	receiverAccount, err := serviceaccount.NewAccount(ctx, name+"-receiver", &serviceaccount.AccountArgs{
-		AccountId:   pulumi.String(fmt.Sprintf("intake-%x", accountID[:10])),
-		DisplayName: pulumi.String("Webhook intake receiver"),
-		Project:     pulumi.String(args.Project),
-	}, child)
-	if err != nil {
-		return nil, err
+	intakeID := fmt.Sprintf("%x", accountID[:10])
+	receiverName := "intake-" + intakeID + "-receiver"
+	var receiverEmail, receiverMember pulumi.StringOutput
+	if args.ReceiverServiceAccount != nil {
+		receiverEmail = webhookIntakeAccountEmail("receiverServiceAccount", args.ReceiverServiceAccount)
+		receiverMember = pulumi.Sprintf("serviceAccount:%s", receiverEmail)
+	} else {
+		receiverAccount, err := serviceaccount.NewAccount(ctx, name+"-receiver", &serviceaccount.AccountArgs{
+			AccountId:   pulumi.String("intake-" + intakeID),
+			DisplayName: pulumi.String("Webhook intake receiver"),
+			Project:     pulumi.String(args.Project),
+		}, child)
+		if err != nil {
+			return nil, err
+		}
+		receiverEmail, receiverMember = receiverAccount.Email, receiverAccount.Member
 	}
-	members := webhookIntakeMembers(args, receiverAccount.Member)
+	members := webhookIntakeMembers(args, receiverMember)
 	channels := webhookIntakeChannels(args)
 	lanes := make(map[string]webhookIntakeLane)
 	var prerequisites []pulumi.Resource
@@ -66,10 +76,16 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 		}
 		lanes[access.Lane] = lane
 		prerequisites = append(prerequisites, dependencies...)
-		if err := webhookIntakeBacklogAlarm(ctx, laneName, args.Project, access, lane.subscription.Name, channels, child); err != nil {
+		if err := webhookIntakeNativeBacklogAlarm(ctx, laneName, args, access, lane.subscription.Name, channels, child); err != nil {
 			return nil, err
 		}
 	}
+
+	backlogTopic, backlogReady, err := newWebhookIntakeBacklog(ctx, name, intakeID, receiverName, args, lanes, members, channels, child)
+	if err != nil {
+		return nil, err
+	}
+	prerequisites = append(prerequisites, backlogReady...)
 
 	envs := cloudrunv2.ServiceTemplateContainerEnvArray{
 		cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String(core.IntakeQueueCI), Value: lanes[core.IntakeCILane].publishAddress},
@@ -85,7 +101,7 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 			Project:  secretProject,
 			SecretId: ref,
 			Role:     pulumi.String("roles/secretmanager.secretAccessor"),
-			Member:   receiverAccount.Member,
+			Member:   receiverMember,
 		}, child)
 		if err != nil {
 			return nil, err
@@ -108,16 +124,17 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	}
 
 	receiver, err := cloudrunv2.NewService(ctx, name+"-receiver", &cloudrunv2.ServiceArgs{
+		Name:               pulumi.String(receiverName),
 		Project:            pulumi.String(args.Project),
 		Location:           pulumi.String(args.Location),
 		Ingress:            pulumi.String("INGRESS_TRAFFIC_ALL"),
 		InvokerIamDisabled: pulumi.Bool(true),
 		DeletionProtection: pulumi.Bool(false),
 		Template: &cloudrunv2.ServiceTemplateArgs{
-			ServiceAccount: receiverAccount.Email,
+			ServiceAccount: receiverEmail,
 			Timeout:        pulumi.String("10s"),
 			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
-				Image: webhookIntakeImage(args.ReceiverImage),
+				Image: webhookIntakeImage("receiverImage", args.ReceiverImage),
 				Envs:  envs,
 				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
 				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
@@ -143,25 +160,14 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	comp.FailedRead = lanes[core.IntakeFailedLane].read
 	comp.ResendCI = lanes[core.IntakeCILane].write
 	comp.ResendOther = lanes[core.IntakeOtherLane].write
-	comp.ReceiverServiceAccountEmail = receiverAccount.Email
+	comp.BacklogTopic = backlogTopic
+	comp.ReceiverServiceAccountEmail = receiverEmail
 	comp.ReceiverServiceName = receiver.Name
-	if err := ctx.RegisterResourceOutputs(comp, pulumi.Map{
-		"receiverUrl":                 comp.ReceiverURL,
-		"listenerCi":                  comp.ListenerCI,
-		"listenerOther":               comp.ListenerOther,
-		"failedWrite":                 comp.FailedWrite,
-		"failedRead":                  comp.FailedRead,
-		"resendCi":                    comp.ResendCI,
-		"resendOther":                 comp.ResendOther,
-		"receiverServiceAccountEmail": comp.ReceiverServiceAccountEmail,
-		"receiverServiceName":         comp.ReceiverServiceName,
-	}); err != nil {
-		return nil, err
-	}
 	return comp, nil
 }
 
 type webhookIntakeLane struct {
+	topic                       *pubsub.Topic
 	subscription                *pubsub.Subscription
 	publishAddress, read, write pulumi.StringOutput
 }
@@ -181,6 +187,7 @@ func newWebhookIntakeLane(ctx *pulumi.Context, name, project string, access core
 	if err != nil {
 		return lane, nil, err
 	}
+	lane.topic = topic
 	lane.subscription = subscription
 	lane.publishAddress = pulumi.Sprintf("pubsub://%s/%s", project, topic.Name)
 	dependencies := []pulumi.Resource{subscription}
