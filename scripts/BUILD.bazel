@@ -143,7 +143,6 @@ tool_harness_test(
         "e2e/multi-task-release.sh",
         "e2e/nats-callout-sessions.sh",
         "e2e/single-node-acceptance.sh",
-        "e2e/workflow-production.sh",
         "//bazel/sh:sign-in-watch.sh",
         "//bazel/sh:test-lib.sh",
         "//scripts/e2e/lib:sign_in_files",
