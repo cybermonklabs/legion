@@ -1596,7 +1596,7 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 type moveReadMissing struct {
 	text   string
 	body   any
-	status int // 0 is 404
+	status int
 }
 
 func missingMoveRead(text string) *moveReadMissing {
