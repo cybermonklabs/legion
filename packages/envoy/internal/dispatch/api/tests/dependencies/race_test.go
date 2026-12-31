@@ -332,6 +332,10 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{movingTo("A", "done"), movingTo("below", "todo")},
 		},
 		{
+			name: "a close beside the priority of an issue of another tree", seed: planting("A", "B"),
+			writes: []func(dependencyRoles) *http.Request{movingTo("A", "done"), ranking("B", 0)},
+		},
+		{
 			name: "a create under an issue that moves and closes", seed: parent(ruled), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{reparenting("P", "R"), movingTo("P", "done"), childOf("P")},
 		},
@@ -397,13 +401,13 @@ func raceRows() []raceRow {
 		},
 		{
 			name:   "a stop beside a new issue under the stopped one",
-			seed:   planting("I").then(func(roles dependencyRoles) { roles.set("I", `status = 'in_progress', labels = '{legion}'`) }),
+			seed:   planting("I").then(func(roles dependencyRoles) { roles.set("I", legionRun) }),
 			writes: []func(dependencyRoles) *http.Request{movingTo("I", "backlog"), childOf("I")},
 		},
 		{
 			name: "a stop beside a move under a closed issue below it", openUnderClosed: true,
 			seed: apart("I", "moved").then(func(roles dependencyRoles) {
-				roles.set("I", `status = 'in_progress', labels = '{legion}'`)
+				roles.set("I", legionRun)
 				roles.inProjectOf("I").plant("below", "I")
 				roles.set("below", closedIssue)
 			}),
@@ -412,6 +416,11 @@ func raceRows() []raceRow {
 		{
 			name: "an admission beside the reopen of its blocker", seed: kindNamedSeed("check_admission"), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{kindNamedRequest("check_admission"), movingTo("blocker", "todo")},
+		},
+		{
+			name: "an admission beside a new blocker of the same issue", commits: atLeastOne,
+			seed:   kindNamedSeed("check_admission").then(func(roles dependencyRoles) { roles.plant("unmet", "") }),
+			writes: []func(dependencyRoles) *http.Request{kindNamedRequest("check_admission"), blocking("issue", "blocker", "unmet")},
 		},
 		{
 			name: "an admission beside a plan of its blocker", seed: kindNamedSeed("check_admission"), commits: atLeastOne,
@@ -521,7 +530,9 @@ func (roles dependencyRoles) outcome(answers []*httptest.ResponseRecorder) strin
 			where kind = 'plan' and attributes->>'issue' in (select key from held)
 		union all select 'event ' || concat_ws(' ', issue_key, type,
 			(select string_agg(field, ',' order by field) from jsonb_array_elements_text(case jsonb_typeof(payload->'changed') when 'array' then payload->'changed' else '[]' end) field),
-			payload->>'status', payload->>'resolved_priority', payload->>'priority_from'), 4, seq from events where issue_key in (select key from held)`, roles.project)
+			payload->>'status', payload->>'resolved_priority', payload->>'priority_from'), 4, seq from events where issue_key in (select key from held)
+		union all select concat_ws('. ', 'order ' || replace(project_key, $1, 'P'), payload->'rank_order'->>'keys'), 5, id from events
+			where project_key like $1 || '%' and type = 'project.updated' and payload->'changed' ? 'rank_order'`, roles.project)
 	if err != nil {
 		roles.t.Fatal(err)
 	}
@@ -547,7 +558,7 @@ func (roles dependencyRoles) outcome(answers []*httptest.ResponseRecorder) strin
 	}
 	slices.SortFunc(facts, func(a, b fact) int {
 		owner := func(f fact) string { name, _, _ := strings.Cut(f.line, "."); return name }
-		if a.part == 4 && b.part == 4 {
+		if a.part == b.part && a.part >= 4 {
 			return cmp.Or(cmp.Compare(owner(a), owner(b)), cmp.Compare(a.place, b.place))
 		}
 		return cmp.Or(cmp.Compare(a.part, b.part), cmp.Compare(a.line, b.line))
@@ -573,22 +584,7 @@ func (roles dependencyRoles) requireNoOpenIssueUnderAClosedOne() {
 
 func (roles dependencyRoles) ring() []workflowstore.DependencyNode {
 	roles.t.Helper()
-	keys := slices.Sorted(maps.Values(roles.issues))
-	plans, err := workflowstore.NewestPlans(roles.t.Context(), roles.rig.Database.Pool, keys)
-	if err != nil {
-		roles.t.Fatal(err)
-	}
-	graph := workflowstore.NewDependencyGraph(roles.rig.Database.Pool, nil)
-	for _, key := range keys {
-		ring, err := graph.PlanCycle(roles.t.Context(), cmp.Or(plans[key], &workflowstore.Plan{Issue: key}))
-		if err != nil {
-			roles.t.Fatal(err)
-		}
-		if len(ring) != 0 {
-			return ring
-		}
-	}
-	return nil
+	return apitest.RingAmong(roles.t, roles.rig.Database, slices.Sorted(maps.Values(roles.issues)))
 }
 
 func bodies(answers []*httptest.ResponseRecorder) string {

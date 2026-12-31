@@ -29,6 +29,7 @@ type Write struct {
 	Exclusive, Shared []string
 	NewRoots          []string
 	TreesAlone        bool
+	Again             func(ctx context.Context, tx pgx.Tx) (Write, error)
 	Walk              func(ctx context.Context, tx pgx.Tx, holder Holder) error
 }
 

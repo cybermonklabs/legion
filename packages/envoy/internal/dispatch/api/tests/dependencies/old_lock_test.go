@@ -45,7 +45,7 @@ func besides(t *testing.T, database *store.Store, backend uint32, what, sql stri
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
-func TestEachDependencyWriteAndAWriteOfTheBuildBeforeWaitOnEachOther(t *testing.T) {
+func TestEachWayIntoTheTreeLocksAndAWriteOfTheBuildBeforeWaitOnEachOther(t *testing.T) {
 	rig := newDependencyRig(t)
 	for i, name := range []string{
 		"a create with blockers", "blocked_by", "a verified close", "a close by a state write",

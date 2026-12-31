@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -213,20 +212,8 @@ func requireSoundGraph(t *testing.T, database *store.Store, projects []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plans, err := workflowstore.NewestPlans(t.Context(), database.Pool, keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	graph := workflowstore.NewDependencyGraph(database.Pool, nil)
-	for _, key := range keys {
-		ring, err := graph.PlanCycle(t.Context(), cmp.Or(plans[key], &workflowstore.Plan{Issue: key}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(ring) != 0 {
-			t.Errorf("the stored graph holds a ring of waits: %+v", ring)
-			break
-		}
+	if ring := apitest.RingAmong(t, database, keys); len(ring) != 0 {
+		t.Errorf("the stored graph holds a ring of waits: %+v", ring)
 	}
 	var links int
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -344,6 +331,13 @@ func TestTwoBuildsCommitOneOfTwoWritesThatCloseARing(t *testing.T) {
 				raceGraphWrites(t, builds, first, one, other, row.refusal)
 				requireSoundGraph(t, builds.database, planted.projects)
 			})
+		}
+	}
+	served := scrapeMetrics(t, current)
+	for _, timed := range []string{"wait", "hold"} {
+		series := "envoy_dispatch_advisory_lock_" + timed + `_seconds_count{lock="dependency-tree"}`
+		if metricSample(t, served, series) == 0 {
+			t.Errorf("the /metrics of this build has no count of %s after its writes", series)
 		}
 	}
 	requireNoDeadlock()
