@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A continuous integration message on `notifications.github.<owner>.<repo>.ci.<event>.<action>`
+  no longer goes missing in silence for a session that comes back late. Its body is kept for up to
+  12 hours. After that the session gets the message without its body: `body_omitted` in the payload
+  says so, and the event id, `source_event_id` and dedupe key are those of the whole message. After
+  72 hours, once the message has left the stream too, the session is told that messages may be
+  missing. A session whose follows also take `….ci.receipt`, as `….ci.>` does, gets the receipt
+  alone, as before.
+time: 2026-12-30T12:00:00Z
+custom:
+    Issue: INFRA-8612

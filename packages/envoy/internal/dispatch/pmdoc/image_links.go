@@ -4,7 +4,11 @@ package pmdoc
 // number of images that held a link in tree.
 func WithoutImageLinks(tree *Node) (unlinked *Node, links int) {
 	unlinked = cloneNode(tree)
-	Walk(unlinked, func(node *Node) bool {
+	return unlinked, dropImageLinks(unlinked)
+}
+
+func dropImageLinks(tree *Node) (links int) {
+	Walk(tree, func(node *Node) bool {
 		if image, ok := node.Attrs.Core.(ImageAttrs); ok {
 			if _, _, linked := imageLink(node); linked {
 				links++
@@ -14,7 +18,18 @@ func WithoutImageLinks(tree *Node) (unlinked *Node, links int) {
 		}
 		return true
 	})
-	return unlinked, links
+	return links
+}
+
+func dropNewImageLinks(written []*Node, held *Node, budget *WriteBudget) {
+	made := &Node{Children: written}
+	if createsElement(imageLinkElement) || ImageLinks(made) == 0 || ImageLinks(held) > 0 {
+		return
+	}
+	links := dropImageLinks(made)
+	if budget != nil {
+		budget.droppedImageLinks += links
+	}
 }
 
 func ImageLinks(tree *Node) (links int) {

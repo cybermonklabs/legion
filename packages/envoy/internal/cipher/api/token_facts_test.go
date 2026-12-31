@@ -69,15 +69,13 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			state := func() (rows, active, facts int) {
 				t.Helper()
 				if err := rig.Store.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where active),
-						(select count(*) from oauth_token_facts where session = 'one-session' and kind = 'use')
+						(select count(*) from oauth_token_facts where session = 'one-session')
 					from oauth_access_tokens where credential_id = $1 and request #>> '{session,extra,session}' = 'one-session'`, credentialID).Scan(&rows, &active, &facts); err != nil {
 					t.Fatal(err)
 				}
 				return rows, active, facts
 			}
-			exec(`alter table oauth_access_tokens disable trigger user`)
 			exec(`update oauth_access_tokens set request = jsonb_set(request, '{session,extra,session}', '"one-session"') where credential_id = $1`, credentialID)
-			exec(`alter table oauth_access_tokens enable trigger user`)
 			exec(`alter table oauth_token_facts add constraint planted check (false) not valid`)
 			if status := c.end(t, rig, m, tok, credentialID); status != c.planted {
 				t.Errorf("while no facts can be kept, it answered %d, want %d", status, c.planted)

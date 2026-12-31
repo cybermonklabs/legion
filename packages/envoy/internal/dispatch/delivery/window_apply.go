@@ -52,7 +52,14 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+const windowRepairNextGeneration = `merge_window_repairs.owed_at + interval '1 microsecond'`
+
+const windowRepairOwedAgain = `on conflict (repo, number) do update set
+	owed_at = ` + windowRepairNextGeneration + `,
+	mergeability_owed_at = case
+		when merge_window_repairs.mergeability_owed_at = merge_window_repairs.owed_at
+			and excluded.mergeability_owed_at = excluded.owed_at then ` + windowRepairNextGeneration + `
+	end,
 	reason = case when excluded.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
 
 type streamSeqKey struct{}
@@ -136,7 +143,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
+			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": marker.ObjectName,
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
@@ -499,8 +506,9 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at)
-		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select f.repo, f.number, $3, stamp.at, stamp.at from pull_request_window_facts f cross join stamp
 		where f.repo = $1 and f.number = $2
 			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
 			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
@@ -536,8 +544,10 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
-		`+windowRepairOwedAgain, repo, number, reason)
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select $1, $2, $3, stamp.at, case when $3 = $4 then stamp.at end from stamp
+		`+windowRepairOwedAgain, repo, number, reason, windowRepairMergeable)
 	return err
 }
 
