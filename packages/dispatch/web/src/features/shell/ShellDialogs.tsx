@@ -85,6 +85,7 @@ function WaitingSearch({
       placeholder="Search Dispatch"
       say={say}
       type="search"
+      width="2xl"
       words={words}
     >
       {header}
@@ -112,6 +113,7 @@ function Shortcuts({
       onClose={onClose}
       say={say}
       type="search"
+      width="2xl"
       words={words}
     />
   );
@@ -134,6 +136,7 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       }}
       say={say}
       type="text"
+      width="lg"
       words={words}
     />
   );

@@ -1,10 +1,20 @@
 import { MODAL_LAYER } from "./layers";
 
-export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom" | "full";
+export type DialogPlacement =
+  | "center"
+  | "top"
+  | "under-bar"
+  | "top-card"
+  | "left"
+  | "right"
+  | "bottom"
+  | "full";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
     "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
   top: "max-h-dvh border inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
+  "under-bar":
+    "max-h-[calc(100dvh_-_var(--spacing)*12)] border inset-x-0 top-12 w-full rounded-b-lg shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
   "top-card":
     "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
   left: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
@@ -39,7 +49,7 @@ const SIDE_WIDTHS: Record<DialogWidth, string> = {
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
   if (placement === "bottom" || placement === "full") return "";
   if (placement === "left" || placement === "right") return SIDE_WIDTHS[width];
-  return (placement === "top" ? WIDE_WIDTHS : WIDTHS)[width];
+  return (placement === "top" || placement === "under-bar" ? WIDE_WIDTHS : WIDTHS)[width];
 }
 
 export type DialogBackdrop = 40 | 50;

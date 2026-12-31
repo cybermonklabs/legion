@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
 
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
@@ -26,29 +26,36 @@ export function useEarlyWords(): [EarlyWords, SayEarly] {
 export function useLeaveCaret(
   { caret }: EarlyWords,
   field: RefObject<HTMLInputElement | null>
-): void {
-  useLayoutEffect(() => {
-    const input = field.current;
-    return () => {
-      if (input === null) return;
-      const { selectionDirection, selectionEnd, selectionStart } = input;
+): RefCallback<HTMLInputElement> {
+  return useCallback(
+    (input: HTMLInputElement | null) => {
+      const left = field.current;
+      field.current = input;
+      if (input !== null || left === null) return;
+      const { selectionDirection, selectionEnd, selectionStart } = left;
       caret.current = { selectionDirection, selectionEnd, selectionStart };
-    };
-  }, [caret, field]);
+    },
+    [caret, field]
+  );
 }
 
 export function useTakeCaret(
   early: EarlyWords | undefined,
   field: RefObject<HTMLInputElement | null>
-): void {
+): RefCallback<HTMLInputElement> {
   const caret = early?.caret;
-  useLayoutEffect(() => {
-    const left = caret?.current;
-    if (left == null) return;
-    field.current?.setSelectionRange(
-      left.selectionStart,
-      left.selectionEnd,
-      left.selectionDirection ?? undefined
-    );
-  }, [caret, field]);
+  return useCallback(
+    (input: HTMLInputElement | null) => {
+      field.current = input;
+      const left = caret?.current;
+      if (caret === undefined || left == null || input === null) return;
+      input.setSelectionRange(
+        left.selectionStart,
+        left.selectionEnd,
+        left.selectionDirection ?? undefined
+      );
+      caret.current = null;
+    },
+    [caret, field]
+  );
 }

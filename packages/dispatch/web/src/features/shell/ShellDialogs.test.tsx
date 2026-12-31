@@ -14,13 +14,13 @@ import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
 import { searchAnswer } from "../search/search-fixture";
+import { AppDialog } from "./AppDialog";
 import * as loader from "./dialog-parts-loader";
 import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
-import { useDialog } from "./useDialog";
 
 let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
 let parts: loader.DialogParts;
@@ -168,17 +168,13 @@ const boxOf = (field: string) =>
 function Drawer(): ReactNode {
   const [open, setOpen] = useState(false);
   const first = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: first,
-    onClose: () => setOpen(false),
-    open,
-  });
+  const close = () => setOpen(false);
   return open ? (
-    <div aria-label="Inbox" ref={dialog.containerRef} role="dialog">
-      <button onClick={() => setOpen(false)} ref={first} type="button">
+    <AppDialog initialFocusRef={first} label="Inbox" onClose={close} placement="right">
+      <button onClick={close} ref={first} type="button">
         Close the Inbox
       </button>
-    </div>
+    </AppDialog>
   ) : (
     <button onClick={() => setOpen(true)} type="button">
       Land the Inbox
