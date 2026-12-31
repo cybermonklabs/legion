@@ -1642,6 +1642,15 @@ const codexThread = "01a2c97f-6971-7421-a771-a933065b12fb"
 
 func (r *runKeeperRig) codexKeeper(conversation string, generation uint64) *claudeKeeper {
 	r.t.Helper()
+	k, err := r.openCodexKeeper(conversation, generation)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return k
+}
+
+func (r *runKeeperRig) openCodexKeeper(conversation string, generation uint64) (*claudeKeeper, error) {
+	r.t.Helper()
 	command := r.order(conversation)
 	command.Agent.Program, command.Claim, command.Generation = shimwire.AgentProgramCodex, "role-on-codex", generation
 	k, err := agentKeeper(command, r.env, "", r.log)
@@ -1650,10 +1659,7 @@ func (r *runKeeperRig) codexKeeper(conversation string, generation uint64) *clau
 	}
 	k.own(command.Claim, generation, fmt.Sprintf("the launcher of generation %d", generation))
 	r.t.Cleanup(k.close)
-	if err := k.open(context.Background(), nil); err != nil {
-		r.t.Fatal(err)
-	}
-	return k
+	return k, k.open(context.Background(), nil)
 }
 
 func TestACodexConversationIsSavedAndEachNewPodGoesOnWithIt(t *testing.T) {
@@ -1703,6 +1709,50 @@ func TestACodexConversationThatNoTurnHasWrittenIsLeftToTheProgram(t *testing.T) 
 	r.codexKeeper(codexThread, 2)
 	if files, err := codex.Files(filepath.Join(r.state, codexHomeDir), codexThread); err != nil || len(files) != 0 {
 		t.Errorf("a conversation without a copy left %v (%v), want no file that Codex would take for it", files, err)
+	}
+}
+
+func TestTheKeeperOfCodexTakesOnlyAFileOfItsConversationInTheHomeOfCodex(t *testing.T) {
+	t.Parallel()
+	const name = "rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	for where, tc := range map[string]struct {
+		file  func(home, apart string) string
+		taken bool
+	}{
+		"in the home": {func(home, _ string) string { return filepath.Join(home, "sessions", "2026", "12", "31", name) }, true},
+		"outside it":  {func(_, apart string) string { return filepath.Join(apart, "sessions", "2026", "12", "31", name) }, false},
+		"of another conversation": {func(home, _ string) string {
+			return filepath.Join(home, "sessions", "2026", "12", "31", strings.ReplaceAll(name, codexThread, "01a2c97f-7000-7421-a771-a933065b12fb"))
+		}, false},
+		"where Claude Code keeps one": {func(home, _ string) string { return filepath.Join(home, "projects", "-work", codexThread+".jsonl") }, false},
+	} {
+		t.Run("a saved file "+where, func(t *testing.T) {
+			t.Parallel()
+			r, apart := newRunKeeperRig(t), realTempDir(t)
+			home := filepath.Join(r.state, codexHomeDir)
+			file := tc.file(home, apart)
+			state, err := json.Marshal(ompsessions.KeeperState{
+				Fence: ompsessions.KeeperFence{Claim: "role-on-codex", Session: codexThread},
+				Files: ompsessions.KeeperFiles{Transcript: file, Sources: ompsessions.KeeperSourcesPath(file),
+					Phase:   filepath.Join(home, "legion-phase-stall-"+codexThread+".json"),
+					Records: filepath.Join(home, "envoy-host-records-"+codexThread+".ndjson")},
+				TranscriptBytes: ompsessions.Absent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRow(t, r.dsnFile, ompsessions.KeeperMetadataPrefix+"role-on-codex/"+codexThread, state)
+			r.seed(file, "{\"n\":1}\n")
+			_, err = r.openCodexKeeper(codexThread, 2)
+			_, there := os.Lstat(file)
+			switch {
+			case tc.taken && (err != nil || there != nil):
+				t.Errorf("the start = %v, and the file is not there (%v), want the saved conversation in %s", err, there, file)
+			case !tc.taken && (!errors.Is(err, ompsessions.ErrKeeperFiles) || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "Codex")):
+				t.Errorf("the start = %v, want its refusal with %s and the name of Codex", err, file)
+			case !tc.taken && !errors.Is(there, os.ErrNotExist):
+				t.Errorf("the refused start made %s (%v)", file, there)
+			}
+		})
 	}
 }
 

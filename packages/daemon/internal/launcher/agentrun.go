@@ -553,7 +553,7 @@ func (m *manager) clientsSocket() string {
 	if m.cfg.RolesDir == "" {
 		return ""
 	}
-	return filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile)
+	return onRealRoot(m.cfg.RolesDir, filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile))
 }
 
 func (m *manager) roleDir(generation uint64, dir string) string {
@@ -575,13 +575,15 @@ func (m *manager) agentSettings(
 	if state == "" {
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
-	socket := filepath.Join(dir, agentSocketFile)
+	root := cmp.Or(m.cfg.RolesDir, m.private)
+	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
 		return agentrun.Settings{}, nil, err
 	}
+	roleText = onRealRoot(root, roleText)
 	clients := m.clientsSocket()
 	for _, path := range []string{socket, roleSocket, clients} {
 		if len(path) > 107 {
@@ -605,7 +607,7 @@ func (m *manager) agentSettings(
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)), besideStateOf(settings))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {

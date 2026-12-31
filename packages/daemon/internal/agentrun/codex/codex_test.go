@@ -171,6 +171,88 @@ func TestAConversationOfAnotherHomeIsCopiedWhenThisHomeHoldsNone(t *testing.T) {
 	}
 }
 
+func TestTheFilesOfCodexAreReachedThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	const day, name = "sessions/2026/12/31", "rollout-2026-12-31T00-41-25-" + conversation + ".jsonl"
+	for at, tc := range map[string]struct {
+		link func(settings codex.Settings) string
+		ends func(settings codex.Settings) error
+	}{
+		"the text of the role": {func(s codex.Settings) string { return s.RoleText }, prepared},
+		"the home":             {func(s codex.Settings) string { return s.Home }, prepared},
+		"a directory of the earlier conversation": {
+			func(s codex.Settings) string { return filepath.Dir(s.ConversationFile) }, prepared},
+		"the earlier conversation": {func(s codex.Settings) string { return s.ConversationFile }, prepared},
+		"the sessions of the home": {func(s codex.Settings) string { return filepath.Join(s.Home, "sessions") }, func(s codex.Settings) error {
+			_, err := codex.Files(s.Home, conversation)
+			return err
+		}},
+	} {
+		t.Run("a symlink at "+at, func(t *testing.T) {
+			t.Parallel()
+			_, settings := prepare(t)
+			settings.Conversation = conversation
+			settings.ConversationFile = filepath.Join(filepath.Dir(settings.Home), "earlier", day, name)
+			for _, dir := range []string{filepath.Dir(settings.ConversationFile), filepath.Join(settings.Home, "sessions")} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(settings.ConversationFile, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := tc.link(settings)
+			apart := filepath.Join(t.TempDir(), "apart")
+			if err := errors.Join(os.Rename(link, apart), os.Symlink(apart, link)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.ends(settings); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Errorf("got %v, want an error that names the symlink %s", err, link)
+			}
+			if files, _ := filepath.Glob(filepath.Join(settings.Home, "sessions", "*", "*", "*", "*")); len(files) > 0 {
+				t.Errorf("the home holds %q, want no conversation", files)
+			}
+		})
+	}
+}
+
+func prepared(settings codex.Settings) error {
+	_, err := codex.Prepare(settings)
+	return err
+}
+
+func TestAConversationOfCodexIsNamedByItsID(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	keep(t, settings, first, "{}")
+	for _, id := range []string{"", "*", "01a2c573", "../" + conversation} {
+		if files, err := codex.Files(settings.Home, id); err == nil {
+			t.Errorf("the conversation %q has the files %q, want an error", id, files)
+		}
+	}
+	files, err := codex.Files(settings.Home, conversation)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the conversation has the files %q (%v), want one", files, err)
+	}
+	const other = "01a2c573-8b4a-7872-a8e5-fb75faff5c7b"
+	for path, want := range map[string]bool{
+		files[0]:                            true,
+		filepath.Join(settings.Home, first): false,
+		filepath.Join(settings.Home+"-2", "sessions", "2026", "12", "30", first): false,
+		filepath.Dir(files[0]) + "/../30/" + first:                               false,
+		strings.ReplaceAll(files[0], conversation, other):                        false,
+		filepath.Join(filepath.Dir(files[0]), "notes-"+conversation+".jsonl"):    false,
+	} {
+		if got := codex.Keeps(settings.Home, path, conversation); got != want {
+			t.Errorf("Codex keeps the conversation in %s: %t, want %t", path, got, want)
+		}
+	}
+	settings.Conversation, settings.ConversationFile = other, filepath.Join(filepath.Dir(settings.Home), "earlier", "sessions", "2026", "12", "30", first)
+	if err := prepared(settings); err == nil || !strings.Contains(err.Error(), "it is no file of this conversation") {
+		t.Errorf("the start with the file of another conversation = %v, want its refusal", err)
+	}
+}
+
 func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
