@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -273,7 +274,11 @@ func (w *TaskWorkflow) ObservedJoinedPull(named *report.ResultPullRequest) *Task
 
 func (w *TaskWorkflow) joinedBasisForPlacement(attempt *TaskAttempt, placement *report.Placement) JoinedLaunchBasis {
 	if attempt.Report != nil {
-		return w.JoinedLaunchBasis(attempt, int64(attempt.Report.Launch))
+		for _, launch := range attempt.Launches {
+			if uint64(launch.Number) == attempt.Report.Launch && launch.Placement != nil && *launch.Placement == *placement {
+				return w.JoinedLaunchBasis(attempt, launch.Number)
+			}
+		}
 	}
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil && *launch.Placement == *placement {
 		return w.JoinedLaunchBasis(attempt, launch.Number)
