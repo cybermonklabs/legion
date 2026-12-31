@@ -200,6 +200,7 @@ export class PiHttpGate {
     call.answeredAt = Date.now();
     if (isHeld && keepsAnswer === true) {
       call.answerHeld = true;
+      request.signal.addEventListener("abort", () => (call.abortedAt = Date.now()), { once: true });
       await released?.promise;
     }
     record(this.evidence, call);

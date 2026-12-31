@@ -125,11 +125,10 @@ class RoleSession {
   }
 }
 
-/** Judges a post that Envoy still keeps only where Envoy has given it to the session again. */
+/** A post that the listener took for the session shows once, also where Envoy never gives it to the session again. */
 function judgeShownOnce({ to, rows, isDone, cameAgain }: Fate, seen: Json): void {
-  if (rows === 0 && !isDone && !cameAgain)
-    throw new Refusal(`Envoy still keeps the post on the ${to}, so nothing tells its fate: ${JSON.stringify(seen)}`);
-  assert.equal(rows, 1, `A post on the ${to} that Envoy owed the session did not show once: ${JSON.stringify(seen)}`);
+  const isKept = rows === 0 && !isDone && !cameAgain;
+  assert.equal(rows, 1, `A post on the ${to} that Envoy owed the session did not show once${isKept ? ", and Envoy did not give it to the session again" : ""}: ${JSON.stringify(seen)}`);
 }
 
 /**
@@ -162,13 +161,14 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
     const words = await session.post(to, `owed-to-the-${to}`);
     posts.push({ to, words, isOnItsWay: await session.isOnItsWay(words) });
   }
-  let from = 0;
+  let killedAt = 0;
   await scenarios.restart(host, async () => {
-    from = scenarios.relay.deliveries.length;
+    killedAt = Date.now();
     gate.release();
   });
+  const from = scenarios.relay.deliveries.findIndex(({ at }) => Number(at) >= killedAt);
   const owed: Fate[] = [];
-  for (const { to, words } of posts) owed.push(await session.fateOf(to, words, from));
+  for (const { to, words } of posts) owed.push(await session.fateOf(to, words, from < 0 ? scenarios.relay.deliveries.length : from));
   const seen: Json = {
     at: Date.now(),
     cut,
@@ -178,14 +178,21 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
     onTheirWay: posts.map(({ to, isOnItsWay }) => ({ to, isOnItsWay })),
     owed,
     ...(await session.afterTheStart()),
+    claimsAfterTheKill: session.claims().filter(({ at, status }) => at >= killedAt && status === 200).length,
+    gaveUpBeforeTheKill: session.claims().some(({ abortedAt }) => abortedAt !== undefined && abortedAt < killedAt - 2_000),
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
+  if (seen.gaveUpBeforeTheKill)
+    throw new Refusal(`The session gave up its request before the kill: ${JSON.stringify(seen)}`);
   if (!isAtTheCut || !isHolder)
     throw new Refusal(`The process did not die at its cut, with the role given: ${JSON.stringify(seen)}`);
   session.refuseASecondCall(seen);
   for (const fate of owed) judgeShownOnce(fate, seen);
   assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
+  assert(seen.claimsAfterTheKill > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
   judgeShownOnce(seen.later, seen);
+  if (cut !== "the-answer" && !hasTopic)
+    throw new Refusal(`The listener had not the role's topic at the kill, so its start time is not tested: ${JSON.stringify(seen)}`);
 }
 
 /** The process dies while its request for a role is on the way. The next start asks for that role again, and gets its posts. */

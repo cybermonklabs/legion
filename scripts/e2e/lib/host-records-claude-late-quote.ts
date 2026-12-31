@@ -91,21 +91,32 @@ export async function claudeLateQuote(
 ): Promise<void> {
   assert(isTerminal, "This row drives a terminal");
   const host = scenarios.host(dir, true);
-  addSecondPlugin(host, scenarios.model.url);
+  addSecondPlugin(host, scenarios.model.url, "last");
   const rounds: Json[] = [];
+  const refused: string[] = [];
   try {
     await host.start();
     await orRefuse("The second plugin does not run", () => scenarios.model.isPluginReady());
     await Bun.sleep(TAKEN_MS);
-    for (let round = 0; round < ROUNDS; round += 1) rounds.push(await lateQuote(scenarios, host, dir, round));
+    for (let round = 0; round < ROUNDS; round += 1)
+      try {
+        rounds.push(await lateQuote(scenarios, host, dir, round));
+      } catch (error) {
+        refused.push(error instanceof Error ? error.message : String(error));
+      }
   } finally {
-    record(join(dir, "end.json"), { rounds });
+    record(join(dir, "end.json"), { rounds, refused });
     await host.kill();
   }
-  if (rounds.some(({ wasCarried }) => wasCarried !== true))
-    throw new Refusal(`The typed prompt's request did not have the message: ${JSON.stringify(rounds)}`);
+  const carried = rounds.filter(({ wasCarried }) => wasCarried === true);
   assert(
-    rounds.every(({ turnsOfTheLatePrompt }) => turnsOfTheLatePrompt === 0),
-    `A prompt that quotes what the agent has read started a turn: ${JSON.stringify(rounds)}`
+    carried.every(
+      ({ turnsOfTheLatePrompt, latePromptLines }) =>
+        turnsOfTheLatePrompt === 0 && latePromptLines.length === 0
+    ),
+    `A prompt that quotes what the agent has read started a turn or showed: ${JSON.stringify(rounds)}`
   );
+  if (refused.length > 0) throw new Refusal(refused.join("; "));
+  if (carried.length < rounds.length)
+    throw new Refusal(`The typed prompt's request did not have the message: ${JSON.stringify(rounds)}`);
 }

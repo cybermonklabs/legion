@@ -19,11 +19,14 @@ const TAKEN_MS = 1_500;
 /** Longer than the plugin waits before it takes a request that it was not told of as sent. */
 const STEP_WAITS_MS = 500;
 const REACHED_MS = 30_000;
-const PLACES = ["its-start", "its-first-step", "its-answer"] as const;
+const PLACES = ["its-start", "its-first-step", "no-answer-yet", "its-answer"] as const;
 const STARTERS = ["a-wake", "another-message", "a-typed-prompt"] as const;
 const SENDERS = ["agent", "person"] as const;
 
 type Loads = "first" | "last";
+
+/** Asks at each turn's end what Claude Code gives below each line. It delays the end, so a verdict is taken without it. */
+const LOOKS = process.env.HOST_RECORDS_LOOKS_AT_TURN_ENDS === "1";
 
 interface Case {
   readonly place: (typeof PLACES)[number];
@@ -47,13 +50,19 @@ async function orRefuse(what: string, read: () => boolean): Promise<void> {
   if (!(await soon(read, REACHED_MS))) throw new Refusal(what);
 }
 
+interface Outcome {
+  readonly stuck?: string;
+  /** Whether the message stood as a card before the turn was let go. */
+  readonly wasCardInTime: boolean;
+}
+
 /** Brings one message while a turn is kept at `place`, and tells whether the agent got it with nothing typed. */
 async function broughtAt(
   { model, relay }: Scenarios,
   host: Host,
   dir: string,
   { place, startedBy, from }: Case
-): Promise<string | undefined> {
+): Promise<Outcome> {
   const name = `${place}-of-${startedBy}-from-${from}`;
   const [words, ahead, busy] = [tag(name), tag(`${name}-ahead`), tag(`${name}-busy`)];
   const since = model.toldByThePlugin.length;
@@ -62,8 +71,9 @@ async function broughtAt(
   const isRead = (what: string): boolean => model.requests.some((each) => reads(each, what));
   const ofTheAgent = (from: number): Json[] =>
     model.requests.slice(from).filter(({ input }) => (input.tools ?? []).length > 0);
-  const isAnswer = place === "its-answer";
+  const isAnswer = place === "its-answer" || place === "no-answer-yet";
   const keep = async (): Promise<void> => {
+    if (place === "no-answer-yet") return model.holdSilently(ahead);
     if (isAnswer) return model.hold(ahead);
     model.keepsTurns.add(place);
     await orRefuse(`The second plugin does not know the hold: ${name}`, () => model.isPluginReady());
@@ -91,7 +101,7 @@ async function broughtAt(
       else await host.prompt(ahead);
     }
     if (!(await soon(isKept, REACHED_MS))) {
-      if (startedBy !== "a-typed-prompt" && !isRead(ahead)) return `${name}: the message ahead of it`;
+      if (startedBy !== "a-typed-prompt" && !isRead(ahead)) return { stuck: `${name}: the message ahead of it`, wasCardInTime: false };
       throw new Refusal(`The turn did not stop at its place: ${name}`);
     }
     await Bun.sleep(STEP_WAITS_MS);
@@ -99,8 +109,9 @@ async function broughtAt(
     if (from === "agent") await relay.publish(host.id, words);
     else await relay.person(host.id, words, "steer");
     await relay.delivery(host.id, words);
-    const isLine = (row: Json): boolean => String(row.text).includes(words);
-    seen.isBeforeTheRelease = await soon(() => told("line", isLine), LINE_MS);
+    const isCard = (row: Json): boolean => row.door === "note" && String(row.text).includes(words);
+    const wasCardInTime = await soon(() => told("line", isCard), LINE_MS);
+    seen.wasCardInTime = wasCardInTime;
     await Bun.sleep(TAKEN_MS);
     if (ofTheAgent(asked).length > 0) throw new Refusal(`The hold ended by itself: ${name}`);
     const letGoAt = Date.now();
@@ -119,13 +130,13 @@ async function broughtAt(
       requests: later.length,
       held: heldNotes(await host.stored("transcript")).filter((each) => each.includes(words)).length,
     });
-    if (isCarried) return undefined;
+    if (isCarried) return { wasCardInTime };
     const prompt = tag(`${name}-prompt`);
     await host.prompt(prompt);
     await until("the turn of the next prompt", () => (isRead(prompt) ? true : undefined));
     await Bun.sleep(TAKEN_MS);
     seen.cameWithTheNextPrompt = isRead(words);
-    return name;
+    return { stuck: name, wasCardInTime };
   } finally {
     letGo();
     model.release(busy);
@@ -148,20 +159,23 @@ async function beforeTheStep(scenarios: Scenarios, dir: string, loads: Loads): P
   const host: Host = scenarios.host(own, true);
   const stuck: string[] = [];
   const refused: string[] = [];
+  const placesWithACard = new Set<string>();
   try {
     addSecondPlugin(host, model.url, loads);
-    model.looksAtTurnEnds = true;
+    model.looksAtTurnEnds = LOOKS;
     await host.start();
     await orRefuse("The second plugin does not run", () => model.isPluginReady());
     await Bun.sleep(TAKEN_MS);
     for (const each of CASES)
       try {
-        const missed = await broughtAt(scenarios, host, own, each);
-        if (missed !== undefined) stuck.push(missed);
+        const outcome = await broughtAt(scenarios, host, own, each);
+        if (outcome.stuck !== undefined) stuck.push(outcome.stuck);
+        if (outcome.wasCardInTime) placesWithACard.add(each.place);
       } catch (error) {
-        if (!(error instanceof Refusal)) throw error;
-        refused.push(error.message);
+        refused.push(error instanceof Error ? error.message : String(error));
       }
+    for (const place of PLACES)
+      if (!placesWithACard.has(place)) refused.push(`No card stood while the turn was kept at ${place}`);
   } finally {
     model.looksAtTurnEnds = false;
     record(join(own, "end.json"), { cases: CASES.length, stuck, refused });
