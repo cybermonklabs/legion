@@ -288,3 +288,65 @@ func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestAnEditWeighsTheDocumentAsItStandsUnderItsLock(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		types, closes bool
+	}{
+		{name: "nothing changes after the read before the lock"},
+		{name: "a browser leaves a block unreadable", types: true},
+		{name: "the room closes", closes: true},
+		{name: "a browser leaves a block unreadable and the room closes", types: true, closes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelWarn)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, numberedLines(10)+"foo <div>x</div> bar\n\n"+numberedLines(10)+"Middle.\n")
+			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle.", With: "Middle, changed."}}, editingSession, nil); err != nil {
+				t.Fatal(err)
+			}
+			peer.sync()
+			loaded, err := loadEdit(t.Context(), service, artifactID)
+			if err != nil {
+				t.Fatalf("read the document before the lock: %v", err)
+			}
+			if test.types {
+				peer.editTree(deleteRun("foo "))
+				waitForLandedAppends(t, service, artifactID)
+			}
+			if test.closes {
+				closeDocumentRoom(t, service, artifactID)
+			}
+			var read []int
+			testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
+
+			outcome, _, err := applyLoadedEdit(service, loaded, artifactID, []model.EditOp{{Op: "replace", Find: "Middle, changed.", With: "The end."}}, nil, func() {})
+
+			if err != nil || !outcome.Changed {
+				t.Fatalf("the edit answered %+v, %v", outcome, err)
+			}
+			if whole := len(read) > 0; whole != test.types {
+				t.Errorf("the edit read whole texts of %v bytes back, want one read: %t", read, test.types)
+			}
+			excused := 0
+			if test.types {
+				excused = 1
+			}
+			if got := strings.Count(logs.Lines(excusedBlockMessage), excusedBlockMessage); got != excused {
+				t.Errorf("the edit logged %d blocks that already read back otherwise, want %d", got, excused)
+			}
+			text, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := documentText(t, service, artifactID); stored != text || !strings.Contains(text, "The end.") {
+				t.Errorf("the document's text is %q, want the whole render %q with the edit", stored, text)
+			}
+		})
+	}
+}
