@@ -657,7 +657,7 @@ func TestAPastListOfCommentsIsSentAgainWhenItLeavesOutAnotherMember(t *testing.T
 	for target, under := range lists {
 		again := read(target, first[target].Header().Get("ETag"))
 		absent := apitest.AbsentPointers(again.Header().Get(contracts.DispatchAsOfAbsentHeader))
-		if again.Code != http.StatusOK || again.Body.String() == first[target].Body.String() || !apitest.NamedAbsent(absent, under+"/anchor/block_id") {
+		if again.Code != http.StatusOK || again.Body.String() == first[target].Body.String() || !slices.Contains(absent, under+"/anchor/block_id") {
 			t.Errorf("GET %s at the cut with the ETag of an answer that gave %s/anchor/block_id: status=%d, absent %v, body=%s; want 200 without that member",
 				target, under, again.Code, absent, again.Body.String())
 			continue
