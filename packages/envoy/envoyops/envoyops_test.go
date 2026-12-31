@@ -734,10 +734,10 @@ func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
 			`{"type":"","title":"","detail":"The credential does not prove the source session.","status":403,"code":"FORBIDDEN","applied":"no","request_id":"r-1","hint":"The listener expects: source_session."}`},
 		{"socket lost write", &agentsocket.Error{Code: "OUTCOME_UNKNOWN", Detail: "the socket connection closed after the request", Applied: "unknown"},
 			`{"type":"","title":"","detail":"The socket connection closed after the request.","code":"OUTCOME_UNKNOWN","applied":"unknown","hint":"The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."}`},
-		{"slack may have posted", &slackpost.Error{Code: slackpost.PosterTimeout, Outcome: slackpost.MayHavePosted, Detail: "the poster did not answer in time"},
-			`{"type":"","title":"","detail":"The poster did not answer in time.","code":"POSTER_TIMEOUT","applied":"unknown","hint":"The post may have landed, and posting again may post it twice. Look in the channel before you post again."}`},
-		{"slack refused", &slackpost.Error{Code: slackpost.SlackRefused, Outcome: slackpost.NotPosted, Detail: "Slack refused the post", SlackError: "channel_not_found"},
-			`{"type":"","title":"","detail":"Slack refused the post.","code":"SLACK_REFUSED","applied":"no","problems":["Slack answered channel_not_found."]}`},
+		{"slack may have posted", &slackpost.Error{Code: slackpost.PosterTimeout, Outcome: slackpost.MayHavePosted, Detail: "slack_post's poster exited 1 without an answer: the post may have landed, and posting again may post it twice"},
+			`{"type":"","title":"","detail":"slack_post's poster exited 1 without an answer: the post may have landed, and posting again may post it twice","code":"POSTER_TIMEOUT","applied":"unknown","hint":"The post may have landed, and posting again may post it twice. Look in the channel before you post again."}`},
+		{"slack refused", &slackpost.Error{Code: slackpost.SlackRefused, Outcome: slackpost.NotPosted, Detail: "the secrets broker has not granted ACME_SLACK_BOT_TOKEN: nothing was posted", SlackError: "channel_not_found"},
+			`{"type":"","title":"","detail":"the secrets broker has not granted ACME_SLACK_BOT_TOKEN: nothing was posted","code":"SLACK_REFUSED","applied":"no","problems":["Slack answered channel_not_found."]}`},
 		{"other", errors.New("boom"), `{"type":"","title":"","detail":"Boom.","code":"FAILED"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

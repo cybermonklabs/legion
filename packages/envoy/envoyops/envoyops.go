@@ -923,7 +923,8 @@ func Problem(err error) problem.Problem {
 			p.Hint = "The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."
 		}
 	case errors.As(err, &slack):
-		p = problem.Problem{Code: string(slack.Code), Detail: sentence(slack.Detail), Applied: problem.AppliedNo}
+		// A slackpost.Error's Detail is the Bun poster's whole message, printed as it is.
+		p = problem.Problem{Code: string(slack.Code), Detail: slack.Detail, Applied: problem.AppliedNo}
 		if slack.SlackError != "" {
 			p.Problems = []string{"Slack answered " + slack.SlackError + "."}
 		}
