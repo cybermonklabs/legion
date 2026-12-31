@@ -238,7 +238,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
-	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone\n"}` + "\n"
+	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
 	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
 	packages := `{"Package":"` + store + `","Action":"pass"}` + "\n" + `{"Package":"` + record + `","Action":"fail"}` + "\n"
 	oldFailure := func(message string) string {
@@ -246,7 +246,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"fail"}` + "\n"
 	}
 	recordPass := `{"Package":"` + record + `","Test":"TestOldRead","Action":"pass"}` + "\n"
-	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone\n"}` + "\n"
+	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
 	base := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + packages
 	failure := oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms")
 	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1\n"}` + "\n"
@@ -320,11 +320,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		}
 		return string(line) + "\n"
 	}
+	framed := func(name, report string) string {
+		line, err := json.Marshal(map[string]string{"Package": record, "Test": name, "Action": "output", "Output": report + "\n", "OutputType": "frame"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
 	run := func(migrated bool, outputs ...string) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", "    template.go:99: rollback replay used a candidate-migrated clone\n"))
+				stream.WriteString(event(pkg, "TestOldRead", "output", cloneMarker+"\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
 		}
@@ -362,8 +369,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		body := append([]string{header}, logged(at, "2")...)
 		body = append(body, lines...)
 		body = append(body, logged(at, "5")...)
-		body = append(body, "--- FAIL: "+test+" ("+duration+")")
-		return output(test, body...) + result(test, "fail")
+		return output(test, body...) + framed(test, "--- FAIL: "+test+" ("+duration+")") + result(test, "fail")
 	}
 	failed := "--- FAIL: " + test + " (<duration>)"
 	compared := func(lines ...string) string {
@@ -373,15 +379,16 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return record + "/" + name + " failure changed after the candidate migrations\nuntouched: " + untouched + "\nmigrated: " + migrated
 	}
 	panicked := func(at, index string) string {
-		return output(test, append(append([]string{header}, logged(at, "2")...),
-			"--- FAIL: "+test+" (0.01s)",
-			"panic: runtime error: index out of range ["+index+"] with length "+index+" [recovered]",
-			"\tpanic: runtime error: index out of range ["+index+"] with length "+index,
-			"",
-			"goroutine 41 [running]:",
-			"testing.tRunner.func1.2({0x1a2b3c0, 0x1c4d5e0})",
-			"\t/usr/local/go/src/testing/testing.go:1734 +0x21c",
-		)...) + result(test, "fail")
+		return output(test, append([]string{header}, logged(at, "2")...)...) +
+			framed(test, "--- FAIL: "+test+" (0.01s)") +
+			output(test,
+				"panic: runtime error: index out of range ["+index+"] with length "+index+" [recovered]",
+				"\tpanic: runtime error: index out of range ["+index+"] with length "+index,
+				"",
+				"goroutine 41 [running]:",
+				"testing.tRunner.func1.2({0x1a2b3c0, 0x1c4d5e0})",
+				"\t/usr/local/go/src/testing/testing.go:1734 +0x21c",
+			) + result(test, "fail")
 	}
 	trace := func(index string) string {
 		return strings.Join([]string{
@@ -422,15 +429,14 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		for _, lane := range order {
 			name := parent + "/" + lane
 			action := results[lane]
-			lines := []string{}
+			var lines []string
 			if action == "fail" {
 				lines = append(lines, "    fence_reads_test.go:569: store Store.StartKeptPod sent no statement under Exclusive()")
 			}
-			lines = append(lines, "--- "+strings.ToUpper(action)+": "+name+" (2.73s)")
-			events.WriteString(output(name, lines...) + result(name, action))
+			events.WriteString(output(name, lines...) + framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)") + result(name, action))
 		}
-		events.WriteString(output(parent, append(logged(at, "3"), "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope", "--- FAIL: "+parent+" (46.97s)")...))
-		events.WriteString(result(parent, "fail"))
+		events.WriteString(output(parent, append(logged(at, "3"), "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope")...))
+		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)") + result(parent, "fail"))
 		return events.String()
 	}
 	long := func(missing string) string {
@@ -484,7 +490,59 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				measured("01:00:44", "18.93s", "    connected to legion_record_test_0123456789abcdef", captured)),
 			migrated: run(true, database(store, "TestOldRead", "legion_record_test_fedcba9876543210"),
 				measured("01:14:17", "8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
-			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared("    connected to legion_record_test_<database-id>", captured) + "\n",
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared("    connected to legion_record_test_fedcba9876543210", captured) + "\n",
+		},
+		{
+			name:     "a line that only looks like a report differs in its duration",
+			baseline: run(false, measured("01:00:44", "18.93s", "    --- FAIL: "+test+"/fixture (1.00s)", captured)),
+			migrated: run(true, measured("01:14:17", "8.82s", "    --- FAIL: "+test+"/fixture (2.00s)", captured)),
+			wantError: changed(test, compared("    --- FAIL: "+test+"/fixture (1.00s)", captured),
+				compared("    --- FAIL: "+test+"/fixture (2.00s)", captured)),
+		},
+		{
+			name:      "each run's database name inside a longer identifier",
+			baseline:  run(false, database(record, "", "outbox_1111111111111111"), measured("01:00:44", "18.93s", "    database unavailable: tenant_outbox_1111111111111111")),
+			migrated:  run(true, database(store, "TestOldRead", "outbox_2222222222222222"), measured("01:14:17", "8.82s", "    database unavailable: tenant_outbox_2222222222222222")),
+			wantError: changed(test, compared("    database unavailable: tenant_outbox_1111111111111111"), compared("    database unavailable: tenant_outbox_2222222222222222")),
+		},
+		{
+			name:      "a literal placeholder against the run's database name",
+			baseline:  run(false, measured("01:00:44", "18.93s", "    database unavailable: outbox_<database-id>")),
+			migrated:  run(true, database(store, "TestOldRead", "outbox_2222222222222222"), measured("01:14:17", "8.82s", "    database unavailable: outbox_2222222222222222")),
+			wantError: changed(test, compared("    database unavailable: outbox_<database-id>"), compared("    database unavailable: outbox_2222222222222222")),
+		},
+		{
+			name: "a database marker that is indented in the package output",
+			baseline: run(false, event(record, "", "output", "    rollback replay database legion_record_test_0123456789abcdef\n"),
+				measured("01:00:44", "18.93s", "    connected to legion_record_test_0123456789abcdef", captured)),
+			migrated: run(true, event(record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
+				measured("01:14:17", "8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
+			wantError: changed(test, compared("    connected to legion_record_test_0123456789abcdef", captured),
+				compared("    connected to legion_record_test_fedcba9876543210", captured)),
+		},
+		{
+			name:      "a clone marker from another source site",
+			baseline:  run(false, measured("01:00:44", "18.93s", "    fixture_test.go:12: "+replayClone, captured)),
+			migrated:  run(true, measured("01:14:17", "8.82s", captured)),
+			wantError: changed(test, compared("    fixture_test.go:12: "+replayClone, captured), compared(captured)),
+		},
+		{
+			name:      "a template line that the test writes",
+			baseline:  run(false, measured("01:00:44", "18.93s", "testdb: migrated template outbox in old")),
+			migrated:  run(true, measured("01:14:17", "8.82s", "testdb: migrated template outbox in new")),
+			wantError: changed(test, compared("testdb: migrated template outbox in old"), compared("testdb: migrated template outbox in new")),
+		},
+		{
+			name:      "a logger record whose timestamp is not a time",
+			baseline:  run(false, measured("01:00:44", "18.93s", "2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801")),
+			migrated:  run(true, measured("01:14:17", "8.82s", "2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			wantError: changed(test, compared("2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"), compared("2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+		},
+		{
+			name:      "a line that differs only by a carriage return",
+			baseline:  run(false, measured("01:00:44", "18.93s", "fixture field\r")),
+			migrated:  run(true, measured("01:14:17", "8.82s", "fixture field")),
+			wantError: changed(test, compared("fixture field\r"), compared("fixture field")),
 		},
 		{
 			name:     "a later line of a test's message differs",
@@ -636,6 +694,76 @@ func TestReplayPrintsEachDatabaseNameTheTestProcessDraws(t *testing.T) {
 	}
 }
 
+// TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites prepares the overlay of a previous tree and
+// reads the line of the t.Log call in the file that the overlay adds to testdb. A test that logs the
+// clone marker from that site used a candidate-migrated clone; the same text from another site, or
+// without its indent, does not count.
+func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
+	t.Parallel()
+	base, previous := t.TempDir(), t.TempDir()
+	dir := filepath.Join(previous, daemon, "internal/testpg/testdb")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const template = "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
+		"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
+		"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
+		"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n"
+	const names = "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n"
+	for file, source := range map[string]string{"template.go": template, "testdb.go": names} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlay, err := prepareReplayOverlay(base, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files struct{ Replace map[string]string }
+	if err := json.Unmarshal(contents, &files); err != nil {
+		t.Fatal(err)
+	}
+	injected, err := os.ReadFile(files.Replace[filepath.Join(dir, "template.go")])
+	if err != nil || !strings.Contains(string(injected), "\t\trollbackReplayClone(t)\n") {
+		t.Errorf("injected template = %s, %v; want a call of rollbackReplayClone(t)", injected, err)
+	}
+	hook := files.Replace[filepath.Join(dir, "rollback_replay.go")]
+	if hook == "" {
+		t.Fatalf("the overlay adds no file with the clone marker: %v", files.Replace)
+	}
+	source, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, found := strings.Cut(string(source), "t.Log(")
+	if !found {
+		t.Fatalf("the clone hook has no t.Log call: %s", source)
+	}
+	site := fmt.Sprintf("    rollback_replay.go:%d: %s", strings.Count(before, "\n")+1, replayClone)
+	if site != cloneMarker {
+		t.Errorf("clone marker = %q, want the fixtures' %q", site, cloneMarker)
+	}
+	for line, want := range map[string]bool{site: true, "    fixture_test.go:12: " + replayClone: false, strings.TrimSpace(site): false} {
+		output, err := json.Marshal(line + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := `{"Package":"p","Test":"TestOldRead","Action":"output","Output":` + string(output) + "}\n" +
+			`{"Package":"p","Test":"TestOldRead","Action":"pass"}` + "\n"
+		suite, err := readReplayOutput(io.Discard, strings.NewReader(stream))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := suite.cases["p/TestOldRead"].clone; got != want {
+			t.Errorf("clone after %q = %v, want %v", line, got, want)
+		}
+	}
+}
+
 func gitRepository(t *testing.T, commits ...map[string]string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -674,6 +802,8 @@ func commitAt(t *testing.T, ref string) string {
 }
 
 var claimsReader = map[string]string{daemon + "/store/claims.go": "package store\n\nconst read = `select token from claims where token = $1`\n"}
+
+const cloneMarker = "    rollback_replay.go:6: " + replayClone
 
 const recordedProbe = daemon + "/internal/store/migrations/20990101000000_probe.up.sql"
 
