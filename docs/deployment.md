@@ -1580,6 +1580,10 @@ Legion reports the number of model calls for Codex steps as unknown because the 
 
 With `acp_roles: [implementer]` beside `worker_backends.implementer: codex`, the pod's launcher runs Codex itself, as it runs Claude Code, and the implementer reads its task with `dispatch start-task`.
 The gateway, the model with its effort, the token projection and the broker's exchange identity are the settings above, and `legion config check` names the one that is missing.
+Here, `model_key_command` can take the place of the token projection, as it gives Claude Code its credential: the launcher checks the command as the role before each start, and Codex runs it again every five minutes and after the gateway refuses the credential.
+That check too runs before `runtime.kubernetes.setup` and with an empty home.
+Where both are set, Codex uses the command.
+A command that fails or prints nothing refuses the start, and one that takes longer than 30 seconds counts as failed.
 Codex's home is in the role's state directory in the pod, and it goes with the pod.
 The launcher saves the conversation in the session database (`session_dsn_secret`) every two seconds, and the next pod gets it back before Codex starts, so this way needs no kept volume and no microVM.
 A conversation that an implementer had before `acp_roles` named it goes on in the new way where its file is still on the issue's disk.

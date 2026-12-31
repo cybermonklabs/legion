@@ -88,11 +88,14 @@ type LauncherAgentOrder struct {
 	Beside           [][]string            `json:"beside,omitempty"`
 }
 
-// LauncherModelGateway is a server of models at URL. TokenFile holds the token for it, which can change
-// while the program runs.
+// LauncherModelGateway is a server of models at URL. The program gets its key from one of two files, which
+// the order names as the role sees them. TokenFile holds the key, which can change while the program runs.
+// CommandFile holds a shell command that prints the key: it is one of the start's private files, and the
+// program runs it again while it runs.
 type LauncherModelGateway struct {
-	URL       string `json:"url"`
-	TokenFile string `json:"tokenFile"`
+	URL         string `json:"url"`
+	TokenFile   string `json:"tokenFile,omitempty"`
+	CommandFile string `json:"commandFile,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -349,6 +352,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("directory %q is not an absolute path", order.Directory))
 	case order.ProviderEnvDir != "" && !filepath.IsAbs(order.ProviderEnvDir):
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
+	case order.ModelGateway != nil && (order.ModelGateway.TokenFile == "") == (order.ModelGateway.CommandFile == ""):
+		return malformed("modelGateway carries not exactly one of tokenFile and commandFile")
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):

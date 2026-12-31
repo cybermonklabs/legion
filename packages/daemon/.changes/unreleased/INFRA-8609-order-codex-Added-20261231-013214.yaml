@@ -4,6 +4,7 @@ body: |-
   The implementer then reads its task from Dispatch with a command, and gets messages and reports the end of a turn through the launcher.
   Its conversation is saved in the session database and goes on in a new pod, so this way needs no kept volume and no microVM.
   Codex gets its gateway, model, effort and token from the settings of today, and the skills of the role are installed in its home.
+  In place of the projected token, `model_key_command` can give Codex its model credential, as it does for Claude Code.
   When one of these settings is missing, the daemon names it before it starts.
   The worker image has the adapter for this, `@agentclientprotocol/codex-acp` 2.18.0.
   The launcher's errors about a saved conversation now name the program of the role, where they said Claude Code for each program.

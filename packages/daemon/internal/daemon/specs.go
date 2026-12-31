@@ -105,7 +105,8 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
-	if spec.Backend == runtime.BackendClaude && s.modelKeyCommand != "" {
+	runsProgram := s.runsAgentProgram(c, spec.Backend)
+	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
 		}
@@ -124,7 +125,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	if s.runsAgentProgram(c, spec.Backend) {
+	if runsProgram {
 		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	}
 	return spec, nil

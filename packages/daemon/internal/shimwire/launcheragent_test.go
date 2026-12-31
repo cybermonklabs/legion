@@ -157,6 +157,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	for name, err := range map[string]error{
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
+		"an order with a gateway and the file of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+		}),
+		"an order with a gateway and the command of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+		}),
 		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
 		"an end": end(func(*LauncherTurnEnded) {}),
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
@@ -199,6 +205,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a relative directory", "directory", order(func(f *LauncherStart) { f.Agent.Directory = "work" })},
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
+		{"an order with a gateway without a key", "modelGateway", order(func(f *LauncherStart) { f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1"} })},
+		{"an order with a gateway with two keys", "modelGateway", order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token", CommandFile: "/run/7/key-command"}
+		})},
 		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},

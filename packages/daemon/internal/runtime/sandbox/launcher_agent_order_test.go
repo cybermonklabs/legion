@@ -2,12 +2,15 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -317,6 +320,78 @@ func TestTheStartOfACodexRunOfTheNewWayOrdersItsProgramModelAndToolServer(t *tes
 				t.Errorf("the order was refused: %v", err)
 			}
 		})
+	}
+}
+
+func withoutModelToken(opts *Options) {
+	opts.Pod.Volumes = slices.DeleteFunc(slices.Clone(opts.Pod.Volumes), func(v corev1.Volume) bool { return v.Name == "model-gateway" })
+	opts.Pod.VolumeMounts = slices.DeleteFunc(slices.Clone(opts.Pod.VolumeMounts), func(m corev1.VolumeMount) bool { return m.Name == "model-gateway" })
+}
+
+func TestACodexRunOfTheNewWayTakesItsModelKeyFromTheCommand(t *testing.T) {
+	t.Parallel()
+	const command = "print-the-model-key --audience models.example"
+	options := func(o *Options) {
+		sandboxed := o.Sandbox
+		codexSandboxOptions(o)
+		withoutModelToken(o)
+		o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+	}
+	g := newRig(t, nil, withOptions(options))
+	g.agentPrograms = []string{shimwire.AgentProgramCodex}
+	spec := codexAgentSpec(t)
+	if _, err := g.r.prepare(spec); err == nil || !strings.Contains(err.Error(), "model_key_command") || !strings.Contains(err.Error(), runtime.CodexPodTokenFile) {
+		t.Fatalf("a launch without a model key: %v, want a refusal that names the command and the projected token", err)
+	}
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = command
+	loc := g.spawn(spec)
+	check := func(generation uint64) {
+		t.Helper()
+		start := lastStart(t, g, spec.Claim)
+		file := generationDir(generation) + "/" + runtime.ClaudeModelKeyCommandSecret
+		want := &shimwire.LauncherModelGateway{URL: "https://models.example/v1", CommandFile: file}
+		if start.Agent == nil || !reflect.DeepEqual(start.Agent.ModelGateway, want) {
+			t.Fatalf("the order is %+v, want the gateway %+v", start.Agent, want)
+		}
+		if start.Files[runtime.ClaudeModelKeyCommandSecret] != command {
+			t.Error("the start carries no private file with the command")
+		}
+		order, err := json.Marshal(start.Agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for where, text := range map[string]string{
+			"order": string(order), "argv": strings.Join(start.Argv, " "), "environment": strings.Join(start.Env, " "),
+		} {
+			if strings.Contains(text, command) {
+				t.Errorf("the start's %s holds the text of the command", where)
+			}
+		}
+	}
+	check(spec.Generation)
+	if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	g.launcher(spec.Claim)
+	spec = nextGeneration(spec, spec.Generation+1)
+	spec.ResumeSession = codexThread
+	next, err := g.r.Resume(g.ctx, &loc, spec)
+	if err != nil {
+		t.Fatalf("a restart in a pod without the token: %v", err)
+	}
+	if next.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatal("the restart took a new pod, so this test did not read the pod that stands")
+	}
+	check(spec.Generation)
+
+	old := spec
+	old.AgentProgram, old.ResumeSession = "", ""
+	r, err := configure(func() Options { o := testOptions(); codexSandboxOptions(&o); withoutModelToken(&o); return o }())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.prepare(old); err == nil || !strings.Contains(err.Error(), runtime.CodexPodTokenFile) || strings.Contains(err.Error(), "model_key_command") {
+		t.Errorf("a launch of the old way without the token: %v, want the refusal of today", err)
 	}
 }
 

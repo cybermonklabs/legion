@@ -20,6 +20,7 @@ var codexInstall = runtime.CodexInstall{
 
 type codexInputs struct {
 	home, work, base, legion string
+	commandFile              string
 	model                    runtime.CodexModel
 	writableRoots            []string
 }
@@ -42,10 +43,17 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
+	inputs := codexInputs{base: base, model: model, legion: r.tools.Legion}
+	if _, set := l.spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; set && !l.runsCodexBridge() {
+		inputs.commandFile = generationDir(l.spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret
+		return inputs, nil
+	}
 	if _, token := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile); token == nil {
+		if !l.runsCodexBridge() {
+			return codexInputs{}, fmt.Errorf("Codex requires model_key_command, or a projected model gateway token at %s", runtime.CodexPodTokenFile)
+		}
 		return codexInputs{}, fmt.Errorf("Codex requires a projected model gateway token at %s", runtime.CodexPodTokenFile)
 	}
-	inputs := codexInputs{base: base, model: model, legion: r.tools.Legion}
 	if !l.runsCodexBridge() {
 		return inputs, nil
 	}
@@ -81,7 +89,7 @@ func (r *Runtime) checkCodexPodIdentity(l launch, pod *corev1.Pod) error {
 		reason = "uses a different ServiceAccount for the Codex role's projected identity"
 	case !r.podCarriesCodexBroker(l, pod.Spec, mounts):
 		reason = "lacks the configured projected Codex broker identity"
-	case wantGateway == nil || gateway == nil || gateway.Audience != wantGateway.Audience:
+	case l.codex.commandFile == "" && (wantGateway == nil || gateway == nil || gateway.Audience != wantGateway.Audience):
 		reason = "lacks the configured projected Codex model gateway token"
 	default:
 		return nil

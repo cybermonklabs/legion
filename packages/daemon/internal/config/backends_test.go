@@ -98,12 +98,14 @@ func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
 			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
 		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
 			"rotating service account token projected"},
+		{"gateway projection has no stable mount, beside a command that only acp_roles takes", brokeredCodexKubernetes,
+			selected + "model_key_command: cat /etc/model-key\n", "rotating service account token projected"},
 		{"legacy Claude with shared bearer", kubernetesFile, "worker_backends: {implementer: claude}\n", ""},
 		{"legacy Oh My Pi with shared bearer", kubernetesFile, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			podYAML := pod
-			if tc.name == "gateway projection has no stable mount" {
+			if strings.HasPrefix(tc.name, "gateway projection has no stable mount") {
 				podYAML = strings.ReplaceAll(podYAML, "path: token", "path: operator/token")
 				podYAML = strings.ReplaceAll(podYAML, "mount_path: /var/run/operator", "mount_path: /var/run")
 			}

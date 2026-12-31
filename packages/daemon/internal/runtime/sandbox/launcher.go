@@ -873,7 +873,10 @@ func orderClaudeCode(l launch, order *shimwire.LauncherAgentOrder) {
 
 func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
-	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, TokenFile: runtime.CodexPodTokenFile}
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, CommandFile: l.codex.commandFile}
+	if l.codex.commandFile == "" {
+		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile
+	}
 	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
 	order.ConversationFile = l.spec.ResumeSessionFile
 	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
