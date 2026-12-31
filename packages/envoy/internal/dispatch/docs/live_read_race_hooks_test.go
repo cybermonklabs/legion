@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -20,6 +23,24 @@ import (
 
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("UNKNOWN: no Bazel output directory for the live-read CPU profile")
+	}
+	profile, err := os.Create(filepath.Join(output, "live-read-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		profile.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := profile.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	reads := []struct {
