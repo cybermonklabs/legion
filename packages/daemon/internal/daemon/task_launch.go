@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -1570,7 +1571,190 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 	if err != nil || team == "" || team != slot.TeamRun || slot.Attempt == "" {
 		return err
 	}
-	return w.releaseTaskGrant(ctx, client, snapshot, slot, team, "")
+	release := ""
+	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired {
+		local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !snapshot.Open {
+			release = stopTaskReleaseID(snapshot.Issue, slot)
+		}
+	}
+	return w.releaseTaskGrant(ctx, client, snapshot, slot, team, release)
+}
+
+func stopTaskReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
+	return taskReleaseID("stop", 0, issue, issue, slot)
+}
+
+func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string, closed bool) error {
+	if closed && snapshot.Open && team != "" {
+		client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+		if !ok {
+			return nil
+		}
+		fresh, err := client.WorkflowSnapshot(ctx, snapshot.Issue)
+		if err != nil {
+			return fmt.Errorf("read the tasks of %s after their release: %w", snapshot.Issue, err)
+		}
+		if fresh.Issue != snapshot.Issue {
+			return fmt.Errorf("Dispatch returned the tasks of %s instead of %s", fresh.Issue, snapshot.Issue)
+		}
+		snapshot = fresh
+	}
+	return w.reopenStoppedTasks(ctx, snapshot, team)
+}
+
+func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
+	if !snapshot.Open || team == "" {
+		return nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return nil
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.ClosedAt == nil || slot.Cancelled || slot.ReleaseRequired || slot.Attempt == "" || slot.TeamRun != team ||
+			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) && !dispatchNamedRelease(slot.ReleaseID) {
+			continue
+		}
+		stopped, err := w.closedByTheIssuesStop(ctx, snapshot, slot)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			continue
+		}
+		waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
+		if err != nil {
+			return err
+		}
+		if waiting != "" {
+			w.logStoppedTaskKeptClosed(snapshot, slot, waiting)
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
+		if taskCustodyRefusal(err) {
+			w.logStoppedTaskKeptClosed(snapshot, slot, "Dispatch refused the repeated close: "+err.Error())
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !owned {
+			w.logStoppedTaskKeptClosed(snapshot, slot, "Dispatch holds release "+receipt.ReleaseID+" for the task")
+			continue
+		}
+		if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) logStoppedTaskKeptClosed(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, why string) {
+	if w.log != nil {
+		w.log.Info("task release: the stopped task stays closed", "issue", snapshot.Issue, "task", slot.Key,
+			"attempt", slot.Attempt, "release", slot.ReleaseID, "why", why)
+	}
+}
+
+func dispatchNamedRelease(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.Version() == 4
+}
+
+func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	if slot.ReleaseID == stopTaskReleaseID(snapshot.Issue, slot) {
+		return true, nil
+	}
+	key := snapshot.Issue + "/" + slot.Key + "/" + slot.ReleaseID
+	if stopped, found := w.stopReleases.Load(key); found {
+		return stopped.(bool), nil
+	}
+	why := ""
+	imported, err := w.importStoppedTask(ctx, snapshot.Issue, slot)
+	if err != nil {
+		return false, err
+	}
+	if imported {
+		why = "the workflow import closed the task, which stood stopped before it"
+	} else if attempt, found := taskAttemptOf(snapshot, slot.Attempt); !found || attempt.StartedAt == nil {
+		why = "Dispatch gives no start of the closed attempt, so no stop can be placed between its start and the close"
+	} else {
+		stopped, err := w.issueStoppedBetween(ctx, snapshot.Issue, *attempt.StartedAt, *slot.ClosedAt)
+		if err != nil {
+			return false, err
+		}
+		if !stopped {
+			why = "the issue's Dispatch log shows no stop between the attempt's start and the close, so the task was closed for itself"
+		}
+	}
+	if why != "" {
+		w.logStoppedTaskKeptClosed(snapshot, slot, why)
+	}
+	w.stopReleases.Store(key, why == "")
+	return why == "", nil
+}
+
+func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
+	if err != nil || !stage.Imported || len(stage.Payload) == 0 {
+		return false, err
+	}
+	var input dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &input); err != nil {
+		return false, fmt.Errorf("decode the workflow import of %s: %w", issue, err)
+	}
+	return slices.Contains(input.Stopped, slot.ID) && slices.ContainsFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
+		return strings.EqualFold(a.ID, slot.Attempt)
+	}), nil
+}
+
+func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string, started, closed time.Time) (bool, error) {
+	labeled := false
+	for after := int64(0); ; {
+		page, err := w.dispatch.EventsPage(ctx, issue, after)
+		if err != nil {
+			return false, fmt.Errorf("read the event log of %s for a stop before its task closed: %w", issue, err)
+		}
+		for _, raw := range page.Events {
+			var event struct {
+				Type      string    `json:"type"`
+				CreatedAt time.Time `json:"created_at"`
+				Payload   struct {
+					Status  string   `json:"status"`
+					Labels  []string `json:"labels"`
+					Changed []string `json:"changed"`
+					Parent  any      `json:"parent"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return false, fmt.Errorf("decode an event of %s for a stop before its task closed: %w", issue, err)
+			}
+			if event.CreatedAt.After(closed) {
+				return false, nil
+			}
+			stop := event.Type == intake.StopReachedEventType || event.Type == "issue.closed"
+			if intake.IsIssueEvent(event.Type) {
+				now := dispatch.CarriesLegionLabel(event.Payload.Labels)
+				stop = stop || labeled && !now && event.Payload.Parent == nil ||
+					slices.Contains(event.Payload.Changed, "status") && intake.TaskIssueParked(event.Payload.Status)
+				labeled = now
+			}
+			if stop && event.CreatedAt.After(started) {
+				return true, nil
+			}
+		}
+		if !page.More {
+			return false, nil
+		}
+		after = page.Last
+	}
 }
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
@@ -1640,14 +1824,17 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	return local, nil
 }
 
-func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
 	local, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, slot.TeamRun)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, launch := range local {
-		if launch.EndedAt == nil || isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
-			return false, nil
+		if launch.EndedAt == nil {
+			return fmt.Sprintf("launch %d of attempt %s has no observed end", launch.Launch, launch.Attempt), nil
+		}
+		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
+			return fmt.Sprintf("outside launch %d of attempt %s has no recorded scope end", launch.Launch, launch.Attempt), nil
 		}
 	}
 	for _, attempt := range snapshot.Attempts {
@@ -1657,7 +1844,7 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 		for _, launch := range attempt.Launches {
 			if launch.Retired {
 				if attempt.ID == slot.Attempt && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue && launch.ScopeEndedAt == nil {
-					return false, nil
+					return fmt.Sprintf("Dispatch holds no scope end for retired outside launch %d of attempt %s", launch.Number, attempt.ID), nil
 				}
 				continue
 			}
@@ -1665,14 +1852,58 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.BindingID != "" &&
 					l.EndedAt != nil && (!isOutsideTaskLaunch(l) || l.ScopeEnd != nil)
 			}) {
-				return false, nil
+				return fmt.Sprintf("Dispatch holds launch %d of attempt %s, which has no local end", launch.Number, attempt.ID), nil
 			}
 		}
 	}
-	return true, nil
+	return w.nativeTaskScopeWait(ctx, snapshot.Issue, local)
 }
 
-func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
+func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string, local []store.SavedTaskLaunch) (string, error) {
+	if w.outbox == nil || w.outbox.supervisor == nil {
+		return "", nil
+	}
+	reader, ok := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	if !ok {
+		return "", nil
+	}
+	var native []store.SavedTaskLaunch
+	for _, launch := range local {
+		loc := launch.ProcessLocator
+		if !isOutsideTaskLaunch(launch) && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
+			loc.Sandbox.Container == runtime.IssuePodContainer {
+			native = append(native, launch)
+		}
+	}
+	if len(native) == 0 {
+		return "", nil
+	}
+	scopes, err := w.bootStore.NativeIssueTaskScopes(ctx, w.projectID, issue)
+	if err != nil {
+		return "", err
+	}
+	for _, launch := range native {
+		var recorded *time.Time
+		for _, scope := range scopes {
+			if scope.Claim == launch.Claim && scope.ProcessGeneration == launch.ProcessGeneration {
+				recorded = scope.LaunchRecordedAt
+			}
+		}
+		drained, err := reader.NativeTaskScopeEnd(ctx, *launch.ProcessLocator, launch.ProcessGeneration, recorded)
+		if errors.Is(err, runtime.ErrPodGone) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !drained {
+			return fmt.Sprintf("the native task scope of claim %s generation %d has not drained", launch.Claim, launch.ProcessGeneration), nil
+		}
+	}
+	return "", nil
+}
+
+func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
@@ -1680,10 +1911,20 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if err != nil {
 		return err
 	}
-	return w.openEndedTaskGrant(ctx, client, issue, team, closed)
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
 }
 
-func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
+func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
+	put := func(ended dispatch.TaskLaunchEnd, written report.LaunchExecution) error {
+		execution, ok := client.(dispatch.TaskLaunchExecutionClient)
+		if !ok {
+			return errors.New("Dispatch client cannot write task launch execution")
+		}
+		if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, written); err != nil {
+			return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
+		}
+		return nil
+	}
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
 	for i, ended := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
@@ -1708,14 +1949,13 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			if saved.ScopeEnd == nil {
 				return fmt.Errorf("release %s has no recorded scope end for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
 			}
-			execution, ok := client.(dispatch.TaskLaunchExecutionClient)
-			if !ok {
-				return errors.New("Dispatch client cannot write task launch execution")
+			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd}); err != nil {
+				return err
 			}
-			if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, report.LaunchExecution{
-				TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd,
-			}); err != nil {
-				return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
+		} else if saved.ExecutionEndedAt != nil {
+			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, EndedAt: saved.ExecutionEndedAt,
+				ExecutionModel: saved.ExecutionModel}); err != nil {
+				return err
 			}
 		}
 		if i < len(closed.Launches) {
@@ -1723,9 +1963,15 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			proof = append(proof, ended)
 		}
 	}
+	if !issueOpen {
+		return nil
+	}
 	opened, err := client.OpenTaskRelease(ctx, issue, closed.Task, dispatch.TaskReleaseOpen{
 		TeamRun: team, ReleaseID: closed.ReleaseID, Ended: proof,
 	})
+	if dispatch.IssueClosed(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
