@@ -1554,10 +1554,11 @@ impl Store {
 
     /// [`Store::collect`], where the caller promises results for each text of one key of [`Maker::by`] by itself
     /// ([`Keeps`]). A record whose maker has the key is kept by the promise for its text: the newest of its unit, plug-in,
-    /// version and text, and its unit and text used within that age. A record with a text that has no promise goes: nobody
-    /// keeps it. A record without the key is kept by `newest` and `age`, among all records of its unit, plug-in and version,
-    /// as by [`Store::collect`]: so a store of such records alone is collected as there, and later records with the key put
-    /// them out of the newest.
+    /// version and text, and its unit and text used within that age. A record with a text that has no promise (a maker that
+    /// the caller does not answer for) is kept as a record without the key while its file was written or used within the
+    /// last day, and goes after that: the caller may not know a maker yet that wrote a moment ago. A record without the key
+    /// is kept by `newest` and `age`, among all records of its unit, plug-in and version, as by [`Store::collect`]: so a
+    /// store of such records alone is collected as there, and later records with the key put them out of the newest.
     ///
     /// Beside all that, it keeps for each result in `in_use` the newest record of its unit that has those outputs, whatever its
     /// age and its text. Where two records have them, the older one is not kept by that. Where those that have them are not
@@ -1585,6 +1586,7 @@ impl Store {
         let newest = newest.max(most);
         let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
         let oldest = since(age);
+        let a_day_ago = since(DAY);
         // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
         let mut used_at: HashMap<String, SystemTime> = HashMap::new();
         self.sweep("records", |name, used| {
@@ -1618,10 +1620,14 @@ impl Store {
                     let newer = ranks.entry((plugin, version)).or_default().newer_than(record);
                     match text_of(record, keeps) {
                         None => is_used && newer < newest,
-                        Some(text) => promised(text).is_some_and(|(newest, _)| {
-                            let newer = ranks_of.entry((plugin, version, text)).or_default().newer_than(record);
-                            used_of.contains(text) && newer < newest
-                        }),
+                        Some(text) => match promised(text) {
+                            Some((most, _)) => {
+                                let newer = ranks_of.entry((plugin, version, text)).or_default().newer_than(record);
+                                used_of.contains(text) && newer < most
+                            }
+                            // In doubt for a day, as without the key
+                            None => used_since(record, a_day_ago) && is_used && newer < newest,
+                        },
                     }
                 };
                 if !stays {

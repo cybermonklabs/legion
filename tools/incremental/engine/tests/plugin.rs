@@ -923,7 +923,7 @@ fn a_collection_keeps_the_newest_of_each_text_of_the_callers_key_by_itself() {
 }
 
 #[test]
-fn a_text_without_a_promise_goes_and_a_record_without_the_key_is_counted_among_all() {
+fn a_text_without_a_promise_and_a_record_without_the_key_are_counted_among_all() {
     let scratch = Scratch::new();
     let run = |name: &str| {
         scratch.write("out/text", &format!("made of {}", scratch.read("in")));
@@ -939,7 +939,40 @@ fn a_text_without_a_promise_goes_and_a_record_without_the_key_is_counted_among_a
 
     scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
 
-    // "gone" has no promise; of the two without the key, n1 is among the two newest of the unit and n0 is not.
+    // "gone" has no promise and counts among all; n1 is among the two newest of the unit, and n0 and "gone" are not.
+    assert_eq!(projects_of(&scratch, "u"), ["a", ""]);
+}
+
+/// A maker that the caller does not answer for may be one that the caller does not know yet, which wrote a moment ago, as a
+/// project that is not in a register yet: its records count among all of the unit, as those without the key do, while their
+/// file was written or used within the last day. After that they go.
+#[test]
+fn a_text_without_a_promise_is_kept_among_all_for_a_day_and_then_goes() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    let runs = [(Some("a"), "a0"), (None, "n0"), (Some("new"), "w0"), (None, "n1"), (Some("a"), "a1")];
+    for (project, text) in runs {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, project);
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "new", "", "a"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 3, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
+
+    // a keeps its newest; of all records of the unit, n1 and w0 are among the three newest, and n0 is not.
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "new"]);
+    // Nobody wrote or used the file of w0 for two days: it goes, and nothing else does.
+    let records = scratch.store().records("u").to_vec();
+    let new = records.iter().find(|record| record.maker.by.get("project").is_some_and(|text| text == "new")).unwrap();
+    let path = scratch.store_dir().join("records").join(new.id.split(':').next().unwrap_or_default());
+    let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(two_days_ago).unwrap();
+    scratch.store().collect_by(month, 3, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
     assert_eq!(projects_of(&scratch, "u"), ["a", ""]);
 }
 
