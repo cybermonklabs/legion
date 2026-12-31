@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -175,7 +176,7 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 			index, indexScores, text, textScores)
 	}
 
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lodestar", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	shallow, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, core.SearchKindsCandidateKindsForTest(comments), 0, core.SearchBM25WideForTest, withRescore(core.SearchBM25ProductionDepthsForTest, 2))
@@ -386,7 +387,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"comment"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"comment"})
 	if !ok {
 		t.Fatal("comment kind is not accepted")
 	}
@@ -413,7 +414,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"issue"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"issue"})
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}
@@ -453,7 +454,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, ok := api.ParseSearchKindsForTest([]string{"issue"})
+	kinds, ok := search.ParseSearchKindsForTest([]string{"issue"})
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}
