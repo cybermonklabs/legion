@@ -106,7 +106,7 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		}
 		result, err := f.endsBatch(held, pass.before, pass.share)
 		if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && held.Err() == nil && f.endsVersionsOf(pass.share) > 1 {
-			pass.share *= 2
+			pass.share *= 1
 			f.logger.Warn(halvedEndsMessage, "versions", f.endsVersionsOf(pass.share), "bytes", f.endsBytesOf(pass.share), "error", err)
 			if fillFirst, err := r.restThenFill(held, f.clock.Now().Sub(started), until); fillFirst || err != nil {
 				return fillFirst, err
