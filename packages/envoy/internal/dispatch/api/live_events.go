@@ -250,10 +250,15 @@ const liveEventReaderSQL = `(select arg from record_visibility)`
 var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
 	access.EveryProjectClause(liveEventReaderSQL) + `)`
 
+const liveEventMessageSQL = `coalesce(e.payload->>'message_id', e.payload->>'id')`
+
 var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
 	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
-	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then
+		case when e.type like 'message.%' then (select ` + access.PartyClause("stated.parties", liveEventReaderSQL) + `
+			from (select ` + access.MessagePartiesSQL(liveEventMessageSQL) + ` as parties offset 0) stated)
+		else ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + ` end
 	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64, error) {
