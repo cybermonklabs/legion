@@ -122,7 +122,7 @@ func newSilentProof(t *testing.T) *silentProof {
 		// unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which would
 		// stop the claim the row works on. So its task merges its own work, as Dispatch takes an implementer's task that
 		// no other task needs (envoy dispatch/workflowstore/task_dependency_graph.go:89-102): such a task stays
-		// unfinished from its report until Dispatch shows its merge delivered (task_reconcile.go:2813-2817).
+		// unfinished from its report until Dispatch shows its merge delivered (internal/daemon/task_reconcile.go:2813-2817).
 		MergingRole: claim.RoleImplementer,
 		BeforeBoot:  p.beforeBoot,
 	}, nil, silentProofRetire, silentProofAnswer, silentProofTaskTurn, silentProofOwnTurn)
@@ -931,8 +931,8 @@ func (r *silentProofRow) notFailed(checkpoint string, p *silentProofPrompt) {
 	if p == nil {
 		return
 	}
-	if held := p.read; claimHeldIn(held, supervise.StateFailed, nil) || held.Failure != nil {
-		r.mismatch(checkpoint, "the claim is %s, want it not failed", silentProofFailure(held))
+	if held := p.read; silentProofEnded(held) || held.Failure != nil {
+		r.mismatch(checkpoint, "the claim is %s, want it neither failed nor exhausted", silentProofFailure(held))
 	}
 }
 
