@@ -1386,6 +1386,9 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 // A call whose executor record is gone after a crash, with its toolwrap and its process, is shown
 // to the model as one that may have run. The new driver must not even send Run: the log's
 // duplicate-start fence would hide an attempted retry from the count of tool_started events.
+// The crash comes only after the first Run's reply: toolwrap writes the running record before it
+// opens the tool's gate and answers Run, so a crash at the record alone can find no tool to kill,
+// or leave the first executor's Run to read the record after it is gone.
 // Control: a driver that sends Run for a missing call fails the observed command count.
 func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	t.Parallel()
@@ -1398,10 +1401,24 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		}
 		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"%s"}`, wait)}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	runReply := make(chan error, 1)
+	r.start("paused", func(c *Config) {
+		c.Renew, c.Stop = time.Hour, 2*time.Hour
+		resolve := c.Executor
+		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+			ex, err := resolve(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return observedRunReply{Commander: ex, reply: runReply}, nil
+		}
+	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	if err := testwait.Receive(t, "the executor's Run reply", runReply); err != nil {
+		t.Fatalf("the call must run before its record is lost: %v", err)
+	}
 	call := decode[event.ToolStarted](t, started).CallID
 	path := filepath.Join(r.execDir, sid.String(), call+".json")
 	rec := testwait.Until(t, "the record to say running", func() (toolwrap.Record, bool) {
