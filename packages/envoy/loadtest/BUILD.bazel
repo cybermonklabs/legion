@@ -4841,6 +4841,36 @@ tool_harness_test(
     tools = ["jq"],
 )
 
+# keep
+tool_harness_test(
+    name = "trial_red_sh_test",
+    size = "large",
+    src = "cluster/trial-red.sh",
+    data = [
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/cluster-trial.sh",
+        "cluster/failover.sh",
+        "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-search.sql",
+        "cluster/recall.sh",
+        "cluster/run-state.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "cluster/trial.sh",
+        "cluster/trial.test.sh",
+        "common.sh",
+        ":loadtest",
+    ],
+    deadline = 850,
+    env = {"TRIAL_TEST_LOADGEN": "$(rootpath :loadtest)"},
+    tools = ["jq"],
+)
+
 # gazelle:exclude pacing_test.go
 # keep
 go_test(
