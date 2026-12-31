@@ -64,6 +64,11 @@ export interface RunLocal {
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
   readonly steps: readonly string[];
+  // The run's stream reached its end.
+  readonly streamed: boolean;
+  // The reply of the first read of the ended run after its stream reached its end. A later read
+  // with another reply means the person lost or got back a source of the answer since.
+  readonly streamedRead: string | undefined;
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
   readonly writing: string | undefined;
@@ -80,6 +85,8 @@ function freshLocal(id: string | undefined): RunLocal {
     reply: undefined,
     running: [],
     steps: [],
+    streamed: false,
+    streamedRead: undefined,
     stuck: undefined,
     undo: undefined,
     writing: undefined,
@@ -384,7 +391,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
 
   const { fresh, gone, lost, reading, run } = useRunRead(id);
+  // Each time the ended run's read changes its reply, the run's stream is followed again from its
+  // start: it gives the steps, words and blocks the person may see now.
+  const [following, setFollowing] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger to follow the stream again from its start
   useEffect(() => {
     if (id === undefined) return;
     const controller = new AbortController();
@@ -443,6 +454,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             );
             return;
           case "end":
+            update(() => ({ streamed: true }));
             reread();
             return;
           default:
@@ -466,7 +478,35 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       }
     ).catch(() => undefined);
     return () => controller.abort();
-  }, [id, queryClient]);
+  }, [id, queryClient, following]);
+
+  const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
+  useEffect(() => {
+    if (id === undefined || !local.streamed || endedReply === undefined) return;
+    if (local.streamedRead === endedReply) return;
+    if (local.streamedRead === undefined) {
+      setLocal((current) =>
+        current.id === id ? { ...current, streamedRead: endedReply } : current
+      );
+      return;
+    }
+    setLocal((current) =>
+      current.id === id
+        ? {
+            ...current,
+            answer: undefined,
+            blocks: [],
+            reply: undefined,
+            running: [],
+            steps: [],
+            streamed: false,
+            streamedRead: undefined,
+            writing: undefined,
+          }
+        : current
+    );
+    setFollowing((count) => count + 1);
+  }, [endedReply, id, local.streamed, local.streamedRead]);
 
   const phase = phaseOf(run);
   const plan = run?.plan;
