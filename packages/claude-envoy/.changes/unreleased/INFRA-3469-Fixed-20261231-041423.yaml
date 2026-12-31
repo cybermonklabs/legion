@@ -4,8 +4,10 @@ body: |-
   flag such as `--body-file` or `--anchor-json-file`, from a file or from standard input, and at
   most 26,214,400 bytes (25 MiB, the most one upload takes) through `artifact --content-file` and
   `api --body-file`. A longer input exits 2 before any request, and the refusal names the flag and
-  its bound. Before, the command read the whole input first, so `--body-file /dev/zero` read until
-  memory ran out. `artifact --path` and `--image` keep their own bounds.
+  its bound. The bound counts the bytes read, so a JSON file padded with spaces past it is refused
+  even when its JSON is short. Before, the command read the whole input first, so
+  `--body-file /dev/zero` read until memory ran out. `artifact --path` and `--image` keep their own
+  bounds.
 time: 2026-12-31T04:14:23Z
 custom:
   Issue: INFRA-3469

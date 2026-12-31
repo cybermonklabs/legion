@@ -88,11 +88,95 @@ describe("every -file flag of every command", () => {
     }
     expect(flags).toBeGreaterThan(100);
   });
+
+  test("every flag whose bare - refusal names a -file twin has that twin, so the census above holds it", () => {
+    let pointed = 0;
+    for (const spec of dispatchToolSpecs) {
+      const words = commandName(spec.name).split(" ");
+      const flags = commandFlags(spec.name);
+      for (const flag of flags) {
+        const parsed = parseCommand([...words, flag, "-"], {
+          readText: () => {
+            throw new Error("the test gives no file");
+          },
+        });
+        const problems = parsed.kind === "refused" ? parsed.problems : [];
+        if (!problems.some((problem) => problem.includes(` ${flag}-file -`))) continue;
+        pointed += 1;
+        expect(flags, `${words.join(" ")} ${flag}`).toContain(`${flag}-file`);
+      }
+    }
+    expect(pointed).toBeGreaterThan(100);
+  });
+});
+
+describe("the real reader, counted by the kernel", () => {
+  test("every -file flag, and each stdin spelling in both forms, reads exactly one byte past its bound of a longer regular file", () => {
+    const big = join(makeDirectory(), "big.txt");
+    writeFileSync(big, "a".repeat(UPLOAD_BYTES + 1 + 65_536));
+    const script = `
+      import { readFileSync } from "node:fs";
+      import { dispatchToolSpecs } from ${JSON.stringify(Bun.resolveSync("@legion/contracts", import.meta.dir))};
+      import { commandFlags, commandName, parseCommand } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-command.ts"))};
+      import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
+      const rchar = () => Number(/rchar: (\\d+)/.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
+      const count = (argv) => {
+        const earlier = rchar();
+        const before = rchar();
+        const parsed = parseCommand(argv, { readText: readFileText });
+        const after = rchar();
+        return { bytes: after - before - (before - earlier), problems: parsed.kind === "refused" ? parsed.problems : [] };
+      };
+      const counted = {};
+      for (const spec of dispatchToolSpecs) {
+        const words = commandName(spec.name).split(" ");
+        for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
+          counted[words.join(" ") + " " + flag] = count([...words, flag, ${JSON.stringify(big)}]);
+        }
+      }
+      for (const path of ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"]) {
+        counted["comment --body-file " + path] = count(["comment", "--body-file", path]);
+        counted["comment --body-file=" + path] = count(["comment", "--body-file=" + path]);
+      }
+      process.stdout.write(JSON.stringify(counted));
+    `;
+    const stdin = openSync(big, "r");
+    try {
+      const child = Bun.spawnSync([process.execPath, "-e", script], {
+        stdin,
+        env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
+        timeout: 120_000,
+      });
+      expect(child.stderr.toString()).toBe("");
+      expect(child.exitCode).toBe(0);
+      const counted = JSON.parse(child.stdout.toString()) as Record<
+        string,
+        { bytes: number; problems: string[] }
+      >;
+      expect(Object.keys(counted).length).toBeGreaterThan(100);
+      for (const [label, { bytes, problems }] of Object.entries(counted)) {
+        const flag = label.split(" ").find((word) => word.startsWith("--")) ?? "";
+        const upload = UPLOAD_FLAGS.includes(label);
+        const [bound, text] = upload ? [UPLOAD_BYTES, UPLOAD_TEXT] : [BOUND, BOUND_TEXT];
+        expect(bytes, label).toBeGreaterThanOrEqual(bound + 1);
+        expect(bytes, label).toBeLessThan(bound + 1 + 1024);
+        expect(
+          problems.filter(
+            (problem) => problem.includes(flag.split("=")[0] ?? "") && problem.includes(text)
+          ),
+          label
+        ).toHaveLength(1);
+      }
+    } finally {
+      closeSync(stdin);
+    }
+  });
 });
 
 const TOKEN = fixtureSecret("dfb");
 const BIN = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 const requests: string[] = [];
+const bodies: string[] = [];
 let serverPort = 0;
 let stopServer = (): void => {};
 beforeAll(() => {
@@ -100,7 +184,7 @@ beforeAll(() => {
     port: 0,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
-      await request.arrayBuffer();
+      bodies.push(await request.text());
       requests.push(`${request.method} ${url.pathname}`);
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
       return Response.json(
@@ -115,6 +199,7 @@ beforeAll(() => {
 afterAll(() => stopServer());
 beforeEach(() => {
   requests.length = 0;
+  bodies.length = 0;
 });
 
 async function run(argv: readonly string[], stdinPath: string) {
@@ -149,14 +234,16 @@ async function run(argv: readonly string[], stdinPath: string) {
 }
 
 describe("the command against a server that records every request", () => {
-  test("each stdin path on --body-file, with /dev/zero as stdin, exits 2 before any request and names the flag and the bound", async () => {
+  test("each stdin path on --body-file, as a separate value and after =, with /dev/zero as stdin, exits 2 before any request and names the flag and the bound", async () => {
     for (const path of STDIN_PATHS) {
-      requests.length = 0;
-      const result = await run(["comment", "--issue", "DSP-1", "--body-file", path], "/dev/zero");
-      expect(result.code, path).toBe(2);
-      expect(result.output, path).toContain("--body-file");
-      expect(result.output, path).toContain(BOUND_TEXT);
-      expect(requests, path).toEqual([]);
+      for (const given of [["--body-file", path], [`--body-file=${path}`]]) {
+        requests.length = 0;
+        const result = await run(["comment", "--issue", "DSP-1", ...given], "/dev/zero");
+        expect(result.code, given.join(" ")).toBe(2);
+        expect(result.output, given.join(" ")).toContain("--body-file");
+        expect(result.output, given.join(" ")).toContain(BOUND_TEXT);
+        expect(requests, given.join(" ")).toEqual([]);
+      }
     }
   });
 
@@ -194,11 +281,38 @@ describe("the command against a server that records every request", () => {
     expect(requests).toEqual([]);
   });
 
-  test("a body file of 1,048,576 bytes is sent", async () => {
+  test("api --body-file given /dev/zero exits 2 before any request and names the flag and the upload bound", async () => {
+    const result = await run(
+      [
+        "api",
+        "--method",
+        "POST",
+        "--path",
+        "/api/v1/issues/DSP-1/comments",
+        "--body-file",
+        "/dev/zero",
+      ],
+      "/dev/null"
+    );
+    expect(result.code, result.output).toBe(2);
+    expect(result.output).toContain("--body-file");
+    expect(result.output).toContain(UPLOAD_TEXT);
+    expect(requests).toEqual([]);
+  });
+
+  test("a body file of 1,048,576 bytes is sent whole", async () => {
+    const text = `${"a".repeat(BOUND - 1)}z`;
     const whole = join(makeDirectory(), "whole.txt");
-    writeFileSync(whole, "a".repeat(BOUND));
+    writeFileSync(whole, text);
     const result = await run(["comment", "--issue", "DSP-1", "--body-file", whole], "/dev/null");
     expect(result.output).not.toContain(BOUND_TEXT);
-    expect(requests).toContain("POST /api/v1/issues/DSP-1/comments");
+    const sent = bodies[requests.indexOf("POST /api/v1/issues/DSP-1/comments")] ?? "{}";
+    const request: unknown = JSON.parse(sent);
+    const body =
+      request !== null && typeof request === "object" && "body" in request
+        ? request.body
+        : undefined;
+    expect(typeof body === "string" ? body.length : body).toBe(BOUND);
+    expect(body === text).toBe(true);
   });
 });

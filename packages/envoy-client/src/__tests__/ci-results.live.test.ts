@@ -565,7 +565,7 @@ console.log(JSON.stringify(answers));
       const big = join(observedFiles, "observed-1mib.txt");
       const first = "=== RUN   TestProbe\n";
       const last = "--- FAIL: TestProbe (0.01s)\n";
-      writeFileSync(big, `${first}${"x".repeat(1024 * 1024)}${last}`);
+      writeFileSync(big, `${first}${"x".repeat(1024 * 1024 - first.length - last.length)}${last}`);
       const ran = await writeResult(runAt(at, 110), at, PROBE_CHECK, ["--observed-file", big]);
 
       expect(ran.code).toBe(0);
