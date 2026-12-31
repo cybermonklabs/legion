@@ -34,6 +34,8 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 - **Read commit statuses.** `statuses` carries `{context, state, created_at}`.
   The listener records `success`, `failure` and `error` from its own App (`ENVOY_MERGE_WINDOW_APP_ID`) on each record of the status's commit.
   It ignores pending statuses and statuses from other Apps. The event-fed view can carry pending statuses.
+- **Treat Dispatch's own check as no CI evidence.** With `ENVOY_VERIFICATION_APP_ID` set, a `Dispatch verification` run of one of its Apps appears in `check_runs` with its conclusion and in no status group or `failing_checks`; each listed App's newest such run also appears in `check_runs_by_app`.
+  Its failure fails no settlement, and its completion settles the head again.
 
 ## Order settlements of one commit
 

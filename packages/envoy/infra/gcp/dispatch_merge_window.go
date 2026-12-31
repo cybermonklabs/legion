@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
@@ -49,6 +50,18 @@ func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
 		}
 		if _, err := verification.ParseRepoEntries(entry, windowRepos); err != nil {
 			return core.InputErrorf("verificationRepos", "verificationRepos[%d]: %v", i, err)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchVerificationAppIds(ids []string) error {
+	for i, id := range ids {
+		if strings.TrimSpace(id) == "" || strings.Contains(id, ",") {
+			return core.InputErrorf("verificationAppIds", "verificationAppIds[%d] %q must be one GitHub App id", i, id)
+		}
+		if _, err := contracts.ParseVerificationAppIDs(id); err != nil {
+			return core.InputErrorf("verificationAppIds", "verificationAppIds[%d]: %v", i, err)
 		}
 	}
 	return nil

@@ -159,7 +159,7 @@ func (p settlementPublication) validateClaim(claimID string) error {
 
 func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
 	publication := settlementPublication{
-		Requested: requested, MergeWindowHash: mergeWindowHash(state), Envelope: env,
+		Requested: requested, MergeWindowHash: rearmingRunsHash(state), Envelope: env,
 	}
 	data, err := json.Marshal(publication)
 	if err != nil {

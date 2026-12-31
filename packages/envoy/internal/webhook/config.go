@@ -20,6 +20,11 @@ const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
 const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 
+// VerificationAppEnvVar names the GitHub Apps whose Dispatch verification runs the listener marks
+// (cistore.WithVerificationApps): a comma-separated list, so one apply can name both Apps of a
+// cutover (contracts.ParseVerificationAppIDs).
+const VerificationAppEnvVar = contracts.VerificationAppIDsSetting
+
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
 const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
@@ -39,17 +44,18 @@ type WebhookConfig struct {
 }
 
 type GitHubWebhook struct {
-	Secret            string
-	MentionTrigger    string
-	VerdictAppID      string
-	MergeWindowAppID  string
-	MergeBotAppID     string
-	RepositoryRenames ghrename.Renames
-	CILane            bool
-	CICopies          bool
-	Bodies            bool
-	RepositoryCache   bool
-	MergeStateForm    bool
+	Secret             string
+	MentionTrigger     string
+	VerdictAppID       string
+	MergeWindowAppID   string
+	MergeBotAppID      string
+	VerificationAppIDs []string
+	RepositoryRenames  ghrename.Renames
+	CILane             bool
+	CICopies           bool
+	Bodies             bool
+	RepositoryCache    bool
+	MergeStateForm     bool
 }
 
 type SlackWebhook struct {
@@ -131,6 +137,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
+	verificationAppIDs, err := contracts.ParseVerificationAppIDs(os.Getenv(VerificationAppEnvVar))
+	if err != nil {
+		return err
+	}
 	ciLane, err := onOrUnset(CILaneEnvVar)
 	if err != nil {
 		return err
@@ -152,17 +162,18 @@ func loadGitHub(cfg *WebhookConfig) error {
 		return err
 	}
 	cfg.GitHub = &GitHubWebhook{
-		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
-		MentionTrigger:    trigger,
-		VerdictAppID:      verdictAppID,
-		MergeWindowAppID:  mergeWindowAppID,
-		MergeBotAppID:     mergeBotAppID,
-		RepositoryRenames: renames,
-		CILane:            ciLane,
-		CICopies:          ciCopies,
-		Bodies:            bodies,
-		RepositoryCache:   repositoryCache,
-		MergeStateForm:    mergeStateForm,
+		Secret:             strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
+		MentionTrigger:     trigger,
+		VerdictAppID:       verdictAppID,
+		MergeWindowAppID:   mergeWindowAppID,
+		MergeBotAppID:      mergeBotAppID,
+		VerificationAppIDs: verificationAppIDs,
+		RepositoryRenames:  renames,
+		CILane:             ciLane,
+		CICopies:           ciCopies,
+		Bodies:             bodies,
+		RepositoryCache:    repositoryCache,
+		MergeStateForm:     mergeStateForm,
 	}
 	return nil
 }

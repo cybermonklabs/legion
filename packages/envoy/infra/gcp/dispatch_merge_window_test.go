@@ -536,3 +536,61 @@ func TestMergeWindowRepositoryRule(t *testing.T) {
 		require.Equal(t, repo, appEnv(t, m)["DISPATCH_MERGE_WINDOW_REPOS"])
 	})
 }
+
+// verificationAppIds renders ENVOY_VERIFICATION_APP_ID, its items comma-joined in input order, so
+// Dispatch's CI reconcile marks the runs of the Apps the listener names; an unset or empty list
+// renders nothing.
+func TestDispatchRendersTheVerificationAppIds(t *testing.T) {
+	t.Parallel()
+	const variable = "ENVOY_VERIFICATION_APP_ID"
+	for _, row := range []struct {
+		name      string
+		ids       []string
+		wantValue string
+	}{
+		{name: "unset"},
+		{name: "explicitly empty", ids: []string{}},
+		{name: "one App", ids: []string{"5341305"}, wantValue: "5341305"},
+		{name: "both Apps of a cutover in input order", ids: []string{"5341305", "5341240"}, wantValue: "5341305,5341240"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			if row.ids != nil {
+				inputs["verificationAppIds"] = stringArray(row.ids...)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+// The component refuses, in preview, each verificationAppIds item that Dispatch's boot would
+// refuse, naming the item: a blank item, an item holding a comma, and an id that is not a whole
+// number above 0 with no leading zero.
+func TestDispatchRefusesEveryVerificationAppIdBootRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, id, refusal string
+	}{
+		{name: "blank", id: " ", refusal: `verificationAppIds[1] " " must be one GitHub App id`},
+		{name: "packed", id: "5341305,5341240", refusal: `verificationAppIds[1] "5341305,5341240" must be one GitHub App id`},
+		{name: "leading zero", id: "05341240", refusal: `verificationAppIds[1]: ENVOY_VERIFICATION_APP_ID entry "05341240" is not a GitHub App id`},
+		{name: "not a number", id: "app", refusal: `verificationAppIds[1]: ENVOY_VERIFICATION_APP_ID entry "app" is not a GitHub App id`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["verificationAppIds"] = stringArray("5341305", row.id)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, row.refusal)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}

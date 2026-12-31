@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -92,6 +93,9 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 
 	if startup.ciPollingAvailable && recordCIPollingJobs(runner) {
+		if apps := boot.VerificationAppIDs; len(apps) > 0 {
+			slog.Info("dispatch: "+contracts.VerificationAppIDsSetting+" set: the CI reconcile marks a Dispatch verification run of these Apps as Dispatch's own and drops one of any other App", "app_ids", apps)
+		}
 		pollCtx, cancel := context.WithCancel(ctx)
 		stopped := make(chan struct{})
 		var endWatch func(time.Time)

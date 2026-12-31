@@ -16,6 +16,23 @@ While `DISPATCH_MERGE_WINDOW_REPOS` is itself refused, Dispatch still checks eac
 The Dispatch component renders this setting from its `verificationRepos` input.
 An entry does not change the merge window's approval settings.
 
+## The App that posts the check
+
+`ENVOY_VERIFICATION_APP_ID` names the GitHub Apps that post `Dispatch verification`, as numeric App ids separated by commas, such as both Apps of a cutover.
+The listener and Dispatch both read it: the listener logs at startup whether it is set, and Dispatch logs the Apps when it is set and its CI reconcile starts.
+The listener marks each run of that name that one of these Apps posted, and logs `dispatch verification run marked` with the head and the run id.
+Dispatch's CI reconcile marks such a run when it records the run first.
+A marked run stays in a settlement's `check_runs` with its conclusion, and stays out of the settled CI snapshot, every summary group and `failing_checks`: it never reddens or passes a head's settlement, so the check is never CI evidence.
+A queued or in-progress marked run holds no settlement by itself; but where Dispatch answers verify requests, its answer waits while the check suite of the App that posted the run has not completed, as it waits for any App's unfinished check suite.
+Each listed App's newest marked run also stays in `check_runs_by_app`, so a ruleset that still pins either App of a cutover finds that App's run.
+A marked run that completes, or whose conclusion changes, re-arms a settled head, as the merge window's run does, so a merger that waits on the head wakes.
+A new completed conclusion of a listed App's run in `check_runs_by_app` re-arms the head too.
+The listener and the reconcile drop a run of that name from any other App: the record keeps only its id under its GitHub Actions suite, so the suite still counts it, and the listener logs `dispatch verification run of another app dropped` once the record's write succeeds.
+The listener's `envoy.webhook` line for such a run has the observation `dropped`.
+Unset or blank, nothing is marked or dropped, and a run of that name counts as any other run.
+A malformed entry refuses startup, naming the setting and the entry.
+The Dispatch component renders the setting from its `verificationAppIds` input.
+
 ## Checks that prove no check
 
 A Verification check's `ci_check` never names a check that Dispatch's or Legion's own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot`, whichever App posted the run.

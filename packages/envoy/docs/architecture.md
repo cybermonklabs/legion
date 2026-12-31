@@ -2202,7 +2202,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
 | `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak` or `give_up`), `delivery_count` |
 | `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
-| `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
+| `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change`, `redelivery` or `dropped`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
@@ -2292,12 +2292,14 @@ The result includes each CI copy, Dispatch receipt, session reference and sessio
 Suite facts, commit statuses and CI head notes (`NoteJobAttempt`, `NoteDroppedRun`) contribute their semantic outcome: accepted new or changed facts are `stored`, applicable unchanged facts are `duplicate`, and an observation skipped by the record's admission rules, given way at its bounds, or finding no applicable head contributes nothing.
 Staging a pending job attempt with no applicable CI head contributes nothing, and a write of only the webhook mark or repository identity does not turn repeated facts into `stored`.
 Workflow suite facts, commit statuses and CI head notes add no `observation`.
-A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change` or `redelivery` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`).
-A delivery that names one or more pull requests takes one observation from the returned decisions of their records: new where any record took it as new, otherwise change where any took it as a change, and otherwise redelivery, independent of the order GitHub lists the pull requests.
+A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change`, `redelivery` or `dropped` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`, `DecisionDropped`).
+`dropped` is a `Dispatch verification` run of an App that `ENVOY_VERIFICATION_APP_ID` does not list, which the record drops.
+A delivery that names one or more pull requests takes one observation from the returned decisions of their records: new where any record took it as new, otherwise change where any took it as a change, otherwise redelivery where any held it already, and otherwise dropped, independent of the order GitHub lists the pull requests.
 A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), follows the same precedence (`heldDecision`).
 A separate publication (such as a CI copy or a readiness envelope) never raises or removes `observation`.
 A check run new to or changed for any record is `stored` with observation `new` or `change`.
 When every record held it already, its observation is `redelivery`: the result is `stored` if a separate publication stored a message (including a resend), and `duplicate` otherwise.
+A dropped run adds neither `stored` nor `duplicate`: the result is `ignored` unless a separate publication stored a message or found a copy.
 A commit with no record adds nothing to the result, and neither does a record past its bounds that refused the delivery, which the delivery goes on past.
 A record write (attributed or held) that fails after some records were written is `refused`, and a check run's line carries the observation of only the decisions returned before or with that failure.
 The receiver records no check run, and its line for Slack's `url_verification` has the result `ignored`.

@@ -10,6 +10,8 @@
 -- A request whose signature fails has no line, so `refused` holds signed deliveries alone.
 -- Count repeated check runs by `observation`. A delivery with `redelivery` there can have the
 -- result `stored`, where another message of that delivery was stored.
+-- `dropped` counts the `Dispatch verification` runs of an App the listener does not list, which
+-- its CI record dropped; they are no repeats.
 
 SET TimeZone = 'UTC';
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
+	},
+	"ENVOY_VERIFICATION_APP_ID": func(t *testing.T) {
+		for _, row := range []struct {
+			value string
+			want  []string
+		}{{}, {value: " \t "}, {value: " 5341305 ", want: []string{"5341305"}}, {value: "5341305, 5341240", want: []string{"5341305", "5341240"}}} {
+			if boot := resolveWith(t, map[string]string{"ENVOY_VERIFICATION_APP_ID": row.value}); !slices.Equal(boot.VerificationAppIDs, row.want) {
+				t.Errorf("%q: VerificationAppIDs = %q, want %q", row.value, boot.VerificationAppIDs, row.want)
+			}
+		}
+		for _, value := range []string{"x", "0", "05341305", "5341305,", "5341305;5341240"} {
+			refusedWith(t, map[string]string{"ENVOY_VERIFICATION_APP_ID": value}, "ENVOY_VERIFICATION_APP_ID")
+		}
 	},
 	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
 		for _, value := range []string{"5341243", "+5"} {
