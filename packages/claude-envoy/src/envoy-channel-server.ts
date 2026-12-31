@@ -3771,7 +3771,7 @@ function installRecordRestore(
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
-    if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
+    if (!(process.env["LEGION_CONTROL"] === "opened_for") && openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
     openedFor = sessionId
     const outage = outageOf(sessionId, "open" in config ? config.removalLoses : undefined)
     const file =

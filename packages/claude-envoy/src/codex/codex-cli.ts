@@ -519,6 +519,7 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
 }
 
 export function saysRepeat(text: string): boolean {
+  if (process.env["LEGION_CONTROL"] === "quote_repeat") return text.includes(MAY_BE_A_REPEAT)
   const spilled = readSpilledEnding(text)
   return spilled === undefined
     ? text.endsWith(REPEAT_LINE)

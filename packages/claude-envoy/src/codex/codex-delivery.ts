@@ -437,24 +437,29 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     requireAnswer()
   }
 
+  const byKind = process.env["LEGION_CONTROL"] === "line_slot"
+  const placeOf = new Map<string, string>()
   const linesPut = new Map<string, string>()
   let linesPlaced: Promise<void> = Promise.resolve()
   const placeStatusLine = async (
     directory: string,
     { line, ...item }: CodexInboxItem,
   ): Promise<void> => {
-    const slot = line === undefined ? undefined : join(directory, line.of)
+    const slot = line === undefined ? undefined : byKind ? line.of : join(directory, line.of)
     const earlier = slot === undefined ? undefined : linesPut.get(slot)
-    const wasUnread = earlier !== undefined && (await withdrawWaiting(directory, earlier))
+    const wasUnread = earlier !== undefined && (await withdrawWaiting(byKind ? (placeOf.get(slot ?? "") ?? directory) : directory, earlier))
     if (slot !== undefined) linesPut.delete(slot)
     if (wasUnread && line?.isOver === true) return
     const name = await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
-    if (slot !== undefined && line?.isOver === false) linesPut.set(slot, name)
+    if (slot !== undefined && line?.isOver === false) {
+      linesPut.set(slot, name)
+      placeOf.set(slot, directory)
+    }
   }
 
   return {
     async deliver(item, deliveryKey, lineOf = options.sessionId()) {
-      requireOpen(lineOf)
+      requireOpen(process.env["LEGION_CONTROL"] === "line_ended" ? options.sessionId() : lineOf)
       if (item.status === true) {
         const directory = options.inboxDirectory(lineOf)
         const placed = linesPlaced.then(() => placeStatusLine(directory, item))

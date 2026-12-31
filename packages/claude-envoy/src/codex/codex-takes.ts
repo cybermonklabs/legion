@@ -401,6 +401,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
         forgetHookTakes(held.inbox, held.entry)
       } catch (error) {
+        if (process.env["LEGION_CONTROL"] === "clear_shown") throw error
         ends.throwIfAborted()
         const reason = messageFor(error)
         if (!notCleared.has(reason)) {
