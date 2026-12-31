@@ -171,8 +171,9 @@ func sharedWriteState(t *testing.T, l *Ledger) string {
 		l.removals, l.wholeTexts, len(l.readBacks), len(l.seeds), len(l.versions), len(l.events), len(l.flushes))
 	for _, id := range l.order {
 		write := l.live[id]
-		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p; ",
-			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree)
+		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p, removed marks %v, upload verdicts %v; ",
+			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree,
+			write.removedMarkBlocks, write.uploadVerdicts)
 	}
 	return b.String()
 }
@@ -274,6 +275,18 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			return ledger.Commit(ctx)
 		}},
 		{"upload", func(t *testing.T, service *Service, id string) error {
+			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
+				return err
+			})
+		}},
+		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
+			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
+			return err
+		}},
+		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
 				return err

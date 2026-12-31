@@ -215,7 +215,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
 		if silent {
-			row.window.setOutbox(o)
+			row.window.setOutbox(t, o)
 		} else {
 			o.clock = fake
 		}

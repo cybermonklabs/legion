@@ -43,6 +43,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
 
+- The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
+  A change to the rule changes the corpus and both runners in one change.
+
 - The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) come from `@legion/design/dom`, which loads no React.
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
@@ -81,7 +84,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
-  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  Before a view goes, the session has it take that input, an open composition, a DOM change ProseMirror's observer has not read, a paste the editor put off past a composition and a paste whose event carried no clipboard data, caught and not yet read (`src/composition-paste.ts`), among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save:
   its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
