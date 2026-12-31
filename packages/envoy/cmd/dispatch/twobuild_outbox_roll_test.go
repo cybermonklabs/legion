@@ -103,7 +103,7 @@ func holdOutboxMarks(t *testing.T, builds *twoBuilds, issue string) (held pgx.Tx
 // killBeforeMark kills publisher once its record waits on the held mark, and ends that record's
 // backend, which goes on waiting after its client is gone and would commit the mark once the lock
 // is let go.
-func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess, blocker int32) {
+func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess, blocker int32, phase func(string)) {
 	t.Helper()
 	waiting := func() int {
 		var count int
@@ -119,31 +119,38 @@ func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess,
 		count := waiting()
 		return count, count != 0
 	})
+	phase("wait_held_mark")
 	if err := publisher.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the killed publisher's exit", publisher.Exited)
+	phase("kill_and_wait_exit")
 	if _, err := builds.database.Pool.Exec(t.Context(), `
 		select pg_terminate_backend(pid, 5000) from pg_stat_activity
 		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
 	`, blocker); err != nil {
 		t.Fatalf("end the killed publisher's waiting record: %v", err)
 	}
+	phase("terminate_backend")
 	testwait.Until(t, "no record left waiting on the held mark", func() (int, bool) {
 		count := waiting()
 		return count, count == 0
 	})
+	phase("wait_no_blocked_backend")
 }
 
-func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string) int64 {
+func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string, phase func(string)) int64 {
 	t.Helper()
 	held, blocker := holdOutboxMarks(t, builds, issue)
+	phase("hold_marks")
 	event := commentEvent(t, builds, writer, issue, body)
+	phase("send_comment")
 	testwait.Until(t, fmt.Sprintf("the stream storing event %d on both issue subjects", event), func() (map[string]int, bool) {
 		stored := storedTopicSends(t, js, event)
 		return stored, len(stored) == 2
 	})
-	killBeforeMark(t, builds, publisher, blocker)
+	phase("observe_storage")
+	killBeforeMark(t, builds, publisher, blocker, phase)
 	var marked bool
 	if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event).Scan(&marked); err != nil {
 		t.Fatal(err)
@@ -151,12 +158,15 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 	if marked {
 		t.Fatalf("setup: the killed %s marked event %d", builds.buildName(publisher), event)
 	}
+	phase("verify_unmarked")
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	phase("release_mark_lock")
 	if _, err := builds.database.Pool.Exec(t.Context(), `drop function outbox_mark_boundary() cascade`); err != nil {
 		t.Fatal(err)
 	}
+	phase("drop_mark_trigger")
 	return event
 }
 
@@ -181,30 +191,38 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	}
 	phase("process slot and stream connection")
 	previous := builds.startPrevious(t, nil)
+	phase("startup.previous_healthy")
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
-	phase("previous starts and takes outbox hold")
+	phase("startup.previous_hold_observed")
 	current := builds.startCurrent(t, nil)
+	phase("startup.current_ready")
 	project := uniqueProjectKey(t, "ROLL")
 	previous.createProject(t, project, "The outbox across a roll")
+	phase("seed.project")
 	issue, _ := previous.createIssueIn(t, project, "Across the roll", "")
+	phase("seed.issue")
 	waitForEveryEventPublished(t, builds.database)
-	phase("current starts and initial fixture publishes")
+	phase("seed.events_published")
 
-	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.")
-	phase("previous sends and dies before marking")
+	previousToCurrent := func(step string) { phase("previous_to_current." + step) }
+	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.", previousToCurrent)
 	current.awaitLoggedLine(t, outboxHoldTookLine)
+	previousToCurrent("take_hold")
 	waitForEveryEventPublished(t, builds.database)
+	previousToCurrent("settle")
 	requireStoredOnce(t, js, sentByPrevious)
-	phase("current takes over and stores previous event once")
+	previousToCurrent("census")
 
 	previous = builds.startPrevious(t, nil)
-	phase("previous restarts")
-	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.")
-	phase("current sends and dies before marking")
+	phase("restart.previous_healthy")
+	currentToPrevious := func(step string) { phase("current_to_previous." + step) }
+	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.", currentToPrevious)
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
+	currentToPrevious("take_hold")
 	waitForEveryEventPublished(t, builds.database)
+	currentToPrevious("settle")
 	requireStoredOnce(t, js, sentByCurrent)
-	phase("previous takes over and stores current event once")
+	currentToPrevious("census")
 	stop(t, previous)
-	phase("final process stops")
+	phase("stop.previous")
 }
