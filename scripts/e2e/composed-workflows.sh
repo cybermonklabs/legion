@@ -121,28 +121,22 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
   refuse_input "$db_host"
-# The test's report is the Go reports of its driver runs, each run's in a file of its own. The runs
-# would share XML_OUTPUT_FILE, each report would replace the one before it, and bazel/slow_tests.py
-# would time only the run that ended last. So the run the test starts owns the report: it runs the
-# cases with no XML_OUTPUT_FILE, and at the end it joins each run's report into the test's. A control
-# is left as it is: the run it starts is meant to fail.
-if [[ -n ${XML_OUTPUT_FILE:-} && -z ${COMPOSED_WORKFLOWS_REPORTS:-} && -z "$control" ]]; then
+if [[ -n ${XML_OUTPUT_FILE:-} && -n ${LEGION_E2E_DRIVER:-} && -z ${COMPOSED_WORKFLOWS_REPORTS:-} && -z "$control$capture_early" ]]; then
   case ${GO_TEST_WRAP-} in
     0|f|F|false|False|FALSE) ;;
     *)
-      reports=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-reports.XXXXXXXX")
+      report_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+      reports=$(mktemp -d "$report_parent/composed-workflows-reports.XXXXXXXX")
+      trap 'rm -rf -- "$reports" || :' EXIT
       run_status=0
-      env -u XML_OUTPUT_FILE COMPOSED_WORKFLOWS_REPORTS="$reports" bash "$0" "${arguments[@]}" || run_status=$?
+      XML_OUTPUT_FILE="$reports/unnamed-run.xml" COMPOSED_WORKFLOWS_REPORTS="$reports" bash "$0" "${arguments[@]}" || run_status=$?
       report_status=0
       python3 "$root/scripts/e2e/lib/driver-junit.py" "$reports" "$XML_OUTPUT_FILE" "$run_status" || report_status=$?
-      rm -rf -- "$reports"
       ((run_status)) || run_status=$report_status
       exit "$run_status"
       ;;
   esac
 fi
-# composed_report TEST: the next driver run, which runs the top-level test TEST, writes its report
-# to a file of its own, where the test's report is wanted (above). Call it in that run's subshell.
 composed_report() {
   [[ -n ${COMPOSED_WORKFLOWS_REPORTS:-} ]] || return 0
   printf '%s\n' "$1" >>"$COMPOSED_WORKFLOWS_REPORTS/cases.txt"
@@ -228,9 +222,6 @@ if [[ -n "$upgrade_case" ]]; then
   upgrade_status=0
   set +e
   releases=(legion-v34.1.0 legion-v35.2.2)
-  # Each import is a top-level test of its own, in a driver run of its own, and the imports run one
-  # after another: bazel/slow_tests.py times each against 60 s, and two imports at the same time
-  # share the machine's processors.
   for release in "${releases[@]}"; do
     (
       set -e
@@ -268,16 +259,26 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      release_status=0
+      set +e
       for i in "${!import_tests[@]}"; do
         test_name=${import_tests[$i]} import_evidence=${import_dirs[$i]}
         (
-          composed_report "$test_name"
-          live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+          set -e
+          (
+            composed_report "$test_name"
+            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+          )
+          grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
+            refuse_input "$test_name did not take its fixture from the released $release writer"
+          jq -e '.complete == true' "$import_evidence/task-import-complete.json" >/dev/null
         )
-        grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
-          refuse_input "$test_name did not take its fixture from the released $release writer"
-        jq -e '.complete == true' "$import_evidence/task-import-complete.json" >/dev/null
+        import_status=$?
+        if ((release_status == 0)); then
+          release_status=$import_status
+        fi
       done
+      exit "$release_status"
     )
     release_status=$?
     printf '%s\t%d\n' "$release" "$release_status" >>"$evidence/upgrade-exit.tsv" || release_status=1
@@ -430,7 +431,6 @@ if [[ -n "$capture_early" ]]; then
     export LEGION_E2E_COMPOSED_UNATTESTED_ROOT="$scratch/unattested/source" LEGION_E2E_COMPOSED_UNATTESTED_DRIVER="$scratch/unattested/daemon.test"
     export LEGION_E2E_COMPOSED_PLANNER_ROOT="$scratch/planner/source" LEGION_E2E_COMPOSED_PLANNER_DRIVER="$scratch/planner/daemon.test"
     require_dispatch_cli
-    composed_report TestComposedWorkflowsCaptureEarlyInFlight
     live_daemon_proof 'obsolete holds' obsolete-holds TestComposedWorkflowsCaptureEarlyInFlight "$evidence" 60m "$scratch/obsolete-holds.test"
   )
   jq -e '.complete == true and (.issues | length == 4) and (.claims | length >= 11)' "$evidence/v87-early-capture.json" >/dev/null ||

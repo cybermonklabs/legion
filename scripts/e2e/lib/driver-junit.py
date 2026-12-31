@@ -1,15 +1,3 @@
-"""Join the Go reports of a proof's driver runs into the test's one JUnit report.
-
-  driver-junit.py REPORTS OUTPUT STATUS
-
-A proof that runs its driver more than once gives each run its own XML_OUTPUT_FILE,
-REPORTS/<test>.xml, and writes <test>, the one top-level test the run runs, as a line of
-REPORTS/cases.txt before the run starts. This writes the suites of each listed report, in that
-order, to OUTPUT, and exits STATUS, the status of the runs. Where STATUS is 0 and a listed report
-is missing, does not parse, or holds a case that is not its test or one of its subtests, it exits 1
-and writes no OUTPUT, so a run with no report never reads as a pass.
-"""
-
 import sys
 import tempfile
 from pathlib import Path
@@ -43,9 +31,13 @@ def publish(directory, output, status):
             ):
                 raise ValueError("expected the named case and only its subtests")
             result.extend(suites)
-        except (OSError, ValueError, ET.ParseError) as error:
+        except (OSError, ValueError, LookupError, ET.ParseError) as error:
             print(f"driver report for {name}: {error}", file=sys.stderr)
             incomplete = True
+    listed = {f"{name}.xml" for name in names}
+    for stray in sorted(path.name for path in directory.glob("*.xml") if path.name not in listed):
+        print(f"driver report: {stray} is the report of a run that cases.txt does not name", file=sys.stderr)
+        incomplete = True
     if incomplete and not status:
         return 1
     if len(result):

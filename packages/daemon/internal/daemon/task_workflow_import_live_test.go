@@ -36,27 +36,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Each import is a top-level test of its own, run by a driver run of its own, so
-// bazel/slow_tests.py times each against its 60 s limit and no test adds up two imports.
-
 // TestTaskWorkflowImportContinuesAReleasedWriterLive imports the work the legion-v34.1.0 writer left.
 func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
-	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v34.1.0"), false)
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v34.1.0"), taskImportAnyTurn)
 }
 
 // TestTaskWorkflowImportContinuesAnOpenTurnLive imports the work the legion-v35.2.2 writer left
 // while its implementer's turn is still open.
 func TestTaskWorkflowImportContinuesAnOpenTurnLive(t *testing.T) {
-	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), true)
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportOpenTurn)
 }
 
 // TestTaskWorkflowImportContinuesAnIdleImplementerLive imports the work the legion-v35.2.2 writer
 // left while its implementer is idle between two turns.
 func TestTaskWorkflowImportContinuesAnIdleImplementerLive(t *testing.T) {
-	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), false)
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportIdleTurn)
 }
 
-// taskWorkflowImportInput is the two-tree input of the driver run, whose writer must be release.
+type taskImportTurn int
+
+const (
+	taskImportAnyTurn taskImportTurn = iota
+	taskImportOpenTurn
+	taskImportIdleTurn
+)
+
 func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	t.Helper()
 	const setup = "scripts/e2e/composed-workflows.sh --cases upgrade --seed writers"
@@ -88,19 +92,16 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	return input
 }
 
-// readRateLaneLive declares ClickHouse's durable on the rig's notification stream, as a deployment
-// has it. Without a reader there, each graceful stop of a daemon waits githubrateevents.ShutdownGrace
-// (5 s) for one before it ends, and an import stops a daemon three times.
 func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 	t.Helper()
-	if _, err := js.CreateOrUpdateConsumer(t.Context(), githubrateevents.Stream, jetstream.ConsumerConfig{
+	if _, err := js.CreateConsumer(t.Context(), githubrateevents.Stream, jetstream.ConsumerConfig{
 		Durable: githubrateevents.ClickHouseDurable, FilterSubjects: []string{rateLane}, AckPolicy: jetstream.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("declare ClickHouse's durable on %s: %v", githubrateevents.Stream, err)
 	}
 }
 
-func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool) {
+func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
 	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
@@ -108,7 +109,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	readRateLaneLive(t, r.js)
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
-	idleBetweenTurns := input.Server.Ref == "legion-v35.2.2" && !keepTurnOpen
+	keepTurnOpen, idleBetweenTurns := turn == taskImportOpenTurn, turn == taskImportIdleTurn
 	const originalLaunch = 1
 	assertUnchangedLaunch := func(at string, current api.OperatorClaim) {
 		t.Helper()
