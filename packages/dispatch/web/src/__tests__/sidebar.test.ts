@@ -17,7 +17,6 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
-import { answerMyInbox } from "./network";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -108,12 +107,18 @@ function renderSidebar(
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
+  const readMyInbox = api.getMyInbox;
   const getMyInbox = spyOn(api, "getMyInbox");
   railSpies.push(getMyInbox);
   if (waiting instanceof Error) {
     getMyInbox.mockRejectedValue(waiting);
   } else {
-    getMyInbox.mockImplementation((query) => answerMyInbox(query, waiting));
+    getMyInbox.mockImplementation(async (query) => {
+      const { answer, asOf } = await readMyInbox(query);
+      const needsYou = waiting + answer.counts.threads_unread;
+      const counts = { ...answer.counts, asks_waiting: waiting, needs_you: needsYou };
+      return { answer: { ...answer, counts }, asOf };
+    });
   }
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
