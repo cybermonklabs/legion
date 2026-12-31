@@ -23,16 +23,50 @@ ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
+# The flags a capped Bun run refuses (bazel/bun/case-timeout.sh refuses the same ones).
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
-# Bun's flags that take the next word as their value where no `=` gives one (Bun 1.4.4, probed).
-# Bun takes the value of `--parallel`, `--bail` and `--config` (`-c`) only after `=`, so the word
-# after one of them alone is a path or a filter.
+# The flags of pinned Bun 1.4.4's `bun test`: those its `bun test --help` lists and those of `bun run --help` that
+# it also reads, each probed with `bun test FLAG VALUE a.test`, `bun test FLAG=VALUE a.test` and
+# `bun test FLAG a.test`. bun_timeouts_test holds these tables to the pinned Bun's help, and the lists of
+# bazel/bun/case-timeout.sh to these tables. VALUE_FLAGS take the next word, whatever it is, as their value
+# where no `=` gives one, so `-t --timeout=60000` gives -t that value.
 PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
 VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
-    "--timeout", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel-delay",
-    "--max-concurrency", "--shard", "--seed", "--retry", "--rerun-each", "--coverage-dir", "--coverage-reporter",
-    "--reporter", "--reporter-outfile", "--define", "-d", "--env-file", "--tsconfig-override", "--conditions",
+    "--conditions", "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",
+    "--cpu-prof-interval", "--cpu-prof-name", "--cron-period", "--cron-title", "--cwd", "-d", "--define",
+    "--disable-warning", "--dns-result-order", "--drop", "-e", "--env-file", "--eval", "--extension-order",
+    "--feature", "--fetch-preconnect", "--heap-prof-dir", "--heap-prof-interval", "--heap-prof-name", "--install",
+    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime", "-l", "--loader", "--main-fields",
+    "--max-concurrency", "--max-http-header-size", "-p", "--parallel-delay", "--path-ignore-patterns", "--port",
+    "--print", "--redirect-warnings", "--reporter", "--reporter-outfile", "--rerun-each", "--retry", "--seed",
+    "--shard", "-t", "--test-name-pattern", "--timeout", "--timings", "--title", "--tsconfig-override",
+    "--unhandled-rejections", "--user-agent", "--watch-kill-signal",
 ))
+# EQUALS_FLAGS take a value only after `=`: the word after one of them alone is a path or a filter.
+EQUALS_FLAGS = frozenset(("--bail", "-c", "--changed", "--config", "--inspect", "--inspect-brk", "--inspect-wait", "--parallel"))
+# PLAIN_FLAGS take no value: Bun exits 1 where `=` gives one a value.
+PLAIN_FLAGS = frozenset((
+    "--check", "--concurrent", "--coverage", "--cpu-prof", "--cpu-prof-md", "--dots", "--experimental-http2-fetch",
+    "--experimental-http3-fetch", "--experimental-stream-iter", "--expose-gc", "-h", "--heap-prof",
+    "--heap-prof-md", "--help", "--hot", "-i", "--if-present", "--ignore-dce-annotations",
+    "--insecure-http-parser", "--interactive", "--isolate", "--jsx-side-effects", "--no-addons",
+    "--no-clear-screen", "--no-deprecation", "--no-env-file", "--no-ffi-cc", "--no-install", "--no-isolate",
+    "--no-macros", "--no-orphans", "--no-warnings", "--only", "--only-failures", "--pass-with-no-tests",
+    "--pending-deprecation", "--prefer-latest", "--prefer-offline", "--preserve-symlinks",
+    "--preserve-symlinks-main", "--randomize", "--redis-preconnect", "--smol", "--sql-preconnect", "--test-worker",
+    "--throw-deprecation", "--tls-max-v1.2", "--tls-max-v1.3", "--tls-min-v1.0", "--tls-min-v1.1",
+    "--tls-min-v1.2", "--tls-min-v1.3", "--todo", "--trace-deprecation", "--trace-warnings", "-u",
+    "--update-snapshots", "--update-timings", "--use-bundled-ca", "--use-openssl-ca", "--use-system-ca", "--watch",
+    "--zero-fill-buffers",
+))
+# A word that starts with `-` and that none of these tables holds, or a PLAIN_FLAGS flag given `=`, is one these
+# readers do not read (bun_words): a flag Bun 1.4.4's `bun test` does not read, such as `bun run`'s --filter,
+# which Bun passes over or refuses, or short flags written as one word, such as `-ut` or `-tname`, which Bun
+# reads as -u and -t with a value. A capped run refuses it, here (command_timeout) and in case-timeout.sh, and
+# files_run does not judge a command that gives one (Unjudged).
+# UNREAD_FLAGS pick the files Bun runs in a way files_run does not read: --shard and --changed run some of
+# them, --cwd moves the directory that the words are read from, and -h, --help and --test-worker run none.
+UNREAD_FLAGS = frozenset(("--shard", "--changed", "--cwd", "--test-worker", "-h", "--help"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -70,16 +104,52 @@ def command_words(command, manifest):
     return shlex.split(script)[2:] + command[3:]
 
 
-def command_timeout(words, *, enforce=True):
-    timeout = DEFAULT_MS
+class Unjudged(ValueError):
+    """files_run cannot tell which files a Bun command runs; the message says why."""
+
+
+def bun_words(words):
+    """Bun 1.4.4's reading of the words of a `bun test` command, in order: ("flag", flag, value, taken) for
+    each flag of VALUE_FLAGS, EQUALS_FLAGS or PLAIN_FLAGS, with its value, None where it has none, and the
+    words it takes; ("word", word, None, (word,)) for each word that is no flag and no flag's value, a path
+    or a filter; and ("unknown", word, None, (word,)) for each word that starts with `-` and that no table
+    holds, or that gives a PLAIN_FLAGS flag a value after `=`. `-` alone is a filter, and so is each word
+    after `--`."""
+    read = []
     args = iter(words)
-    for arg in args:
-        flag, equals, value = arg.partition("=")
+    for word in args:
+        flag, equals, value = word.partition("=")
+        if word == "-" or not word.startswith("-"):
+            read.append(("word", word, None, (word,)))
+        elif word == "--":
+            read.append(("flag", word, None, (word,)))
+            read += [("word", after, None, (after,)) for after in args]
+        elif flag in VALUE_FLAGS and not equals:
+            taken = (word, *islice(args, 1))
+            read.append(("flag", flag, taken[1] if len(taken) == 2 else None, taken))
+        elif flag in VALUE_FLAGS or flag in EQUALS_FLAGS or flag in PLAIN_FLAGS and not equals:
+            read.append(("flag", flag, value if equals else None, (word,)))
+        else:
+            read.append(("unknown", word, None, (word,)))
+    return read
+
+
+def command_timeout(words, *, enforce=True):
+    """The --timeout of a Bun command (bun_words), or DEFAULT_MS where it gives none. Where enforce, as for a
+    capped run, it refuses what bazel/bun/case-timeout.sh refuses: a flag of FLAGS, a word these readers do
+    not read, a flag of VALUE_FLAGS with no word left to take, and a --timeout above MAX_MS."""
+    timeout = DEFAULT_MS
+    for kind, flag, value, _ in bun_words(words):
+        if kind == "unknown" and enforce:
+            raise ValueError(f"{flag} is no flag that Bun 1.4.4's bun test reads, so a capped Bun run refuses it")
+        if kind != "flag":
+            continue
         if flag in FLAGS and enforce:
             raise ValueError(f"{flag} is not allowed in a capped Bun run")
-        if flag in VALUE_FLAGS and not equals:
-            value = next(args, "")
+        if flag in VALUE_FLAGS and value is None and enforce:
+            raise ValueError(f"{flag} requires a value")
         if flag == "--timeout":
+            value = value or ""
             if not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 2**32:
                 raise ValueError(f"--timeout must be a positive integer literal, got {value!r}")
             if enforce and int(value) > MAX_MS:
@@ -89,19 +159,16 @@ def command_timeout(words, *, enforce=True):
 
 
 def track_words(words):
-    """Bun's paths, path ignores, and preloads, not operands of other flags."""
+    """Bun's paths, path ignores, and preloads (bun_words), not the values of other flags. A word these
+    readers do not read is passed over, as Bun 1.4.4 passes over a long flag that it does not read."""
     includes, excludes, preloads = [], [], []
-    args = iter(words)
-    for word in args:
-        flag, equals, value = word.partition("=")
-        if flag in VALUE_FLAGS and not equals:
-            value = next(args, "")
-        if flag == "--path-ignore-patterns":
+    for kind, flag, value, _ in bun_words(words):
+        if kind == "word":
+            includes.append(flag.lstrip("./"))
+        elif flag == "--path-ignore-patterns" and value is not None:
             excludes.append(value)
-        elif flag in PRELOAD_FLAGS:
+        elif flag in PRELOAD_FLAGS and value is not None:
             preloads.append(value)
-        elif not word.startswith("-"):
-            includes.append(word.lstrip("./"))
     return includes, excludes, preloads
 
 
@@ -490,22 +557,20 @@ _TEST_NAME = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 
 def path_words(words):
     """(paths, filters, other words) of a Bun command, as Bun 1.4.4 reads its positional words
-    (those that are no flag and no flag's value). Where one of them starts with `./`, `../` or
-    `/`, Bun reads each of them as a path: it runs the one file a path names, whatever its name,
-    or the test files its scan of the directory a path names finds (bun_scan), and skips a path
-    that names nothing. Where none does, it reads each as a filter and runs the test files its
-    scan of its working directory finds whose path from there holds one; `.` and `..` alone are
-    filters."""
+    (bun_words: those that are no flag and no flag's value). Where one of them starts with `./`,
+    `../` or `/`, Bun reads each of them as a path: it runs the one file a path names, whatever its
+    name, or the test files its scan of the directory a path names finds (bun_scan), and skips a
+    path that names nothing. Where none does, it reads each as a filter and runs the test files its
+    scan of its working directory finds whose path from there holds one; `.`, `..` and `-` alone
+    are filters. A command that gives a word these readers do not read is not judged (Unjudged)."""
     positional, rest = [], []
-    args = iter(words)
-    for word in args:
-        flag, equals, _ = word.partition("=")
-        if flag in VALUE_FLAGS and not equals:
-            rest += [word, *islice(args, 1)]
-        elif word.startswith("-"):
-            rest.append(word)
-        else:
+    for kind, word, _, taken in bun_words(words):
+        if kind == "unknown":
+            raise Unjudged(f"{word} is no flag that Bun 1.4.4's bun test reads (bun_words)")
+        if kind == "word":
             positional.append(word)
+        else:
+            rest += taken
     if any(word.startswith(("./", "../", "/")) for word in positional):
         return positional, [], rest
     return [], positional, rest
@@ -516,13 +581,19 @@ def bun_scan(files, directory, roots):
     each of roots (paths from the repository root, `.` for the root) in turn from its working
     directory `directory`: a root that is one of the files, whatever its name, or else the test
     files of the directory a root names and of each directory below it that the scan walks to.
-    A directory is one that holds one of `files`. The scan walks to no directory named
-    node_modules or whose name starts with `.`, and to no directory that Bun has read: it reads
-    its working directory and each directory above it before the first scan, and each directory
-    a scan walks to. So a root above the working directory does not run the test files of the
-    directory below it that holds the working directory. A root that Bun has read is scanned only
-    while no scan has met a file or directory, so `./sub ..` and `./sub .` run the test files of
-    sub alone."""
+    The scan walks to no directory named node_modules or whose name starts with `.`, and to no
+    directory that Bun has read: it reads its working directory and each directory above it before
+    the first scan, and each directory a scan walks to. So a root above the working directory does
+    not run the test files of the directory below it that holds the working directory. A root that
+    Bun has read is scanned only while no scan has met a file or directory (any entry, one the scan
+    passes over too), so `./sub ..` and `./sub .` run the test files of sub alone.
+
+    This tree holds only `files`: a directory is one that holds one of them. Bun's tree also holds
+    what they do not, such as a file the target generates, a directory that only such files fill,
+    or what an absolute path names. So where a root names none of `files` and no directory that
+    holds one, whether Bun's scan of it met an entry is UNKNOWN, and a later root that Bun has read
+    is not judged (Unjudged): `./gen .` runs the test files of the working directory where gen does
+    not exist and none of them where gen holds a file."""
 
     def entries(folder):
         prefix = "" if folder == "." else folder + "/"
@@ -530,11 +601,14 @@ def bun_scan(files, directory, roots):
 
     parts = [] if directory == "." else directory.split("/")
     read = {"/".join(parts[:end]) or "." for end in range(len(parts) + 1)}
-    found, met = set(), False
+    found, met, dark = set(), False, None
     for root in roots:
         if root in files:
             found.add(root)
         elif root not in read or not met:
+            if root in read and dark is not None:
+                raise Unjudged(f"{dark} names no declared file and no directory that holds one, and Bun scans "
+                               f"{root} only where no earlier scan met a file or directory")
             read.add(root)
             folders = [root]
             for folder in folders:
@@ -547,6 +621,8 @@ def bun_scan(files, directory, roots):
                     elif not (name.startswith(".") or name.lower() == "node_modules" or entry in read):
                         read.add(entry)
                         folders.append(entry)
+            if not met:
+                dark = dark or root
     return found
 
 
@@ -580,8 +656,14 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
     declared files it names. A command whose first word is another program, such as a shell
     script, may run the test files of its data, as codegraph-text-test.sh does, so it gives None;
     so does a capped run whose command this module cannot read, which graph_commands reports.
-    manifest_text(path) is the text of the package.json at path, or None. wrappers are the
-    service wrappers that start `name` (bun_command)."""
+    It reads no bunfig.toml: not its test preloads, which Bun loads too, nor a test root, which
+    would narrow Bun's scan.
+
+    It does not judge (Unjudged) a `bun test` command that gives a word these readers do not read
+    (bun_words), a flag of UNREAD_FLAGS, or a path that names none of the declared files before a
+    path that Bun scans only where no scan has met a file or directory (bun_scan): held_files says
+    what the inventory does then. manifest_text(path) is the text of the package.json at path, or
+    None. wrappers are the service wrappers that start `name` (bun_command)."""
     if not graph.listed(name, "tags", r"\bbun-runner\b"):
         return None
     found = bun_command(graph, name, wrappers)
@@ -597,6 +679,9 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
             return None
         return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
     paths, filters, rest = path_words(words)
+    unread = [flag for kind, flag, _, _ in bun_words(rest) if kind == "flag" and flag in UNREAD_FLAGS]
+    if unread:
+        raise Unjudged(f"{unread[0]} picks the files Bun runs in a way that this reader does not read")
     _, excludes, preloads = track_words(rest)
     scanned = bun_scan(declared, directory or ".", [
         posixpath.normpath(posixpath.join(directory, path)) for path in paths] or [directory or "."])
@@ -610,6 +695,18 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
         return path in scanned and (not filters or any(word in rel for word in filters))
 
     return {path for path in declared if picked(path)}
+
+
+def held_files(graph, name, manifest_text, tracked, wrappers, problems):
+    """files_run, for bazel/test-inventory.sh. Where files_run does not judge the command (Unjudged),
+    the target holds none of its data and problems names it and why: the inventory fails, and counts
+    as run no file that Bun may not run."""
+    try:
+        return files_run(graph, name, manifest_text, tracked, wrappers)
+    except Unjudged as error:
+        problems.append(f"{name}: the inventory cannot tell which files its Bun command runs: {error}; so it "
+                        "counts none of the target's data as run")
+        return set()
 
 
 def effective(calls, command_default, target, *, previous):
