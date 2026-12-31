@@ -94,8 +94,8 @@ commit's `added`, `removed` and `modified` lists. It leaves out a pull request's
 `html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
-envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
-fields. The capped `payload` is unchanged.
+envelope, with GitHub's ruleset body whole as `github_body`. Other events, except the four kinds
+below, do not carry these fields. The capped `payload` is unchanged.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
@@ -121,6 +121,30 @@ stream already holds. That lookup reads the body subject only over the time of t
 stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
 copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
 the line is logged.
+
+With `ENVOY_GITHUB_BODIES=on`, `issues`, `issue_comment`, `pull_request_review_comment` and
+`sub_issues` envelopes also carry `github_event` and `github_body`. Each of the delivery's own
+envelopes (its `issue`, `comment`, `mention` and `sub_issue` topics) carries the fields ctx-memory
+reads to build the delivery's record, and no others, so ctx-memory reads none of these objects
+from GitHub:
+
+- every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
+- an issue: its `number`, `title`, `body`, `html_url`, `state`, `updated_at`, author `login`, `id`
+  and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
+  `created_at`, `updated_at` and author `login`, `id` and `type`
+
+Of a `sub_issues` delivery the body keeps only the issue of the delivery's own repository:
+`parent_issue` for `sub_issue_added` and `sub_issue_removed`, `sub_issue` for `parent_issue_added`
+and `parent_issue_removed`. The other issue can be in a repository whose readers must not see it.
+Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an author of `null`
+stays `null`.
+
+ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
+installation's `id` and `pull_request`. A body that lacks a required field goes as
+`github_body_omitted` on each envelope. Its `body_omitted` names the field, and its `number` and
+`object_id` name the item (the issue's or comment's `id`). These kinds get no `body` copy, because
+their own envelopes carry the whole projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
@@ -712,7 +736,28 @@ they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent 
 `notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
 a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
 covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
-well as its comments and checks.
+well as its comments and checks. Removing `<subject>.>` also removes `<subject>`, unless the agent
+subscribed to `<subject>` by its own name: that subscription stays until the agent names it. A
+person who removes a subscription in Dispatch ends the same topics.
+
+Both tools answer with the same fields in Oh My Pi, Claude Code and Codex.
+
+| Tool | Field | What it holds |
+| --- | --- | --- |
+| `envoy_subscribe` | `added` | The topics that the session follows from now on. |
+| `envoy_subscribe` | `already` | The named topics that the session followed before. |
+| `envoy_subscribe` | `refused` | Each `topic` that the listener refuses for the session's projects, with its `reason`. The session does not follow it. |
+| `envoy_subscribe` | `warnings` | What is wrong with a named topic, for example that no stream captures it, or that it is empty. |
+| `envoy_unsubscribe` | `removed` | The topics that the session no longer follows. |
+| `envoy_unsubscribe` | `kept` | The topics that stay: the session's own inbox and the topics of its role. |
+| both | `registration_error` | Why the listener did not take the change. The session saves the change and tries again. Without this field, the listener took it. |
+
+Where the session's records do not hold the change yet, a restart can undo it. Claude Code and Codex
+then say so in `warnings`, which `envoy_unsubscribe` has only in that case. Oh My Pi answers
+`saved: false` instead.
+
+Both tools are refused while the session stops, and `envoy_subscribe` is refused while inbound
+messages are off. A refused call changes nothing.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
