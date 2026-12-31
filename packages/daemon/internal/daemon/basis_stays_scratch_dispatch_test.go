@@ -549,7 +549,7 @@ func (r *personHandoverRig) requestApprovalWithVerification(artifactID, summary 
 
 func (r *personHandoverRig) resolveAsk(ask string, identity scratchIdentity) {
 	r.t.Helper()
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "The request is withdrawn."}, nil, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "resolved", "reason": "The request is withdrawn."}, nil, identity)
 }
 
 func (r *personHandoverRig) launchedArchitect(key string) storedTask {
@@ -1107,8 +1107,8 @@ func TestPendingBasisChangesRequestsReachTheRoot(t *testing.T) {
 	r.writeDocument(later.parent.Key, "verification.md", checksMarkdown(verificationCheck{id: "pk1", serves: []string{specBlock(later.parent.Key, "p1")}}))
 	request := r.requestApprovalWithVerification(later.parent.PrimaryArtifactID, "The Verification document is new; the spec stands at version 3.")
 	r.quiet(later.parent.Key)
-	dispatchCall(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+request+"/answer",
-		map[string]any{"selected": []string{"Request changes"}, "text": "The checks miss p3.", "expected_edited_at": nil}, nil)
+	dispatchCall(t, r.baseURL, http.MethodPut, "/api/v2/asks/"+request+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Request changes"}, "text": "The checks miss p3.", "expected_edited_at": nil}, nil)
 	r.quiet(later.parent.Key)
 	reviews := r.reviews(later.parent.PrimaryArtifactID)
 	if len(reviews) == 0 {

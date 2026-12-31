@@ -104,7 +104,7 @@ func (r *planRolesRig) requirePlanRoleCreatable() {
 	t := r.t
 	t.Helper()
 	var served servedBlockSchema
-	if err := r.personRead("/api/v1/schema/blocks", &served); err != nil {
+	if err := r.personRead("/api/v2/block-schema", &served); err != nil {
 		t.Fatalf("read Dispatch's served block schema: %v", err)
 	}
 	for _, typ := range served.Types {

@@ -366,26 +366,14 @@ type ciEventsReads struct {
 
 func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
 	g.t.Helper()
-	var v1 struct {
-		Checks []ciEventsCheck `json:"checks"`
+	const route = "GET /api/v2/issues/{key}/checks"
+	var checks wholeList[ciEventsCheck]
+	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks?limit=200", &checks)
+	index := slices.IndexFunc(checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
+	if index < 0 {
+		g.fail(assertion, "%s of %s holds no check k3: %+v", route, issue.key, checks)
 	}
-	g.dispatch.agentGet("/api/v1/issues/"+issue.key+"/results", &v1)
-	var v2 struct {
-		Items []ciEventsCheck `json:"items"`
-	}
-	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks", &v2)
-	var reads ciEventsReads
-	for _, answer := range []struct {
-		route  string
-		checks []ciEventsCheck
-	}{{"GET /api/v1/issues/{key}/results", v1.Checks}, {"GET /api/v2/issues/{key}/checks", v2.Items}} {
-		index := slices.IndexFunc(answer.checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
-		if index < 0 {
-			g.fail(assertion, "%s of %s holds no check k3: %+v", answer.route, issue.key, answer.checks)
-		}
-		reads.routes = append(reads.routes, ciEventsRoute{route: answer.route, check: answer.checks[index]})
-	}
-	return reads
+	return ciEventsReads{routes: []ciEventsRoute{{route: route, check: checks[index]}}}
 }
 
 type ciEventsWant struct {
@@ -424,7 +412,7 @@ func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string,
 		g.fail(assertion, "%s gives k3 the ci member %+v and %s gives %+v: the routes read one answer", first.route, *first.check.CI, second.route, *second.check.CI)
 	}
 	ci := reads.routes[0].check.CI
-	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
+	g.note("read back: the route reads k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
 		head, ci.State, ci.Case, ci.Result, ci.Detail, want.answer, want.reason)
 }
 
@@ -449,7 +437,7 @@ func (g *ciEventsRows) requireDerived(reads ciEventsReads, head string, run stat
 			g.fail(assertion, "%s gives %s the observed text %q, want %q", read.route, id, derived.Observed, observed)
 		}
 	}
-	g.note("read back: both routes give k3 the result %s, a %s by github_app github-actions at %s, observed %q", id, verdict, completed.Format(time.RFC3339), observed)
+	g.note("read back: the route gives k3 the result %s, a %s by github_app github-actions at %s, observed %q", id, verdict, completed.Format(time.RFC3339), observed)
 }
 
 func (g *ciEventsRows) requireState(issue *statesIssue, head string, from time.Time, after, assertion, state, reason, ciCase string) statesEvent {
