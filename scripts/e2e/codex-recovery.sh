@@ -383,18 +383,25 @@ def read_task_in_turn(entries, turn, filename):
     return False
 
 
-def capture_snapshot(snapshot, issue, title, project, repo, release, case, phase):
+def capture_snapshot(work, snapshot, issue, title, project, repo, release, case, phase):
     index = read_json(snapshot / "index.json")
-    for path in ("issue.json", "events.json", "steps.json", "controller-receipts.json"):
-        require(path in index["files"] and path not in index["errors"], f"missing {phase} capture of {path}")
+    require("issue.json" in index["files"] and "issue.json" not in index["errors"],
+            f"missing {phase} capture of issue.json")
     issue_record = read_json(snapshot / "issue.json")
     require(index.get("issue") == issue and issue_record.get("key") == issue
             and issue_record.get("title") == title and issue_record.get("project") == project
             and issue_record.get("repo") == repo, f"wrong issue in {phase} staging capture")
+    require(positive(issue_record.get("last_seq")) and issue_record.get("status") in STOPPED + PENDING_STOP,
+            f"missing {phase} native issue status or revision")
+    remember_cleanup_history(work, issue=issue_record, allow_stale=True, phase=phase)
+    require("events.json" in index["files"] and "events.json" not in index["errors"],
+            f"missing {phase} capture of events.json")
     events = read_json(snapshot / "events.json")
     verify_event_page(events, issue, phase, 0)
-    require(events and positive(issue_record.get("last_seq")) and events[-1]["seq"] >= issue_record["last_seq"],
-            f"incomplete or wrong-issue {phase} event history")
+    history = remember_cleanup_history(work, page=events, phase=phase)
+    require(len(events) >= newest_cleanup_revision(history), f"incomplete or wrong-issue {phase} event history")
+    for path in ("steps.json", "controller-receipts.json"):
+        require(path in index["files"] and path not in index["errors"], f"missing {phase} capture of {path}")
     receipt = read_json(snapshot / "controller-receipts.json")
     require(all(receipt.get(key) == value for key, value in (
         ("protocol", PROTOCOL), ("issue", issue), ("release", release), ("case", case), ("phase", phase)
@@ -453,8 +460,8 @@ def attribute_acceptances(workflow, events, phase):
             f"unattributed report acceptance in {phase} event history")
 
 
-def capture_evidence(snapshot, session, issue, title, project, repo, release, case, phase, filename):
-    index, _, receipt, attempts, events = capture_snapshot(snapshot, issue, title, project, repo,
+def capture_evidence(work, snapshot, session, issue, title, project, repo, release, case, phase, filename):
+    index, _, receipt, attempts, events = capture_snapshot(work, snapshot, issue, title, project, repo,
                                                            release, case, phase)
     transcript_path = f"sessions/{session}.json"
     require(transcript_path in index["files"] and transcript_path not in index["errors"],
@@ -583,20 +590,34 @@ def closed_recovery_workflow(workflow, scope, authorization):
     return attempts if closed else None
 
 
-def verify_stopped_events(page, authorization, statuses):
+def record_event_statuses(page, statuses, issue, phase, first_stop=None):
     status = statuses[-1] if statuses else None
-    reopened = f"owned issue {authorization['issue']} reopened after its confirmed stop"
     for event in page:
         if event["type"] == "issue.reopened":
-            raise CleanupReopened(reopened)
-        change = event_status_change(event, "stopped")
+            raise CleanupReopened(f"owned issue {issue} reopened after its confirmed stop")
+        change = event_status_change(event, phase)
         if change is not None:
             if status in STOPPED and change not in STOPPED:
-                raise CleanupReopened(reopened)
+                raise CleanupReopened(f"owned issue {issue} reopened after its confirmed stop")
+            if first_stop is not None and status not in STOPPED and change in STOPPED:
+                first_stop(event)
             status = change
-        if event["seq"] == authorization["last_seq"]:
-            require(status == authorization["status"], "final census history contradicts its cleanup authorization")
         statuses.append(status)
+
+
+def verify_observed_statuses(statuses, observed, issue, problem):
+    first_stop = next((sequence for sequence, status in enumerate(statuses, start=1) if status in STOPPED), None)
+    for revision, reported in observed.items():
+        sequence = int(revision)
+        if sequence > len(statuses):
+            continue
+        status = statuses[sequence - 1]
+        if reported in STOPPED:
+            require(status is not None, f"missing native stop event for {issue}")
+        if status is not None and status != reported:
+            if reported in PENDING_STOP and first_stop is not None and first_stop < sequence:
+                raise CleanupReopened(f"owned issue {issue} reopened after its confirmed stop")
+            raise CleanupContradiction(problem)
 
 
 def census_after_stop(read, work, scope, captures, accepted, authorization, cleanup_history, settle):
@@ -606,21 +627,23 @@ def census_after_stop(read, work, scope, captures, accepted, authorization, clea
     evidence_dir.mkdir(mode=0o700)
     deadline = time.monotonic() + settle
     observed_history = extend_event_history(captures[-1][-1], cleanup_history["events"], 0, "stopped")
-    workflow_statuses = {int(revision): status for revision, status in cleanup_history["statuses"].items()
-                         if int(revision) >= authorization["last_seq"] or status in STOPPED}
+    remember_cleanup_history(work, page=observed_history, phase="stopped")
 
     def read_workflow(label):
         workflow = read(workflow_path)
+        require(isinstance(workflow, dict) and workflow.get("issue") == issue
+                and workflow.get("project") == scope[1] and workflow.get("repository") == scope[2],
+                "wrong issue in stopped workflow observation")
+        revision, status = workflow.get("revision"), workflow.get("status")
+        require(status in STOPPED + PENDING_STOP and positive(revision),
+                "final census did not read a native workflow status and revision")
+        history = remember_cleanup_history(
+            work, issue={"key": issue, "last_seq": revision, "status": status}, allow_stale=True, phase="stopped")
         (evidence_dir / f"workflow-{label}.json").write_text(json.dumps(workflow), encoding="utf-8")
-        attempts = closed_recovery_workflow(workflow, scope, authorization)
-        revision, status = workflow["revision"], workflow["status"]
-        if revision >= authorization["last_seq"]:
-            require(workflow_statuses.setdefault(revision, status) == status,
-                    "stopped workflow status changed at the same revision")
-        return workflow, attempts
+        return workflow, closed_recovery_workflow(workflow, scope, authorization), history
 
     while True:
-        first, attempts = read_workflow("before")
+        first, attempts, history = read_workflow("before")
         reason = "recovery task slots are still open after issue stop"
         if first["revision"] < authorization["last_seq"]:
             reason = "final census read an older workflow revision than its cleanup authorization"
@@ -630,19 +653,21 @@ def census_after_stop(read, work, scope, captures, accepted, authorization, clea
                 while len(events) < first["revision"]:
                     page = read(f"/api/v1/issues/{issue}/events?after={len(events)}&limit=200")
                     verify_event_page(page, issue, "stopped", len(events))
+                    history = remember_cleanup_history(work, page=page, after=len(events), phase="stopped")
                     events.extend(page)
-                    verify_stopped_events(page, authorization, statuses)
+                    record_event_statuses(page, statuses, issue, "stopped")
+                    sequence = authorization["last_seq"]
+                    if sequence <= len(statuses):
+                        require(statuses[sequence - 1] == authorization["status"],
+                                "final census history contradicts its cleanup authorization")
                     if len(page) < 200:
                         break
             finally:
-                if len(events) >= len(observed_history):
-                    (evidence_dir / "events.json").write_text(json.dumps(events), encoding="utf-8")
-            observed_history = extend_event_history(observed_history, events, 0, "stopped")
-            second, closed = read_workflow("after")
-            for revision, status in workflow_statuses.items():
-                if revision <= len(statuses):
-                    require(statuses[revision - 1] == status, "final census workflow contradicts its stop history")
-            newest = max(len(observed_history), max(workflow_statuses))
+                (evidence_dir / "events.json").write_text(json.dumps(events), encoding="utf-8")
+            second, closed, history = read_workflow("after")
+            verify_observed_statuses(statuses, history["statuses"], issue,
+                                     "final census workflow contradicts its stop history")
+            newest = newest_cleanup_revision(history)
             if closed is not None and len(events) == first["revision"] == second["revision"] == newest:
                 require(run_identities(first) == run_identities(second), "stopped workflow identity changed during census")
                 attempts = closed
@@ -960,22 +985,33 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
             "create reconciliation could not prove the exact issue was created by this session")
     manifest = dict(target=target, issue=key, title=title, branches=[], pulls=[], captured=False)
     (work / "reconciled-create.json").write_text(json.dumps({"issue": issue, "event": event}), encoding="utf-8")
+    remember_cleanup_history(work, issue=issue, page=[event], phase="create reconciliation")
     with (run_dir / "manifest.json").open("x", encoding="utf-8") as stream:
         json.dump(manifest, stream)
     return key
 
 
-def verify_cleanup_issue(issue, identity, minimum, checked_stop=None):
+def verify_cleanup_issue(issue, identity):
     require(isinstance(issue, dict) and all(issue.get(field) == value for field, value in identity.items())
             and positive(issue.get("last_seq")) and issue.get("status") in STOPPED + PENDING_STOP,
             "cleanup retry could not verify the owned staging issue and sequence")
+
+
+def newest_cleanup_revision(history):
+    return max(len(history["events"]), max(map(int, history["statuses"]), default=0))
+
+
+def observe_cleanup_issue(work, issue, identity, minimum=1, checked_stop=None):
+    verify_cleanup_issue(issue, identity)
+    history = remember_cleanup_history(work, issue=issue)
     require(issue["last_seq"] >= minimum, "cleanup retry read an older native issue sequence")
     if (checked_stop is not None and issue["last_seq"] == checked_stop["last_seq"]
             and issue["status"] != checked_stop["status"]):
         raise CleanupContradiction("native issue reply contradicts its authorized observation")
+    return history
 
 
-def wait_for_cleanup(read, identity, fence, minimum, refs_only, deadline, checked_stop):
+def wait_for_cleanup(read, work, identity, fence, minimum, refs_only, deadline, checked_stop):
     key = identity["key"]
     while True:
         final_read = time.monotonic() >= deadline
@@ -985,7 +1021,7 @@ def wait_for_cleanup(read, identity, fence, minimum, refs_only, deadline, checke
             if final_read:
                 raise Unknown(f"cleanup could not confirm native issue state for {key}: {error}") from None
         else:
-            verify_cleanup_issue(issue, identity, max(fence, minimum), checked_stop)
+            observe_cleanup_issue(work, issue, identity, max(fence, minimum), checked_stop)
             if issue["status"] in STOPPED:
                 return issue
             require(not refs_only, f"owned issue {key} reopened after its confirmed stop")
@@ -996,92 +1032,160 @@ def wait_for_cleanup(read, identity, fence, minimum, refs_only, deadline, checke
         time.sleep(max(0, min(RECONCILE_POLL_SECONDS, deadline - time.monotonic())))
 
 
-def read_cleanup_observation(read, path, unconfirmed, deadline):
+def read_cleanup_observation(read, work, path, unconfirmed, deadline, retain):
     problem = unconfirmed
+    pending = work / "cleanup-observation.pending"
     while True:
         remaining = deadline - time.monotonic()
         require(remaining > 0, problem)
+        durable_json(pending, path)
         try:
             observation = read(path, timeout=remaining)
         except StagingReadUnavailable as error:
+            pending.unlink()
             problem = f"{unconfirmed}: {error}"
             time.sleep(max(0, min(RECONCILE_POLL_SECONDS, deadline - time.monotonic())))
+        except Unknown:
+            pending.unlink()
+            raise
         else:
+            try:
+                evidence = retain(observation)
+            except Unknown:
+                pending.unlink()
+                raise
+            pending.unlink()
             require(time.monotonic() < deadline, unconfirmed)
-            return observation
+            return observation, evidence
 
 
-def remember_cleanup_history(work, *, issue=None, page=None, after=0):
+def cleanup_history(work):
     path = work / "cleanup-history.json"
-    history = read_json(path) if path.is_file() else {"events": [], "statuses": {}}
+    return read_json(path) if path.is_file() else {"events": [], "statuses": {}, "runner_reads": 0}
+
+
+def remember_cleanup_history(work, *, issue=None, page=None, after=0, allow_stale=False, runner_reads=None, phase="cleanup"):
+    history = cleanup_history(work)
+    if refusal := history.get("refusal"):
+        error = CleanupReopened if refusal["reopened"] else CleanupContradiction
+        raise error(refusal["message"])
+    newest = newest_cleanup_revision(history)
     changed = False
+    stale = False
+    refusal = None
     if issue is not None:
-        newest = max(len(history["events"]), max(map(int, history["statuses"]), default=0))
-        if issue["last_seq"] < newest:
-            raise CleanupContradiction("cleanup retry read an older native issue sequence")
-        revision, status = str(issue["last_seq"]), issue["status"]
-        if revision not in history["statuses"]:
-            history["statuses"][revision] = status
+        sequence, status = issue["last_seq"], issue["status"]
+        stale = sequence < newest
+        known = history["statuses"].get(str(sequence))
+        if known is not None and known != status:
+            refusal = dict(message=f"native issue status changed at the same revision during {phase}",
+                           reopened=False, issue=issue)
+        elif known is None:
+            history["statuses"][str(sequence)] = status
             changed = True
-        elif history["statuses"][revision] != status:
-            raise CleanupContradiction("native issue status changed at the same revision during cleanup")
+            stopped = min((int(revision) for revision, value in history["statuses"].items() if value in STOPPED),
+                          default=None)
+            if stopped is not None and any(int(revision) > stopped and value in PENDING_STOP
+                                           for revision, value in history["statuses"].items()):
+                refusal = dict(message=f"owned issue {issue['key']} reopened after its confirmed stop",
+                               reopened=True, issue=issue)
     if page is not None:
-        events = extend_event_history(history["events"], page, after, "cleanup")
-        changed = changed or len(events) > len(history["events"])
-        history["events"] = events
-    if changed:
+        try:
+            events = extend_event_history(history["events"], page, after, phase)
+        except CleanupContradiction as error:
+            refusal = dict(message=str(error), reopened=False, after=after, events=page)
+        else:
+            changed = changed or len(events) > len(history["events"])
+            history["events"] = events
+    if runner_reads is not None:
+        history["runner_reads"] = runner_reads
+        changed = True
+    if refusal:
+        history["refusal"] = refusal
+    if changed or refusal:
+        path = work / "cleanup-history.json"
         pending = path.with_suffix(f".{uuid4().hex}.tmp")
         durable_json(pending, history)
         os.replace(pending, path)
+    if refusal:
+        error = CleanupReopened if refusal["reopened"] else CleanupContradiction
+        raise error(refusal["message"])
+    if stale and not allow_stale:
+        raise CleanupContradiction("cleanup retry read an older native issue sequence")
     return history
+
+
+def import_runner_observations(work, run_dir, identity):
+    require(not (run_dir / "recovery-observation.pending").exists()
+            and not (work / "cleanup-observation.pending").exists(), "incomplete native recovery observation")
+    history = remember_cleanup_history(work)
+    cursor = history["runner_reads"]
+    require(type(cursor) is int and cursor >= 0, "invalid staging runner observation position")
+    path = run_dir / "recovery-observations.jsonl"
+    if not path.is_file():
+        require(cursor == 0, "staging runner observation history disappeared")
+        return
+    raw = path.read_bytes()
+    require(raw.endswith(b"\n"), "incomplete staging runner observation")
+    lines = raw[:-1].split(b"\n")
+    require(cursor <= len(lines), "invalid staging runner observation position")
+    for line, record in enumerate(lines[cursor:], start=cursor + 1):
+        try:
+            observation = json.loads(record)
+        except ValueError:
+            raise Unknown("invalid staging runner observation") from None
+        require(isinstance(observation, dict) and set(observation) in ({"issue"}, {"after", "events"}),
+                "invalid staging runner observation")
+        if "issue" in observation:
+            issue = observation["issue"]
+            verify_cleanup_issue(issue, identity)
+            remember_cleanup_history(work, issue=issue, allow_stale=True, runner_reads=line)
+        else:
+            after, page = observation.get("after"), observation.get("events")
+            require(type(after) is int and after >= 0, "invalid staging runner event cursor")
+            verify_event_page(page, identity["key"], "staging runner", after)
+            remember_cleanup_history(work, page=page, after=after, runner_reads=line)
 
 
 def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadline, checked_stop=None):
     key = identity["key"]
     path = f"/api/v1/issues/{key}"
     unconfirmed = f"cleanup could not confirm issue history for {key}"
-    reopened = f"owned issue {key} reopened after its confirmed stop"
-    after = stopped_at = checked_stop["last_seq"] if checked_stop is not None else 0
-    stopped_status = checked_stop["status"] if checked_stop is not None else None
-    verify_cleanup_issue(latest, identity, max(fence, after), checked_stop)
-    remember_cleanup_history(work, issue=latest)
-    while after < latest["last_seq"]:
-        page = read_cleanup_observation(read, f"{path}/events?after={after}&limit=200", unconfirmed, deadline)
+    after = checked_stop["last_seq"] if checked_stop is not None else 0
+    history = observe_cleanup_issue(work, latest, identity, max(fence, after), checked_stop)
+
+    def retain_page(page):
         verify_event_page(page, key, "cleanup retry", after)
+        return remember_cleanup_history(work, page=page, after=after)
+
+    def retain_issue(candidate):
+        return observe_cleanup_issue(work, candidate, identity, after, checked_stop)
+
+    def save_first_stop(event):
+        if checked_stop is None:
+            (work / f"cleanup-stop-event-{turn}.json").write_text(json.dumps(event), encoding="utf-8")
+
+    def verify_history(history):
+        statuses = []
+        record_event_statuses(history["events"], statuses, key, "cleanup retry", save_first_stop)
+        verify_observed_statuses(statuses, history["statuses"], key, "native issue reply contradicts its stop history")
+        return statuses
+
+    statuses = verify_history(history)
+    while after < latest["last_seq"]:
+        page, history = read_cleanup_observation(
+            read, work, f"{path}/events?after={after}&limit=200", unconfirmed, deadline, retain_page)
         require(page, f"incomplete cleanup retry event history for {key}")
-        history = remember_cleanup_history(work, page=page, after=after)
-        for event in page:
-            if event["type"] == "issue.reopened":
-                raise CleanupReopened(reopened)
-            status = event_status_change(event, "cleanup retry")
-            if status is not None:
-                if stopped_at and status not in STOPPED:
-                    raise CleanupReopened(reopened)
-                if status in STOPPED:
-                    stopped_status = status
-                    if not stopped_at:
-                        stopped_at = event["seq"]
-                        (work / f"cleanup-stop-event-{turn}.json").write_text(json.dumps(event), encoding="utf-8")
-            observed_status = history["statuses"].get(str(event["seq"]))
-            if observed_status in STOPPED:
-                require(stopped_at, f"missing native stop event for {key}")
-            if observed_status is not None and stopped_at and observed_status != stopped_status:
-                if observed_status in PENDING_STOP and stopped_at < event["seq"]:
-                    raise CleanupReopened(reopened)
-                raise CleanupContradiction("native issue reply contradicts its stop history")
+        statuses = verify_history(history)
         after = page[-1]["seq"]
         if after > latest["last_seq"]:
-            latest = read_cleanup_observation(read, path, f"cleanup could not confirm native issue state for {key}",
-                                              deadline)
-            verify_cleanup_issue(latest, identity, after, checked_stop)
-            remember_cleanup_history(work, issue=latest)
-            if stopped_at and latest["status"] not in STOPPED:
-                raise CleanupReopened(reopened)
+            latest, history = read_cleanup_observation(
+                read, work, path, f"cleanup could not confirm native issue state for {key}", deadline, retain_issue)
+            statuses = verify_history(history)
     require(time.monotonic() < deadline, unconfirmed)
     if latest["status"] in STOPPED:
-        require(stopped_at, f"missing native stop event for {key}")
-        if latest["status"] != stopped_status:
-            raise CleanupContradiction("native issue reply contradicts its stop history")
+        require(len(statuses) >= latest["last_seq"] and statuses[latest["last_seq"] - 1] == latest["status"],
+                f"missing native stop event for {key}")
     return latest
 
 
@@ -1097,7 +1201,8 @@ def authorize_cleanup(request, phase, payload):
     read = staging_reader(work / "staging", request["target"], request["dispatch"], "cleanup retry read", in_runner=True)
     try:
         minimum = max(request["minimum"], checked_stop["last_seq"] if checked_stop is not None else 1)
-        verify_cleanup_issue(observed, identity, minimum, checked_stop)
+        import_runner_observations(work, work / "staging", identity)
+        observe_cleanup_issue(work, observed, identity, minimum, checked_stop)
         if phase == "before-stop":
             kind = payload.get("kind")
             sequence = observed["last_seq"]
@@ -1109,10 +1214,6 @@ def authorize_cleanup(request, phase, payload):
             require(latest["last_seq"] == sequence, "owned issue advanced while verifying its stop fence")
             durable_json(journal, dict(issue=identity["key"], sequence=sequence, kind=kind))
             return
-        if phase == "before-refs" and observed["status"] not in STOPPED:
-            remember_cleanup_history(work, issue=observed)
-            if checked_stop is not None or confirmation.exists():
-                raise CleanupReopened(f"owned issue {identity['key']} reopened after its confirmed stop")
         require(phase == "before-refs" and observed["status"] in STOPPED,
                 "cleanup ref authorization requires a stopped issue")
         if not confirmation.exists():
@@ -1122,9 +1223,9 @@ def authorize_cleanup(request, phase, payload):
                                             checked_stop)
         key = identity["key"]
         while True:
-            current = read_cleanup_observation(read, f"/api/v1/issues/{key}",
-                                               f"cleanup could not recheck the stopped issue for {key}", deadline)
-            verify_cleanup_issue(current, identity, latest["last_seq"], latest)
+            current, _ = read_cleanup_observation(
+                read, work, f"/api/v1/issues/{key}", f"cleanup could not recheck the stopped issue for {key}", deadline,
+                lambda candidate: observe_cleanup_issue(work, candidate, identity, latest["last_seq"], latest))
             if current["status"] not in STOPPED:
                 raise CleanupReopened(f"owned issue {key} reopened after its confirmed stop")
             if current["last_seq"] == latest["last_seq"]:
@@ -1192,6 +1293,7 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
 
     hook = str(work / "recovery-hook")
     identity = dict(key=key, title=title, project=target["project"], repo=target["repo"])
+    import_runner_observations(work, run_dir, identity)
     options = () if clean else ("--abort",)
     fence = write_attempts = ref_attempts = 0
     checked_stop = None
@@ -1207,11 +1309,17 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
                        minimum=minimum, exact_fence=bool(turn), allow_write=not refs_only, journal=str(journal),
                        confirmation=str(confirmation), turn=turn, deadline=time.monotonic() + STAGING_RUN_TIMEOUT)
         clear_lock()
+        error = None
         try:
             runner("cleanup", "--recovery-hook", hook, *options, env=hook_environment(request),
                    label="cleanup" if turn == 0 else f"cleanup-retry-{turn}")
+        except Unknown as failure:
+            error = failure
+        finally:
+            import_runner_observations(work, run_dir, identity)
+        if error is None:
             return cleanup_receipt(authorized), read_json(history_path)
-        except Unknown as error:
+        else:
             if refusal.is_file():
                 raise Unknown(refusal.read_text(encoding="utf-8")) from None
             if authorized.is_file():
@@ -1232,9 +1340,8 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
                 refs_only = True
             receipt = cleanup_receipt(authorized) if receipt_path.is_file() else None
             deadline = time.monotonic() + WRITE_SETTLE_SECONDS
-            latest = wait_for_cleanup(read, identity, fence, minimum, refs_only or receipt is not None, deadline,
+            latest = wait_for_cleanup(read, work, identity, fence, minimum, refs_only or receipt is not None, deadline,
                                       checked_stop)
-            remember_cleanup_history(work, issue=latest)
             if (latest["status"] in PENDING_STOP and fence and latest["last_seq"] > fence
                     and write_attempts < CLEANUP_WRITE_ATTEMPTS):
                 latest = check_cleanup_stop_history(read, work, identity, fence, latest, turn + 1, deadline)
@@ -1294,8 +1401,16 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
             stop_signal = signum
 
     def runner(action, *options, label=None, env=None):
-        call([bun, str(RUNNER), action, "--run-dir", str(run_dir), *options],
-             f"staging-run {action}", STAGING_RUN_TIMEOUT, log=work / f"{label or action}.log", reap_children=True, env=env)
+        if action in ("capture", "cleanup"):
+            env = dict(os.environ if env is None else env, CODEX_RECOVERY_OBSERVE_NATIVE="1")
+        try:
+            call([bun, str(RUNNER), action, "--run-dir", str(run_dir), *options],
+                 f"staging-run {action}", STAGING_RUN_TIMEOUT, log=work / f"{label or action}.log",
+                 reap_children=True, env=env)
+        finally:
+            if action == "capture":
+                identity = dict(key=issue, title=title, project=project, repo=repo)
+                import_runner_observations(work, run_dir, identity)
 
     def fault(action, *options):
         nonlocal fault_calls
@@ -1310,7 +1425,7 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
         require(isinstance(session, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", session),
                 f"missing {phase} session lookup")
         runner("capture", "--label", phase, "--session", session, label=f"capture-{phase}")
-        evidence = capture_evidence(run_dir / "snapshots" / phase, session, issue, title,
+        evidence = capture_evidence(work, run_dir / "snapshots" / phase, session, issue, title,
                                     project, repo, args.release, case, phase, filename)
         return session, evidence
 
@@ -1555,12 +1670,12 @@ if program == "dispatch":
                 events = json.loads((stopped_capture() / "events.json").read_text())
                 if fault in ("reopen-during-census", "stopped-history-regressed"):
                     if int((root / "workflow-reads").read_text()) > 2:
-                        events = events[:3]
+                        events = events[:4]
                 if (root / "final-workflow-read").is_file():
                     if fault == "lost-cleanup-reply-stale":
-                        events = events[:3]
+                        events = events[:4]
                     if fault in ("cleanup-history-prefix", "lost-cleanup-reply-prefix"):
-                        seq = 3 if fault == "cleanup-history-prefix" else 4
+                        seq = 4 if fault == "cleanup-history-prefix" else 5
                         events[seq - 1]["payload"]["rewritten"] = True
             output(events[cursor:cursor + limit])
         sys.exit(0)
@@ -1586,11 +1701,11 @@ if program == "dispatch":
                     count = int(reads.read_text()) + 1 if reads.exists() else 1
                     reads.write_text(str(count))
                     if count != 2:
-                        data.update(revision=3, status="backlog")
+                        data.update(revision=4, status="backlog")
                 if fault.startswith("lost-cleanup-reply-") or fault == "cleanup-history-prefix":
                     (root / "final-workflow-read").touch()
                     if fault == "lost-cleanup-reply-stale":
-                        data.update(revision=3, status="backlog")
+                        data.update(revision=4, status="backlog")
             body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -1733,6 +1848,8 @@ elif command == "start":
     assert state["state"] == "armed"
     state["state"] = "started"
     state["native_status"] = "in_progress"
+    state["native_events"].append(dict(seq=2, issue_key=state["issue"], type="issue.updated",
+                                       payload=dict(status="in_progress", changed=["status"])))
     output(dict(key=state["issue"], status="todo"))
 elif command == "cleanup":
     assert (state["state"] == "created" and fault in ("partial-create", "lost-create")) or state["restored"]
@@ -1747,7 +1864,7 @@ elif command == "cleanup":
     ))
     assert ("--abort" in args) != clean
     if clean:
-        state["native_events"] = json.loads((run_dir / "snapshots" / "later" / "events.json").read_text())
+        assert state["native_events"] == json.loads((run_dir / "snapshots" / "later" / "events.json").read_text())
     if fault == "earlier-reopen":
         for status in ("backlog", "in_progress"):
             state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
@@ -1779,7 +1896,7 @@ elif command == "cleanup":
         status = "done" if fault == "lost-cleanup-reply-close" else "backlog"
         kind = "issue.closed" if status == "done" else "comment.created"
         state["native_status"] = status
-        state["native_events"].append(dict(seq=4, issue_key=state["issue"], type=kind, payload=dict(status=status)))
+        state["native_events"].append(dict(seq=5, issue_key=state["issue"], type=kind, payload=dict(status=status)))
         save(state_file, state)
         lock.rmdir()
         sys.exit(74)
@@ -1835,17 +1952,18 @@ else:
     thread = "thread-fresh" if stage != "before" and fault in ("fresh-conversation", "loss-and-thread") else "thread-native"
     session = "worker-session"
     finished = stage in ("completed", "later")
-    events = [dict(seq=1, issue_key=issue, type="issue.created", payload={})]
+    events = list(state["native_events"])
     report = None
     if finished:
         report = dict(id="receipt-a", issue=issue, run="attempt-a", launch=launch,
                       session=session, status="applied", verdict="pass")
-        events.append(dict(seq=2, issue_key=issue, type="workflow.report.accepted",
-                           payload=dict(run="attempt-a", receipt="receipt-a")))
+        if stage == "completed":
+            events.append(dict(seq=3, issue_key=issue, type="workflow.report.accepted",
+                               payload=dict(run="attempt-a", receipt="receipt-a")))
         if fault == "stale-completion":
             report["launch"] = 1
         if stage == "later" and fault == "duplicate-completion":
-            events.append(dict(seq=3, issue_key=issue, type="workflow.report.accepted",
+            events.append(dict(seq=4, issue_key=issue, type="workflow.report.accepted",
                                payload=dict(run="attempt-a", receipt="receipt-b")))
     task_key = "default/recover" if fault == "native-slot-key" else "b-recover"
     attempt = dict(id="attempt-a", task="recover", task_key=task_key, current=True, report=report,
@@ -1855,11 +1973,12 @@ else:
                              for i in range(1, launch + 1)])
     attempts = [attempt]
     if stage == "later" and fault in ("duplicate-recreated-task", "unattributed-run"):
-        events.append(dict(seq=3, issue_key=issue, type="workflow.report.accepted",
+        events.append(dict(seq=4, issue_key=issue, type="workflow.report.accepted",
                            payload=dict(run="attempt-b", receipt="receipt-b")))
     if stage == "later" and fault == "duplicate-recreated-task":
         attempts.append(dict(attempt, id="attempt-b", task="recreated-task",
                              report=dict(report, id="receipt-b", run="attempt-b")))
+    state["native_events"] = list(events)
     if stage == "later" and fault == "event-gap":
         events.pop(0)
     entries = [dict(type="session_meta", payload=dict(id=thread))]
@@ -1970,7 +2089,7 @@ else:
                                      ref=f"refs/heads/legion/{issue}.recover", commit=commit)
     snapshot = run_dir / "snapshots" / stage
     (snapshot / "sessions").mkdir(parents=True)
-    files = {"issue.json": dict(key=issue, project=project, repo=repo, title=state["title"], last_seq=events[-1]["seq"]),
+    files = {"issue.json": issue_read(),
              "events.json": events, "steps.json": {"tasks": []}, "controller-receipts.json": receipt,
              "sessions/worker-session.json": {"entries": entries}}
     for path, data in files.items():
@@ -2096,17 +2215,24 @@ def self_test(part=None):
                                        "conflicting-stop-authorization", "conflicting-stopped-workflow",
                                        "reopen-during-census", "stopped-history-regressed", "cleanup-history-prefix"):
                 receipt = read_json(work / "staging" / "cleanup.json")
-                expected_receipt = ("EXAMPLE-1", "backlog", 3, [], [])
+                expected_receipt = ("EXAMPLE-1", "backlog", 4, [], [])
                 check(tuple(receipt[field] for field in ("issue", "status", "last_seq", "pulls", "branches"))
                       == expected_receipt and (work / "stop-request.json").is_file()
                       and not list(work.glob("cleanup-retry-*.log")),
                       f"self-test {fault}: final census changed the cleanup operation")
                 if lost_reply:
-                    check(read_json(work / "cleanup-retry-issue-1.json")["last_seq"] == 4,
-                          f"self-test {fault}: did not read revision 4 while reconciling cleanup")
+                    check(read_json(work / "cleanup-retry-issue-1.json")["last_seq"] == 5,
+                          f"self-test {fault}: did not read revision 5 while reconciling cleanup")
                 if not status:
-                    check(read_json(work / "result.json")["stopped_event_sequence"] == 4,
-                          f"self-test {fault}: final census missed native revision 4")
+                    check(read_json(work / "result.json")["stopped_event_sequence"] == 5,
+                          f"self-test {fault}: final census missed native revision 5")
+                if fault == "conflicting-stop-authorization":
+                    history = read_json(work / "cleanup-history.json")
+                    original, changed = history["events"][3], history["refusal"]["events"][3]
+                    check(original["seq"] == changed["seq"] == receipt["last_seq"]
+                          and original["payload"]["status"] == receipt["status"] == "backlog"
+                          and changed["type"] == "issue.closed" and changed["payload"]["status"] == "done",
+                          "self-test conflicting stop did not rewrite the authorized stop event")
             if status:
                 check(not any((fixture_root / "run").glob("*/result.json")),
                       f"self-test {fault}: refusal wrote a passing result")
@@ -2220,7 +2346,7 @@ def self_test(part=None):
         probe("agent", "late-reopen", 2, "reopened after its confirmed stop")
         probe("agent", "late-close", 0, "ok agent EXAMPLE-1")
         probe("agent", "stale-stopped-workflow", 2, "final census read an older workflow revision")
-        probe("agent", "conflicting-stop-authorization", 2, "final census history contradicts its cleanup authorization")
+        probe("agent", "conflicting-stop-authorization", 2, "stopped event history changed the observed prefix")
         probe("agent", "conflicting-stopped-workflow", 2, "final census workflow contradicts its stop history")
         probe("agent", "reopen-during-census", 2, "reopened after its confirmed stop")
         probe("agent", "stopped-history-regressed", 2, "final census did not confirm the newest observed issue revision")

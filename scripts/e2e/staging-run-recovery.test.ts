@@ -65,6 +65,7 @@ function fixture({
   hasBranch = true,
   refuseSequence = 0,
   reopenDuringRefRead = false,
+  observeNative = false,
   hookReply = null as { sequence: number; issue: typeof initialIssue } | null,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "staging-run-recovery-"));
@@ -72,6 +73,8 @@ function fixture({
   const runDir = join(dir, "run");
   const manifest = join(runDir, "manifest.json");
   const receipt = join(runDir, "cleanup.json");
+  const pendingObservation = join(runDir, "recovery-observation.pending");
+  const observationLog = join(runDir, "recovery-observations.jsonl");
   const log = join(dir, "calls.jsonl");
   const spec = join(dir, "spec.md");
   writeFileSync(log, "");
@@ -205,6 +208,7 @@ if (action === "before-refs") {
     STAGING_RUN_STOP_COMMAND: stop,
     STAGING_RUN_SCRATCH_TOKEN: scratchToken,
     DISPATCH_SESSION_ID: session,
+    CODEX_RECOVERY_OBSERVE_NATIVE: observeNative ? "1" : "0",
   };
   function run(action: string, ...args: string[]) {
     const result = Bun.spawnSync([process.execPath, runner, action, "--run-dir", runDir, ...args], {
@@ -234,7 +238,7 @@ if (action === "before-refs") {
     );
     return run("cleanup", ...args);
   }
-  return { calls, cleanup, hook, manifest, receipt, run, spec };
+  return { calls, cleanup, hook, manifest, observationLog, pendingObservation, receipt, run, spec };
 }
 
 const discoverOpenPull = [
@@ -439,7 +443,7 @@ test.each([
 );
 
 test("cleanup without a hook keeps the original stop, read, and write sequence", () => {
-  const rig = fixture();
+  const rig = fixture({ observeNative: true });
   const result = rig.cleanup();
   expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
   expect(rig.calls().map(({ name }) => name)).toEqual([
@@ -451,10 +455,11 @@ test("cleanup without a hook keeps the original stop, read, and write sequence",
     ...removeOpenPullAndBranch,
   ]);
   expectReceipt(rig.receipt, "backlog", [7]);
+  expect(existsSync(rig.observationLog)).toBe(false);
 });
 
 test("gives the hook an owned reopen after closing the pull request and leaves the branch", () => {
-  const rig = fixture({ reopenDuringRefRead: true });
+  const rig = fixture({ reopenDuringRefRead: true, observeNative: true });
   const result = rig.cleanup("--recovery-hook", rig.hook);
   const observations = rig.calls();
   const calls = observations.map(({ name }) => name);
@@ -470,6 +475,12 @@ test("gives the hook an owned reopen after closing the pull request and leaves t
   expect(observations.at(-1)?.payload).toEqual({
     issue: { ...finalStoppedIssue, status: "todo", last_seq: 13 },
   });
+  const recorded = readFileSync(rig.observationLog, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(recorded.at(-1)).toEqual(observations.at(-1)?.payload);
+  expect(existsSync(rig.pendingObservation)).toBe(false);
   expect(existsSync(rig.receipt)).toBe(false);
   expect(result.code).toBe(2);
 });

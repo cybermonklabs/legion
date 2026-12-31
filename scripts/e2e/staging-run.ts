@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 type Wire = {
   key: string;
   issue: string;
+  issue_key?: string;
   title: string;
   project: string;
   repo: string;
@@ -289,6 +290,38 @@ async function save(dir: string, name: string, value: unknown) {
   await rename(temp, join(dir, name));
 }
 
+async function recordRecoveryRead<T>(
+  dir: string,
+  read: () => Promise<T>,
+  observation: (value: T) => object
+) {
+  const pending = join(dir, "recovery-observation.pending");
+  await writeFile(pending, "", { mode: 0o600, flag: "wx", flush: true });
+  let value: T;
+  let record: object;
+  try {
+    value = await read();
+    record = observation(value);
+  } catch (error) {
+    await unlink(pending);
+    throw error;
+  }
+  await writeFile(join(dir, "recovery-observations.jsonl"), `${JSON.stringify(record)}\n`, {
+    mode: 0o600,
+    flag: "a",
+    flush: true,
+  });
+  await unlink(pending);
+  return value;
+}
+
+function readRecoveryIssue(dir: string, target: Target, run: Manifest, read: () => Promise<Wire>) {
+  return recordRecoveryRead(dir, read, (issue) => {
+    validateIssue(target, issue, run);
+    return { issue };
+  });
+}
+
 function same(target: Target, run: Manifest): boolean {
   return (
     target.mode === run.target.mode &&
@@ -354,11 +387,13 @@ function validateIssue(target: Target, issue: Wire, run: Manifest) {
 async function readEvents(
   api: (path: string) => Promise<Wire[]>,
   path: string,
-  after = 0
+  after = 0,
+  observe?: (after: number, read: () => Promise<Wire[]>) => Promise<Wire[]>
 ): Promise<Wire[]> {
   const events: Wire[] = [];
   for (;;) {
-    const page = await api(`${path}/events?after=${after}&limit=200`);
+    const read = () => api(`${path}/events?after=${after}&limit=200`);
+    const page = observe ? await observe(after, read) : await read();
     if (!Array.isArray(page)) throw new Error("invalid event page");
     events.push(...page);
     if (page.length < 200) return events;
@@ -465,7 +500,8 @@ async function capture(
   dir: string,
   run: Manifest,
   label: string,
-  explicitSessions: string[]
+  explicitSessions: string[],
+  observeNative: boolean
 ) {
   requireInput(idPattern.test(label) && !label.includes(".."), "capture needs a safe --label");
   const root = join(dir, "snapshots");
@@ -491,8 +527,33 @@ async function capture(
     await discover(target, dir, run);
     return { branches: run.branches, pulls: run.pulls };
   });
-  await get("issue.json", () => api(path));
-  await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
+  await get("issue.json", () =>
+    observeNative ? readRecoveryIssue(dir, target, run, () => api(path)) : api(path)
+  );
+  await get("events.json", () =>
+    readEvents(
+      (p) => dispatch<Wire[]>(target, dir, p),
+      path,
+      0,
+      observeNative
+        ? (after, read) =>
+            recordRecoveryRead(dir, read, (page) => {
+              requireInput(
+                Array.isArray(page) &&
+                  page.every(
+                    (event, index) =>
+                      event?.issue_key === run.issue &&
+                      event.seq === after + index + 1 &&
+                      typeof event.type === "string" &&
+                      event.type.trim() !== ""
+                  ),
+                "incomplete or wrong-issue staging capture event history"
+              );
+              return { after, events: page };
+            })
+        : undefined
+    )
+  );
   const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
   const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
   const handoffs = await get("handoffs.json", () =>
@@ -766,7 +827,13 @@ async function main() {
       "manifest contains a foreign branch or invalid pull request number"
     );
     const path = `/api/v1/issues/${run.issue}`;
-    const issue = await api(path);
+    const observeNative =
+      target.mode === "staging" &&
+      env.CODEX_RECOVERY_OBSERVE_NATIVE === "1" &&
+      (action === "capture" || (action === "cleanup" && recoveryHook !== undefined));
+    const readIssue = () =>
+      observeNative ? readRecoveryIssue(dir, target, run, () => api(path)) : api(path);
+    const issue = await readIssue();
     validateIssue(target, issue, run);
     const setStatus = async (status: string, args: string[] = []) => {
       await cli(target, dir, [
@@ -779,7 +846,7 @@ async function main() {
         status,
         ...args,
       ]);
-      return api(path);
+      return readIssue();
     };
     const repo = `repos/${target.repo}`;
     let result: unknown;
@@ -913,7 +980,7 @@ async function main() {
           v.label && (v.session ?? []).every((id) => idPattern.test(id)),
           "capture needs --label and valid session IDs"
         );
-        result = await capture(target, dir, run, v.label, v.session ?? []);
+        result = await capture(target, dir, run, v.label, v.session ?? [], observeNative);
         if (target.mode === "staging" && !run.captured) {
           await save(dir, "manifest.json", run);
           throw new Error(`staging capture incomplete; see snapshots/${v.label}/index.json`);
@@ -986,7 +1053,7 @@ async function main() {
               String(issue.last_seq),
             ]);
           }
-          stopped = await api(path);
+          stopped = await readIssue();
           if (recoveryHook && !stoppedStatuses.includes(stopped.status))
             await checkRefAuthorization(recoveryHook, stopped);
           requireStopped(stopped);
@@ -996,7 +1063,7 @@ async function main() {
         let checkedRefs = false;
         const authorizeRefs = recoveryHook
           ? async () => {
-              stopped = await checkRefAuthorization(recoveryHook, await api(path));
+              stopped = await checkRefAuthorization(recoveryHook, await readIssue());
               checkedRefs = true;
             }
           : undefined;
