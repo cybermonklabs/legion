@@ -107,7 +107,21 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 	if launch := refused.LatestLaunch(); launch != nil {
 		t.Fatalf("the issue repository substituted for the captured producers: %+v", launch)
 	}
-	binding.Repository = joinedRepo
+	snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the launch inputs as the daemon",
+		r.Call(t, http.MethodGet, "/workflow", r.Daemon, nil), http.StatusOK))
+	if snapshot.TaskWorkflow == nil || snapshot.Plan == nil {
+		t.Fatal("the daemon must read both the workflow and its authored plan")
+	}
+	for _, task := range snapshot.Plan.Tasks {
+		if task.ID == "review" && task.Repository != "" {
+			t.Fatalf("the launch repository leaked into the authored plan: %+v", task)
+		}
+	}
+	projected := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, attempt)
+	if projected.JoinedInputAttempt == "" || projected.Definition.Repository != joinedRepo {
+		t.Errorf("the daemon cannot select the captured join's repository from the attempt: %+v", projected)
+	}
+	binding.Repository = projected.Definition.Repository
 	response := r.Call(t, http.MethodPut, path, r.Daemon, binding)
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the captured join", response, http.StatusOK))
 	if p := confirmed.Placement; p == nil || p.Repository != joinedRepo || p.Revision != apitest.TaskWorkflowHead {
