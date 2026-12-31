@@ -455,6 +455,12 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 	}
 }
 
+// reclaimIdentity is the identity a session named sessionID takes, from the record rec of that
+// name where kept. The enrollments the record holds go to the session as ones to revoke first,
+// the first of them in the lapsed slot (Blocking): the one the record held, or else the one it
+// had yet to revoke, can still be live under the runtime id the session enrolls under again, and
+// an enroll call before its revoke gets ALREADY_ENROLLED. An enrollment the session held before it
+// was named makes way for it (takeLapsedLocked), since it was made under another runtime id.
 func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projects []string) reclaimed {
 	if sessionID == "" {
 		return reclaimed{}
@@ -465,17 +471,17 @@ func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projec
 	if !slices.Equal(rec.Projects, projects) {
 		s.Log.Warn("a session came back naming other projects than its record; it gets a new identity, and the enrollments of the old one are revoked", "session_id", sessionID,
 			"projects", oauthwire.JoinProjects(projects), "recorded_projects", oauthwire.JoinProjects(rec.Projects))
-		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: true}
 	}
 	key, err := rec.PrivateKey()
 	if err != nil || key == nil {
 		if err != nil {
 			s.Log.Warn("the recorded key of a session coming back could not be read; it gets a new identity and its pending requests end with the old one", "session_id", sessionID, "error", err)
 		}
-		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: true}
 	}
 	return reclaimed{RuntimeID: rec.RuntimeID, Key: key, EnrollmentID: rec.EnrollmentID,
-		Revoke: nonEmpty(rec.LapsedEnrollmentID)}
+		Revoke: nonEmpty(rec.LapsedEnrollmentID), Blocking: true}
 }
 
 func sessionProjects(projects []string) ([]string, error) {
@@ -1072,7 +1078,7 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 				}
 				refused = true
 				s.save()
-				s.Log.Error(refusal.line(pass.SessionID), "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
+				s.Log.Error(refusal.line(pass.SessionID), "runtime_id", pass.RuntimeID, "session_id", pass.SessionID, "code", refusal.broker.Code, "error", refusal.broker)
 				return
 			}
 			sess.setError(err.Error())
@@ -1143,9 +1149,21 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 // whether it was. An enroll pass at generation that ended without an enrollment calls it, whatever
 // ended it: a rename during the pass has moved the generation already, so it answers at once; a
 // refusal for good answers the identity the session asked under, so the session waits for a new
-// name to enroll under; and a session that retired, or a ctx that ended, makes it report false.
+// name to enroll under. A session that retired, or a ctx that ended, makes it report false, even
+// where the session was also named: no other pass runs for a session that has ended, and the
+// retire keeps or revokes what the session holds (Server.retire).
 func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
-	for sess.identity().Generation == generation {
+	for {
+		select {
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		if sess.identity().Generation != generation {
+			return true
+		}
 		select {
 		case <-sess.wakeCh():
 		case <-sess.stop:
@@ -1154,7 +1172,6 @@ func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
 			return false
 		}
 	}
-	return true
 }
 
 type confirmation int
@@ -1204,7 +1221,7 @@ func (s *Server) confirmInherited(ctx context.Context, sess *Session, pass ident
 			outcome = confirmMoved
 		case errors.Is(err, errRefused):
 			outcome = confirmRefused
-			s.Log.Info("the broker will not honour the enrollment this session's record held; enrolling instead",
+			s.Log.Info("the broker will not honour the enrollment this session's record held; the helper enrolls the session afresh if it has not ended",
 				"runtime_id", pass.RuntimeID, "enrollment_id", pass.EnrollmentID, "error", err)
 		default:
 			s.Log.Warn("the renew that would keep the enrollment this session's record held did not reach the broker; retrying",

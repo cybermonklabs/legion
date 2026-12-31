@@ -5,8 +5,9 @@ body: |-
   keeps the enrollment that its new key holds, and the helper goes on under the new name. A
   session that takes its name after such a refusal now enrolls under the new name too. Before,
   the session lost that enrollment, or stayed refused, and stopped enrolling. The helper also
-  makes no enroll call for a session that has ended, and a session that takes its name takes the
-  enrollment it must revoke first in the same step, so the helper revokes that enrollment before
-  it enrolls the new name. Where the broker refuses a session that has no name yet, the line the
-  helper logs now says that the helper asks again only if the session is named.
+  checks that a session is still live before each enroll call. A session that takes its name
+  takes the enrollment it must revoke first in the same step, so the helper revokes that
+  enrollment before it enrolls the new name; that holds too for an enrollment that the record of
+  the name had yet to revoke. Where the broker refuses a session that has no name yet, the line
+  the helper logs now says that the helper asks again only if the session is named.
 time: 2026-12-30T22:05:22Z

@@ -688,9 +688,7 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	r.fake.enrollGate = gate
 	r.fake.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go r.srv.enrollLoop(ctx, sess)
+	startEnrollLoop(t, r.srv, sess)
 
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
@@ -741,9 +739,7 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	r.fake.revokeFirstGate = gate
 	r.fake.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go r.srv.enrollLoop(ctx, sess)
+	startEnrollLoop(t, r.srv, sess)
 
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
