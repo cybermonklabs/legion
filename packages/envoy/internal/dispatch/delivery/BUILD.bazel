@@ -4,8 +4,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
 # keep
-RUN_BOUND = ["TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered"]
-
 UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
 
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
@@ -435,6 +433,7 @@ go_test(
         "window_reread_test.go",
         "window_reviews_test.go",
         "window_rows_test.go",
+        "window_slim_body_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
         "window_sweep_test.go",
@@ -445,7 +444,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + RUN_BOUND + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -453,6 +452,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -638,27 +638,9 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    shared_inner = True,
     tags = [
         "cpu:2",
         "resources:memory:384",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "delivery_run_bound_test",
-    size = "small",
-    of = "delivery_alone_test",
-    args = [
-        "-test.run",
-        anchored(RUN_BOUND),
-    ],
-    deadline = 60,
-    shared = True,
-    tags = [
-        "cpu:2",
-        "resources:memory:1600",
     ],
 )
 
