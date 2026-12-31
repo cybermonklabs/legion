@@ -174,7 +174,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					case testserver.RefusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
-					case hiddenPrivate && login == apitest.SightOutsider && route.Sight == core.SightUntilPrivateForTest &&
+					case hiddenPrivate && login == apitest.SightOutsider && (route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest) &&
 						testserver.DocumentPathOf(route) == core.ProjectPathArtifactForTest && !strings.Contains(route.Pattern, "{kind}"):
 						// route the gate does not hold (withinSeenDocument) answers a document it
 						byID := api.ReadsDocumentByIDForTest(route, api.DocumentRowOfForTest(route))

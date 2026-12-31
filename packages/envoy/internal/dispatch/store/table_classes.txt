@@ -242,6 +242,10 @@ meaning_vectors server content
 meaning_vectors_default server content
 meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
+meaning_vectors_repeat_queue server content
+meaning_vectors_residency server content
+meaning_vectors_residency_epochs none content
+meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_merges owned repositories
