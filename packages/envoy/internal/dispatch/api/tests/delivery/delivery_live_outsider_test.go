@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,6 +34,7 @@ const (
 
 	vaultSession = "019a1c0b-7777-7000-8000-000000000001"
 	hubSession   = "019a1c0b-7777-7000-8000-000000000002"
+	crewSession  = "019a1c0b-7777-7000-8000-000000000003"
 
 	outsiderLeavingPull = 9084
 )
@@ -70,9 +72,17 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 		apitest.SeedExec(t, database, project+"'s component", `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
 			values ($1, 'part', $2, '', null, case $1 when 'HUB' then 901 else 902 end, 1)`, project, component)
 	}
-	for _, session := range []struct{ project, id, title string }{{"VAULT", vaultSession, "Okapi notes"}, {"HUB", hubSession, "Plum notes"}} {
+	for _, session := range []struct{ project, id, title string }{{"VAULT", vaultSession, "Okapi notes"}, {"HUB", hubSession, "Plum notes"}, {"HUB", crewSession, "Medlar notes"}} {
 		testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(core.ProjectOwnerForTest(session.project), "user_state.updated",
 			model.Actor{Kind: "session", ID: session.id, Origin: &model.ActorOrigin{SessionTitle: session.title}}, model.UserStateEventPayload{}))
+	}
+	for name, sessions := range map[string][]string{"Numbat crew": {vaultSession, crewSession}, "Damson crew": {hubSession}} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			_, err := delivery.CreateSessionGroup(t.Context(), tx, name, sessions, model.Actor{Kind: "user", ID: listedMember})
+			return err
+		}); err != nil {
+			t.Fatalf("make the group %s: %v", name, err)
+		}
 	}
 
 	world.vault = world.file(t, "VAULT", "Quokka ledger", nil)
@@ -94,21 +104,25 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 		{number: 9079, ago: 11 * time.Hour, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
 		{number: 9080, ago: 12 * time.Hour, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
 		{number: 9081, ago: 13 * time.Hour, title: "feat: fossa wording", branch: "legion/" + world.vault + "-wording"},
+		{number: 9085, ago: 14 * time.Hour, title: "feat: margay link", delivered: world.plum, head: world.plum},
+		{number: 9086, ago: 15 * time.Hour, title: "feat: medlar jelly", delivered: world.plum, head: world.plum, session: crewSession},
 		{number: 9082, ago: 200 * time.Hour, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
 		{number: 9083, ago: 201 * time.Hour, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
 		{number: outsiderLeavingPull, ago: 7*24*time.Hour - 10*time.Minute, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
 	} {
 		world.merge(t, pull)
 	}
+	apitest.SeedExec(t, database, "a link of VAULT's issue to #9085", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/9085', 'url')`, world.vault)
 	now := world.hub.Clock.Now()
 	upsertDeploy(t, database, 500, now.Add(-time.Hour), now.Add(-50*time.Minute))
 	deliverytest.ShipAsALinearHistory(t, database.Pool)
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
 	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
 
-	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "Pangolin", "Okapi", "Axolotl", "Potoroo"}
+	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "Pangolin", "Okapi", "Numbat", "Axolotl", "Potoroo"}
 	world.vaultMarkers = append([]string{"potoroo", "no such session"}, names...)
-	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081"}, names...)
+	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085"}, names...)
 	return world
 }
 
@@ -301,13 +315,14 @@ func requireAnError(t *testing.T, what string, body json.RawMessage) {
 // TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews: VAULT is private and names one of
 // two full members. Both hold the timeline, the measures and the pipeline over real sockets, and so
 // does an agent of the listed member whose token names HUB alone. The listed member's timeline shows
-// VAULT's issue, its unowned P0, its component, its session, the issue of its pull request that waited
-// for a deploy as the window began, and seven pull requests that VAULT hides: by the issue of the
-// delivery, of the stored head or of both, beside one of HUB's too, or by a key in the pull request's
-// own title or branch. Each view tells the listed member the last error, which names VAULT's issue.
+// VAULT's issue, its unowned P0, its component, its session, the group of that session and one of HUB's,
+// the issue of its pull request that waited for a deploy as the window began, and eight pull requests
+// that VAULT hides: by the issue of the delivery, of the stored head or of both, beside one of HUB's
+// too, by a link of an issue of VAULT's, or by a key in the pull request's own title or branch. Each view tells the listed member the last error, which names VAULT's issue.
 // The outsider's and the agent's views show none of that, nor the key of the VAULT parent that HUB's
-// Fig repair has its priority from: they keep what HUB holds, the pull request that names no issue,
-// and that there is an error. Another error of VAULT's, a P0 and a merge then reach the listed member,
+// Fig repair has its priority from: they keep what HUB holds, the group of HUB's session alone, the
+// pull request of HUB's session in the other group under that session's own title, the pull request
+// that names no issue, and that there is an error. Another error of VAULT's, a P0 and a merge then reach the listed member,
 // and no frame that the two others are sent up to HUB's next P0 names them. The error is all that the
 // pipeline shows anybody of a project.
 func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T) {
@@ -325,7 +340,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 			requireAnError(t, page.who+"'s "+view, body)
 		}
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "plum jam", "Fig repair", "fig repair",
-			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "#9072", "#9075", "#9077"})
+			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "Damson crew", "medlar jelly", "Medlar notes", "#9072", "#9075", "#9077", "#9086"})
 		requireAllOf(t, page.who+"'s measures", page.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 	}
 

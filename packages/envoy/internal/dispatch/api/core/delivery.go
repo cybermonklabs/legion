@@ -348,8 +348,12 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 }
 
 // unnameUnseen takes the names of what viewer does not see from the pull requests that it does: the
-// title of a session, whose id stays, and the issue that a priority comes from.
+// title of a session, whose id stays, each group that holds such a session, whose name can tell what
+// the session works on, and the issue that a priority comes from.
 func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
+	for _, group := range p.groups {
+		sessionIDs = append(sessionIDs, group.Sessions...)
+	}
 	rows, err := q.Query(ctx, access.RosterSessionsSQL, sessionIDs, access.VisibilityArgument(viewer))
 	if err != nil {
 		return fmt.Errorf("read which sessions the caller sees: %w", err)
@@ -365,7 +369,9 @@ func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, 
 	for _, session := range seenSessions {
 		delete(p.untitled, session)
 	}
-	maps.DeleteFunc(p.titles, func(session, _ string) bool { return p.untitled[session] })
+	unseenSession := func(session string) bool { return p.untitled[session] }
+	maps.DeleteFunc(p.titles, func(session, _ string) bool { return unseenSession(session) })
+	p.groups = slices.DeleteFunc(p.groups, func(group delivery.SessionGroup) bool { return slices.ContainsFunc(group.Sessions, unseenSession) })
 
 	var sources []string
 	for _, issue := range p.issues {
