@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -153,7 +155,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range callerTourWrites() {
+	for name, step := range callerTourWrites(testserver.TourSteps()) {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
@@ -172,7 +174,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -205,15 +207,28 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
-				testcleanup.Add(t, func() {
-					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-				})
+				testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
 					built := made(t)
 					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
+			}
+		}
+	}
+	if build, ok := requests[callerAgentMark]; ok {
+		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			takeBackFilledPairs(t, w)
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+				built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+				built.target.session = session
+				w.placeSession(t, session, built.target.project)
+				return built
 			}
 		}
 	}
@@ -510,7 +525,7 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			target := cmp.Or(drive.StepReportTarget, drive.Target)
 			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.Values["workflowIssue"] == "" {
-				w.drive.SeedWorkflowReads(t)
+				w.seedWorkflowReads(t)
 			}
 			if strings.Contains(target, "$outsideExecutor") && w.drive.Values["outsideExecutor"] == "" {
 				w.drive.SeedOutsideGrantRead(t)
@@ -534,6 +549,24 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 	}
 }
 
+func (w *callerWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
+	show := func(visibility string) {
+		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, apitest.DriveProject, visibility, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	if private {
+		show(model.ProjectPublic)
+	}
+	w.drive.SeedWorkflowReads(t)
+	if private {
+		show(model.ProjectPrivate)
+	}
+}
+
 func callerNamesOf(text string) []string {
 	var names []string
 	os.Expand(text, func(name string) string {
@@ -545,9 +578,8 @@ func callerNamesOf(text string) []string {
 
 func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
-	ctx := context.Background()
 	if name == "going" {
-		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v1/whoami"}, callerTarget{}))
+		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
 			t.Fatalf("resolve alice's browser: %v", err)
 		}
@@ -556,22 +588,20 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
 		var going string
-		if err := w.database.Pool.QueryRow(ctx, `
+		facts.Row(t, w.database.Pool, &going, `
 			insert into going_requests (author, project, words, created_at, ends_at)
 			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 			returning id::text
-		`, author).Scan(&going); err != nil {
-			t.Fatalf("write a going run past its deadline: %v", err)
-		}
+		`, author)
 		return going
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)
 	return ""
 }
 
-func callerTourWrites() map[string]testserver.TourStep {
+func callerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep {
 	chosen := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range tour {
 		if step.Method == http.MethodGet {
 			continue
 		}

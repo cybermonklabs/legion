@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestCommandBarRunCreateReadResumeAndStop(t *testing.T) {
@@ -102,9 +103,7 @@ func TestCommandBarRunMaintenanceKeepsYoungRun(t *testing.T) {
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	kept := apitest.StartCommandBarRun(t, handler, "alice")
 	old := apitest.StartCommandBarRun(t, handler, "alice")
-	if _, err := db.Pool.Exec(t.Context(), `update going_runs set created_at = now() - interval '8 days' where id = $1`, old); err != nil {
-		t.Fatal(err)
-	}
+	facts.Exec(t, db.Pool, `update going_runs set created_at = now() - interval '8 days' where id = $1`, old)
 	api.MaintenancePassForTest(t.Context(), db.Pool)
 	for _, tc := range []struct {
 		id    string

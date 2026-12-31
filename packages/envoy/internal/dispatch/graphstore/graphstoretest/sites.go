@@ -133,7 +133,7 @@ func StoreWriteCallSites() map[string]string {
 		// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
 		// to those steps.
 		"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// Creating a turn holds the run row before writing its new interaction and author nodes.
+		// Creating a turn writes its new interaction node and its author's node before the run row.
 		// It never waits on an existing interaction node. The sweep instead tries the person's run
 		// lock, locks existing interaction nodes, then locks the run rows without waiting. It marks
 		// the nodes gone before deleting the runs. The graph writer test holds Write and WriteState
@@ -284,6 +284,7 @@ func StoreWriteCallSites() map[string]string {
 		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.
 		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the

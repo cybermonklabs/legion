@@ -41,19 +41,32 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = [
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesItsClass",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
-    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
 ]
 
 # keep
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+]
+
+# keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestEveryFixedKeyTableHasNoMutableProtectionSource",
+    "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -115,7 +128,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -127,6 +140,7 @@ go_test(
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
     ],
@@ -173,6 +187,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
@@ -256,6 +271,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
     ],
     deadline = 60,
     services = ["postgres"],

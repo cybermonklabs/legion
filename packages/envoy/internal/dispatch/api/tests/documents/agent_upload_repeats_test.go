@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -286,11 +287,9 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					if test.recoveryOnly {
 						apitest.LoseAnswer(t, rig.Database, key)
 					}
-					if tag, err := rig.Database.Pool.Exec(t.Context(), `
+					facts.Exec(t, rig.Database.Pool, `
 						update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-					`, run); err != nil || tag.RowsAffected() != 1 {
-						t.Fatalf("end the browser's going run: rows=%d err=%v", tag.RowsAffected(), err)
-					}
+					`, run)
 					control := rig.Serve(request(t, path, contentType, "", bytes.NewReader(body), len(body), false, run))
 					if code, _ := testserver.RefusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
 						t.Fatalf("the ended run without a held key: status=%d body=%s, want 404 %s", control.Code, control.Body.String(), apicode.GoingRequestNotFound.V1Name())
@@ -441,7 +440,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if !made.Artifact.CreatedBy.Proven {
 					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
 				}
-				read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+				read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
 				}
@@ -464,7 +463,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,
@@ -853,10 +852,10 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						run = recorded.ID
 						if state.expireAfterFailure {
 							apitest.RunWindowAhead(t, rig.Database, run)
-						} else if tag, err := rig.Database.Pool.Exec(t.Context(), `
+						} else {
+							facts.Exec(t, rig.Database.Pool, `
 							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-						`, run); err != nil || tag.RowsAffected() != 1 {
-							t.Fatalf("end the upload's run: rows=%d err=%v", tag.RowsAffected(), err)
+						`, run)
 						}
 						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
 						heldRequest.URL.RawQuery = input.query
@@ -1008,11 +1007,9 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						terminalRow = keyRow(t, key)
 						if state.expireAfterFailure {
-							if tag, err := rig.Database.Pool.Exec(t.Context(), `
+							facts.Exec(t, rig.Database.Pool, `
 								update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-							`, run); err != nil || tag.RowsAffected() != 1 {
-								t.Fatalf("end the stored parser failure's run: rows=%d err=%v", tag.RowsAffected(), err)
-							}
+							`, run)
 							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
 							controlRequest.URL.RawQuery = input.query
 							controlRequest.Header.Set(contracts.GoingRunHeader, run)

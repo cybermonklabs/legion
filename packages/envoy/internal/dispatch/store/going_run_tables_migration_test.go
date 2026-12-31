@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const goingRunTablesVersion = 20261222141900
@@ -47,7 +49,7 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 
 	seed := func(t *testing.T, run, followUp string) {
 		t.Helper()
-		exec(t, "seed a run, its follow-up and their rows", strings.NewReplacer(":follow_up", followUp, ":run", run).Replace(goingRunSeed))
+		facts.Exec(t, db.Pool, strings.NewReplacer(":follow_up", followUp, ":run", run).Replace(goingRunSeed))
 	}
 	refused := func(t *testing.T, what, code, constraint, statement string) {
 		t.Helper()

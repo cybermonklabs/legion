@@ -324,7 +324,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rule := testserver.RuleRig{Handler: handler, Database: database}
 	parent := rule.File(t, "Refusal parent", "in_progress", "")
 	_ = rule.File(t, "Open child in the same project", "in_progress", parent)
-	rows.Record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.PatchOf(parent, map[string]any{"status": "done"})))
+	rows.Record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + parent, Body: map[string]any{"status": "done"}}))
 	statusPath := "/api/v1/issues/" + parent + "/status-change"
 	rows.Record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.StatusChangeOf(parent, map[string]any{"status": "done"})))
 	rows.Record(t, "v1/status-change-refusal", "STATUS_CHANGE_INPUT", 400, rule.Send(t, apitest.StatusChangeOf(parent, map[string]any{})))
@@ -334,7 +334,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	apitest.CreateTestProject(t, handler, "SIDE")
 	foreignChild := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open child in another project"}, "alice")).Key
 	apitest.SeedExec(t, database, "a foreign child", `update issues set parent_key = $1 where key = $2`, foreignParent, foreignChild)
-	rows.Record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.Send(t, apitest.PatchOf(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true})))
+	rows.Record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + foreignParent, Body: map[string]any{"status": "retro", "refuse_open_foreign_children": true}}))
 
 	for i := 1; i <= 2; i++ {
 		askID, documentID := apitest.ChosenID("a0000002", i), apitest.ChosenID("f0000100", i+6)
@@ -350,8 +350,8 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rows.Record(t, "v1/id-prefix-candidates", contracts.IDAmbiguous, 409, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/a0000002", nil, "alice"))
 
 	duplicate := map[string]any{"project": "GOLD", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe}
-	requireRefusalSetup(t, apitest.CreateIssueRequest(t, handler, duplicate), http.StatusCreated)
-	rows.Record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, apitest.CreateIssueRequest(t, handler, duplicate))
+	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicate, "alice"), http.StatusCreated)
+	rows.Record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicate, "alice"))
 
 	statePath := "/api/v1/me/issues/" + parent + "/state"
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"kept"}}, "alice"), http.StatusOK)
@@ -566,14 +566,14 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	options.Store = database
 	architecture, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, architecture, "CORE")
-	rows.Record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
 	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice"))
+		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
 	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
 	}
 	first, again := syncKept(), syncKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {

@@ -9,19 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func BareIssue(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps) string {
 	t.Helper()
-	bare := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	bareKey := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "BATCH", "title": "Nothing to read",
-	}, "alice")
-	if bare.Code != http.StatusCreated {
-		t.Fatalf("create the bare issue: status=%d body=%s", bare.Code, bare.Body.String())
-	}
-	bareKey := apitest.DecodeBody[model.Issue](t, bare).Key
+	}, "alice").Key
 	if err := deps.Docs.Quiesce(context.Background()); err != nil {
 		t.Fatalf("quiesce the documents: %v", err)
 	}

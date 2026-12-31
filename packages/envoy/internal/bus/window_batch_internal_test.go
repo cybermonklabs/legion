@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,20 +22,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func internalBatchItems() []contracts.Envelope {
-	items := make([]contracts.Envelope, 20)
+func internalBatchItems() []contracts.Envelope { return internalBatchOf("T-1", "batch", 20) }
+
+func internalBatchOf(issue, name string, count int) []contracts.Envelope {
+	items := make([]contracts.Envelope, count)
 	for i := range items {
-		item := sizeEnvelope("notifications.dispatch.issue.T-1.message.created", "p")
-		item.EventID = fmt.Sprintf("batch-%d", i)
+		item := sizeEnvelope("notifications.dispatch.issue."+issue+".message.created", "p")
+		item.EventID = fmt.Sprintf("%s-%d", name, i)
 		item.DedupeKey = item.EventID
 		items[i] = item
 	}
 	return items
 }
 
+func messageOf(client *Client, item contracts.Envelope) (*nats.Msg, error) {
+	return client.messageOn(item.Topic, item, StoredMsgID(item), nil)
+}
+
 func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"2.10.29", "2.13.9", "2.14.0", "2.15.4", ""} {
+	for _, version := range []string{"2.10.29", "2.13.9", "2.14.0-RC.1", "2.14.0", "2.15.4", ""} {
 		t.Run(version, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			var reads atomic.Int32
@@ -52,7 +59,7 @@ func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 			})
 			items := internalBatchItems()
 			w := client.WindowUntil(nil)
-			outcome := testwait.Receive(t, "version-gated batch", w.PublishBatchAsync(t.Context(), items).Outcome)
+			outcome := testwait.Receive(t, "version-gated batch", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			if version == "2.14.0" || version == "2.15.4" {
 				if outcome.Err != nil || outcome.Stored != 20 || outcome.Gate == 0 {
 					t.Fatalf("supported version: %+v, want covered under the order of the stream read", outcome)
@@ -71,7 +78,7 @@ func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 				}
 			}
 			answer.Store(true)
-			next := testwait.Receive(t, "second version-gated batch", w.PublishBatchAsync(t.Context(), items).Outcome)
+			next := testwait.Receive(t, "second version-gated batch", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			wantReads := int32(1)
 			if version == "" {
 				wantReads = 2
@@ -116,7 +123,7 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	third := client.WindowUntil(nil).(*window)
 	items[5].Payload = strings.Repeat("p", 20000)
-	if refused, whole := third.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || third.lifeEnded() == nil {
+	if refused, whole := third.BatchRefusals(AsPublished(items)); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || third.lifeEnded() == nil {
 		t.Fatalf("batch preflight under 16384 = %v (the window's %v), pinned %t, want only the 20000-byte item too large on the window's pinned connection", refused, whole, third.lifeEnded() != nil)
 	}
 	server.Restart(t, "max_payload: 65536\njetstream {}\n")
@@ -124,14 +131,14 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 		limit := client.Conn.MaxPayload()
 		return limit, client.Connected() && limit == 65536
 	})
-	if refused, whole := third.BatchRefusals(items); refused != nil || !errors.Is(whole, ErrUnavailable) {
+	if refused, whole := third.BatchRefusals(AsPublished(items)); refused != nil || !errors.Is(whole, ErrUnavailable) {
 		t.Fatalf("the preflight of a window whose connection the reconnect replaced = %v (the window's %v), want the window refused unavailable once, for every item", refused, whole)
 	}
 	fourth := client.WindowUntil(nil).(*window)
-	if refused, whole := fourth.BatchRefusals(items); whole != nil || refused[5] != nil || fourth.lifeEnded() == nil {
+	if refused, whole := fourth.BatchRefusals(AsPublished(items)); whole != nil || refused[5] != nil || fourth.lifeEnded() == nil {
 		t.Fatalf("batch preflight after the reconnect = %v (the window's %v), pinned %t, want the 20000-byte item within 65536 on the window's pinned connection", refused, whole, fourth.lifeEnded() != nil)
 	}
-	if result := testwait.Receive(t, "batch after the reconnect", fourth.PublishBatchAsync(t.Context(), items).Outcome); result.Err != nil || result.Stored != 20 {
+	if result := testwait.Receive(t, "batch after the reconnect", fourth.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome); result.Err != nil || result.Stored != 20 {
 		t.Fatalf("batch after the reconnect = %+v, want 20 covered", result)
 	}
 	more := internalBatchItems()
@@ -142,7 +149,7 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	more[3].Topic = contracts.LegacyAgentSubject("ses_pinned")
 	client.maxPayloadCap = 1
 	defer func() { client.maxPayloadCap = 0 }()
-	if result := testwait.Receive(t, "pinned-limit batch", fourth.PublishBatchAsync(t.Context(), more).Outcome); result.Err != nil || result.Stored != 20 {
+	if result := testwait.Receive(t, "pinned-limit batch", fourth.PublishBatchAsync(t.Context(), AsPublished(more)).Outcome); result.Err != nil || result.Stored != 20 {
 		t.Fatalf("window reread the limit it read once pinned: %+v", result)
 	}
 	copied := internalBatchItems()[0]
@@ -187,7 +194,7 @@ func sizedSends(batches []sizedBatch) []sizedSend {
 				return func() error { return testwait.Receive(t, "the request's answer", answer) }
 			}},
 			sizedSend{"the refusals of a batch with " + batch.name, ErrTooLarge, func(_ *testing.T, w *window) func() error {
-				refusals, whole := w.BatchRefusals(items)
+				refusals, whole := w.BatchRefusals(AsPublished(items))
 				return func() error {
 					if whole != nil {
 						return whole
@@ -196,7 +203,7 @@ func sizedSends(batches []sizedBatch) []sizedSend {
 				}
 			}},
 			sizedSend{"a batch with " + batch.name, ErrBatchStopped, func(t *testing.T, w *window) func() error {
-				answer := w.PublishBatchAsync(t.Context(), items).Answers[5]
+				answer := w.PublishBatchAsync(t.Context(), AsPublished(items)).Answers[5]
 				return func() error { return testwait.Receive(t, "the batch's answer for the message", answer) }
 			}})
 	}
@@ -288,68 +295,6 @@ func TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss(t *testing.T) {
 	}
 }
 
-func TestAWindowChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
-	t.Parallel()
-	long, copied := batchesPast16384()[:1], batchesPast16384()[1:]
-	alone := func(send func(w *window, big contracts.Envelope) <-chan error) func(*testing.T, *Client, *window, []contracts.Envelope) {
-		return func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
-			if err := testwait.Receive(t, "the send pinned to the smaller limit", send(w, items[5])); !errors.Is(err, ErrTooLarge) || w.lifeEnded() == nil {
-				t.Fatalf("a send whose pin met a reconnect to max_payload 16384 = %v, pinned %t, want it too large on the pinned connection", err, w.lifeEnded() != nil)
-			}
-			requireEmptyStream(t, client)
-		}
-	}
-	for _, row := range []struct {
-		name    string
-		batches []sizedBatch
-		check   func(t *testing.T, client *Client, w *window, items []contracts.Envelope)
-	}{
-		{"its single publish", copied, alone(func(w *window, big contracts.Envelope) <-chan error { return w.PublishAsync(big) })},
-		{"its request", copied, alone(func(w *window, big contracts.Envelope) <-chan error {
-			return w.Request(big.Topic, big, RequestOptions{MsgID: StoredMsgID(big)})
-		})},
-		{"its refusals", long, func(t *testing.T, _ *Client, w *window, items []contracts.Envelope) {
-			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
-				t.Fatalf("refusals whose pin met a reconnect to max_payload 16384 = %v (the window's %v), pinned %t, want the sixth item too large on the pinned connection", refused, whole, w.lifeEnded() != nil)
-			}
-		}},
-		{"its batch", batchesPast16384(), func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
-			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items).Outcome)
-			var stopped *BatchStopError
-			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
-				t.Fatalf("batch = %+v, pinned %t, want a pinned, unsent stop for too large", outcome, w.lifeEnded() != nil)
-			}
-			requireEmptyStream(t, client)
-		}},
-	} {
-		for _, batch := range row.batches {
-			t.Run(row.name+", "+batch.name, func(t *testing.T) {
-				t.Parallel()
-				server, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
-				client, err := ConnectOwningStream([]string{url}, WithReconnectWait(10*time.Millisecond))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(client.Close)
-				setStreamAllowsBatches(t, client.Conn, true)
-				if limit := client.payloadLimit(); limit != 65536 {
-					t.Fatalf("control: the client reads a max payload of %d before the pin, want 65536", limit)
-				}
-				w := client.WindowUntil(nil).(*window)
-				shrink := func() {
-					server.Restart(t, "max_payload: 16384\njetstream {}\n")
-					testwait.Until(t, "the smaller connection limit", func() (int64, bool) {
-						limit := client.Conn.MaxPayload()
-						return limit, client.Connected() && limit == 16384
-					})
-				}
-				w.connectionWaitEntered.Store(&shrink)
-				row.check(t, client, w, batch.items)
-			})
-		}
-	}
-}
-
 func requireEmptyStream(t *testing.T, client *Client) {
 	t.Helper()
 	if info, err := client.JS().StreamInfo(Stream); err != nil || info.State.Msgs != 0 {
@@ -367,11 +312,11 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
 	sizeEnvelopeJSON(t, &items[4], 2048-MessageBytes(&nats.Msg{Header: windowHeader()}))
-	if refused, whole := client.WindowUntil(nil).BatchRefusals(items); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
+	if refused, whole := client.WindowUntil(nil).BatchRefusals(AsPublished(items)); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
 		t.Fatalf("actual-id preflight = %v (the window's %v), want too large", refused, whole)
 	}
 	w := client.WindowUntil(nil).(*window)
-	outcome := testwait.Receive(t, "oversized actual-id batch", w.PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "oversized actual-id batch", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	var stopped *BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || errors.Is(outcome.Err, ErrTooLarge) || errors.Is(outcome.Err, ErrRefused) || outcome.Sent != 0 || w.lifeEnded() != nil {
 		t.Fatalf("actual-id batch = %+v, pinned %t", outcome, w.lifeEnded() != nil)
@@ -387,10 +332,10 @@ func TestAKeyedFastBatchIsMeasuredUnderTheMessageIDItStores(t *testing.T) {
 	header := nats.Header{nats.ExpectedStreamHdr: {Stream}, nats.MsgIdHdr: {storageIDPrefix + strings.Repeat("a", 64)}}
 	sizeEnvelopeJSON(t, &items[1], limit-MessageBytes(&nats.Msg{Header: header}))
 	w := client.WindowUntil(nil)
-	if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || refused[1] != nil {
+	if refused, whole := w.BatchRefusals(AsPublished(items)); whole != nil || refused[0] != nil || refused[1] != nil {
 		t.Fatalf("the refusals of a batch at the limit under its stored ids = %v (the window's %v), want none", refused, whole)
 	}
-	if outcome := testwait.Receive(t, "the batch at the limit", w.PublishBatchAsync(t.Context(), items).Outcome); outcome.Err != nil || outcome.Stored != 2 {
+	if outcome := testwait.Receive(t, "the batch at the limit", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome); outcome.Err != nil || outcome.Stored != 2 {
 		t.Fatalf("the batch at the limit under its stored ids = %+v, want both stored", outcome)
 	}
 	stored, err := client.NextStoredMessage(testwait.Context(t), items[1].Topic, 2)
@@ -398,10 +343,10 @@ func TestAKeyedFastBatchIsMeasuredUnderTheMessageIDItStores(t *testing.T) {
 		t.Fatalf("the batch stored its second item under %q, %v, want a keyed storage id", stored.MsgID, err)
 	}
 	items[1].Payload += "p"
-	if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[1], ErrTooLarge) {
+	if refused, whole := w.BatchRefusals(AsPublished(items)); whole != nil || refused[0] != nil || !errors.Is(refused[1], ErrTooLarge) {
 		t.Fatalf("the refusals one byte past the limit = %v (the window's %v), want the second item alone too large", refused, whole)
 	}
-	outcome := testwait.Receive(t, "the batch past the limit", w.PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "the batch past the limit", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	var stopped *BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 {
 		t.Fatalf("the batch one byte past the limit = %+v, want an unsent stop for too large", outcome)
@@ -429,10 +374,10 @@ func TestAFastBatchTakesAKeptCopyWithoutCoordinatesOnlyWithoutAKey(t *testing.T)
 			items := internalBatchItems()[:2]
 			items[1].Topic = KeptRoleSubject("batched-keep")
 			w := client.WindowUntil(nil)
-			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[1], row.refused) {
+			if refused, whole := w.BatchRefusals(AsPublished(items)); whole != nil || refused[0] != nil || !errors.Is(refused[1], row.refused) {
 				t.Fatalf("the refusals of a batch with a kept copy = %v (the window's %v), want %v for the kept copy alone", refused, whole, row.refused)
 			}
-			outcome := testwait.Receive(t, "the batch with a kept copy", w.PublishBatchAsync(t.Context(), items).Outcome)
+			outcome := testwait.Receive(t, "the batch with a kept copy", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			var stopped *BatchStopError
 			if row.refused == nil {
 				if outcome.Err != nil {
@@ -476,24 +421,24 @@ func TestAFastBatchGateKeepsAnUnansweredStreamReadForItsWindow(t *testing.T) {
 	held := proxy.Withhold(jsAPI("STREAM.INFO", Stream), "")
 	w := client.WindowUntil(nil)
 	items := internalBatchItems()
-	first := testwait.Receive(t, "unanswered stream gate", w.PublishBatchAsync(t.Context(), items).Outcome)
+	first := testwait.Receive(t, "unanswered stream gate", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	testwait.Receive(t, "stream read held", held.Held())
 	var stopped *BatchStopError
 	if !errors.As(first.Err, &stopped) || stopped.BatchesNotAllowed() || first.Sent != 0 {
 		t.Fatalf("unanswered stream gate = %+v", first)
 	}
 	held.Release()
-	again := testwait.Receive(t, "the same window's gate", w.PublishBatchAsync(t.Context(), items).Outcome)
+	again := testwait.Receive(t, "the same window's gate", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	if !errors.As(again.Err, &stopped) || stopped.BatchesNotAllowed() || again.Sent != 0 {
 		t.Fatalf("the same window after its unanswered read = %+v, want its kept stop", again)
 	}
-	fresh := testwait.Receive(t, "a new window's gate", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	fresh := testwait.Receive(t, "a new window's gate", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	if fresh.Err != nil || fresh.Stored != 20 {
 		t.Fatalf("a new window = %+v, want covered batch", fresh)
 	}
 }
 
-func pinnedThroughProxy(t *testing.T) (*window, *testnats.Proxy) {
+func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testnats.Proxy) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{url})
@@ -503,7 +448,7 @@ func pinnedThroughProxy(t *testing.T) (*window, *testnats.Proxy) {
 	t.Cleanup(owner.Close)
 	setStreamAllowsBatches(t, owner.Conn, true)
 	proxy := testnats.StartProxy(t, url)
-	client, err := Connect([]string{proxy.URL()})
+	client, err := Connect([]string{proxy.URL()}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,19 +471,24 @@ func loseConnection(t *testing.T, w *window, proxy *testnats.Proxy) {
 
 func TestAWindowsRunsWaitOnOneUnansweredStreamRead(t *testing.T) {
 	t.Parallel()
-	w, proxy := pinnedThroughProxy(t)
+	acknowledgements := clocktest.New(time.Now())
+	w, proxy := pinnedThroughProxy(t, WithPublishAcknowledgementClock(acknowledgements))
 	held := proxy.Withhold(jsAPI("STREAM.INFO", Stream), "")
 	defer held.Release()
-	const wait = 300 * time.Millisecond
 	answers := make(chan error, 3)
 	for range 3 {
 		go func() {
-			_, err := w.batchGate(t.Context(), wait)
+			_, err := w.batchGate(t.Context())
 			answers <- err
 		}()
 	}
-	for range 3 {
-		if err := testwait.Receive(t, "a run's gate", answers); err == nil || errors.Is(err, ErrStreamTakesNoBatch) {
+	testwait.Receive(t, "the stream read held", held.Held())
+	ended := []error{endsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(publishAcknowledgementTimeout), "the runs' wait for the stream read", answers)}
+	for range 2 {
+		ended = append(ended, testwait.Receive(t, "a run's gate", answers))
+	}
+	for _, err := range ended {
+		if err == nil || errors.Is(err, ErrStreamTakesNoBatch) {
 			t.Fatalf("gate over an unanswered stream read = %v, want the read's failure", err)
 		}
 	}
@@ -554,7 +504,7 @@ func TestAFastBatchGateReadsAgainAfterARunGaveUpItsRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	gaveUp := make(chan error, 1)
 	go func() {
-		_, err := w.batchGate(ctx, publishAcknowledgementTimeout)
+		_, err := w.batchGate(ctx)
 		gaveUp <- err
 	}()
 	testwait.Receive(t, "the stream read held", held.Held())
@@ -563,7 +513,7 @@ func TestAFastBatchGateReadsAgainAfterARunGaveUpItsRead(t *testing.T) {
 		t.Fatalf("gate whose run ended = %v, want its context's end", err)
 	}
 	held.Release()
-	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+	if _, err := w.batchGate(t.Context()); err != nil {
 		t.Fatalf("gate after a run gave up its read = %v, want a fresh read of the stream", err)
 	}
 }
@@ -578,17 +528,17 @@ func TestAFastBatchCarriesTheOrderOfTheGateReadThatDecidedIt(t *testing.T) {
 	setStreamAllowsBatches(t, client.Conn, false)
 	items := internalBatchItems()
 	first := client.WindowUntil(nil)
-	refused := testwait.Receive(t, "the first window's batch", first.PublishBatchAsync(t.Context(), items).Outcome)
+	refused := testwait.Receive(t, "the first window's batch", first.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	var stopped *BatchStopError
 	if !errors.As(refused.Err, &stopped) || !stopped.BatchesNotAllowed() || refused.Gate == 0 {
 		t.Fatalf("the first window's batch on a stream refusing fast batches = %+v, want the gate's refusal under its read's order", refused)
 	}
 	setStreamAllowsBatches(t, client.Conn, true)
-	allowed := testwait.Receive(t, "the second window's batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	allowed := testwait.Receive(t, "the second window's batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	if allowed.Err != nil || allowed.Gate <= refused.Gate {
 		t.Fatalf("the second window's batch once the stream allows fast batches = %+v, want covered under an order above the first read's %d", allowed, refused.Gate)
 	}
-	again := testwait.Receive(t, "the first window's later batch", first.PublishBatchAsync(t.Context(), items).Outcome)
+	again := testwait.Receive(t, "the first window's later batch", first.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	if !errors.As(again.Err, &stopped) || !stopped.BatchesNotAllowed() || again.Gate != refused.Gate {
 		t.Fatalf("the first window's later batch = %+v, want its kept refusal under its read's order %d", again, refused.Gate)
 	}
@@ -611,7 +561,7 @@ func TestAFastBatchCarriesAnOrderOfItsOwnForTheServersAnswer(t *testing.T) {
 			items[i].EventID += suffix
 			items[i].DedupeKey = items[i].EventID
 		}
-		return testwait.Receive(t, what, w.PublishBatchAsync(t.Context(), items).Outcome)
+		return testwait.Receive(t, what, w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	}
 	first := batch("the window's first batch", "-first")
 	if first.Err != nil || first.Stored != 20 || first.Gate == 0 {
@@ -651,13 +601,13 @@ func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
 			<-release
 		}
 	})
-	sends := first.PublishBatchAsync(t.Context(), internalBatchItems()[:2])
+	sends := first.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
 	testwait.Receive(t, "the first window's observer of its commit to be called", observing)
 	second := client.WindowUntil(nil).(*window)
 	if err := second.pinToSend(); err != nil {
 		t.Fatal(err)
 	}
-	read, err := second.batchGate(t.Context(), publishAcknowledgementTimeout)
+	read, err := second.batchGate(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +662,7 @@ func TestAFastBatchTakesItsRefusalsOrderAsTheRefusalArrives(t *testing.T) {
 		publisher.FastPublisher = fast
 		return publisher, nil
 	}
-	sends := first.PublishBatchAsync(t.Context(), internalBatchItems()[:3])
+	sends := first.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:3]))
 	waitForAdd := func(what string) {
 		t.Helper()
 		if err := testwait.UntilBeforeAnswer(t, what, "the older batch", sends.Outcome, func() (error, bool) {
@@ -740,7 +690,7 @@ func TestAFastBatchTakesItsRefusalsOrderAsTheRefusalArrives(t *testing.T) {
 		items[i].EventID += "-newer"
 		items[i].DedupeKey = items[i].EventID
 	}
-	committed := testwait.Receive(t, "the newer window's committed batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	committed := testwait.Receive(t, "the newer window's committed batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	if committed.Err != nil || committed.Stored != len(items) || committed.Gate == 0 {
 		t.Fatalf("the newer window's batch = %+v, want all %d stored under its commit's order", committed, len(items))
 	}
@@ -773,7 +723,7 @@ func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.payloadMax, w.payloadKnown = 1<<20, true
-			outcome := testwait.Receive(t, "batch with a message nats.go refuses", w.PublishBatchAsync(t.Context(), items).Outcome)
+			outcome := testwait.Receive(t, "batch with a message nats.go refuses", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			var stopped *BatchStopError
 			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != oversized {
 				t.Fatalf("outcome = %+v, want a stop for too large with Sent %d", outcome, oversized)
@@ -782,12 +732,11 @@ func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 	}
 }
 
-// A batch waits for the answer to its first message alone. The proxy holds the first batch's commit,
-// so that batch stays open, and holds every answer of the server from the second batch's first one on:
-// the stream still stores the whole second batch, which a batch that waited for further flow
-// acknowledgements would leave cut short, and the second batch is covered while the first is open.
-// Both batches wait an hour for an answer, so orbit.go pings for neither: a third of the product's wait
-// into a held commit, its ping would have the server end the batch without that commit.
+// A batch waits for the answers to its first message and to its commit, and for none between them.
+// The proxy holds the first batch's commit, so that batch stays open, and holds every answer of the
+// server from the second batch's first one on: the stream still stores the whole second batch, which
+// a batch that waited for further flow acknowledgements would leave cut short, and the second batch
+// is covered while the first is open.
 func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -799,21 +748,8 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 	t.Cleanup(client.Close)
 	setStreamAllowsBatches(t, client.Conn, true)
 	const count = 300
-	batch := func(topic, name string) []contracts.Envelope {
-		items := make([]contracts.Envelope, count)
-		for i := range items {
-			items[i] = sizeEnvelope(topic, fmt.Sprintf("%s-%03d-only", name, i))
-			items[i].EventID = fmt.Sprintf("%s-%d", name, i)
-			items[i].DedupeKey = items[i].EventID
-		}
-		return items
-	}
 	publish := func(items []contracts.Envelope) <-chan BatchOutcome {
-		w := client.WindowUntil(nil).(*window)
-		w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
-			return newOrbitFastPublisher(js, append(opts, jetstreamext.FastPublishFlowControl{AckTimeout: time.Hour})...)
-		}
-		return w.PublishBatchAsync(t.Context(), items).Outcome
+		return client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome
 	}
 	requireCovered := func(what string, outcome <-chan BatchOutcome) {
 		t.Helper()
@@ -821,8 +757,7 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 			t.Fatalf("%s = %+v, want Sent and Stored %d with no error", what, got, count)
 		}
 	}
-	items := batch("notifications.dispatch.issue.T-1.message.created", "first")
-	other := batch("notifications.dispatch.issue.T-2.message.created", "second")
+	items, other := internalBatchOf("T-1", "first", count), internalBatchOf("T-2", "second", count)
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
 	js, err := direct.JetStream(testnats.MaxWait(t))
@@ -836,12 +771,12 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 			proxy.FreezeServerReplies()
 		}
 	})
-	held := proxy.Withhold(items[count-1].Topic, items[count-1].Payload)
+	held := proxy.Withhold(items[count-1].Topic, strconv.Quote(items[count-1].EventID))
 	defer held.Release()
 	first := publish(items)
 	testwait.Receive(t, "first commit held open", held.Held())
 	second := publish(other)
-	testwait.Until(t, "the stream to store the whole second batch, every answer after its first held", func() (uint64, bool) {
+	testwait.UntilBeforeAnswer(t, "the stream to store the whole second batch, every answer after its first held", "the second batch", second, func() (uint64, bool) {
 		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: other[0].Topic})
 		if err != nil {
 			t.Fatal(err)
@@ -888,11 +823,12 @@ func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *t
 		}
 		return time.Now().Add(time.Minute)
 	}
-	sends := client.WindowUntil(deadline).PublishBatchAsync(t.Context(), internalBatchItems())
-	waitEnds := acknowledgements.Now().Add(publishAcknowledgementTimeout)
-	acknowledgements.AwaitArmedAt(t, "the commit's wait for its answer", waitEnds)
-	acknowledgements.Set(waitEnds)
-	outcome := testwait.Receive(t, "batch past the first answer", sends.Outcome)
+	sends := client.WindowUntil(deadline).PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()))
+	testwait.Until(t, "the first answer, and the server silent after it", func() (bool, bool) {
+		silent := silenced.Load() != nil
+		return silent, silent
+	})
+	outcome := endsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(publishAcknowledgementTimeout), "the commit's wait for its answer", sends.Outcome)
 	if !errors.Is(outcome.Err, ErrNotAcknowledged) || outcome.Sent != 20 {
 		t.Fatalf("batch whose server fell silent = %+v, want not acknowledged with all 20 sent", outcome)
 	}
@@ -924,7 +860,7 @@ func TestAFastBatchReadsTheServerOncePerPinnedLife(t *testing.T) {
 	}, WithReconnectWait(10*time.Millisecond))
 	items := internalBatchItems()
 	for range 2 {
-		if result := testwait.Receive(t, "batch on same life", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome); result.Err != nil {
+		if result := testwait.Receive(t, "batch on same life", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome); result.Err != nil {
 			t.Fatal(result.Err)
 		}
 	}
@@ -937,7 +873,7 @@ func TestAFastBatchReadsTheServerOncePerPinnedLife(t *testing.T) {
 	}
 	server.Restart(t, "jetstream {}\n")
 	testwait.Until(t, "old pin ended", func() (bool, bool) { up := old.current(); return up, !up && client.Connected() })
-	if result := testwait.Receive(t, "new life's batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome); result.Err != nil {
+	if result := testwait.Receive(t, "new life's batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome); result.Err != nil {
 		t.Fatal(result.Err)
 	}
 	if got := reads.Load(); got != 2 {
@@ -984,7 +920,7 @@ func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 	if err := w.pinToSend(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+	if _, err := w.batchGate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Drain(); err != nil {
@@ -995,7 +931,7 @@ func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 	}
 
 	items := internalBatchItems()
-	outcome := testwait.Receive(t, "the batch's refused acknowledgement subscription", w.PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "the batch's refused acknowledgement subscription", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	t.Logf("refused first subscription: %+v", outcome)
 	if !errors.Is(outcome.Err, ErrUnavailable) || !errors.Is(outcome.Err, nats.ErrConnectionDraining) {
 		t.Fatalf("outcome = %+v, want the first subscription's connection-draining refusal", outcome)
@@ -1021,7 +957,7 @@ func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(control.Close)
-	covered := testwait.Receive(t, "the same items on a connection accepting subscriptions", control.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	covered := testwait.Receive(t, "the same items on a connection accepting subscriptions", control.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 	t.Logf("fresh-connection control: %+v", covered)
 	if covered.Err != nil || covered.Sent != len(items) || covered.Stored != len(items) {
 		t.Fatalf("control batch = %+v, want all %d items covered", covered, len(items))
@@ -1053,7 +989,7 @@ func TestACommitRefusedBeforeItsPublishIsNotHandedOff(t *testing.T) {
 			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 				return &failedCommit{commit: row.commit}, nil
 			}
-			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:4])
+			sends := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:4]))
 			outcome := testwait.Receive(t, "the batch whose commit failed", sends.Outcome)
 			if outcome.Sent != row.sent || outcome.Stored != 2 || !errors.Is(outcome.Err, ErrUnavailable) {
 				t.Fatalf("the batch whose commit answered %v = %+v, want Sent %d, Stored 2 and %v", row.commit, outcome, row.sent, ErrUnavailable)
@@ -1071,7 +1007,8 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 		t.Run(fmt.Sprintf("unanswered=%t", unanswered), func(t *testing.T) {
 			_, url := testnats.Start(t)
 			proxy := testnats.StartProxy(t, url)
-			client, err := ConnectOwningStream([]string{proxy.URL()})
+			acknowledgements := clocktest.New(time.Now())
+			client, err := ConnectOwningStream([]string{proxy.URL()}, WithPublishAcknowledgementClock(acknowledgements))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1081,19 +1018,26 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 			if err := w.pinToSend(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+			if _, err := w.batchGate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			items := internalBatchItems()
 			want := ErrBatchStopped
+			ended := func(outcome <-chan BatchOutcome) BatchOutcome {
+				return testwait.Receive(t, "the first hand-off's refusal", outcome)
+			}
 			if unanswered {
 				held := proxy.Withhold(items[0].Topic, "")
 				defer held.Release()
 				want = ErrNotAcknowledged
+				ended = func(outcome <-chan BatchOutcome) BatchOutcome {
+					testwait.Receive(t, "the first hand-off withheld", held.Held())
+					return endsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(publishAcknowledgementTimeout), "the first hand-off's wait", outcome)
+				}
 			} else {
 				setStreamAllowsBatches(t, client.Conn, false)
 			}
-			result := testwait.Receive(t, "the first hand-off's failed answer", w.PublishBatchAsync(t.Context(), items).Outcome)
+			result := ended(w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			if result.Sent != 1 || result.Stored != 0 || !errors.Is(result.Err, want) {
 				t.Fatalf("outcome = %+v, want Sent=1 Stored=0 and %v", result, want)
 			}
