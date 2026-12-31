@@ -1486,6 +1486,17 @@ fi
 
 if [[ $group == all || $group == wrappers ]]; then
 
+echo "case: a wrapper with both ci-inner and ci-fixture still checks its test names"
+defaults
+extra="$(rule "$pkg:daemon_dual_tag_test" sh_test - - "$pkg:daemon_dual_tag_test_inner" \
+  '$(rootpath :daemon_dual_tag_test_inner)' -test.run '^(TestA|TestGone)$$')
+$(rule "$pkg:daemon_dual_tag_test_inner" go_test_binary on ci-inner,ci-fixture "$pkg:all_files")"$'\n'
+run_check dual_tag_inner
+check "exits 1 when the wrapper names a missing test" "$(is "$status" 1)"
+check "names the missing test on the public wrapper" \
+  "$(contains "$out" "^$pkg:daemon_dual_tag_test: its -test.run names TestGone,")"
+extra=
+
 echo "case: a wrapper whose args name its inner in no \$(rootpath) fails by name"
 defaults
 pack_inner=bazel-bin/daemon_plugin_pack_test_inner
