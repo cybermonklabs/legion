@@ -203,7 +203,9 @@ export function pullRequestCloseLine(
 }
 
 export function closedAs(
-  close: { readonly disposition: string; readonly folded_into?: string; readonly reason?: string } | undefined
+  close:
+    | { readonly disposition: string; readonly folded_into?: string; readonly reason?: string }
+    | undefined
 ): string {
   if (close?.disposition !== "cancelled") return "";
   const carrier = close.folded_into === undefined ? "" : `, folded into ${close.folded_into}`;

@@ -250,12 +250,23 @@ test("both event views say an issue closed as cancelled, with its carrier and re
   const actor = { id: "session-1", kind: "session" } as const;
   for (const [close, issueView, activityView] of [
     [
-      { disposition: "cancelled", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93", actor, reason: "The work was superseded." },
+      {
+        disposition: "cancelled",
+        request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+        actor,
+        reason: "The work was superseded.",
+      },
       "Issue closed as cancelled: The work was superseded.",
       "closed the issue as cancelled: The work was superseded.",
     ],
     [
-      { disposition: "cancelled", request_id: null, actor, folded_into: "CORE-7", reason: "CORE-7 carries the work." },
+      {
+        disposition: "cancelled",
+        request_id: null,
+        actor,
+        folded_into: "CORE-7",
+        reason: "CORE-7 carries the work.",
+      },
       "Issue closed as cancelled, folded into CORE-7: CORE-7 carries the work.",
       "closed the issue as cancelled, folded into CORE-7: CORE-7 carries the work.",
     ],

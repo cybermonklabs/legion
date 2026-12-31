@@ -6684,9 +6684,9 @@ describe("executeDispatchTool", () => {
       "the close of ACME-175 may already have taken effect. Read the issue: if it is not closed, run the command again"
     );
     expect(refused).not.toContain("was not closed");
-    expect(
-      new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))
-    ).toEqual(new Set(["POST /api/v2/issues/ACME-175/close"]));
+    expect(new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))).toEqual(
+      new Set(["POST /api/v2/issues/ACME-175/close"])
+    );
   });
 
   test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
@@ -21399,7 +21399,10 @@ describe("executeDispatchTool", () => {
             folded_into: "DSP-7",
             reason: "DSP-7 carries the work.",
           }),
-          closed(3, { disposition: "verified", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94" }),
+          closed(3, {
+            disposition: "verified",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
+          }),
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
