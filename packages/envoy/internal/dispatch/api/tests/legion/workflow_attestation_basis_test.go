@@ -31,6 +31,16 @@ func TestJoinedCheckKeepsItsLaunchBasis(t *testing.T) {
 			const head = apitest.TaskWorkflowHead
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			apitest.SeedExec(t, f.Database, "attribute the unrelated pull at the exact joined head",
+				`update pull_request_heads set attribution_complete = true, head_ref = 'unrelated'
+				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			observed := false
+			for _, pull := range f.Workflow(t).PullRequests {
+				observed = observed || pull.Repository == apitest.SettlementRepo && pull.Number == apitest.SettlementPull && pull.Head == head
+			}
+			if !observed {
+				t.Fatal("the workflow did not observe the unrelated pull at the joined commit")
+			}
 			attempt := f.Take(t, "test", f.Team)
 			if actual := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).JoinedInputAttempt; actual != joined {
 				t.Fatalf("the captured inputs selected %q, want the pull-free join %q", actual, joined)
