@@ -190,9 +190,10 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResul
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-// BuildSearchIndexesInStep builds small search indexes and drops none, since a concurrent drop
-// can wait behind a transaction. It leaves an INVALID leftover and each change of a definition,
-// whose swap ends in a drop, to the background pass and returns ErrIndexBuildDeferred.
+// BuildSearchIndexesInStep builds small search indexes and drops none, because a concurrent drop
+// can wait behind any open transaction that read the table. It leaves an INVALID leftover and each
+// change of a definition, whose swap ends in a drop, to the background pass and returns
+// ErrIndexBuildDeferred. Small-table boot and migrate call it.
 func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
 }
