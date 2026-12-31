@@ -75,6 +75,7 @@ const OTHER_EVENTS = [
   "pages are slow",
   "a page comes",
   "a quarter of an hour",
+  "a slow look",
 ] as const;
 
 export type OrderEvent =
@@ -228,6 +229,12 @@ export class OrderWorld {
     if (!isHeard) return;
     flight.isSettled = true;
     flight.isOpen = false;
+    if (this.judge.isPassedOver(flight, answer)) {
+      this.judge.looked(flight, answer, this.#now);
+      flight.answer(answer);
+      this.#settle();
+      return;
+    }
     const { newest } = this.judge;
     const after = this.judge.answered(flight, answer, this.#now);
     const check = this.checks.answered(flight, answer, this.#now, newest, after);
@@ -405,7 +412,6 @@ export class OrderWorld {
         const { lastOfOurs } = service;
         if (lastOfOurs === undefined || service.ours !== undefined) return false;
         service.restore({ ...lastOfOurs, handedBack: false, isLate: true });
-        judge.restored();
         return true;
       }
       case "the lease before comes back": {
@@ -413,7 +419,6 @@ export class OrderWorld {
         if (before === undefined) return false;
         service.restore({ ...before, handedBack: false, isLate: true });
         if (word !== undefined && service.ours === undefined) word.mustWin = false;
-        judge.restored();
         return true;
       }
       case "earlier process holds":
@@ -434,6 +439,7 @@ export class OrderWorld {
         if (!this.#isDown) this.#actor.on({ kind: "down" });
         this.#connects();
         const isDue = !isEnding && judge.isLookDue(this.#now);
+        judge.beats();
         this.#actor.on({ kind: "up" });
         if (isDue && !judge.hasAskedSince(length)) {
           judge.fail("no look goes with the heartbeat of a new connection");
@@ -542,6 +548,12 @@ export class OrderWorld {
         if (isEnding || this.#isDown) return false;
         this.#run(LOOKS_ARE_OVER_MS);
         return true;
+      case "a slow look": {
+        const at = Math.max(judge.slowLookAt, this.#now);
+        if (isEnding || this.#isDown || !Number.isFinite(at)) return false;
+        this.#advance(at);
+        return this.#beat();
+      }
       default:
         return this.#playCall(event);
     }
@@ -606,6 +618,7 @@ export class OrderWorld {
     }
     this.#connects();
     this.checks.moves();
+    judge.beats();
     this.#actor.on({ kind: "rights" });
     return true;
   }
@@ -626,6 +639,7 @@ export class OrderWorld {
     const isDue = this.judge.isLookDue(this.#now);
     const isClaimDue = this.judge.isClaimDue(this.#now);
     this.judge.moves += 1;
+    this.judge.beats();
     this.#actor.on({ kind: "beat" });
     if (isDue && !this.judge.hasAskedSince(length)) {
       this.judge.fail("no look goes with the heartbeat");
@@ -737,7 +751,7 @@ export class OrderWorld {
         word: judge.words - flight.word,
         epoch: epochOf(flight),
       }));
-    const { words, moves, look, handedOver, refusedAt, readMoves, lastRead } = judge;
+    const { words, moves, look, handedOver, refusedAt, readMoves, lastRead, askedAfter } = judge;
     const reads = calls.of("read").filter((read) => calls.isHere(read));
     const sinceReads = reads.map(({ id }) => [moves - (readMoves.get(id) ?? 0), id === lastRead]);
     const isStill = look !== undefined && look.moves === moves && look.at === this.#now;
@@ -749,6 +763,7 @@ export class OrderWorld {
       refusedAt: refusedAt === undefined,
       readMoves: sinceReads,
       lastRead: undefined,
+      askedAfter: askedAfter !== undefined && reads.map(({ id }) => id > askedAfter),
     };
     const facts = { ...judge, ...counts, faults: undefined, look: isStill, handedOver: goesBy };
     const question = judge.question && {
