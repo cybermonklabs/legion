@@ -2,7 +2,6 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load(":rig_binaries.bzl", "rig_binaries")
 
 def _refused_test_impl(ctx):
@@ -50,10 +49,12 @@ _checked_sources_test = analysistest.make(
 def rig_binaries_guard_test(name, collector, untagged):
     """Hold the rig's rule to what it refuses, and collector to what it checks.
 
-    The rule takes no wrapper, as the rig passes Go-test flags directly to each executable. Its
-    fixtures are executables, not tests, so no test run starts them: a Go test binary it takes, and
-    for each wrapper it refuses an sh_binary whose script is that wrapper and whose data holds the
-    binary, as the wrapper a go_test_part writes holds its inner.
+    The rule takes no wrapper, as the rig passes Go-test flags directly to each executable. It takes
+    a Go test binary, an executable and no test, built from a small library of the module, since the
+    guard reads only the executable's runfiles. For each wrapper it refuses a real test of the
+    wrapped contract (//bazel/go/testdata/wrapped) that the Go macros wrap with that script. So if
+    the macros wrap with a script that the guard does not list, the refusal tests fail. The rule
+    analyses these tests and runs none of them.
 
     Args:
       name: the suite's name.
@@ -62,24 +63,11 @@ def rig_binaries_guard_test(name, collector, untagged):
     """
     binary = name + "_binary"
 
-    # The guard reads only the executable's runfiles, so any small library of the module gives it
-    # sources.
     go_test_binary(
         name = binary,
         embed = ["//packages/daemon/internal/testwait"],
         testonly = True,
     )
-    for part, wrapper in [
-        ("tools", "//bazel/tools:with-tools.sh"),
-        ("services", "//bazel/go:service-test-run.sh"),
-    ]:
-        sh_binary(
-            name = "%s_%s_part" % (name, part),
-            srcs = [wrapper],
-            data = [":" + binary],
-            testonly = True,
-        )
-
     rig_binaries(
         name = name + "_takes_binary",
         testonly = True,
@@ -98,15 +86,15 @@ def rig_binaries_guard_test(name, collector, untagged):
         target_under_test = collector,
     )
     tests = [":" + name + "_takes_binary_test", ":" + name + "_checks_sources_test"]
-    for part, wrapper in [
-        ("tools", "bazel/tools/with-tools.sh"),
-        ("services", "bazel/go/service-test-run.sh"),
+    for part, target, wrapper in [
+        ("tools", "//bazel/go/testdata/wrapped:pipeline_test", "bazel/tools/with-tools.sh"),
+        ("services", "//bazel/go/testdata/wrapped:service_pipeline_test", "bazel/go/service-test-run.sh"),
     ]:
         fixture = "%s_refuses_%s" % (name, part)
         rig_binaries(
             name = fixture,
             testonly = True,
-            binaries = {":%s_%s_part" % (name, part): part + ".test"},
+            binaries = {target: part + ".test"},
             tags = ["manual"],
         )
         _refused_test(

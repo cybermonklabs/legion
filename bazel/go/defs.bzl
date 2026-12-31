@@ -173,13 +173,11 @@ go_binary = _library_go_binary
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, fixture_binary = False, control_sources = False, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, control_sources = False, **kwargs):
     """A Go test with explicitly declared runtime files.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
     every shard of a test with shards reads the same fragment, keyed by `name`.
-    fixture_binary builds a raw ci-inner executable, a go_test_binary and no test target, for a
-    harness that tests the runner itself. The inventory requires a separate owning public test.
     The public test passes the test args and environment to the inner and owns the execution
     tags. Every Go test binary takes -test.paniconexit0 first, as go test passes it. shared_inner
     leaves the args on the public test alone, so a go_test_part with shared runs the same binary
@@ -208,14 +206,6 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
-    if fixture_binary:
-        if "ci-inner" not in tags:
-            fail("%s: fixture_binary needs the ci-inner tag" % name)
-        if deadline != None or check or tagged or tools or services or images or shared_inner or shards or race_memory_limit_kb != None or case_caps:
-            fail("%s: fixture_binary cannot set runner attributes" % name)
-        binary = {key: value for key, value in kwargs.items() if key not in ["size", "timeout", "flaky", "shard_count"]}
-        _go_test_binary(name = name, data = data, tags = [tag for tag in tags if tag != "manual"], testonly = True, **binary)
-        return
     if control_sources:
         kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
@@ -404,9 +394,8 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
-    attributes from its public test. A deadline is inherited unless this part gives its own;
-    deadline = 0 is refused, since a part is a test run and every test run takes a deadline
-    (no test target is manual). Tools, check and race_memory_limit_kb are per target. A part starts
+    attributes from its public test. A deadline is inherited unless this part gives its own.
+    Tools, check and race_memory_limit_kb are per target. A part starts
     `of`'s images, or those `images` names, and `images = []` with no requires-docker tag
     of its own starts none.
     cacheable drops an inherited external tag, never an explicitly supplied one, nor one
@@ -419,8 +408,6 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
     alone, so that parts shared with this part run its binary with their own args.
     A part with its own test binary can set shards, as in go_test."""
-    if deadline == 0:
-        fail("%s: deadline = 0 is refused: a go_test_part is a test run, and no test target is manual, so it takes a deadline, its own or %s's" % (name, of))
     if shards != None and shared:
         fail("%s: shared parts cannot declare shards" % name)
     public, build = _of(name, of)

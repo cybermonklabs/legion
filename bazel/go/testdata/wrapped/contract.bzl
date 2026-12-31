@@ -112,6 +112,7 @@ def wrapper_contract_tests():
         services = ["postgres"],
         target_compatible_with = _LINUX,
         tools = ["go"],
+        visibility = ["//packages/daemon:__pkg__"],
     )
     _timed_launcher_test(
         name = "timed_launcher_contract_test",
