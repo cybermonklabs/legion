@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,13 +21,17 @@ import (
 func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	t.Parallel()
 	const (
-		behind           = "the page's process stores the edit before it takes in the agent's"
-		measuredBefore   = "the page's process measures the edit, takes in the agent's, then stores its own"
-		settled          = "the page's process measures the edit, takes in the agent's, then a settlement stores its own"
-		measuredAfter    = "the page's process takes in the agent's edit before it measures its own"
-		onItsOwnWrite    = "the page's process takes in the agent's edit and stores its own while a write of its own waits to be published"
-		retyped, awaited = "Second.", ""
-		takenBack        = "Second, agent. back to Second."
+		behind         = "the page's process stores the edit before it takes in the agent's"
+		measuredBefore = "the page's process measures the edit, takes in the agent's, then stores its own"
+		settled        = "the page's process measures the edit, takes in the agent's, then a settlement stores its own"
+		measuredAfter  = "the page's process takes in the agent's edit before it measures its own"
+		onItsOwnWrite  = "the page's process takes in the agent's edit and stores its own while a write of its own waits to be published"
+		retyped        = "Second."
+		awaited        = "a text inside the agent's"
+		takenBack      = "Second, agent. back to Second."
+		derived        = "the plan's id and the labels of the list"
+		awaitedID      = "the id of the agent's heading"
+		retypedWithID  = "Second. and the plan's id"
 	)
 	for _, c := range []struct {
 		name          string
@@ -36,21 +41,29 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		pageRetypes   string
 		changed       bool
 		version       bool
+		named         bool
 	}{
-		{name: "the text that the agent replaces is typed again", order: behind, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
-		{name: "the text that the agent replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
-		{name: "the text that the agent replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
-		{name: "the text that the agent replaces is typed again", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
-		{name: "the agent's words are taken out", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: takenBack, changed: true, version: true},
-		{name: "a text beside the agent's is typed again", order: behind, agentReplaces: "First.", pageRetypes: retyped, changed: true},
-		{name: "a text beside the agent's is typed again", order: measuredBefore, agentReplaces: "First.", pageRetypes: retyped, changed: true},
+		{name: "the text that the agent replaces is typed again", order: behind, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "the text that the agent replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "the text that the agent replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "the text that the agent replaces is typed again", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "the agent's words are taken out", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: takenBack, changed: true, version: true, named: true},
+		{name: "a text beside the agent's is typed again", order: behind, agentReplaces: "First.", pageRetypes: retyped, changed: true, named: true},
+		{name: "a text beside the agent's is typed again", order: measuredBefore, agentReplaces: "First.", pageRetypes: retyped, changed: true, named: true},
 		{name: "a text beside the agent's is typed again", order: measuredAfter, agentReplaces: "First.", pageRetypes: retyped},
-		{name: "the text that the agent deletes is typed again", order: measuredBefore, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
-		{name: "the text that the agent deletes is typed again", order: settled, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
-		{name: "a text of which the agent deletes a part is typed again", order: measuredBefore, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
-		{name: "a text of which the agent deletes a part is typed again", order: settled, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
-		{name: "a text typed into the agent's waits for it", order: behind, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true},
-		{name: "a text typed into the agent's waits for it", order: measuredBefore, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true},
+		{name: "the text that the agent deletes is typed again", order: measuredBefore, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "the text that the agent deletes is typed again", order: settled, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "a text of which the agent deletes a part is typed again", order: measuredBefore, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "a text of which the agent deletes a part is typed again", order: settled, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true, named: true},
+		{name: "a text typed into the agent's waits for it", order: behind, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
+		{name: "a text typed into the agent's waits for it", order: measuredBefore, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id and list labels by itself", order: behind, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets a heading's id and list labels by itself", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets a heading's id and list labels by itself", order: settled, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the id that the page sets by itself waits for the agent's heading", order: behind, pageRetypes: awaitedID, changed: true},
+		{name: "the id that the page sets by itself waits for the agent's heading", order: measuredBefore, pageRetypes: awaitedID, changed: true},
+		{name: "a text is typed again and the page sets a heading's id in one update", order: behind, agentReplaces: "Second.", pageRetypes: retypedWithID, changed: true, version: true, named: true},
 	} {
 		t.Run(c.name+", "+c.order, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +73,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			page, gated := newGatedServiceInstance(t, database)
 			agent := newTestServiceOn(t, storetest.SecondProcess(t, database))
 			agent.settle = time.Hour
-			seedServiceText(t, page, document, "First.\n\nSecond.\n")
+			seedServiceText(t, page, document, "## Plan\n\nFirst.\n\nSecond.\n\n1. One\n2. Two\n")
 			settleCurrentGeneration(t, page, document)
 			bob := model.Actor{Kind: "user", ID: "bob"}
 			page.addConnection(document, 1, bob)
@@ -78,9 +91,14 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.agentDeletes {
 				agentsText = ""
 			}
+			waits := c.pageRetypes == awaited || c.pageRetypes == awaitedID
+			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
+			if c.pageRetypes == awaitedID {
+				agentsEdit = model.EditOp{Op: "insert", After: "end", Markdown: "## Agent's plan"}
+			}
 			agentWrites := func() {
 				t.Helper()
-				if _, err := joinedApplyOps(agent, document, []model.EditOp{{Op: "replace", Find: c.agentReplaces, With: agentsText}}, agentVersionActor, nil); err != nil {
+				if _, err := joinedApplyOps(agent, document, []model.EditOp{agentsEdit}, agentVersionActor, nil); err != nil {
 					t.Fatalf("the agent's edit: %v", err)
 				}
 				settleCurrentGeneration(t, agent, document)
@@ -96,7 +114,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 					t.Fatalf("the page's edit: %v", err)
 				}
-				if c.pageRetypes == awaited {
+				if waits {
 					page.handOffParked(document)
 					testwait.Receive(t, "the page's edit to wait for the agent's", parked)
 				}
@@ -116,20 +134,33 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 					t.Fatalf("the page's process takes in the agent's edit: outcome %v (%v), want it applied", outcome, err)
 				}
 			}
-			switch c.pageRetypes {
-			case awaited:
+			if waits {
 				agentWrites()
 				if err := agent.warmLiveDocument(ctx, document); err != nil {
 					t.Fatalf("open the agent's room: %v", err)
 				}
+			}
+			switch c.pageRetypes {
+			case awaited:
 				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
+			case awaitedID:
+				_, update = peerEdit(t, agent.srv.GetDoc(document), setHeadingID("agents-plan"))
+			case derived:
+				_, update = peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
 			case retyped:
-				update = retypeRunAsPeer(t, room, c.pageRetypes)
+				update = retypeRunAsPeer(t, room, retyped)
+			case retypedWithID:
+				_, id := peerEdit(t, room, setHeadingID("plan"))
+				merged, err := crdt.MergeUpdatesV1(retypeRunAsPeer(t, room, retyped), id)
+				if err != nil {
+					t.Fatalf("join the page's two edits: %v", err)
+				}
+				update = merged
 			}
 			gated.hold()
 			switch c.order {
 			case behind:
-				if c.pageRetypes != awaited {
+				if !waits {
 					agentWrites()
 				}
 				pageTypes()
@@ -137,7 +168,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				pageTakesIn()
 			case measuredBefore, settled:
 				pageTypes()
-				if c.pageRetypes != awaited {
+				if !waits {
 					waitFor(t, roomWait(t), "the page's edit to be measured", func() bool { return gated.waiting.Load() > 0 })
 					agentWrites()
 				}
@@ -208,10 +239,41 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if latest := latestVersionNumber(t, page, document); latest != before+map[bool]int{true: 1}[c.version] {
 				t.Errorf("the settlement moved the newest version from %d to %d, want a new one: %v", before, latest, c.version)
 			}
-			if named := slices.Contains(latestVersionAuthors(t, page, document), bob); named != c.version {
-				t.Errorf("the newest version names the page's user: %v, want %v", named, c.version)
+			if named := slices.Contains(latestVersionAuthors(t, page, document), bob); named != (c.version && c.named) {
+				t.Errorf("the newest version names the page's user: %v, want %v", named, c.version && c.named)
+			}
+			owed := c.named && !c.version
+			if pending := slices.Contains(pendingAuthors(t, page, document), bob); pending != owed {
+				t.Errorf("the page's user waits for the next version: %v, want %v", pending, owed)
+			}
+			if _, err := joinedApplyOps(agent, document, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's next text."}}, agentVersionActor, nil); err != nil {
+				t.Fatalf("the agent's next edit: %v", err)
+			}
+			settleCurrentGeneration(t, agent, document)
+			if named := slices.Contains(latestVersionAuthors(t, agent, document), bob); named != owed {
+				t.Errorf("the agent's next version names the page's user: %v, want %v", named, owed)
 			}
 		})
+	}
+}
+
+func TestOnlyAnUpdateThatPutsInOrTakesOutTextOrABlockWritesText(t *testing.T) {
+	t.Parallel()
+	const markdown = "## Plan\n\nFirst.\n\n1. One\n2. Two\n"
+	for name, c := range map[string]struct {
+		edit func(*pmdoc.Node) *pmdoc.Node
+		want bool
+	}{
+		"a word":                 {edit: replaceRun("First.", "First word."), want: true},
+		"a word taken out":       {edit: replaceRun("First.", "Fir"), want: true},
+		"a block without text":   {edit: appendBlocks(t, "---\n"), want: true},
+		"a heading's new id":     {edit: setHeadingID("plan")},
+		"the labels of the list": {edit: labelOrderedListItems},
+	} {
+		room, _ := peerEdit(t, documentOf(t, markdown), setHeadingID("old"))
+		if _, update := peerEdit(t, room, c.edit); writesText(update) != c.want {
+			t.Errorf("%s: writes text = %v, want %v", name, !c.want, c.want)
+		}
 	}
 }
 

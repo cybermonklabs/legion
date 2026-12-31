@@ -210,10 +210,36 @@ func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64)
 	for index := range counted {
 		update := &counted[index]
 		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
-			update.ContentChanged, update.Credit = true, update.unmeasuredCredit
+			update.ContentChanged = true
+			if update.unmeasuredCredit != nil && writesText(update.Update) {
+				update.Credit = update.unmeasuredCredit
+			}
 		}
 	}
 	return counted
+}
+
+func writesText(update []byte) bool {
+	ids, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		return false
+	}
+	if unitsOf(ids.Deletes) > unitsOf(ids.Inserts) {
+		return true
+	}
+	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind {
+		return []crdt.ContentKind{crdt.ContentKindString, crdt.ContentKindType}
+	}))
+	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
+}
+
+func unitsOf(ids *crdt.IDSet) (units uint64) {
+	for _, client := range ids.Clients() {
+		for _, span := range ids.Ranges(client) {
+			units += span.Len
+		}
+	}
+	return units
 }
 
 func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
