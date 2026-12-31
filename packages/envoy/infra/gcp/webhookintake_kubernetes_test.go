@@ -17,7 +17,8 @@ import (
 const (
 	rigReceiverMember = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/subject/ns/trial-space/sa/trial-receiver"
 	rigListenerMember = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/subject/ns/trial-space/sa/trial-listener"
-	rigReceiverURN = resource.URN("urn:pulumi:s::p::kubernetes:core/v1:ServiceAccount::test-receiver")
+	rigResendMember   = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/subject/ns/trial-space/sa/trial-runner"
+	rigReceiverURN    = resource.URN("urn:pulumi:s::p::kubernetes:core/v1:ServiceAccount::test-receiver")
 )
 
 func webhookIntakeKubernetesInputs() map[string]property.Value {
@@ -30,6 +31,7 @@ func webhookIntakeKubernetesInputs() map[string]property.Value {
 		"container": property.New("trial-receiver"),
 	}))
 	inputs["listenerMember"] = property.New(rigListenerMember)
+	inputs["resendMember"] = property.New(rigResendMember)
 	inputs["listenerCluster"] = property.New("trial-cluster")
 	inputs["listenerLocation"] = property.New("us-west1")
 	inputs["listenerNamespace"] = property.New("trial-space")
@@ -41,15 +43,19 @@ type rigGrant struct{ resource, role, member string }
 
 func checkRigGrants(registrations []pulumitest.Registration) error {
 	want := map[rigGrant]int{
-		{"projects/example-intake/topics/example-ci-topics-physical", "roles/pubsub.publisher", rigReceiverMember}: 1,
-		{"projects/example-intake/topics/example-other-topics-physical", "roles/pubsub.publisher", rigReceiverMember}: 1,
-		{"projects/example-intake/topics/example-failed-topics-physical", "roles/pubsub.publisher", rigListenerMember}: 1,
-		{"projects/example-intake/subscriptions/example-ci-subscriptions-physical", "roles/pubsub.subscriber", rigListenerMember}: 1,
+		{"projects/example-intake/topics/example-ci-topics-physical", "roles/pubsub.publisher", rigReceiverMember}:                   1,
+		{"projects/example-intake/topics/example-other-topics-physical", "roles/pubsub.publisher", rigReceiverMember}:                1,
+		{"projects/example-intake/topics/example-failed-topics-physical", "roles/pubsub.publisher", rigListenerMember}:               1,
+		{"projects/example-intake/subscriptions/example-ci-subscriptions-physical", "roles/pubsub.subscriber", rigListenerMember}:    1,
 		{"projects/example-intake/subscriptions/example-other-subscriptions-physical", "roles/pubsub.subscriber", rigListenerMember}: 1,
+		{"projects/example-intake/topics/example-ci-topics-physical", "roles/pubsub.publisher", rigResendMember}:                     1,
+		{"projects/example-intake/topics/example-other-topics-physical", "roles/pubsub.publisher", rigResendMember}:                  1,
+		{"projects/example-intake/topics/example-backlog-counts-topics-physical", "roles/pubsub.publisher", rigResendMember}:         1,
+		{"projects/example-intake/subscriptions/example-failed-subscriptions-physical", "roles/pubsub.subscriber", rigResendMember}:  1,
 	}
 	observed := make(map[rigGrant]int)
 	for _, reg := range registrations {
-		for _, member := range []string{rigReceiverMember, rigListenerMember} {
+		for _, member := range []string{rigReceiverMember, rigListenerMember, rigResendMember} {
 			if !strings.Contains(reg.Type, "IAM") && !strings.Contains(reg.Type, "Iam") {
 				continue
 			}
@@ -96,12 +102,15 @@ func TestWebhookIntakeKubernetesGrants(t *testing.T) {
 		{Type: webhookIntakeTestSubscriptionGrant, Name: "production-ci-listener", Inputs: resource.NewPropertyMapFromMap(map[string]any{
 			"project": "example-intake", "subscription": "projects/example-intake/subscriptions/webhook-intake-ci-7b91dc", "role": "roles/pubsub.subscriber", "member": rigListenerMember,
 		})},
+		{Type: webhookIntakeTestTopicGrant, Name: "production-ci-resend", Inputs: resource.NewPropertyMapFromMap(map[string]any{
+			"project": "example-intake", "topic": "projects/example-intake/topics/webhook-intake-ci-z4c920", "role": "roles/pubsub.publisher", "member": rigResendMember,
+		})},
 	} {
 		require.ErrorContains(t, checkRigGrants(append(slices.Clone(render), planted)), "unexpected grant ")
 		t.Logf("control refused %s", planted.Name)
 	}
 	require.NoError(t, checkRigGrants(render))
-	t.Log("actual render grants exactly five resource-scoped rights to the two Kubernetes workload principals")
+	t.Log("actual render grants exactly nine resource-scoped rights to the three Kubernetes workload principals")
 	grant := m.Named(t, webhookIntakeTestTopicGrant, "example-ci-receiver")
 	require.Contains(t, grant.RPC.GetPropertyDependencies()["member"].GetUrns(), string(rigReceiverURN))
 	for _, reg := range render {
@@ -112,6 +121,98 @@ func TestWebhookIntakeKubernetesGrants(t *testing.T) {
 	require.Equal(t, "pubsub://example-intake/example-ci-topics-physical", response.State.Get("receiverCi").AsString())
 	require.Equal(t, "pubsub://example-intake/example-other-topics-physical", response.State.Get("receiverOther").AsString())
 	require.Empty(t, response.State.Get("receiverUrl").AsString())
+}
+
+const rigProjectGrant = "gcp:projects/iAMMember:IAMMember"
+
+func rigListenerCan(registrations []pulumitest.Registration, role string, key resource.PropertyKey, target string) bool {
+	return slices.ContainsFunc(registrations, func(reg pulumitest.Registration) bool {
+		if reg.Inputs["project"] != resource.NewStringProperty("example-intake") ||
+			reg.Inputs["member"] != resource.NewStringProperty(rigListenerMember) ||
+			reg.Inputs["role"] != resource.NewStringProperty(role) {
+			return false
+		}
+		return reg.Type == rigProjectGrant || reg.Inputs[key] == resource.NewStringProperty(target)
+	})
+}
+
+func checkRigListenerIsolation(registrations []pulumitest.Registration) error {
+	for _, lane := range []string{"ci", "other"} {
+		subscription := "projects/example-intake/subscriptions/example-" + lane + "-subscriptions-physical"
+		topic := "projects/example-intake/topics/example-" + lane + "-topics-physical"
+		if !rigListenerCan(registrations, "roles/pubsub.subscriber", "subscription", subscription) {
+			return fmt.Errorf("listener cannot consume %s before removing the direct grant", lane)
+		}
+		withoutDirect := slices.DeleteFunc(slices.Clone(registrations), func(reg pulumitest.Registration) bool {
+			return reg.Type == webhookIntakeTestSubscriptionGrant &&
+				reg.Inputs["member"] == resource.NewStringProperty(rigListenerMember) &&
+				reg.Inputs["subscription"] == resource.NewStringProperty(subscription)
+		})
+		if rigListenerCan(withoutDirect, "roles/pubsub.subscriber", "subscription", subscription) {
+			return fmt.Errorf("listener can still consume %s after removing the direct grant", lane)
+		}
+		if rigListenerCan(registrations, "roles/pubsub.publisher", "topic", topic) {
+			return fmt.Errorf("listener can publish to the %s work topic", lane)
+		}
+	}
+	return nil
+}
+
+func TestWebhookIntakeKubernetesListenerLosesConsumeWithoutDirectGrant(t *testing.T) {
+	t.Parallel()
+	m, _, err := constructWebhookIntakeWithInputs(t, webhookIntakeKubernetesInputs())
+	require.NoError(t, err)
+	render := m.Registrations()
+	inherited := pulumitest.Registration{Type: rigProjectGrant, Name: "inherited-listener", Inputs: resource.NewPropertyMapFromMap(map[string]any{
+		"project": "example-intake", "role": "roles/pubsub.subscriber", "member": rigListenerMember,
+	})}
+	require.ErrorContains(t, checkRigListenerIsolation(append(slices.Clone(render), inherited)), "can still consume ci after removing the direct grant")
+	t.Log("control refused inherited project consume after removal of the direct subscription grant")
+	for _, lane := range []string{"ci", "other"} {
+		publisher := pulumitest.Registration{Type: webhookIntakeTestTopicGrant, Name: lane + "-listener-publisher", Inputs: resource.NewPropertyMapFromMap(map[string]any{
+			"project": "example-intake", "topic": "projects/example-intake/topics/example-" + lane + "-topics-physical",
+			"role": "roles/pubsub.publisher", "member": rigListenerMember,
+		})}
+		require.ErrorContains(t, checkRigListenerIsolation(append(slices.Clone(render), publisher)), "listener can publish to the "+lane+" work topic")
+		t.Logf("control refused listener publishing to the %s work topic", lane)
+	}
+	require.NoError(t, checkRigListenerIsolation(render))
+	t.Log("on both rendered work subscriptions, removing the direct grant removes listener consume")
+}
+
+func TestWebhookIntakeKubernetesResendPrincipalScope(t *testing.T) {
+	t.Parallel()
+	for name, member := range map[string]string{
+		"foreign pool":      strings.Replace(rigResendMember, "/example-intake.svc.id.goog/", "/other-intake.svc.id.goog/", 1),
+		"foreign namespace": strings.Replace(rigResendMember, "/trial-space/", "/other-space/", 1),
+		"wildcard":          strings.Replace(rigResendMember, "/trial-runner", "/*", 1),
+		"pool principalSet": strings.Replace(rigResendMember, "principal://", "principalSet://", 1),
+		"receiver alias":    rigReceiverMember,
+		"listener alias":    rigListenerMember,
+	} {
+		t.Run(name, func(t *testing.T) {
+			inputs := webhookIntakeKubernetesInputs()
+			inputs["resendMember"] = property.New(member)
+			_, _, err := constructWebhookIntakeWithInputs(t, inputs)
+			require.ErrorContains(t, err, "resendMember")
+		})
+	}
+	_, _, err := constructWebhookIntake(t, map[string]property.Value{"resendMember": property.New(rigResendMember)})
+	require.ErrorContains(t, err, "resendMember: must be a single")
+	for name, member := range map[string]string{
+		"Google service account": webhookIntakeTestResend,
+		"GKE account UID":        webhookIntakeTestListener,
+		"external subject":       "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/subject/repo:example/runner",
+	} {
+		t.Run(name, func(t *testing.T) {
+			inputs := webhookIntakeKubernetesInputs()
+			inputs["resendMember"] = property.New(member)
+			m, _, err := constructWebhookIntakeWithInputs(t, inputs)
+			require.NoError(t, err)
+			grant := m.Named(t, webhookIntakeTestSubscriptionGrant, "example-failed-resend")
+			require.Equal(t, member, grant.Inputs["member"].StringValue())
+		})
+	}
 }
 
 func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
