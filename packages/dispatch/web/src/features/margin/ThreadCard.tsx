@@ -521,6 +521,7 @@ export function ThreadCard({
     (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
   const canOpenReply =
     (!replyOpen || onOpenReply !== undefined) && rootDeleted === null && !decidedWithNoSend;
   const replyClosed = useRef(false);
@@ -528,50 +529,53 @@ export function ThreadCard({
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
   const cardUnlessPressed = (left: HTMLElement) =>
     articleRef.current === null || causedByReader(left) ? undefined : ownStopOf(articleRef.current);
-  const replyTaken = useFocusHandOff((left) =>
-    expandButton.current === null ? cardUnlessPressed(left) : undefined
-  );
+  const replyTaken = useFocusHandOff((left) => {
+    const formerParentId = left.getAttribute("data-thread-reply-editor");
+    const replaced = showsReplyComposer && formerParentId !== replyParent.id;
+    if (!replaced && expandButton.current === null) return cardUnlessPressed(left);
+    const formerReply = thread.replies.find((post) => post.id === formerParentId);
+    return postDeletion(formerReply) === null ? undefined : cardUnlessPressed(left);
+  });
   const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
-  const replyComposer =
-    expanded && replyOpen && replyDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" ref={replyTaken}>
-        <div
-          className="contents"
-          data-thread-reply-editor={replyParent.id}
-          hidden={hideReplyComposer}
-          ref={replyLeft}
-        >
-          <MentionComposer
-            box="margin-thread-reply"
-            closed={isClosed}
-            finishing={terminalSuggestion}
-            focusOnReply={reply?.focus}
-            frame={composerClassName}
-            inline
-            key={`${replyParent.id}:${replyMentions !== undefined}`}
-            kind="comment"
-            mutationKey={replyMutationKey}
-            onCancelReply={() => closeReply(true)}
-            onClose={closeReply}
-            onSent={() => {}}
-            owner={composerOwner(owner)}
-            replyParent={replyParent}
-            replyTo={{
-              actor: replyAuthor,
-              excerpt: "",
-              id: replyParent.id,
-              parentKind: "comment",
-              questionDocument: replyParent.question_document,
-              mentions: replyMentions,
-            }}
-          />
-        </div>
+  const replyComposer = showsReplyComposer ? (
+    <div
+      className="contents"
+      data-thread-reply-editor={replyParent.id}
+      key={replyParent.id}
+      ref={replyTaken}
+    >
+      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
+        <MentionComposer
+          box="margin-thread-reply"
+          closed={isClosed}
+          finishing={terminalSuggestion}
+          focusOnReply={reply?.focus}
+          frame={composerClassName}
+          inline
+          key={`${replyParent.id}:${replyMentions !== undefined}`}
+          kind="comment"
+          mutationKey={replyMutationKey}
+          onCancelReply={() => closeReply(true)}
+          onClose={closeReply}
+          onSent={() => {}}
+          owner={composerOwner(owner)}
+          replyParent={replyParent}
+          replyTo={{
+            actor: replyAuthor,
+            excerpt: "",
+            id: replyParent.id,
+            parentKind: "comment",
+            questionDocument: replyParent.question_document,
+            mentions: replyMentions,
+          }}
+        />
       </div>
-    ) : null;
+    </div>
+  ) : null;
   const keptReply =
     replyDeleted === null &&
     (!expanded || !replyOpen) &&

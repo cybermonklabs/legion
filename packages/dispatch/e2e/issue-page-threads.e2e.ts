@@ -28,6 +28,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
   editArtifact,
   getAsk,
   getComment,
@@ -2094,6 +2095,33 @@ test.describe("Outline reply address changes", () => {
 
       const [accepted] = await Promise.all([answerTo(page, "POST", path), retry.click()]);
       await expectStoredMarginReply(accepted, root, nested, words);
+    });
+  });
+
+  // SLOW(>=2s): opens a nested reply and deletes its target through a different reader's session.
+  test("deleting a nested Outline reply target returns focus to the thread card", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, root));
+      const card = outlineTextCard(page, root);
+      await expect(card).toBeFocused();
+      const copy = card
+        .locator(`[data-issue-comment-result="${nested}"]`)
+        .getByRole("button", { name: /^Copy reference / });
+      await copy.focus();
+      await expect(copy).toBeFocused();
+      await page.keyboard.press("r");
+      const nestedEditor = card.locator(`[data-thread-reply-editor="${nested}"]`);
+      const field = nestedEditor.getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "These unsent words answer the nested post.";
+      await field.fill(words);
+      await expect(field).toHaveValue(words);
+
+      await deleteComment(nested, { login: "bob" });
+      await expect(nestedEditor).toHaveCount(0);
+      await expect(card).toBeFocused();
     });
   });
 });

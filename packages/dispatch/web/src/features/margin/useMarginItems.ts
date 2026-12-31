@@ -6,7 +6,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { issueCommentsKey, userStateQuery } from "../../api/queries";
-import { readFailed } from "../../api/query-client";
+import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
   Anchor,
@@ -388,7 +388,6 @@ export function useMarginItems(
     readonly pathname?: string;
   } = {}
 ) {
-  const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
   const readsOutlineComments = newPage && issueKey !== undefined;
@@ -418,6 +417,7 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  const commentsError = useFailedRead(commentsQueryKey) !== undefined;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -691,7 +691,7 @@ export function useMarginItems(
   return {
     actionFailures,
     answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(queryClient, commentsQueryKey),
+    commentsError,
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
     commentRecords: comments.data ?? [],
