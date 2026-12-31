@@ -153,6 +153,8 @@ test("pictures of the waiting document @phone", async ({ page }) => {
   await page.goto(`/issues/${issueKey}/spec`);
   await expect(paragraph(page, ABOVE)).toBeVisible();
   await page.waitForTimeout(800);
+  await paragraph(page, ABOVE).evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.waitForTimeout(300);
   const project = test.info().project.name;
   console.log(`SHOT ${project}-waiting ${(await page.screenshot()).toString("base64")}`);
   code.release();
