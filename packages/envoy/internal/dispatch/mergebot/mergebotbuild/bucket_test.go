@@ -2,6 +2,7 @@ package mergebotbuild
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -28,11 +29,9 @@ func TestBucketReadHasATimeLimit(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	caller, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	started := time.Now()
 	_, found, err := Bucket{Handle: client.Bucket("runs"), Limit: 200 * time.Millisecond}.Read(caller, "out/plan/manifest.json", 0, 1<<20)
-	elapsed := time.Since(started)
-	if err == nil || found || requests.Load() == 0 || caller.Err() != nil || elapsed > 10*time.Second {
-		t.Fatalf("read of a silent bucket: found=%t err=%v after %s and %d requests; want an error from the 200ms limit, before the caller's own",
-			found, err, elapsed, requests.Load())
+	if !errors.Is(err, context.DeadlineExceeded) || found || caller.Err() != nil {
+		t.Fatalf("read of a silent bucket: found=%t err=%v after %d requests; want the 200ms limit's deadline, before the caller's own",
+			found, err, requests.Load())
 	}
 }

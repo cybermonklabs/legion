@@ -231,6 +231,7 @@ type fakeBucket struct {
 	gen     int64
 	reads   []string
 	refusal error
+	refused string
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
@@ -256,18 +257,17 @@ func (b *fakeBucket) writeGeneration(object string, generation int64, data []byt
 	b.gen = max(b.gen, generation)
 }
 
-// refuse makes each later read fail with err, or, where err is nil, answer again.
-func (b *fakeBucket) refuse(err error) {
+func (b *fakeBucket) refuse(err error, suffix string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.refusal = err
+	b.refusal, b.refused = err, suffix
 }
 
 func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) ([]byte, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads = append(b.reads, object)
-	if b.refusal != nil {
+	if b.refusal != nil && strings.HasSuffix(object, b.refused) {
 		return nil, false, b.refusal
 	}
 	gens := b.objects[object]
@@ -996,8 +996,6 @@ type jobRun struct {
 	workerCluster string
 }
 
-// runPod is one pod of a Job's run. A pod that neither fails nor succeeds is still running, so
-// the watch never sees its end.
 type runPod struct {
 	fails, succeeds bool
 }
