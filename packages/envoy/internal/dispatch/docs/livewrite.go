@@ -37,6 +37,7 @@ type liveWrite struct {
 	tree               *pmdoc.Node
 	markdown           string
 	offsets            []pmdoc.BlockOffset
+	schema             pmdoc.Schema
 	forkMarkdown       *string
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
@@ -516,15 +517,19 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if w.tree == nil || w.fork != fork {
+	if w.tree == nil || w.fork != fork || w.schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, schema: w.schema}, true
+}
+
+func (w *liveWrite) keepRendering(rendered renderedTree) {
+	w.tree, w.markdown, w.offsets, w.schema = rendered.tree, rendered.markdown, rendered.offsets, rendered.schema
 }
 
 func (w *liveWrite) releaseFork() {
-	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.fork, w.anchorsTree, w.forkMarkdown = nil, nil, nil
+	w.keepRendering(renderedTree{})
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {

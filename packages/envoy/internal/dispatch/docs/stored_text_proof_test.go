@@ -15,7 +15,7 @@ import (
 func requireServedVersion(t *testing.T, service *Service, id, what, holds string, builds int64) {
 	t.Helper()
 	before := service.ResidentReadBuildsForTest()
-	stored, _, served, err := service.storedText(t.Context(), id)
+	stored, token, served, err := service.storedText(t.Context(), id)
 	if err != nil || !served || !strings.Contains(stored.Text, holds) {
 		t.Fatalf("%s: the stored version is served %t as %q (%v), want it served and holding %q", what, served, stored.Text, err, holds)
 	}
@@ -24,6 +24,9 @@ func requireServedVersion(t *testing.T, service *Service, id, what, holds string
 	}
 	if want := roomMarkdown(t, service, id); stored.Text != want {
 		t.Errorf("%s: the text read answered %q, want the room's text %q", what, stored.Text, want)
+	}
+	if want, err := nodeToken(liveTree(t, service, id)); err != nil || token != want {
+		t.Errorf("%s: the text read answered the token %s, want the room's token %s (%v)", what, token, want, err)
 	}
 }
 
@@ -171,5 +174,71 @@ func TestATextReadAfterAnInstallServesNoVersionOfTheSchemaBeforeIt(t *testing.T)
 		if err != nil || strings.Count(text, install.spells) != 2 {
 			t.Fatalf("after the install the text read answered %q (%v), want both callouts spelled %s", text, err, install.spells)
 		}
+	}
+}
+
+// A write keeps the text of its last operation, and an install can overtake a version that the write
+// stores of it. What the write then reads of the document is made again under the later schema.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAWriteReusesNoTextOfTheSchemaBeforeTheInstallThatOvertookItsVersion(t *testing.T) {
+	mark := func(ctx context.Context, service *Service, id, comment string) error {
+		_, err := service.MarkQuote(ctx, id, MarkSpec{Kind: MarkComment, ID: comment, By: reuseAgent}, "Outside paragraph.", nil)
+		return err
+	}
+	name := func(ctx context.Context, service *Service, id, summary string) error {
+		_, err := service.NamedVersion(ctx, id, summary, reuseAgent)
+		return err
+	}
+	for _, row := range []struct {
+		name string
+		next func(ctx context.Context, service *Service, id string) error
+		then func(t *testing.T, service *Service, id string)
+	}{
+		{
+			name: "another version",
+			next: func(ctx context.Context, service *Service, id string) error { return name(ctx, service, id, "second") },
+			then: func(t *testing.T, service *Service, id string) {
+				requireServedVersion(t, service, id, "after the second version", calloutKindDefault, 0)
+			},
+		},
+		{
+			name: "another mark, which changes no text",
+			next: func(ctx context.Context, service *Service, id string) error { return mark(ctx, service, id, "second") },
+			then: func(t *testing.T, service *Service, id string) {
+				if changed, err := service.ChangedSinceVersion(t.Context(), id, roomMarkdown(t, service, id)); err != nil || changed {
+					t.Errorf("after two marks beside a version the document is changed since it: %t (%v), want unchanged", changed, err)
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				if err := mark(ctx, service, id, "first"); err != nil {
+					return err
+				}
+				installAtFirstWriteCheck(t, service)
+				if err := name(ctx, service, id, "first"); err != nil {
+					return err
+				}
+				if err := row.next(ctx, service, id); err != nil {
+					return err
+				}
+				if write := joinedLiveWrite(ctx, id); write.actor != nil {
+					t.Errorf("a write that marks the document and changes no text credits %+v with an edit", *write.actor)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			waitForLandedAppends(t, service, id)
+			if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, calloutKindDefault) != 2 {
+				t.Errorf("the newest version holds %q, want both callouts spelled %s", stored, calloutKindDefault)
+			}
+			row.then(t, service, id)
+		})
 	}
 }

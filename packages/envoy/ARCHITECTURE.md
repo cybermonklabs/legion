@@ -180,7 +180,8 @@ The three share one module, which pins their dependency versions, and one image;
   A version that an install overtakes reads its document again, because a tree that was read under one schema holds that schema's defaults as values of its own, and a text made from it under another would hold the defaults of two.
   So each version's text, its token and the schema version it declares come from one read under one schema.
   The version names that schema by its digest, which is the same in every process that serves it, and a text read serves a stored version that names the served schema without a build of the room's document.
-  A version that names another schema, or none because an earlier release stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree.
+  A version that leaves out something of the room's document, such as what an old ask holds of its answer, names its schema too, and no text read serves it.
+  A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree.
   The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run again from the start, as often as an install overtakes them.
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the next gate, so a create never holds two pool connections.
@@ -193,7 +194,7 @@ The three share one module, which pins their dependency versions, and one image;
   A commit that may have stored its transaction is final, even if its response is lost.
   A callback can run several times, so it sets again each value that it leaves outside itself.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
-  Such a judgment runs once for each run of the callback (`docs.JudgeUnderSchema`), so nothing but the callback repeats it.
+  Such a judgment runs once for each run of the callback, so nothing but the callback repeats it.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
   Each other question of a request to GitHub keeps its first answer, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
   Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt writes nothing, leaves the work owed for the next tick and counts no failure.

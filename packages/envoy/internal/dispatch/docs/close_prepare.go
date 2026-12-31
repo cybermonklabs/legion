@@ -237,7 +237,7 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	if err != nil {
 		return closeVersion{}, err
 	}
-	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, schema)
+	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema})
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
 }
@@ -331,7 +331,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			return err
 		}
 	} else {
-		write.tree, write.markdown, write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+		write.keepRendering(rendered)
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {

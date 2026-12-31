@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -72,6 +73,64 @@ func TestASettlementKeepsADocumentWithinItsItemLimit(t *testing.T) {
 			assertStoredOrder(t, full.service, full.id)
 			full.requireLoads(test.roomAfter, test.withoutIDs)
 		})
+	}
+}
+
+// A settlement whose repairs pass the item limit stores its block ids alone and still holds the room
+// open for them. A delete that waited for it takes the owner's lock next, and the room's close waits
+// for the settlement, so the settlement asks for no owner lock after its commit.
+func TestASettlementThatStoresItsBlockIDsAloneLetsTheCloseOfItsDeletedDocumentGoOn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	id := createDocument(t, database, "# First")
+	service, _ := newTestServiceInstance(t, database)
+	seedServiceText(t, service, id, "Kept.\n")
+	settleNow(service, id)
+	editAsBrowserPeer(t, service, id, 1, bob, askBesideMalformedOne(t, "Who signs off on the launch?"))
+	waitForLandedAppends(t, service, id)
+	if owed := storedBlockIDRepairs(t, service, id); owed == 0 {
+		t.Fatal("the typed question is stored with an id before the settlement, want it to owe one")
+	}
+	var issueKey string
+	if err := database.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, id).Scan(&issueKey); err != nil {
+		t.Fatalf("read the document's issue: %v", err)
+	}
+	waitForOwnerLockWaiters := func(want int) {
+		testwait.Until(t, strconv.Itoa(want)+" transactions to wait for the owner lock the settlement holds", func() (int, bool) {
+			waiting, _ := storetest.OwnerLockWaiters(t, database)
+			return waiting, waiting == want
+		})
+	}
+	counts := 0
+	service.afterSettleItemsCounted = func() {
+		counts++
+		service.roomItemLimit = 1
+	}
+	deleted, closed := make(chan error, 1), make(chan error, 1)
+	service.afterSettleReconcile = func(string) {
+		go func() { deleted <- deleteDocument(ctx, database, issueKey, id) }()
+		waitForOwnerLockWaiters(1)
+		go func() { closed <- service.CloseDeletedRoom(ctx, id) }()
+		waitForOwnerLockWaiters(2)
+	}
+
+	settleNow(service, id)
+
+	if err := testwait.Receive(t, "the delete to commit once the settlement has", deleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the deleted document's close to return", closed); err != nil {
+		t.Fatalf("close the room of the document deleted during its settlement: %v", err)
+	}
+	if counts != 1 {
+		t.Errorf("the settlement counted its items %d times and passed, want once, for the block ids", counts)
+	}
+	if service.srv.GetDoc(id) != nil {
+		t.Error("the deleted document's room is still resident after its close")
+	}
+	if owed := storedBlockIDRepairs(t, service, id); owed != 0 {
+		t.Errorf("after the settlement the stored document owes %d block ids, want them stored without the repairs", owed)
 	}
 }
 

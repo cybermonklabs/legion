@@ -91,6 +91,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	working := s.stillWorkingIn(ctx)
 	prepare := func() (rebuiltDocument, error) {
+		schema := pmdoc.ServedSchema()
 		var tree, stored *pmdoc.Node
 		var err error
 		if markdown == nil {
@@ -138,7 +139,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, err
 		}
-		tree = rendered.tree
+		tree, rendered.schema = rendered.tree, schema
 		if markdown != nil {
 			latestTree, err := latest.stored().Tree()
 			if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
@@ -208,7 +209,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{
-		tree: tree, markdown: canonical, offsets: offsets,
+		tree: tree, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
 		again: func() (renderedTree, error) {
 			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) })
 		},
