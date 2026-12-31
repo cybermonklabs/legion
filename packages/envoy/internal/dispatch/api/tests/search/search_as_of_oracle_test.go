@@ -297,6 +297,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until a 100 ms bound on that statement alone ends it, and requires cutRoutedPageCheck to
 // report meaning_timeout.
+//
+// The cases OverTheCopy hold rules 1 to 5 while the arms compare the half-precision copy of the
+// vectors first. They leave out rule 6 and its controls: these arms hold about as many windows as
+// the search compares exactly after the copy, so an arm can read both and more blocks than main's.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
@@ -331,23 +335,43 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderO
 
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
-	holdCrossingCut(t, 0)
+	holdCrossingCut(t, 0, false)
 }
 
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
-	holdCrossingCut(t, 20)
+	holdCrossingCut(t, 20, false)
 }
 
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
-	holdCrossingCut(t, 2)
+	holdCrossingCut(t, 2, false)
+}
+
+//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
+func TestASearchAtACutOverTheCopyKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
+	holdOriginalCut(t, cutReadsCase{every: 0, copied: true})
+}
+
+//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
+func TestASearchAtACutOverTheCopyKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
+	holdOriginalCut(t, cutReadsCase{every: 20, copied: true})
+}
+
+//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
+func TestASearchAtACutOverTheCopyKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
+	holdOriginalCut(t, cutReadsCase{every: 20, few: true, copied: true})
+}
+
+//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
+func TestASearchAtACutOverTheCopyKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
+	holdCrossingCut(t, 0, true)
 }
 
 func holdOriginalCut(t *testing.T, c cutReadsCase) {
 	t.Helper()
 	database := storetest.OpenFilled(t, cutScenarioFilled(t))
-	if comparesEmbeddings := c == (cutReadsCase{few: true}); !comparesEmbeddings {
+	if c.copied {
 		fillCutSearchVectors(t, database)
 	}
 	holdCutCase(t, database, false, c, make(map[string]map[string]map[string]int, 2))
@@ -364,7 +388,7 @@ func fillCutSearchVectors(t *testing.T, database *store.Store) {
 	}
 }
 
-func holdCrossingCut(t *testing.T, every int) {
+func holdCrossingCut(t *testing.T, every int, copied bool) {
 	t.Helper()
 	t.Run(cutScenarioName(true), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 1)
@@ -376,8 +400,11 @@ func holdCrossingCut(t *testing.T, every int) {
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingMessage)
 		}
-		fillCutSearchVectors(t, database)
+		if copied {
+			fillCutSearchVectors(t, database)
+		}
 		for _, c := range cutReadsCasesOf(every) {
+			c.copied = copied
 			t.Run(c.Name(), func(t *testing.T) {
 				holdCutCase(t, database, true, c, rawByProject)
 			})
@@ -482,9 +509,14 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
 		}
-		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
+		}
+		if c.copied {
+			return
+		}
+		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		if controls {
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label, crossing)
 		}
@@ -506,6 +538,9 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			statusFiltered := other.query.Get("status") != ""
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
+			}
+			if c.copied {
+				return
 			}
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
@@ -852,8 +887,9 @@ func cutReadArrays(t *testing.T, database *store.Store, statement explaintest.St
 var cutReadsChangeEveries = []int{0, 20, 2}
 
 type cutReadsCase struct {
-	every int
-	few   bool
+	every  int
+	few    bool
+	copied bool
 }
 
 func cutReadsCasesOf(every int) []cutReadsCase {
@@ -907,7 +943,7 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 	t.Helper()
 	reached := false
 	cutReadsSchedule(t, database, keepMessage, func(at cutReadsCase) bool {
-		reached = at == c
+		reached = at.every == c.every && at.few == c.few
 		return !reached
 	})
 	if !reached {

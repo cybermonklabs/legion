@@ -278,7 +278,10 @@ func TestMoreTextsWithinTheMarginThanTheSearchReadsAreComparedExactly(t *testing
 func TestASearchWhoseFirstTextsDoNotSufficeReadsOn(t *testing.T) {
 	t.Parallel()
 	search := searchOverCopies(t, func(at int) float64 { return 0.95 - 0.001*float64(at) }, url.Values{"status": {"triage"}})
-	first := search.replaced(t, search.sql, "900", "20", 3)
+	first := search.sql
+	for _, place := range []string{"$9::vector, %d)", "(select count(*) from first) = %d then", "offset %d)"} {
+		first = search.replaced(t, first, fmt.Sprintf(place, 9*contracts.SearchKindDepth), fmt.Sprintf(place, copiedSearchDepth), 1)
+	}
 	search.holdsTheExactAnswer(t, first, search.replaced(t, first, "when (select count(*) from first) = 20 then 'issue' end", "when false then 'issue' end", 1),
 		"which reads the first texts alone")
 }
