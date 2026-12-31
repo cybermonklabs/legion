@@ -589,17 +589,23 @@ func credentialOf(line []byte) string {
 // 177587978); a test's fixture names 1, 7 or 12345.
 const realInstallation = 1_000_000
 
-// testInstallation answers whether the credential a line names (credentialOf) is an installation
-// whose ID is below realInstallation: a test's value, so the line holds no refusal, as a test's diff
-// of its fake git error does (theorem-labs/machcsl-linux-task's job 163520312835, line 2243). A user
-// ID is no installation, and a small one counts.
+// installationID is an installation ID in each form a line names one, in any case: GitHub's
+// "installation ID 7", installation_id=7, JSON's "installation_id": 7, installation:7. The Python
+// copy of the rule reads the same pattern, ASCII and case-insensitive.
+var installationID = regexp.MustCompile(`(?i)\binstallation(?:[ _-]id)?["']?\s*[:=]?\s*["']?([1-9]\d*)\b`)
+
+// testInstallation answers whether a line names, in any form (installationID), an installation
+// whose ID is below realInstallation: a test's value, so the line holds no refusal, as a test's
+// diff of its fake git error does (theorem-labs/machcsl-linux-task's job 163520312835, line 2243),
+// whatever real installation the line names too. A user ID is no installation, and a small one
+// counts.
 func testInstallation(line []byte) bool {
-	id := credentialID.FindSubmatch(line)
-	if id == nil || string(id[1]) != "installation" {
-		return false
+	for _, id := range installationID.FindAllSubmatch(line, -1) {
+		if n, err := strconv.Atoi(string(id[1])); err == nil && n < realInstallation {
+			return true
+		}
 	}
-	n, err := strconv.Atoi(string(id[2]))
-	return err == nil && n < realInstallation
+	return false
 }
 
 // testBody takes away, with a line that names a test's installation (testInstallation), the rest of
