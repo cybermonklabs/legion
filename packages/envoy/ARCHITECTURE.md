@@ -1675,11 +1675,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Metadata is validated against the trusted lane and envelope, and caller-supplied headers on ordinary lanes confer no authority.
   Explicit original keys may be empty, and role validation uses the retained-frame reader's canonical claim interpretation.
   Malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
-  Clear copies keep their existing headers and legacy identity parser.
+  Clear copies keep their existing headers and legacy identity parser, except that a withdrawal mark carries no receipt headers.
   `StoredMessage.MsgID` remains the stored header, and readers get validated logical metadata separately.
   A compatible reader without the key still recognizes a keyed withdrawal mark and direct-send record.
   Sessions and programs that run beside them hold no key; independent random lane ids, independently keyed CI writers and nonce-backed publication protocols keep their own storage ids.
-  On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other; an id of that form on any other subject is keyed.
+  On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other.
+  The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
+  From any other writer, an id of that form on another subject is keyed.
   Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
   Keep and receipt headers are authoritative only on listener-owned lanes, the listener's unqualified agent subjects and Dispatch's own form for a session.
   Only the first two carry an origin header: a copy on Dispatch's form was first published there.
@@ -1702,6 +1704,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each NATS client retains its loaded key and reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path.
   During mixed modes and for 72 hours afterward, duplicate storage and duplicate HTTP delivery are possible.
   A clear and keyed role keep can each use one of Dispatch's three tries, so exhaustion can take two hours rather than three, with a sender notice when those tries are used up.
+  While listeners with and without the key run together, a withdrawal mark and a takeover's copy of one late forward can get two storage ids, so both can stand: a role message stored 55 minutes or more after its holder was looked up, whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The line `listener role send's forward was stored past its fence` names each such forward.
   A copy with no sender produces no sender notice.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.

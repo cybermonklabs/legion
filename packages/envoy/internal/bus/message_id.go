@@ -1,11 +1,15 @@
 package bus
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const storageIDPrefix = "envoy.storage.v1."
@@ -24,6 +28,9 @@ func (c *Client) storageID(kind, logical string) physicalMessageID {
 	return physicalMessageID(storageIDPrefix + hex.EncodeToString(out))
 }
 
+// KeyedMessageID reports whether a stored message id is a keyed one, which tells a reader nothing of its logical id.
+func KeyedMessageID(msgID string) bool { return canonicalStorageID(msgID) }
+
 func canonicalStorageID(id string) bool {
 	digest, ok := strings.CutPrefix(id, storageIDPrefix)
 	if !ok || len(digest) != sha256.Size*2 {
@@ -36,4 +43,18 @@ func canonicalStorageID(id string) bool {
 		}
 	}
 	return true
+}
+
+// PublishOwnNotice stores a notice that the caller itself wrote.
+// A notice id with a random nonce stays as it is on every subject, so the notice lane and a session's agent subject hold one copy between them.
+// Any other id is stored as PublishStoredAs stores it.
+func (c *Client) PublishOwnNotice(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {
+	if form, _, random := native.ParseLaneMessageID(msgID); !random || form != native.LaneMessageIDNoticeKept {
+		return c.PublishStoredAs(ctx, subject, notice, msgID)
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return subjectNotDeployed(subject)
+	}
+	_, err := c.publishStoredEnvelopeAs(ctx, subject, notice, physicalMessageID(msgID), nil, nil)
+	return err
 }

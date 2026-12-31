@@ -1269,7 +1269,7 @@ func main() {
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishStoredAs,
+		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		laneRefused:           laneRefused,

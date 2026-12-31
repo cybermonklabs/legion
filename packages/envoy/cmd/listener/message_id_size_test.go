@@ -95,7 +95,7 @@ func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *te
 		t.Fatalf("failed reporting advanced past the retained frame: %+v, %v", records, err)
 	}
 	callerKeyCount(t, reader, contracts.LegacyAgentSubject(item.SourceSession), 0)
-	cfg.publishDeadLetter = writer.PublishStoredAs
+	cfg.publishDeadLetter = writer.PublishOwnNotice
 	result, err := runTakeoverPass(ctx, cfg, records[0])
 	if err != nil || result.record.Record.Next <= nextAck.Sequence {
 		t.Fatalf("the actual pass did not continue through the fitting frame: %+v, %v", result.record.Record, err)

@@ -521,13 +521,19 @@ func handedOverMsgID(successor, eventID string) string {
 	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
 }
 
-func addressedSubject(message bus.StoredMessage) string {
+func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
 	origin := message.Keep.Origin
-	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
-	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
 		return ""
 	}
 	return origin
+}
+
+func mayBeHandedOver(message bus.StoredMessage, item contracts.Envelope) bool {
+	if bus.KeyedMessageID(message.MsgID) {
+		return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+	}
+	return strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
 }
 
 func handedOverEventID(previous string, seq uint64) string {

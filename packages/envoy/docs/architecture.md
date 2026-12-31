@@ -214,6 +214,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   Where an earlier hand-over stored its copy without the header, the next one takes that copy's own subject, which is always a plain agent subject, for that place.
   So the letter names no session for a copy that was handed over before and whose origin is a plain agent subject: it says "a session" (`addressedSubject`, `cmd/listener/role_handover.go`).
+  A keyed message id hides that a copy was handed over, so the dedupe key that each hand-over gives its copy decides there.
+  A message of the publish route opens its key as such a copy does, so under a keyed id its letter says "a session" too.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   On the notice lane each listener that ends an unkept message draws a fresh nonce, event id and minted dedupe key for its letter.
   On the agent subject it keeps the event id, key and message id made from the message's event id and its destination, so listeners of different builds store the letter once.
@@ -4225,7 +4227,7 @@ A keyed kept copy carries compact versioned ASCII metadata on the listener-owned
 A takeover copy and withdrawal mark retain their original key as unpadded base64url, with the attempt, original frame sequence and after-mark lineage supplied explicitly by the writer.
 One builder makes the logical id from those coordinates; writers never recover them by parsing a newly constructed id.
 A keyed kept publication with missing or invalid coordinates is refused before storage.
-A keyless compatible reader validates that metadata against the trusted lane and envelope for keyed copies and uses the existing parser for clear copies, whose headers remain unchanged.
+A keyless compatible reader validates that metadata against the trusted lane and envelope for keyed copies and uses the existing parser for clear copies, whose headers remain unchanged except that a withdrawal mark carries no receipt headers.
 Caller-supplied headers on ordinary lanes confer no authority, and malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
 A compatible direct-send reader accepts the exact legacy id or a canonical keyed id without recalculating it with a key.
 It retains subject, sequence, body, publication-coordinate and compare-and-set checks, and refuses missing or malformed ids and server-written records, including `no_hdr` answers.

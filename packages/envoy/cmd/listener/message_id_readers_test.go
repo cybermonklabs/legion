@@ -177,7 +177,7 @@ func TestAKeyedForwardAndReceiptSurviveAKeylessSessionRelay(t *testing.T) {
 	t.Parallel()
 	rig := newReceiptRelayRig(t, nil)
 	writer := keyedReaderWriter(t, rig.url)
-	rig.relays.cfg.publishDeadLetter = writer.PublishStoredAs
+	rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 	const holder, role, key = "ses_keyed_receipt", "keyed-receipt", "legion-outbox:707"
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
@@ -219,7 +219,7 @@ func TestARelayReceiptCannotOccupyAnotherPublicationsStoredIdentity(t *testing.T
 			if keyed {
 				writer = keyedReaderWriter(t, rig.url)
 			}
-			rig.relays.cfg.publishDeadLetter = writer.PublishStoredAs
+			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 			const holder, role, key = "ses_receipt_identity", "receipt-identity", "legion-outbox:708"
 			const replayID = "replay:check_run:receipt-epoch:71"
 			session := startSessionStandIn(t, rig.url, holder, answerDone)
@@ -262,7 +262,7 @@ func TestASessionsOwnSubjectCannotOweAnotherHoldersReceipt(t *testing.T) {
 			if keyed {
 				writer = keyedReaderWriter(t, rig.url)
 			}
-			rig.relays.cfg.publishDeadLetter = writer.PublishStoredAs
+			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 			const holder, role, key = "ses_receipt_subject", "receipt-subject", "legion-outbox:709"
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
@@ -314,7 +314,7 @@ func TestASessionsReceiptRequestDoesNotSurviveARoleTakeover(t *testing.T) {
 				writer = keyedReaderWriter(t, rig.url)
 			}
 			rig.relays.cfg.keepPublish = writer.PublishStoredAckKeptFor
-			rig.relays.cfg.publishDeadLetter = writer.PublishStoredAs
+			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 			const previous, holder, role = "ses_receipt_previous", "ses_receipt_successor", "receipt-takeover"
 			startSessionStandIn(t, rig.url, previous, answerDone)
 			successor := startSessionStandIn(t, rig.url, holder, nil)

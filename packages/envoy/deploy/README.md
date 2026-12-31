@@ -331,7 +331,7 @@ Replacing the file does not change an existing client's key; a new client reads 
 An invalid configured file refuses Dispatch startup, `config check`, `migrate` and `migrate wait`, even with `DISPATCH_NATS_DISABLED=1`.
 Give migration containers the same configuration and file mount as the server.
 
-Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their existing headers and size boundary.
+Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their size boundary and their existing headers, except that a withdrawal mark carries no receipt headers.
 Keep and receipt headers are read only on listener-owned lanes, unqualified agent subjects and Dispatch's own form for a session.
 The listener reserves predictable future-copy room only at keyed listener admission, while the original sender awaits acceptance, including when no live session holds the role.
 Delivery of accepted mail checks the actual copy's complete headers and body against `max_payload`, and its headers against JetStream's 65,535-byte header-block limit.
@@ -343,6 +343,13 @@ A host drops the second copy when both carry the same event id, but an HTTP rese
 A clear and keyed role keep can each use one of the three tries, so an unclaimed role message can end after two hours rather than three.
 Dispatch tells the sender when the tries are used up.
 A copy with no sender produces no sender notice.
+While listeners with and without the key run together, two more things can happen:
+
+- A listener with the key can accept a kept role message whose caller key has tens of thousands of characters, and a listener without the key cannot copy it for the role's next holder.
+  The message ends, and its sender is told.
+
+- A role message that the stream stores 55 minutes or more after its holder was looked up, and whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The listener's log line `listener role send's forward was stored past its fence` names each message that this can concern.
 
 ## Recreating a listener's durable
 

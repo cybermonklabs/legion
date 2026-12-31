@@ -220,7 +220,7 @@ func TestRetainedIdentityRefusalReportsBeforeTakeoverAdvances(t *testing.T) {
 					if err != nil || len(records) != 1 || records[0].Record.Next != ack.Sequence {
 						t.Fatalf("failed reporting advanced the cursor: %+v, %v", records, err)
 					}
-					cfg.publishDeadLetter = client.PublishStoredAs
+					cfg.publishDeadLetter = client.PublishOwnNotice
 					result, err = runTakeoverPass(ctx, cfg, records[0])
 				}
 				if err != nil || result.record.Record.Next <= last.Sequence {

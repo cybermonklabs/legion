@@ -367,6 +367,7 @@ func TestOnlyAnEnvoyLaneStoresItsWritersMessageIDUnderAKey(t *testing.T) {
 		{"a private record", private, "dispatch-42", false},
 		{"a private record with a wake's id", private, wakeID, false},
 		{"a private record with a notice's id", private, noticeID, false},
+		{"a session's agent subject with a notice's id", contracts.LegacyAgentSubject("ses_a"), noticeID, false},
 	} {
 		header, err := client.envelopeHeader(row.subject, contracts.Envelope{}, row.logical, nil, nil)
 		if err != nil {

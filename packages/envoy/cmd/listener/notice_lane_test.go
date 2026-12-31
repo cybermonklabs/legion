@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,32 +84,11 @@ func requireSessionNotice(t *testing.T, client *bus.Client, session string, stor
 
 func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 	t.Parallel()
-	for _, keyed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("with a message-id key: %t", keyed), func(t *testing.T) {
-			t.Parallel()
-			testNoticesFollowTheStreamsCurrentCapture(t, keyed)
-		})
-	}
+	withAndWithoutAMessageIDKey(t, testNoticesFollowTheStreamsCurrentCapture)
 }
 
-func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, keyed bool) {
-	var options []bus.ConnectOption
-	if keyed {
-		options = append(options, bus.WithEnvironment(keyedProofEnvironment(t)))
-	}
+func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.ConnectOption) {
 	rig := newHourRigOn(t, testnats.URL(t), options...)
-	requireIdentity := func(stored bus.StoredMessage) contracts.Envelope {
-		t.Helper()
-		if !keyed || bus.OnEnvoyLane(stored.Subject) {
-			return requireNoticeIdentity(t, stored)
-		}
-		requireOpaqueProofID(t, stored)
-		var notice contracts.Envelope
-		if err := json.Unmarshal(stored.Data, &notice); err != nil {
-			t.Fatal(err)
-		}
-		return notice
-	}
 	listener := rig.listeners[0]
 	const sender = "ses_notice_capture"
 	lane := "notifications.envoy.notice._." + sender
@@ -143,7 +121,7 @@ func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, keyed bool) {
 		if err != nil {
 			t.Fatalf("%s: notice did not reach %s: %v", phase, subject, err)
 		}
-		requireIdentity(letter)
+		requireNoticeIdentity(t, letter)
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(letter.Data, &envelope); err != nil || envelope.SourceEventID != item.EventID {
 			t.Fatalf("%s: stored notice %+v (%v), want source event %s", phase, envelope, err, item.EventID)
@@ -165,7 +143,7 @@ func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, keyed bool) {
 		if err != nil {
 			t.Fatalf("%s: pending notice did not reach %s: %v", phase, pendingSubject, err)
 		}
-		notice := requireIdentity(pending)
+		notice := requireNoticeIdentity(t, pending)
 		if phase != "added" && len(linesIn(listener.harness.logs.String(), agentSubjectNoticeLine, map[string]any{"event_id": notice.EventID, "session_id": pendingSender})) != 1 {
 			t.Fatalf("%s: missing pending notice fallback line:\n%s", phase, listener.harness.logs.String())
 		}
@@ -343,10 +321,14 @@ func TestTwoPendingHandoverRecordsMintDifferentNoticeIDs(t *testing.T) {
 
 func TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring)
+}
+
+func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, options ...bus.ConnectOption) {
 	for _, kind := range []string{"kept letter", "pending handover"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRig(t)
+			rig := newHourRigOn(t, testnats.URL(t), options...)
 			const role, sender = "notice-capture-repeat", "ses_notice_capture_repeat"
 			firstPublish := rig.listeners[0].cfg.publishDeadLetter
 			rig.listeners[0].cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {

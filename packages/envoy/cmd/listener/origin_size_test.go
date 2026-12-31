@@ -42,13 +42,13 @@ type sizedRig struct {
 	writer  *bus.Client
 }
 
-func newSizedRig(t *testing.T) *sizedRig {
+func newSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...))
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
-	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
+	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url, options...)}
 }
 
 func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, msgID, origin string) bus.StoredMessage {
