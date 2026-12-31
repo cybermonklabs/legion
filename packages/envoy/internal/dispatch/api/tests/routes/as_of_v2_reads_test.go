@@ -43,13 +43,13 @@ func (read v2ReadAtACut) with(pair string) v2ReadAtACut {
 	return read
 }
 
-func withPayloadMembersOf(rows, present []any, members []string) (whole []any, added int) {
+func withPayloadMembersOf(rows, present []any, members []string) (whole []any, added map[string]int) {
 	payloads := map[string]map[string]any{}
 	for _, row := range present {
 		event, _ := row.(map[string]any)
 		payloads[fmt.Sprint(event["id"])], _ = event["payload"].(map[string]any)
 	}
-	whole = slices.Clone(rows)
+	whole, added = slices.Clone(rows), map[string]int{}
 	for index, row := range rows {
 		event, _ := row.(map[string]any)
 		payload, object := event["payload"].(map[string]any)
@@ -61,7 +61,7 @@ func withPayloadMembersOf(rows, present []any, members []string) (whole []any, a
 			value, held := payloads[fmt.Sprint(event["id"])][member]
 			if _, given := payload[member]; held && !given {
 				payload[member] = value
-				added++
+				added[member]++
 			}
 		}
 		event["payload"] = payload
@@ -156,9 +156,12 @@ func requireTheSameReadAtACut(t *testing.T, rig *testserver.AsOfRig, caller apit
 		if err != nil || present.Status != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d (%v): %s", reader.Name, read.presentV2, present.Status, err, apitest.AbbreviateAnswer(present.Body))
 		}
-		added := 0
-		if rows, added = withPayloadMembersOf(old.rows, events, read.onlyInV2); added == 0 {
-			t.Errorf("%s: no event of GET %s holds %v, which GET %s leaves out", reader.Name, read.presentV2, read.onlyInV2, read.v1)
+		var added map[string]int
+		rows, added = withPayloadMembersOf(old.rows, events, read.onlyInV2)
+		for _, member := range read.onlyInV2 {
+			if added[member] == 0 {
+				t.Errorf("%s: no event of GET %s holds %s, which GET %s leaves out", reader.Name, read.presentV2, member, read.v1)
+			}
 		}
 	}
 	if len(whole.rows) != len(rows) || !reflect.DeepEqual(whole.rows, rows) {

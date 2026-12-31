@@ -11,7 +11,7 @@ import (
 )
 
 const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
-	"or of its newest version at the cut where none was approved, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. " +
+	"or of its newest version at the cut where none was approved or where the issue needs no approval of it (a root issue in a project with no gated step), with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. " +
 	"So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:...). " +
 	"results=standing keeps the newest result of each check, and each other result that the stored records do not refuse, " +
 	"because which of them counts is a read of the present. " +
