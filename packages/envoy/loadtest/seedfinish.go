@@ -380,9 +380,6 @@ const (
 	sqlKeyFillDefaults = "update public.key_fill_control set duty = default, wal_bytes_per_second = default where " + seedFinishHurried
 )
 
-// keyFillDefaults takes back the pace that waitWork gave the key fill, since the walk of the session
-// tuple marks keeps that pace too, and it works during a measured run. It changes no other pace, and
-// it also finds the one that a killed seed-finish left.
 func (f seedFinisher) keyFillDefaults(ctx context.Context, db pgSession) error {
 	if _, err := db.Exec(context.WithoutCancel(ctx), sqlKeyFillDefaults); err != nil {
 		return fmt.Errorf("key_fill_control may keep the seed's pace (%s), which no measured run may have: %s: %w", seedFinishHurried, sqlKeyFillDefaults, err)

@@ -301,7 +301,7 @@ func TestAPausedKeyFillOwesNothing(t *testing.T) {
 		{"running", `update key_fill_control set paused = false, watched_until = null`, 1, 1},
 		{"paused", `update key_fill_control set paused = true`, 0, 0},
 		{"no longer watched", `update key_fill_control set paused = false, watched_until = now() - interval '1 minute'`, 0, 0},
-		{"no longer watched, beside a restricted member", `insert into people (login, member_kind) values ('guest', 'restricted')`, 0, 1},
+		{"no longer watched, beside a restricted member", `insert into people (email, member_kind) values ('guest@example.com', 'restricted')`, 0, 1},
 	} {
 		run(state.prepare)
 		for name, want := range map[string]int64{"key_fills": state.fill, "session_tuple_marks": state.marks} {

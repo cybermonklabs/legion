@@ -545,6 +545,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
 	"ENVOY_INSTANCE_ID":                     {"", whyDefault},
 	"ENVOY_LEGION_KEY_POLICY":               {"enforce", whyLive},
+	"ENVOY_LISTENER_FINISHED_BODY_LIMIT":    {"", whyDefault},
 	"ENVOY_LISTENER_ROLE":                   {"", whyDefault},
 	"ENVOY_LISTEN_FD":                       {"", whyDefault},
 	"ENVOY_MERGE_BOT_APP_ID":                {"", whyDefault},
