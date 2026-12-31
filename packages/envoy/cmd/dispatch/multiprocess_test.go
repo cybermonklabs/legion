@@ -37,6 +37,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
@@ -2197,7 +2198,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 			t.Fatalf("JetStream context: %v", err)
 		}
 		head := streamHead(t, js)
-		capturing := narrowAgentCapture(t, js, arriving.id)
+		capturing := narrowAgentCapture(t, rig.conn, arriving.id)
 		first := writeComment(t, key, "Event N.")
 		waitUntil(t, outboxDeliveryWithin, "the holder being handed the forward", takes(leaving, first))
 		forwarded := leaving.takenComments()[first]
@@ -2258,22 +2259,39 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 	pair.requireRunning(t)
 }
 
-func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...string) func() {
+func narrowAgentCapture(t *testing.T, conn *natsgo.Conn, holders ...string) func() {
 	t.Helper()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn)
 	if err != nil {
-		t.Fatalf("read the notification stream: %v", err)
+		t.Fatal(err)
 	}
-	narrowed := slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(subject string) bool {
-		return subject == contracts.AgentTopicPrefix+">"
+	setSubjects := func(change func([]string) []string) []string {
+		t.Helper()
+		stream, err := js.Stream(ctx, bus.Stream)
+		if err != nil {
+			t.Fatalf("read the notification stream: %v", err)
+		}
+		config := stream.CachedInfo().Config
+		before := config.Subjects
+		config.Subjects = change(slices.Clone(before))
+		if _, err := js.UpdateStream(ctx, config); err != nil {
+			t.Fatalf("set the notification stream's subjects: %v", err)
+		}
+		return before
+	}
+	before := setSubjects(func(subjects []string) []string {
+		narrowed := slices.DeleteFunc(subjects, func(subject string) bool {
+			return subject == contracts.AgentTopicPrefix+">"
+		})
+		for _, holder := range holders {
+			narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
+		}
+		return narrowed
 	})
-	for _, holder := range holders {
-		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
-	}
-	before := envoybustest.SetStreamSubjects(t, js, narrowed)
 	var restoreOnce sync.Once
 	restore := func() {
-		restoreOnce.Do(func() { envoybustest.SetStreamSubjects(t, js, before.Subjects) })
+		restoreOnce.Do(func() { setSubjects(func([]string) []string { return before }) })
 	}
 	t.Cleanup(restore)
 	return restore
