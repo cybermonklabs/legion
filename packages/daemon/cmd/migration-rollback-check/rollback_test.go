@@ -494,6 +494,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const readOld = "2026/12/31 05:46:25 " + read + ` transaction=6943 error="conn closed"`
 	const readOldAgain = "2026/12/31 05:46:26 " + read + ` transaction=6944 error="conn closed"`
 	const readNew = "2026/12/31 01:16:30 " + read + ` transaction=277489 error="conn closed"`
+	const readNewAgain = "2026/12/31 01:16:31 " + read + ` transaction=277491 error="conn closed"`
 	const slowOld = "2026/12/31 05:46:26 " + lost + ` transaction=6944 hooks=1 error="conn closed" status_error="transaction 6944 is still in progress: context deadline exceeded"`
 	const slowNew = "2026/12/31 01:16:32 " + lost + ` transaction=277490 hooks=1 error="conn closed" status_error="transaction 277490 is still in progress: context deadline exceeded"`
 	const landedOld = "2026/12/31 05:46:28 " + landed + " transaction=6943 hooks=1"
@@ -605,10 +606,13 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			if action == "fail" {
 				lines = append(lines, "    fence_reads_test.go:569: store Store.StartKeptPod sent no statement under Exclusive()")
 			}
-			events.WriteString(output(name, lines...) + framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)") + finished(name, action, "2.73s"))
+			events.WriteString(output(name, lines...))
+			events.WriteString(framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)"))
+			events.WriteString(finished(name, action, "2.73s"))
 		}
 		events.WriteString(output(parent, "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope"))
-		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)") + finished(parent, "fail", "46.97s"))
+		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)"))
+		events.WriteString(finished(parent, "fail", "46.97s"))
 		return events.String()
 	}
 	long := func(missing string) string {
@@ -933,6 +937,14 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
 			wantError:  lostDiffer([3]int{2, 0, 2}, [3]int{0, 1, 1}, []string{readOld, readOldAgain}, []string{lostNew}),
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{2, 0, 0, 1}, [2]int{2, 0}, [2]int{0, 1}),
+		},
+		{
+			name:       "one reply the store could not read on one schema, against two commits it read on the other",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, lostOld)),
+			migrated:   run(true, measured("8.82s", captured, readNew, readNewAgain)),
+			wantError:  lostDiffer([3]int{0, 1, 1}, [3]int{2, 0, 2}, []string{lostOld}, []string{readNew, readNewAgain}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 2, 0}, [2]int{0, 2}, [2]int{1, 0}),
 		},
 		{
 			name:       "a lost commit reply whose watcher wrote nothing before the test process ended, on one schema only",
@@ -1304,6 +1316,30 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new"}),
 		},
 		{
+			name:       "a store logger record whose only change is a field key",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check schema=LEGION-801")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801"},
+				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check schema=LEGION-801"}),
+		},
+		{
+			name:       "two store logger records with other messages and no fields",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 ERROR legion: second pooled connection requested while one is held")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 ERROR legion: second pooled connection requested while one is held"},
+				[]string{"2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only"}),
+		},
+		{
+			name:       "store logger records and lost commit replies that both differ",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+notice1, lostOld, landedOld)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+notice2, lostNew, "2026/12/31 01:16:31 "+dropped+" transaction=277488 hooks=1")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + notice1}, []string{"2026/12/31 01:14:17 " + notice2}) + "\n" +
+				lostDiffer([3]int{1, 0, 1}, [3]int{0, 0, 0}, []string{lostOld, landedOld}, []string{lostNew, "2026/12/31 01:16:31 " + dropped + " transaction=277488 hooks=1"}),
+		},
+		{
 			name:     "a store logger record whose quoted value holds an escape that slog does not write differs",
 			baseline: run(false, measured("18.93s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \q"`)),
 			migrated: run(true, measured("8.82s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \z"`)),
@@ -1533,6 +1569,7 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 			}},
 		},
 		{name: "an outbox notice on the untouched schema only", untouched: map[string][]string{store: {notice}}, wantRefusal: true},
+		{name: "an outbox notice on the candidate-migrated schema only", migrated: map[string][]string{store: {notice}}, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1825,8 +1862,8 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
 // readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
 // not judge them: each package's test process judges its own names file when it ends
-// (TestEachPackageProcessJudgesItsOwnNamesFile), so a run with too few names refuses once, and the
-// comparison adds nothing when it merges the packages, even for an empty file.
+// (TestEachPackageProcessJudgesItsOwnNamesFile), so a run with too few names refuses once: runReplayTests
+// merges the packages' names, and the comparison adds nothing for them, even for an empty file.
 func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -1924,10 +1961,11 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // package, unless the case has no template, and appends to its own names file the template names and
 // clone names that the case gives it. testdb draws <prefix>_template_<16 hex> through RandomName before
 // it prints that line, so a file with fewer such names than lines lost names on the way: the run says
-// UNKNOWN for that package's file, once, however many other names the file holds, and so whatever the
-// other package's file holds. With every file full, the run reads every name cleanly. When each binary
-// also appends a line that testdb.RandomName does not draw, the run returns that parse error, though
-// every file holds enough names for its templates.
+// UNKNOWN for that package's file, once, however many other names the file holds, template names with
+// the other package's prefix among them, and whatever the other package's file holds. With every file
+// full, the run reads every name cleanly. When each binary also appends a line that testdb.RandomName
+// does not draw, the run returns that parse error, though every file holds enough names for its
+// templates.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
@@ -1939,6 +1977,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		migrated      bool
 		noTemplate    bool
 		store, record drawn
+		other         map[string][]string // template names with the other package's prefix, by package
 		malformed     string
 		wantUnknown   []string
 		wantError     string
@@ -1955,6 +1994,9 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		{name: "both packages' files are full on the candidate-migrated schema", migrated: true, store: drawn{1, 50}, record: drawn{1, 50}},
 		{name: "files with more template names than templates", store: drawn{2, 0}, record: drawn{3, 2}},
 		{name: "no migrated template and no name", noTemplate: true},
+		{name: "each package's file holds a template name with the other package's prefix", store: drawn{1, 0},
+			other:       map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
 		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
 			malformed: "rollback replay database outbox_0123456789abcdef",
 			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
@@ -1978,6 +2020,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				for i := range names.clones {
 					file = append(file, fmt.Sprintf("legion_%s_test_%016x", short, i+1))
 				}
+				file = append(file, tc.other[short]...)
 				if tc.malformed != "" {
 					file = append(file, tc.malformed)
 				}
@@ -1994,18 +2037,30 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				}
 			}
 			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0)
-			if tc.wantError == "" && len(tc.wantUnknown) == 0 && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
-				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
-			}
-			for _, want := range tc.wantUnknown {
-				if err == nil || strings.Count(err.Error(), want) != 1 {
-					t.Errorf("runReplayTests = %v, want it to hold %q once", err, want)
+			switch {
+			case tc.wantError != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
 				}
+			case len(tc.wantUnknown) > 0:
+				// Each line of the error is "run replay tests in <package>: <problem>". The problems must
+				// be the wanted UNKNOWN lines, each once, and nothing else.
+				var problems []string
+				if err != nil {
+					for _, line := range strings.Split(err.Error(), "\n") {
+						if rest, found := strings.CutPrefix(line, "run replay tests in "); found {
+							_, line, _ = strings.Cut(rest, ": ")
+						}
+						problems = append(problems, line)
+					}
+				}
+				if want := slices.Sorted(slices.Values(tc.wantUnknown)); !slices.Equal(slices.Sorted(slices.Values(problems)), want) {
+					t.Errorf("runReplayTests = %v, want exactly %q, each once", err, want)
+				}
+			case err != nil:
+				t.Errorf("runReplayTests = %v, want nil", err)
 			}
-			if err != nil && strings.Count(err.Error(), "UNKNOWN: the database hook") != len(tc.wantUnknown) {
-				t.Errorf("runReplayTests = %v, want exactly %d UNKNOWN lines about the hook", err, len(tc.wantUnknown))
-			}
-			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones; len(suite.databases) != want {
+			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones + len(tc.other["store"]) + len(tc.other["record"]); len(suite.databases) != want {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
 			}
 		})
