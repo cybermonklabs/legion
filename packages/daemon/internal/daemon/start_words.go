@@ -78,6 +78,16 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	return &finishedWith{successor: message}
 }
 
+func (r *outbox) newsOfStoppedStart(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
+	token claim.Token, task *supervise.RequestDeliver, news startNews) error {
+	r.log.Info("outbox start of news met a stop of its claim; its news waits in a message", "row", row.ID, "issue", issue.Key, "claim", token)
+	words, err := r.startWords(ctx, issue, payload, token, false, news)
+	if err != nil || words.task == "" {
+		return err
+	}
+	return r.queueStartWords(row, payload, task, words)
+}
+
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
 	return record.NewOutboxRow(issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
 		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
@@ -127,6 +137,9 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	held, sent := machine.Claim(), false
 	stored := startDelivery(row.ID, message)
 	d, why, err := machine.DeliveryHolds(ctx, stored)
+	if err == nil && why == "" && stored.NewsOnly {
+		why, err = r.newerNews(ctx, row, message)
+	}
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
@@ -183,6 +196,19 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		}
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
+}
+
+func (r *outbox) newerNews(ctx context.Context, row record.OutboxRow, message record.AgentMessage) (why string, err error) {
+	var newer bool
+	if err := r.pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
+		and coalesce(payload->>'claim', '') = $4 and payload->'holds'->>'newsOnly' = 'true' and id > $5)`,
+		row.Issue, string(record.OutboxKindAgentMessage), string(message.Role), string(message.Claim), row.ID).Scan(&newer); err != nil {
+		return "", fmt.Errorf("read whether newer news waits for the %s of %s: %w", message.Role, row.Issue, err)
+	}
+	if newer {
+		return "a newer message carries the news", nil
+	}
+	return "", nil
 }
 
 func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, named claim.Token) (bool, error) {

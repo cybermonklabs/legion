@@ -3547,7 +3547,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
-		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
+		newsByCommand := byCommand && payload.News
+		if newsByCommand {
+			err = machine.StartedByNews(ctx, row.ID)
+		} else {
+			err = machine.StartedBy(ctx, row.ID, typed)
+		}
+		if newsByCommand && errors.Is(err, supervise.ErrStopHolds) {
+			return r.newsOfStoppedStart(ctx, row, issue, payload, token, task, news)
+		}
+		if err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3638,6 +3647,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			if newsByCommand {
+				return r.newsOfStoppedStart(ctx, row, issue, payload, token, task, news)
+			}
 			return nil
 		}
 		if brought != nil {

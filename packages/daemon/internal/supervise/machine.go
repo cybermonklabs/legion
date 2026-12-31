@@ -1640,11 +1640,24 @@ func (c Claim) UnfinishedLaunch() bool {
 }
 
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+	return m.startedBy(ctx, row, task, true)
+}
+
+// StartedByNews records a start that carries only news of the design. News lifts no stop: while a person's or the
+// controller's stop holds, the start is refused with ErrStopHolds and changes nothing.
+func (m *Machine) StartedByNews(ctx context.Context, row int64) error {
+	return m.startedBy(ctx, row, nil, false)
+}
+
+func (m *Machine) startedBy(ctx context.Context, row int64, task *RequestDeliver, liftsStop bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
 		return err
+	}
+	if !liftsStop && m.claim.StopHolds() {
+		return ErrStopHolds
 	}
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
