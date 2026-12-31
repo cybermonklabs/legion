@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
@@ -105,7 +108,38 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 	})
 }
 
-func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
+func TestLegacyCIPollingWaitsLongerAfterEachFailureUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		config, err := pgxpool.ParseConfig("postgres://dispatch@192.0.2.1/dispatch?sslmode=disable")
+		if err != nil {
+			t.Fatalf("parse the configuration of a pool with no database: %v", err)
+		}
+		dials := make(chan time.Time, 16)
+		config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+			dials <- time.Now()
+			return nil, errors.New("this pool has no database")
+		}
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		if err != nil {
+			t.Fatalf("open a pool with no database: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		began := time.Now()
+		startLegacyPollingForTest(t, &startupState{database: &store.Store{Pool: store.NewPool(pool)}})
+		want := []time.Duration{0, 1 * time.Second, 3 * time.Second, 7 * time.Second, 12 * time.Second, 17 * time.Second}
+		testwait.Idle(t, 22*time.Second-time.Nanosecond, "the polling's waits of 1, 2, 4, 5, 5 and 5 seconds, the last one not yet over")
+		var read []time.Duration
+		for range len(dials) {
+			read = append(read, (<-dials).Sub(began))
+		}
+		if !slices.Equal(read, want) {
+			t.Errorf("the serving mode was read %v after the start, want %v", read, want)
+		}
+	})
+}
+
+func startLegacyPollingForTest(t testing.TB, s *startupState) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
