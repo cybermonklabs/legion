@@ -46,7 +46,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 		start func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction
 	}{
 		{name: "a batch of the fill", start: onLeases(func(fill *filler, caller context.Context) error {
-			_, err := fill.batch(caller, 0)
+			_, err := fill.batch(caller, 0, "")
 			return err
 		})},
 		{name: "a batch of the spec vector pass", start: onLeases(func(fill *filler, caller context.Context) error {

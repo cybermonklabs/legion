@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -47,6 +48,10 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
 	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
 	var log hubEventLog
+	began, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands before its start is read: %w", err)
+	}
 	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, horizon, h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
@@ -68,6 +73,13 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 	}
 	if _, err := horizon.Safe(ctx); err != nil {
 		return log, nil, err
+	}
+	ended, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands after its start was read: %w", err)
+	}
+	if ended != began {
+		return log, nil, errors.New("the event log was reset while its start was read")
 	}
 	log.passTo(floor)
 	p0, err := delivery.OpenP0Keys(ctx, pool)

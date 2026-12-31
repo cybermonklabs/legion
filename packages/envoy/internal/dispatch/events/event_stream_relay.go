@@ -540,13 +540,13 @@ func (r *EventStreamRelay) window() time.Duration {
 }
 
 func (r *EventStreamRelay) firstRelayPosition(ctx context.Context, read func()) (log string, cursor int64, cursorAt time.Time, err error) {
-	log, err = eventLogIdentity(ctx, r.deps.Pool)
+	log, err = EventLogIdentity(ctx, r.deps.Pool)
 	for err == nil {
 		if cursor, cursorAt, err = r.firstRelayCursor(ctx, read); err != nil {
 			break
 		}
 		began := log
-		if log, err = eventLogIdentity(ctx, r.deps.Pool); err == nil && log == began {
+		if log, err = EventLogIdentity(ctx, r.deps.Pool); err == nil && log == began {
 			return log, cursor, cursorAt, nil
 		}
 	}

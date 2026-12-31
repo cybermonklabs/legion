@@ -48,7 +48,7 @@ func TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sequenceSQL(t, database, `select setval('public.events_id_seq', 1, false)`)
-	log, err := eventLogIdentity(t.Context(), database.Pool)
+	log, err := EventLogIdentity(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock(t *testing.T) {
 	if value < before || !called {
 		t.Fatalf("raised sequence = %d (called %t), want at least database clock %d and called", value, called, before)
 	}
-	if raised, err := eventLogIdentity(t.Context(), database.Pool); err != nil || raised != log {
+	if raised, err := EventLogIdentity(t.Context(), database.Pool); err != nil || raised != log {
 		t.Errorf("the raised log is %q, %v; want the same log %q", raised, err, log)
 	}
 }

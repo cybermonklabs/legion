@@ -615,7 +615,7 @@ func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) 
 			if err := testwait.Receive(t, "the held observation's caller to answer", done); err != nil {
 				t.Fatalf("observe across the reset: %v", err)
 			}
-			identity, err := eventLogIdentity(t.Context(), database.Pool)
+			identity, err := EventLogIdentity(t.Context(), database.Pool)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -14,7 +14,10 @@ var eventLogIdentitySQL = store.StorageIdentity{
 
 var eventLogIdentityQuery = `select ` + eventLogIdentitySQL
 
-func eventLogIdentity(ctx context.Context, q store.Queryer) (string, error) {
+// EventLogIdentity answers the identity of the event log that stands now, and an error where it is
+// not known. A reader that takes several statements reads it before and after them: a reset gives the
+// log a new identity and none comes back, so where the two are equal, each statement read that log.
+func EventLogIdentity(ctx context.Context, q store.Queryer) (string, error) {
 	var log string
 	if err := q.QueryRow(ctx, eventLogIdentityQuery).Scan(&log); err != nil {
 		return "", err
