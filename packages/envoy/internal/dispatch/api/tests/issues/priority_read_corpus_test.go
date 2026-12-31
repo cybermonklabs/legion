@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -84,7 +83,7 @@ type readCorpus struct {
 const readCorpusTemplate = "the priorities read's corpus of production's counts (buildPrioritiesReadCorpus)"
 
 func prioritiesReadFullHistory() bool {
-	return os.Getenv(benchtime.TimingEnv) != ""
+	return os.Getenv(benchtime.TimingEnv) != "" || os.Getenv("DISPATCH_APPEND_COST") == "1"
 }
 
 var readCorpusBuilt readCorpusCensus
@@ -334,7 +333,7 @@ func (c readCorpusCensus) Hold(t *testing.T) {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
 		}
 	}
-	if prioritiesReadFullHistory() || os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL") != "" {
+	if prioritiesReadFullHistory() {
 		if c.eventsMedian != readCorpusEventsMedian || int(math.Round(c.eventsMean)) != readCorpusEventsMean || c.eventsMost > readCorpusEventsMost {
 			faults = append(faults, fmt.Sprintf("events per issue: median %d, mean %.2f and max %d; want %d, about %d and at most %d",
 				c.eventsMedian, c.eventsMean, c.eventsMost, readCorpusEventsMedian, readCorpusEventsMean, readCorpusEventsMost))
