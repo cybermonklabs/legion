@@ -83,12 +83,12 @@ Where no way back, no procedure and no delete applies, and each migration the ta
 Before it writes anything, it refuses, and names what it refuses:
 
 - a daemon that runs on the database: a session named as a daemon's hold (`legion <project> boot …`), or a session that holds the daemon lock or the leader gate of a project of the database, or the claim index build's lock;
-- another session that holds a lock on `schema_version`, by its process ID and `application_name`; the run then reads nothing more, because that session may hold the ledger in a mode that keeps each read of it waiting;
+- another session that holds a lock on `schema_version`, by its process ID and `application_name`, or a prepared transaction that holds one, by its name; the run then reads nothing more, because that session may hold the ledger in a mode that keeps each read of it waiting;
 - a way back that holds `<PROJECT>`, or an inner comment that marks an optional part;
 - a way back of more than one transaction, or with a statement that runs only outside a transaction, such as `create index concurrently`, `reindex schema` or `vacuum`;
 - a migration that carries no way back and that `waysback.NoWayBack` (`packages/daemon/internal/waysback/nowayback.go`) does not name, or names as one whose rollback needs a restore;
-- a project that rolls back past `20261228153458_task_workflow_imports` and has a row in `task_workflow_imports`: an import with Dispatch's receipt, an import sent with no receipt, or work the upgrade staged for the import, as [its rollback note](../rollbacks/20261228153458_task_workflow_imports.md) says to keep such a project on the task release;
-- a sequence of the database that the run's role cannot alter, because another role owns it, whatever the grants of the run's role on it: a column's identity draws from its sequence with no grant, and a `SECURITY DEFINER` function draws as its owner;
+- a project that rolls back past `20261228153458_task_workflow_imports` and has a row in `task_workflow_imports`: an import with Dispatch's receipt, an import prepared with no receipt, which may have been sent, or work the upgrade staged for the import, as [its rollback note](../rollbacks/20261228153458_task_workflow_imports.md) says to keep such a project on the task release;
+- in a run that writes, a sequence of the database that the run's role cannot alter, because another role owns it, whatever the grants of the run's role on it: a column's identity draws from its sequence with no grant, and a `SECURITY DEFINER` function draws as its owner;
 - the case of step 4;
 - a version that the store recorded or the target holds and this release does not;
 - a file of `packages/daemon/internal/store` it has no rule for;

@@ -34,15 +34,17 @@ store still cannot say. It prints each notice the server sends.
 
 It refuses before any write: a daemon that runs on the database (a session named as a daemon's hold,
 or one that holds a project's daemon lock or leader gate, or the claim index build's lock); another
-session that holds a lock on schema_version; a way back that holds <PROJECT>, an optional block,
+session or a prepared transaction that holds a lock on schema_version, after which it reads nothing
+more; a way back that holds <PROJECT>, an optional block,
 more than one transaction or a statement that runs only outside one; a migration that carries no way
 back and that waysback.NoWayBack does not name Kept; a project that rolls back past
-20261228153458_task_workflow_imports with work staged for Dispatch's task workflow; a sequence that
-the run's role cannot alter; a file of packages/daemon/internal/store with no rule; and a queued
+20261228153458_task_workflow_imports with work staged for Dispatch's task workflow; in a run that
+writes, a sequence of the database that the run's role cannot alter, whatever its grants; a file of
+packages/daemon/internal/store with no rule; and a queued
 outbox row of a kind with no rule, or whose rule names a procedure that does not apply. A run holds,
 until it ends, schema_version, which a daemon's boot reads before its first write, the daemon lock
-and the leader gate of every project of the database, the claim index build's lock, and each
-sequence its statements can change, so a daemon that starts during the run waits for its end.
+and the leader gate of every project of the database, the claim index build's lock, and, where it
+writes, every sequence of the database, so a daemon that starts during the run waits for its end.
 
 Where a migration's way back runs, every project of the database rolls back: leave --project out,
 or name every project of the database. Where none runs, it takes the rows of the projects --project
