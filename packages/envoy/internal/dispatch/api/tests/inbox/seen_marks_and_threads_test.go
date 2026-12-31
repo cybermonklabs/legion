@@ -827,10 +827,14 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		if asked.target.kind == "agent" {
 			continue
 		}
-		other := *asked
+		other, want := *asked, "ANSWER_NOT_KEPT"
 		other.send = asToken
-		if again := sendTo(&other, other.target.hidden, other.key); !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") {
-			t.Errorf("their token repeats %s: %d %s, want ANSWER_NOT_KEPT", other.name, again.Code, again.Body.String())
+		if asked.first.Code != http.StatusOK && asked.first.Code != http.StatusConflict {
+			want, _ = testserver.RefusalOf(t, asked.first)
+		}
+		again := sendTo(&other, other.target.hidden, other.key)
+		if code, _ := testserver.RefusalOf(t, again); code != want || again.Code != asked.first.Code {
+			t.Errorf("their token repeats %s: %d %s, want %d %s", other.name, again.Code, again.Body.String(), asked.first.Code, want)
 		}
 	}
 
@@ -845,6 +849,14 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			t.Errorf("off the list, the repeat of %s: %s", asked.name, difference)
 		}
 	}
+	for _, asked := range slices.Concat(writes, own) {
+		other := *asked
+		other.send = asToken
+		again, absent := sendTo(&other, other.target.hidden, other.key), sendTo(&other, other.target.missing, other.missingKey)
+		for _, difference := range apitest.AnswerDifferences(again, absent, strings.NewReplacer(other.target.missing, other.target.hidden, other.missingKey, other.key)) {
+			t.Errorf("off the list, their token's repeat of %s: %s", other.name, difference)
+		}
+	}
 	requireAllKept("off the list", own)
 	requireKept("off the list, the mark by a filter", asPerson("/api/v2/me/marks", filter, filterKey), narrowed)
 	if after := rig.storedMarks(t); !maps.Equal(after, before) {
@@ -852,6 +864,42 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 	}
 	testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
 	requireAllKept("a member again", writes)
+}
+
+// TestARepeatedMarkAsksWhoActsBeforeItsTarget repeats a token's marks of a hidden and of a missing document after the
+// session that both name went to another person. That refusal comes first for both, so they get one answer.
+func TestARepeatedMarkAsksWhoActsBeforeItsTarget(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	const session = "s3"
+	apitest.SeedExec(t, rig.database, "the session's person", `insert into session_owners (session_id, login) values ($1, $2)`, session, seenReader)
+	hidden, missing := rig.document(t, countsPrivateProject), uuid.NewString()
+	rig.makePrivate(t)
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
+	apitest.SeedExec(t, rig.database, "list the private project on the reader's token", `update agent_tokens set projects = $1 where owner = $2`,
+		[]string{countsPrivateProject}, seenReader)
+	mark := func(document, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/me/marks/document/"+document+"?session="+session, map[string]any{"read_version": 1}, "")
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, request)
+		return answer
+	}
+	hiddenKey, missingKey := uuid.NewString(), uuid.NewString()
+	if first, absent := mark(hidden, hiddenKey), mark(missing, missingKey); first.Code != http.StatusOK || absent.Code != http.StatusNotFound {
+		t.Fatalf("the first marks: %d %s and %d %s, want 200 and 404", first.Code, first.Body.String(), absent.Code, absent.Body.String())
+	}
+	rig.revoke(t)
+	apitest.SeedExec(t, rig.database, "the session goes to another person", `insert into session_owners (session_id, login) values ($1, 'carol')`, session)
+	again, absent := mark(hidden, hiddenKey), mark(missing, missingKey)
+	if code, _ := testserver.RefusalOf(t, absent); absent.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
+		t.Errorf("the repeat of the missing one: %d %s, want 403 ACTOR_SESSION_MISMATCH", absent.Code, absent.Body.String())
+	}
+	for _, difference := range apitest.AnswerDifferences(again, absent, strings.NewReplacer(missing, hidden, missingKey, hiddenKey)) {
+		t.Errorf("the repeat: %s", difference)
+	}
 }
 
 // TestARepeatedMarkWhoseTargetTheServerCannotReadIsNoReplay repeats a mark while the read of its target fails. The
