@@ -215,30 +215,25 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if row == "unset runtime" {
-					runtimeDir = ""
-				}
 			}
 			home, scratch := t.TempDir(), t.TempDir()
 			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-			if runtimeDir == "" {
-				if err := os.Unsetenv("XDG_RUNTIME_DIR"); err != nil {
-					t.Fatal(err)
-				}
-			}
 			t.Setenv("TMPDIR", scratch)
 			t.Setenv("HOME", home)
 			paths := []string{probe, home, scratch}
+			settings := []string{"runtime probe", "HOME", "TMPDIR"}
 			if row == "unset runtime" {
 				for _, setting := range []string{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 					dir := privateRuntimeFixture(t)
-					if setting != "XDG_RUNTIME_DIR" {
-						t.Setenv(setting, dir)
-					}
+					t.Setenv(setting, dir)
 					if len(directoryNames(t, dir)) != 0 {
 						t.Fatalf("fixture for %s is not empty", setting)
 					}
 					paths = append(paths, dir)
+					settings = append(settings, setting)
+				}
+				if err := os.Unsetenv("XDG_RUNTIME_DIR"); err != nil {
+					t.Fatal(err)
 				}
 			}
 			before := make([][]string, len(paths))
@@ -264,7 +259,7 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			}
 			for i, path := range paths {
 				if after := directoryNames(t, path); !reflect.DeepEqual(before[i], after) {
-					t.Errorf("directory listing changed during the %s credential requests at %s: %v", row, path, after)
+					t.Errorf("directory listing for %s changed during the %s credential requests", settings[i], row)
 				}
 			}
 		})

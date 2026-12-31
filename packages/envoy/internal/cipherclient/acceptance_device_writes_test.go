@@ -20,6 +20,7 @@ const deviceWriteProcess = "TEST_DEVICE_LOGIN_WRITER"
 
 func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	t.Parallel()
+	bunScript := os.Getenv("TEST_DEVICE_LOGIN_BUN_WRITER")
 	const initial = "fixture-initial-refresh"
 	firstRequest := make(chan string, 1)
 	secondRequest := make(chan string, 1)
@@ -31,6 +32,9 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 			return
 		}
 		writer := r.Header.Get("X-Test-Writer")
+		if writer == "" && bunScript != "" {
+			writer = "second"
+		}
 		var observed chan string
 		var release chan struct{}
 		switch writer {
@@ -67,7 +71,7 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	first := startDeviceLoginWriter(t, ctx, "first", path, server.URL)
+	first := startDeviceLoginWriter(t, ctx, "first", path, server.URL, "")
 	select {
 	case got := <-firstRequest:
 		if got != initial {
@@ -77,7 +81,7 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 		t.Fatal("the first process never reached the broker")
 	}
 
-	second := startDeviceLoginWriter(t, ctx, "second", path, server.URL)
+	second := startDeviceLoginWriter(t, ctx, "second", path, server.URL, bunScript)
 	var secondInput string
 	select {
 	case secondInput = <-secondRequest:
@@ -113,7 +117,7 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	}
 }
 
-func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, broker string) *exec.Cmd {
+func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, broker, bunScript string) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -121,6 +125,9 @@ func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, bro
 	}
 	childCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(childCtx, executable, "-test.run=^TestDeviceLoginWriterChild$")
+	if bunScript != "" {
+		cmd = exec.CommandContext(childCtx, "bun", bunScript)
+	}
 	cmd.Env = append(os.Environ(), deviceWriteProcess+"="+writer, "TEST_DEVICE_LOGIN_WRITE_PATH="+path, "TEST_DEVICE_LOGIN_WRITE_BROKER="+broker, "AGENT_SECRETS_TRADE_ATTEMPT_MS=20000")
 	output, err := cmd.StdoutPipe()
 	if err != nil {
