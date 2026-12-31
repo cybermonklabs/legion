@@ -851,11 +851,15 @@ func logLines[T any](r *stepRecordsRig, msg string) []T {
 	return lines
 }
 
-type stepRecordsRead struct {
-	Tasks []struct {
-		Task  string           `json:"task"`
-		Steps []stepRecordRead `json:"steps"`
-	} `json:"items"`
+type stepTaskRead struct {
+	Task  string           `json:"task"`
+	Steps []stepRecordRead `json:"steps"`
+}
+
+type stepRecordsRead wholeList[stepTaskRead]
+
+func (read *stepRecordsRead) UnmarshalJSON(answer []byte) error {
+	return (*wholeList[stepTaskRead])(read).UnmarshalJSON(answer)
 }
 
 type stepRecordRead struct {
@@ -892,7 +896,7 @@ type stepAnswerRead struct {
 
 func (read stepRecordsRead) records() []stepRecordRead {
 	var all []stepRecordRead
-	for _, task := range read.Tasks {
+	for _, task := range read {
 		all = append(all, task.Steps...)
 	}
 	return all

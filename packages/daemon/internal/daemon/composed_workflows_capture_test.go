@@ -191,13 +191,13 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			r.ready(parent.Key)
 			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
 			operations := []string{
-				"POST /api/v2/issues (project ACME, labels [legion], actor session-smoke)",
-				"PATCH /api/v2/issues/" + parent.Key + " (status todo, person smoke)",
+				"POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
+				"PATCH /api/v1/issues/" + parent.Key + " (status todo, person smoke)",
 				"POST /legion/v1/claims/register (actual launched architect's boot token)",
 				"POST /legion/v1/claims/ready (registered architect)",
 				"POST /legion/v1/gates/register (issue " + parent.Key + ", artifact " + parent.PrimaryArtifactID + ", version 1)",
 			}
-			approval := "POST /api/v2/artifacts/" + parent.PrimaryArtifactID + "/reviews (state approved, person smoke)"
+			approval := "POST /api/v1/artifacts/" + parent.PrimaryArtifactID + "/reviews (state approved, person smoke)"
 			if form == "held-parent" {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)
@@ -206,8 +206,8 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			child := r.create(asPerson, childTitle, map[string]any{"parent": parent.Key, "labels": []string{"legion"}})
 			r.setStatus(child.Key, "backlog")
 			operations = append(operations,
-				"POST /api/v2/issues (parent "+parent.Key+", labels [legion], person smoke)",
-				"PATCH /api/v2/issues/"+child.Key+" (status backlog, person smoke)")
+				"POST /api/v1/issues (parent "+parent.Key+", labels [legion], person smoke)",
+				"PATCH /api/v1/issues/"+child.Key+" (status backlog, person smoke)")
 			if form == "ordinary-child" {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)

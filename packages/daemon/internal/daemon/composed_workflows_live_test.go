@@ -164,19 +164,12 @@ func composedReaders(t *testing.T) {
 		t.Fatalf("actual writer CLI exited %d: %s %s", code, out.stdout, out.stderr)
 	}
 	composedCapture(t, "readers-writer-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
-	var documents wholeList[struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
-	}]
-	dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+parent.Key+"/artifacts?limit=200", nil, &documents, asPerson)
-	artifact := ""
-	for _, document := range documents {
-		if document.Slug == "binding-md" {
-			artifact = document.ID
-		}
-	}
-	if artifact == "" {
-		t.Fatal("writer created no binding document")
+	artifact, err := documentWithSlug(parent.Key, "binding-md", func(path string, into any) error {
+		dispatchCallAs(t, r.baseURL, http.MethodGet, path, nil, into, asPerson)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("writer created no binding document: %v", err)
 	}
 
 	versionPath := "/api/v2/artifacts/" + artifact + "/versions/1?include=blocks"

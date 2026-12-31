@@ -55,12 +55,10 @@ type deploymentStepWant struct {
 	result           string
 }
 
-type deploymentStepsRead struct {
-	Tasks []struct {
-		Task  string               `json:"task"`
-		Steps []deploymentStepRead `json:"steps"`
-	} `json:"items"`
-}
+type deploymentStepsRead = wholeList[struct {
+	Task  string               `json:"task"`
+	Steps []deploymentStepRead `json:"steps"`
+}]
 
 type deploymentStepRead struct {
 	stepRecordRead
@@ -85,7 +83,7 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 
 func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymentStepWant, exact bool) error {
 	var records []deploymentStepRead
-	for _, listed := range read.Tasks {
+	for _, listed := range read {
 		records = append(records, listed.Steps...)
 	}
 	for _, w := range want {

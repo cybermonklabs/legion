@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -134,43 +133,6 @@ func dispatchCallAs(t *testing.T, baseURL, method, path string, body, into any, 
 			t.Fatalf("decode the answer to %s %s from %s: %v", method, path, answer, err)
 		}
 	}
-}
-
-type listPage[T any] struct {
-	Items []T  `json:"items"`
-	Total *int `json:"total"`
-	Limit *int `json:"limit"`
-}
-
-type wholeList[T any] []T
-
-func (l *wholeList[T]) UnmarshalJSON(answer []byte) error {
-	var page listPage[T]
-	if err := json.Unmarshal(answer, &page); err != nil {
-		return err
-	}
-	if page.Total == nil || page.Limit == nil {
-		return fmt.Errorf("the answer is no page of a list: %.300s", answer)
-	}
-	if len(page.Items) >= *page.Limit && *page.Total > len(page.Items) {
-		return fmt.Errorf("the page holds %d of %d items and is not the whole list: %.300s", len(page.Items), *page.Total, answer)
-	}
-	*l = page.Items
-	return nil
-}
-
-type pageRows[T any] []T
-
-func (l *pageRows[T]) UnmarshalJSON(answer []byte) error {
-	var page listPage[T]
-	if err := json.Unmarshal(answer, &page); err != nil {
-		return err
-	}
-	if page.Limit == nil {
-		return fmt.Errorf("the answer is no page of a list: %.300s", answer)
-	}
-	*l = page.Items
-	return nil
 }
 
 type scratchActor struct {
@@ -656,56 +618,6 @@ func (r *personHandoverRig) approvalRequest(artifactID string, request map[strin
 		r.t.Fatalf("Dispatch opened no ask for the approval request %v of %s", request, artifactID)
 	}
 	return requested.Ask.ID
-}
-
-func (r *personHandoverRig) writeDocument(key, name, content string) string {
-	t := r.t
-	t.Helper()
-	var uploaded struct {
-		Artifact struct {
-			ID      string `json:"id"`
-			Primary bool   `json:"primary"`
-		} `json:"artifact"`
-	}
-	upload := map[string]any{"name": name, "content": content}
-	if token := r.documentToken(key, name); token != "" {
-		upload["precondition"] = map[string]string{"document": token}
-	}
-	var last []byte
-	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, asPerson)
-		last = answer
-		switch {
-		case status == http.StatusOK || status == http.StatusCreated:
-			if err := json.Unmarshal(answer, &uploaded); err != nil {
-				t.Fatalf("decode the upload of %s to %s from %s: %v", name, key, answer, err)
-			}
-			return true
-		case strings.Contains(string(answer), "which no document holds"):
-			return false
-		}
-		t.Fatalf("Dispatch refused %s on %s: %d %s", name, key, status, answer)
-		return false
-	})
-	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
-		t.Fatalf("Dispatch took %s on %s as %+v (%s); want a document with an id, not the primary one", name, key, uploaded.Artifact, last)
-	}
-	return uploaded.Artifact.ID
-}
-
-func (r *personHandoverRig) documentToken(key, name string) string {
-	r.t.Helper()
-	var documents wholeList[struct {
-		Token string `json:"token"`
-	}]
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key+"/artifacts?slug="+url.QueryEscape(name)+"&include=text", nil, &documents, asSession)
-	if len(documents) == 0 {
-		return ""
-	}
-	if len(documents) > 1 || documents[0].Token == "" {
-		r.t.Fatalf("the text read of %s's document %s = %+v, want one document with its token", key, name, documents)
-	}
-	return documents[0].Token
 }
 
 func specBlock(key, id string) string {
