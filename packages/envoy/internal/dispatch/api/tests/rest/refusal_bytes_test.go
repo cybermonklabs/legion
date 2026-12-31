@@ -61,7 +61,9 @@ var (
 	upstreamTextReplaced        = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 16247}
 	brokerMalformedCodeReplaced = messageChange{Kind: "fixed message and declared code in place of the broker's malformed code (R2, R7)", PullRequest: 16247}
 	brokerPageReplaced          = messageChange{Kind: "fixed message and declared code in place of the broker's page, which has no code (R2, R7)", PullRequest: 16247}
+	testHookTextReplaced        = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
 	limitedTokenRoutesNamed     = messageChange{Kind: "limited-token message", PullRequest: 6997}
+	introspectionRoutesNamed    = messageChange{Kind: "limited-token message", PullRequest: 10744}
 	parentStatusRuleRestated    = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
 )
 
@@ -924,18 +926,17 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 	rig.Broker.Says(deploys, apitest.DeploysOnlyToken(rig.Caller.Jkt))
 	rows.RecordChanged(t, limitedTokenRoutesNamed, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.Send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil))
 	rows.RecordChanged(t, limitedTokenRoutesNamed, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.Send(t, rig.ApproveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}))
-	rows.Record(t, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.Send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}))
-	for _, row := range []struct {
-		name, method, path string
-		body               any
-	}{
-		{"v1/deploys-only-token", http.MethodGet, "/api/v1/issues/NOPE-1", nil},
-		{"v2/deploys-only-token", http.MethodGet, "/api/v2/issues/NOPE-1", nil},
-		{"ws/deploys-only-token", http.MethodGet, "/ws/live", nil},
-		{"v1/deploys-recorder-ownership", http.MethodPost, "/api/v1/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
-		{"v2/deploys-recorder-ownership", http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
+	rows.RecordChanged(t, introspectionRoutesNamed, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.Send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}))
+	for name, path := range map[string]string{
+		"v1/deploys-only-token": "/api/v1/issues/NOPE-1",
+		"v2/deploys-only-token": "/api/v2/issues/NOPE-1",
+		"ws/deploys-only-token": "/ws/live",
 	} {
-		rows.Record(t, row.name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, row.method, row.path, row.body))
+		rows.RecordChanged(t, introspectionRoutesNamed, name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, http.MethodGet, path, nil))
+	}
+	for _, version := range []string{"v1", "v2"} {
+		rows.Record(t, version+"/deploys-recorder-ownership", apicode.DeploysOnlyToken.Name(), http.StatusForbidden,
+			rig.Send(t, deploys, http.MethodPost, "/api/"+version+"/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)))
 	}
 }
 
@@ -1016,8 +1017,8 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+hooked+"/ask-attributes", nil, "alice")
 	v1Response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+hooked+"/_test/ask-attributes", nil, "alice")
 	api.ServerDepsForTest(served).Docs = originalDocs
-	rows.RecordChanged(t, upstreamTextReplaced, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response)
-	rows.RecordChanged(t, upstreamTextReplaced, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response)
+	rows.RecordChanged(t, testHookTextReplaced, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response)
+	rows.RecordChanged(t, testHookTextReplaced, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response)
 
 	frame := map[string]any{"responding": true}
 	v1Stream := "/api/v1/agents/" + apitest.PlannerSessionID + "/stream/_test/publish?as=responder"

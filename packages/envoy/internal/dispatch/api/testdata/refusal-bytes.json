@@ -991,7 +991,11 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v1/deploys-recorder-ownership": {
     "status": 403,
@@ -1278,7 +1282,11 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v1/result-check-run-not-shown": {
     "status": 403,
@@ -1404,7 +1412,7 @@
     "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
+      "pull_request": 11667
     }
   },
   "v1/test-hook-stream-unavailable": {
@@ -2025,7 +2033,11 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v2/deploys-recorder-ownership": {
     "status": 403,
@@ -2324,7 +2336,7 @@
     "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
+      "pull_request": 11667
     }
   },
   "v2/test-hook-stream-unavailable": {
@@ -2365,6 +2377,10 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   }
 }
