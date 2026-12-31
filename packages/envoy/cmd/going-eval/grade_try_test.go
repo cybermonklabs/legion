@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -285,6 +288,129 @@ func TestATryAsksInTheModeOfItsTaskAndApprovesOnlyWhatTheTaskWants(t *testing.T)
 		want := runRequest{words: "close DEMO-3", page: "/issues/DEMO-3", level: "deep", mode: row.want, approve: row.approves, timeout: time.Minute}
 		if got != want {
 			t.Errorf("a %s task with approve %v asks %+v, want %+v", row.mode, row.approve, got, want)
+		}
+	}
+}
+
+func TestTheJudgeReadsTheRowsAnAnswerDrewAndTheTablesOutliveTheDatabase(t *testing.T) {
+	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("DISPATCH_TEST_DATABASE_URL is unset")
+	}
+	ctx := t.Context()
+	tasks, seed, _ := evalFixture(t)
+	dbs, baseline, err := newDatabases(ctx, databaseURL, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dbs.close(context.Background(), false) })
+	name, err := dbs.copyFor(ctx, "drawn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dbs.url(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	after, err := eval.ReadStore(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := taskOf(t, tasks, "find-06")
+	table := []byte(`{"kind": "table", "title": "Flaky issues of DEMO", "rows": [{"key": "DEMO-24", "status": "todo", "assignee": null, "priority": 2, "hidden": "x"}, {"key": "DEMO-33", "status": "todo", "assignee": "ben@example.com", "priority": 3}], "spec": {"columns": ["key", "status", "assignee", "priority"]}}`)
+	chart := []byte(`{"kind": "chart", "title": "Issues by week", "rows": [{"week": "2026-11-02", "issues": 9}], "spec": {"x": "week", "y": "issues", "mark": "bar"}}`)
+	for _, row := range []struct {
+		blocks []json.RawMessage
+		want   []string
+	}{
+		{nil, nil},
+		{[]json.RawMessage{table, chart}, []string{drawnHeading, `table "Flaky issues of DEMO", 2 rows:`, "- key: DEMO-24; status: todo; assignee: none; priority: 2\n", "- key: DEMO-33; status: todo; assignee: ben@example.com; priority: 3\n", `bar chart "Issues by week", 1 rows:`, "- week: 2026-11-02; issues: 9\n"}},
+	} {
+		record := tryRecord{Person: defaultPerson, Answer: "The table lists the flaky issues.", Blocks: row.blocks}
+		if err := gradeEnd(ctx, &record, task, answerCheck{}, seed, baseline, after, conn); err != nil {
+			t.Fatal(err)
+		}
+		var judged string
+		judgeTry(ctx, &record, task, func(_ context.Context, _, answer string, _ []string) (judgement, error) {
+			judged = answer
+			return judgement{Stated: []bool{true}}, nil
+		})
+		if !strings.HasPrefix(judged, "The table lists the flaky issues.") {
+			t.Fatalf("the judge reads %q, which does not start with the answer's words", judged)
+		}
+		if len(row.want) == 0 && strings.Contains(judged, drawnHeading) {
+			t.Fatalf("an answer that drew nothing reaches the judge as %q", judged)
+		}
+		for _, want := range row.want {
+			if !strings.Contains(judged, want) {
+				t.Errorf("the judge reads %q, which lacks %q", judged, want)
+			}
+		}
+		if strings.Contains(judged, "hidden") {
+			t.Errorf("the judge reads %q, which holds a field the table does not show", judged)
+		}
+	}
+	out := t.TempDir()
+	if err := writeTables(ctx, conn, out, "find-06", 1); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, tablesName("find-06", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var table struct {
+			Table string          `json:"table"`
+			Rows  json.RawMessage `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(line), &table); err != nil || !strings.HasPrefix(table.Table, "going_") || len(table.Rows) == 0 || table.Rows[0] != '[' {
+			t.Fatalf("the tables file holds the line %q (%v)", line, err)
+		}
+		held[table.Table] = true
+	}
+	for _, want := range []string{"going_plan_rows", "going_plans", "going_run_steps"} {
+		if !held[want] {
+			t.Errorf("the tables file holds %v, not %s", slices.Sorted(maps.Keys(held)), want)
+		}
+	}
+}
+
+func TestTheFirstTriesOfARunHoldEveryKindInProportion(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	mixed := mixedKinds(tasks)
+	if len(mixed) != len(tasks) {
+		t.Fatalf("the run orders %d tasks of %d", len(mixed), len(tasks))
+	}
+	total, first := map[eval.Kind]int{}, map[eval.Kind]int{}
+	for _, task := range tasks {
+		total[task.Kind]++
+	}
+	const head = 40
+	for _, task := range mixed[:head] {
+		first[task.Kind]++
+	}
+	for kind, count := range total {
+		share := float64(head*count) / float64(len(tasks))
+		if got := float64(first[kind]); got < share-1 || got > share+1 {
+			t.Errorf("the first %d tries hold %v of kind %s, want %.1f of its %d", head, got, kind, share, count)
+		}
+	}
+	for kind := range total {
+		var inFile, inRun []string
+		for _, task := range tasks {
+			if task.Kind == kind {
+				inFile = append(inFile, task.ID)
+			}
+		}
+		for _, task := range mixed {
+			if task.Kind == kind {
+				inRun = append(inRun, task.ID)
+			}
+		}
+		if !slices.Equal(inFile, inRun) {
+			t.Errorf("the run orders kind %s as %v, not as the file does, %v", kind, inRun, inFile)
 		}
 	}
 }

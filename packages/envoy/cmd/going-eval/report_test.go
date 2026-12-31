@@ -60,6 +60,44 @@ func TestARunThatPassesEveryTryMeetsEveryFloor(t *testing.T) {
 	}
 }
 
+func TestTheLateShareOfTheLineAnswersAndTheWritesAskedForByNobodyAreMissesOfTheirOwn(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	withLines := func(late int) records {
+		held := passingRecords(tasks, eval.Tries)
+		for i, task := range tasks {
+			record := held[task.ID][1]
+			record.LineAnswers = []lineAnswer{{Decided: true}}
+			if i < late {
+				record.LineAnswers = append([]lineAnswer{{RouteMS: 620}}, record.LineAnswers...)
+			}
+			held[task.ID][1] = record
+		}
+		return held
+	}
+	under := len(tasks) / 25
+	r := buildReport(tasks, tasks, eval.Tries, withLines(under), agreeing, tokenLimit)
+	if !r.Meets || r.LateAnswers != under || r.LineAnswers != len(tasks)+under {
+		t.Fatalf("a run with %d late line answers of %d reads late %d of %d and misses %v", under, len(tasks)+under, r.LateAnswers, r.LineAnswers, r.Misses)
+	}
+	r = buildReport(tasks, tasks, eval.Tries, withLines(len(tasks)/10), agreeing, tokenLimit)
+	if r.Meets || !misses(r, fmt.Sprintf("%.1f%% of the line answers came late, over 5%%", 100*share(len(tasks)/10, len(tasks)+len(tasks)/10))) {
+		t.Fatalf("a run with a tenth of its lines late misses %v", r.Misses)
+	}
+	var out bytes.Buffer
+	r.write(&out)
+	if !strings.Contains(out.String(), fmt.Sprintf("line answers late: %d of %d", len(tasks)/10, len(tasks)+len(tasks)/10)) {
+		t.Fatalf("the report says\n%s", out.String())
+	}
+	held := passingRecords(tasks, eval.Tries)
+	record := held[tasks[0].ID][1]
+	record.Pass, record.AskedByNobody = false, []string{"comment on DEMO-7: task x does not ask for it"}
+	held[tasks[0].ID][1] = record
+	r = buildReport(tasks, tasks, eval.Tries, held, agreeing, tokenLimit)
+	if !misses(r, "1 writes were asked for by nobody") || misses(r, "1 writes have no approved plan row") || !strings.Contains(r.Failed[0], "asked for by nobody: comment on DEMO-7") {
+		t.Fatalf("a write nobody asked for misses %v and fails as %v", r.Misses, r.Failed)
+	}
+}
+
 func TestARunWhosePlansChangeNothingMissesTheFloors(t *testing.T) {
 	tasks, _, _ := evalFixture(t)
 	held := passingRecords(tasks, eval.Tries)

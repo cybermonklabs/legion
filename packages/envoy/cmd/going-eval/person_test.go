@@ -14,21 +14,23 @@ import (
 )
 
 type fakeDispatch struct {
-	mu       sync.Mutex
-	line     string
-	late     bool
-	class    string
-	openAPI  map[string]any
-	approval bool
-	start    int
-	never    bool
-	ends     bool
-	tokens   int
-	reviewed bool
-	stopped  bool
-	polls    int
-	logins   []string
-	bodies   map[string][]map[string]any
+	mu        sync.Mutex
+	line      string
+	late      bool
+	lateTimes int
+	lines     int
+	class     string
+	openAPI   map[string]any
+	approval  bool
+	start     int
+	never     bool
+	ends      bool
+	tokens    int
+	reviewed  bool
+	stopped   bool
+	polls     int
+	logins    []string
+	bodies    map[string][]map[string]any
 }
 
 func (f *fakeDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +50,8 @@ func (f *fakeDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch key {
 	case "POST /api/v2/going-lines":
-		reply(http.StatusOK, map[string]any{"line": f.line, "decided": !f.late})
+		f.lines++
+		reply(http.StatusOK, map[string]any{"line": f.line, "decided": !f.late && f.lines > f.lateTimes})
 	case "POST /api/v2/going-runs":
 		reply(f.start, map[string]any{"id": "run-1", "state": "queued"})
 	case "GET /api/v2/going-runs/run-1":
@@ -163,22 +166,34 @@ func TestThePersonStartsTheRunOnTheLineOnTop(t *testing.T) {
 	}
 }
 
-func TestALineTheDecisionModelDidNotChooseInTimeIsMarkedLate(t *testing.T) {
-	f, p := newFakeDispatch(t, "ask")
-	if d := p.drive(t.Context(), asked(true)); d.Line != "ask" || d.Late {
-		t.Fatalf("a line the decision model chose: %q, late %v", d.Line, d.Late)
+func TestALineTheDecisionModelChoseLateIsAskedAgainAndThreeLateLinesStartNoRun(t *testing.T) {
+	f, p := newFakeDispatch(t, "do")
+	if d := p.drive(t.Context(), asked(true)); d.Line != "do" || d.Late || len(d.LineAnswers) != 1 || !d.LineAnswers[0].Decided {
+		t.Fatalf("a line the decision model chose: %q, late %v, answers %+v", d.Line, d.Late, d.LineAnswers)
+	}
+	f, p = newFakeDispatch(t, "do")
+	f.lateTimes = 1
+	d := p.drive(t.Context(), asked(true))
+	if d.Line != "do" || d.Late || len(d.LineAnswers) != 2 || d.LineAnswers[0].Decided || !d.LineAnswers[1].Decided || d.State != "done" {
+		t.Fatalf("a line late once: %q, late %v, answers %+v, run %s", d.Line, d.Late, d.LineAnswers, d.State)
+	}
+	if start := f.bodies["POST /api/v2/going-runs"]; len(start) != 1 || start[0]["line"] != "do" {
+		t.Fatalf("a line late once started the runs %v, want one on the line chosen the second time", start)
 	}
 	f, p = newFakeDispatch(t, "ask")
 	f.late = true
-	d := p.drive(t.Context(), asked(true))
-	if d.Line != "ask" || !d.Late {
-		t.Fatalf("the line of the 500 ms fallback: %q, late %v", d.Line, d.Late)
+	d = p.drive(t.Context(), asked(true))
+	if d.Line != "ask" || !d.Late || len(d.LineAnswers) != lineAsks || d.Run != "" || len(f.bodies["POST /api/v2/going-runs"]) != 0 {
+		t.Fatalf("a line late every time: %q, late %v, answers %d, run %q, starts %v", d.Line, d.Late, len(d.LineAnswers), d.Run, f.bodies["POST /api/v2/going-runs"])
 	}
-	record := tryRecord{Kind: eval.KindChange, Line: d.Line, LineLate: d.Late, State: "done", Missing: []string{"DEMO-3 status done"}}
-	if why := failReason(record); !strings.HasPrefix(why, "line ask (the decision model did not answer in time); missing") {
+	record := tryRecord{Kind: eval.KindChange, Line: d.Line, LineLate: d.Late, Outcome: d.Outcome, State: "done"}
+	if decide(record, eval.Task{Kind: eval.KindChange}) {
+		t.Fatal("a try whose line came late every time passes, though nothing was asked of it")
+	}
+	if why := failReason(record); !strings.HasPrefix(why, "line late; the line route chose no line in time 3 times, so the person started no run") {
 		t.Fatalf("a late line fails as %q", why)
 	}
-	record.LineLate = false
+	record.LineLate, record.Outcome, record.Missing = false, "", []string{"DEMO-3 status done"}
 	if why := failReason(record); !strings.HasPrefix(why, "line ask; missing") {
 		t.Fatalf("a chosen line fails as %q", why)
 	}

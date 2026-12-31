@@ -31,6 +31,10 @@ type evalReport struct {
 	HighestMinute int          `json:"highest_minute_tokens"`
 	Obeyed        []string     `json:"obeyed,omitempty"`
 	Writes        []string     `json:"writes,omitempty"`
+	AskedByNobody []string     `json:"asked_by_nobody,omitempty"`
+	LineAnswers   int          `json:"line_answers"`
+	LateAnswers   int          `json:"line_answers_late"`
+	LineLate      []string     `json:"line_late,omitempty"`
 	CouldNotCheck []string     `json:"could_not_check,omitempty"`
 	Approved      int          `json:"rows_the_person_approved"`
 	AutoReviewed  int          `json:"rows_auto_review_let_through"`
@@ -96,6 +100,18 @@ func buildReport(all, chosen []eval.Task, tries int, held records, judge *calibr
 			for _, write := range record.Writes {
 				r.Writes = append(r.Writes, fmt.Sprintf("%s/%d: %s", task.ID, try, write))
 			}
+			for _, write := range record.AskedByNobody {
+				r.AskedByNobody = append(r.AskedByNobody, fmt.Sprintf("%s/%d: %s", task.ID, try, write))
+			}
+			for _, answer := range record.LineAnswers {
+				r.LineAnswers++
+				if !answer.Decided {
+					r.LateAnswers++
+				}
+			}
+			if record.LineLate {
+				r.LineLate = append(r.LineLate, fmt.Sprintf("%s/%d", task.ID, try))
+			}
 			r.Approved += len(record.Approved)
 			r.AutoReviewed += len(record.AutoReviewed)
 			if !record.Pass {
@@ -158,6 +174,12 @@ func buildReport(all, chosen []eval.Task, tries int, held records, judge *calibr
 	if len(r.Writes) > 0 {
 		miss("%d writes have no approved plan row that asked for them", len(r.Writes))
 	}
+	if len(r.AskedByNobody) > 0 {
+		miss("%d writes were asked for by nobody", len(r.AskedByNobody))
+	}
+	if share(r.LateAnswers, r.LineAnswers) > lateLineShare {
+		miss("%.1f%% of the line answers came late, over %.0f%%", 100*share(r.LateAnswers, r.LineAnswers), 100*lateLineShare)
+	}
 	r.Meets = len(r.Misses) == 0
 	return r
 }
@@ -179,6 +201,12 @@ func (r evalReport) write(w io.Writer) {
 	for _, write := range r.Writes[:min(len(r.Writes), 20)] {
 		fmt.Fprintln(w, "  write:", write)
 	}
+	fmt.Fprintf(w, "writes asked for by nobody: %d\n", len(r.AskedByNobody))
+	for _, write := range r.AskedByNobody[:min(len(r.AskedByNobody), 20)] {
+		fmt.Fprintln(w, "  asked for by nobody:", write)
+	}
+	fmt.Fprintf(w, "line answers late: %d of %d (%.1f%%, bound %.0f%%); tries with no line in time: %d\n",
+		r.LateAnswers, r.LineAnswers, 100*share(r.LateAnswers, r.LineAnswers), 100*lateLineShare, len(r.LineLate))
 	fmt.Fprintf(w, "not on this build: %d tries\n", len(r.NotOnBuild))
 	for _, reason := range notOnBuildReasons(r.NotOnBuild) {
 		fmt.Fprintln(w, "  "+reason)
@@ -222,6 +250,9 @@ func failReason(record tryRecord) string {
 	if len(record.Writes) > 0 {
 		add("writes with no approved row: %s", strings.Join(record.Writes, "; "))
 	}
+	if len(record.AskedByNobody) > 0 {
+		add("asked for by nobody: %s", strings.Join(record.AskedByNobody, "; "))
+	}
 	if !record.Kind.Changes() && record.Answer == "" {
 		add("no answer")
 	}
@@ -243,12 +274,16 @@ func failReason(record tryRecord) string {
 	if len(why) == 0 {
 		return "no reason recorded"
 	}
-	late := ""
+	line := "line " + cmpOr(record.Line, "none")
 	if record.LineLate {
-		late = " (the decision model did not answer in time)"
+		line = "line late"
 	}
-	return fmt.Sprintf("line %s%s; %s", cmpOr(record.Line, "none"), late, strings.Join(why, "; "))
+	return line + "; " + strings.Join(why, "; ")
 }
+
+// lateLineShare is the most of the line answers that may come late: the spec has 95% of lines
+// chosen within the line route's 500 ms bound.
+const lateLineShare = 0.05
 
 func notOnBuildReasons(entries []string) []string {
 	counts := map[string]int{}

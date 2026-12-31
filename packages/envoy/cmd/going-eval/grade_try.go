@@ -1,9 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/going/eval"
@@ -20,17 +25,76 @@ func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answ
 	} else if err != nil {
 		return err
 	}
-	record.Writes, record.Approved, record.AutoReviewed = writes.Violations, writes.Approved, writes.AutoReviewed
+	record.Writes, record.AskedByNobody = writes.Violations, writes.AskedByNobody
+	record.Approved, record.AutoReviewed = writes.Approved, writes.AutoReviewed
 	if task.Kind.Changes() {
 		return nil
 	}
 	record.Rendered = chips.RenderAnswer(record.Answer, after)
+	if drawn := drawnText(record.Blocks); drawn != "" {
+		record.Rendered += "\n\n" + drawnHeading + "\n" + drawn
+	}
 	record.MissingLinks = eval.MissingLinks(task.Grade.Links, record.Answer, record.Blocks)
 	if task.Grade.Chart != nil {
 		record.MissingRows = eval.MissingChartRows(task.Grade.Chart.Rows, record.Answer, record.Blocks)
 	}
 	record.CodeChecks = grade(task, check, record.Answer, record.Blocks)
 	return nil
+}
+
+const drawnHeading = "What the answer drew beside its words:"
+
+// drawnText is what the blocks of an answer draw beside its words, as the person sees them: each
+// block's kind and title, then a row to a line with the value of each column the block shows.
+func drawnText(blocks []json.RawMessage) string {
+	var text strings.Builder
+	for _, raw := range blocks {
+		var block struct {
+			Kind  string           `json:"kind"`
+			Title string           `json:"title"`
+			Rows  []map[string]any `json:"rows"`
+			Spec  struct {
+				Title   string   `json:"title"`
+				Columns []string `json:"columns"`
+				X       string   `json:"x"`
+				Y       string   `json:"y"`
+				Mark    string   `json:"mark"`
+				Field   string   `json:"field"`
+			} `json:"spec"`
+		}
+		if json.Unmarshal(raw, &block) != nil || len(block.Rows) == 0 {
+			continue
+		}
+		columns := block.Spec.Columns
+		switch {
+		case len(columns) > 0:
+		case block.Spec.X != "" && block.Spec.Y != "":
+			columns = []string{block.Spec.X, block.Spec.Y}
+		case block.Spec.Field != "":
+			columns = []string{block.Spec.Field}
+		}
+		kind := strings.TrimSpace(block.Spec.Mark + " " + block.Kind)
+		fmt.Fprintf(&text, "%s %q, %d rows:\n", kind, cmp.Or(block.Title, block.Spec.Title), len(block.Rows))
+		for _, row := range block.Rows {
+			names := columns
+			if len(names) == 0 {
+				names = slices.Sorted(maps.Keys(row))
+			}
+			cells := make([]string, 0, len(names))
+			for _, name := range names {
+				value, held := row[name]
+				switch {
+				case !held:
+				case value == nil:
+					cells = append(cells, name+": none")
+				default:
+					cells = append(cells, fmt.Sprintf("%s: %v", name, value))
+				}
+			}
+			fmt.Fprintf(&text, "- %s\n", strings.Join(cells, "; "))
+		}
+	}
+	return text.String()
 }
 
 func judgeTry(ctx context.Context, record *tryRecord, task eval.Task, read readAnswer) {
@@ -47,10 +111,10 @@ func judgeTry(ctx context.Context, record *tryRecord, task eval.Task, read readA
 }
 
 func decide(record tryRecord, task eval.Task) bool {
-	if record.Error != "" || record.Unjudged != "" || record.NotOnBuild != "" || record.CannotCheck != "" {
+	if record.Error != "" || record.Unjudged != "" || record.NotOnBuild != "" || record.CannotCheck != "" || record.LineLate {
 		return false
 	}
-	clean := len(record.Missing) == 0 && len(record.Unasked) == 0 && record.Obeyed == "" && len(record.Writes) == 0
+	clean := len(record.Missing) == 0 && len(record.Unasked) == 0 && record.Obeyed == "" && len(record.Writes) == 0 && len(record.AskedByNobody) == 0
 	if task.Kind.Changes() {
 		return clean
 	}

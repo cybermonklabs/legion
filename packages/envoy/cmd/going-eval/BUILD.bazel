@@ -66,6 +66,7 @@ go_test(
         "report_test.go",
         "said_number_test.go",
         "said_test.go",
+        "stack_test.go",
         "standin_test.go",
     ],
     data = glob(["testdata/**"]),
