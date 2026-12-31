@@ -85,7 +85,7 @@ test("on a child issue whose tree is empty, or whose read is in flight, the swit
   ]).toEqual([true, false, true, false, true]);
 });
 
-test("on the Spec, Verification and Decisions tabs the switch keeps today's margin unless the tree holds a requirement or the issue has no spec document", () => {
+test("in the Spec, Verification and Decisions views the switch keeps today's margin wherever the written document is drawn, beside a requirement of the tree too, and draws none where the issue has no written spec", () => {
   const known = (specSize: number, nodes: ReturnType<typeof sampleNodes> | undefined) => {
     const client = new QueryClient();
     client.setQueryData(issueQuery(KEY).queryKey, {
@@ -111,15 +111,21 @@ test("on the Spec, Verification and Decisions tabs the switch keeps today's marg
       draws(DESKTOP_WIDTH, path, known(40, undefined)),
       draws(DESKTOP_WIDTH, path, known(40, sampleNodes())),
       draws(DESKTOP_WIDTH, path, known(0, [])),
-    ]).toEqual([true, true, true, false, false]);
+    ]).toEqual([true, true, true, true, false]);
   }
 });
 
-test("with no stored choice, the rule draws the tree, and no margin, on an issue with no parent that is not done; a child or a done issue keeps today's margin, and so do the views where the tree holds no work", () => {
+test("with no stored choice, the rule draws the tree, and no margin, on an issue with no parent that is not done; a child or a done issue keeps today's margin, and so do the views where the tree holds no work and a spec is written; with no written spec the views draw the tree, and no margin", () => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
-  const known = (parent: string | null, closedAt: string | null) => {
+  const known = (parent: string | null, closedAt: string | null, specSize?: number) => {
     const client = new QueryClient();
     client.setQueryData(issueQuery(KEY).queryKey, {
+      ...(specSize === undefined
+        ? {}
+        : {
+            artifacts: [{ id: "spec-1", versions: [{ number: 1, size: specSize }] }],
+            primary_artifact_id: "spec-1",
+          }),
       closed_at: closedAt,
       key: KEY,
       parent,
@@ -132,6 +138,7 @@ test("with no stored choice, the rule draws the tree, and no margin, on an issue
     draws(DESKTOP_WIDTH, conversation, known("CORE-0", null)),
     draws(DESKTOP_WIDTH, conversation, known(null, "2026-12-20T10:00:00Z")),
     draws(DESKTOP_WIDTH, `${conversation}?conversation=today`, known(null, null)),
+    draws(DESKTOP_WIDTH, `/issues/${KEY}/spec`, known(null, null, 40)),
     draws(DESKTOP_WIDTH, `/issues/${KEY}/spec`, known(null, null)),
-  ]).toEqual([false, true, true, true, true]);
+  ]).toEqual([false, true, true, true, true, false]);
 });

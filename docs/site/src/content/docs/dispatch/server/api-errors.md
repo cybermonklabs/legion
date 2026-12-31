@@ -21,6 +21,7 @@ The Legion daemon ends some outbox rows by status and code together, for example
 It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
+The answer for a missing route carries it too.
 
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
 The wait is the reconciliation period, not a promise that the index finishes by then.
