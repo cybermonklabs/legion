@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -696,7 +697,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							listing = &st
 						}
 						if inStreamTransaction {
-							if tempWritten, diskSorts := planSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+							if tempWritten, diskSorts := apitest.PlanSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
 								t.Errorf("Scale(%d): under %v a statement of the stream writes %.0f temporary blocks and sorts on disk %d times, want none:\n%s", n, streamSettings, tempWritten, diskSorts, st.Sql)
 							}
 						}
@@ -894,31 +895,6 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 	recomputePriorityProjections(t, database)
 }
 
-func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
-	t.Helper()
-	type node struct {
-		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		SortSpaceType     string  `json:"Sort Space Type"`
-		Plans             []node  `json:"Plans"`
-	}
-	var root node
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the plan: %v", err)
-	}
-	diskSorts := 0
-	var walk func(node)
-	walk = func(n node) {
-		if n.SortSpaceType == "Disk" {
-			diskSorts++
-		}
-		for _, child := range n.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return root.TempWrittenBlocks, diskSorts
-}
-
 func heapBytes(name string) uint64 {
 	samples := []metrics.Sample{{Name: name}}
 	metrics.Read(samples)
@@ -960,11 +936,13 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
-// takes its two heaps from the line "streamed heap delta: Scale(7558)=".
+// takes its two heaps from the line "streamed heap delta: Scale(7558)=", and the listings' times and
+// bytes from their request lines, so the test writes those to stderr, where runTests discards them.
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	scales := requireIssueListScales(t)
+	testcleanup.Add(t, accesslog.SetOutput(os.Stderr))
 	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
 	step := func() {

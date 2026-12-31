@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -76,9 +77,9 @@ type ArtifactReferences struct {
 // value tuple (graphstore.FrameTuple): its sequence in the run, its name (contracts.GoingEvent*)
 // and its payload, the data the stream writes under that name.
 type GraphFrame struct {
-	Sequence int            `json:"sequence"`
-	Name     string         `json:"name"`
-	Data     map[string]any `json:"data"`
+	Sequence int                        `json:"sequence"`
+	Name     string                     `json:"name"`
+	Data     map[string]json.RawMessage `json:"data"`
 }
 
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's

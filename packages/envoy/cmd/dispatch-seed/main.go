@@ -50,8 +50,8 @@
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --stored-questions reads asks from stdin and writes each one's question, with its event, the
-// event's keyword version, its parts and their windows, and nothing else (StoreQuestions), for
-// loadgen seed-asks, which seeds through Dispatch's routes questions the create's cap would refuse.
+// event's keyword version and its parts, and nothing else (StoreQuestions), for loadgen seed-asks,
+// which seeds through Dispatch's routes questions the create's cap would refuse.
 // --database-url-file names a file that holds the database's URL, in place of --database-url.
 package main
 
@@ -72,6 +72,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -91,7 +92,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
-	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version, its parts and their windows, as an ask written before the cap holds it; nothing else is written")
+	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
@@ -182,7 +183,9 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
+// migration it runs that function's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -218,55 +221,73 @@ func Seed(ctx context.Context, options Options) error {
 	})
 }
 
-var laterObjects = []struct {
-	name, held, drop string
-	migration        int
-}{
-	{
-		name: "the view document_block_history", migration: 20261228084004,
-		held: `select to_regclass('public.document_block_history') is not null`,
-		drop: `drop view if exists public.document_block_history`,
-	},
-	{
-		name: "the view document_block_text_store", migration: 20261229010500,
-		held: `select to_regclass('public.document_block_text_store') is not null`,
-		drop: `drop view if exists public.document_block_text_store`,
-	},
-	{
-		name: "the functions of an owner's queued windows", migration: 20261230112300,
-		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
-		drop: `drop function if exists public.embedding_queue_drop_windows(text, text, text[]);
-			drop function if exists public.embedding_queue_windows(text, text)`,
-	},
+type laterObject struct {
+	kind, name, arguments string
+	migration             int
 }
 
-// withLaterObjects runs fill on a database that holds what the block index and the writer of windows
-// use and an older schema has not. It makes each such object from its migration's own file and
-// drops it after fill, whatever fill answers: the migration would refuse a database that holds it
-// already.
+var laterObjects = []laterObject{
+	{"view", "public.document_block_history", "", 20261228084004},
+	{"view", "public.document_block_text_store", "", 20261229010500},
+	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+}
+
+func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
+	if o.kind == "view" {
+		return schemaCarriesTable(ctx, database, o.name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
+		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
+	}
+	return held, nil
+}
+
+func (o laterObject) statements() (string, error) {
+	text, err := store.MigrationText(o.migration)
+	if err != nil || o.kind == "view" {
+		return text, err
+	}
+	var own []string
+	for _, statement := range pgmigrate.Statements(text) {
+		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+			own = append(own, statement)
+		}
+	}
+	if len(own) != 2 {
+		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	}
+	return strings.Join(own, ";\n"), nil
+}
+
 func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	for _, later := range laterObjects {
-		var held bool
-		if err := database.Pool.QueryRow(ctx, later.held).Scan(&held); err != nil {
-			return fmt.Errorf("look for %s: %w", later.name, err)
+	var made []laterObject
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, object := range made {
+			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
+			}
+		}
+	}()
+	for _, object := range laterObjects {
+		held, err := object.held(ctx, database)
+		if err != nil {
+			return err
 		}
 		if held {
 			continue
 		}
-		made, readErr := store.MigrationText(later.migration)
-		if readErr != nil {
-			return readErr
+		statements, err := object.statements()
+		if err != nil {
+			return err
 		}
-		defer func() {
-			dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if _, dropErr := database.Pool.Exec(dropping, later.drop); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's own copy of %s: %w", later.name, dropErr))
-			}
-		}()
-		if _, err := database.Pool.Exec(ctx, made); err != nil {
-			return fmt.Errorf("make %s for the seed: %w", later.name, err)
+		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
+		made = append(made, object)
 	}
 	return fill()
 }
