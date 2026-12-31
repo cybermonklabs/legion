@@ -1146,14 +1146,12 @@ What each part is for:
   `legion.issue` and `legion.role` after them, so each launch's attributes name the issue it
   serves. A launch of an issue's role carries `legion.repository` after its role: the repository
   of the launch's task, or the issue's for a launch without a task, as `owner/name` in lower case
-  (`legion.repository=acme/widgets` once decoded). It is in lower case whatever case GitHub gives
-  the name, since an issue's record holds GitHub's spelling and a task's placement Dispatch's lower
-  case, and one repository is one value. After a configured rename (`repository_renames`), the
-  rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume,
-  and a task's placement names the old name for as long as Dispatch does; the value names the new
-  name once the rename pass's own reading confirms that GitHub serves the repository under it, and
-  the old one until then. A launch
-  in an arm of one of the project's experiments carries `legion.arms` after
+  (`legion.repository=acme/widgets` once decoded).
+  It is lowered because an issue's record holds GitHub's spelling, a task's placement holds
+  Dispatch's lower case, and one repository is one value.
+  A launch that works a configured rename's old name (`repository_renames`) names the new one only
+  once the rename pass's own reading confirms that GitHub serves the repository under it.
+  A launch in an arm of one of the project's experiments carries `legion.arms` after
   those: one `<experiment>:<variant>` for each arm it runs with all the overlays of
   (`legion.arms=memory:memory` once decoded), and none for an arm the pod it keeps holds only
   some or none of the overlays of, so each model call says which arm's files it ran with. The agent
