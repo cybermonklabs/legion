@@ -99,10 +99,12 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 
 // TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest reads the recipient of a failure at a head of pull
 // request reloadFailurePull. The tester that merges unmerged work hears of it rather than another tester of the same
-// work; a running implementer of another pull request does not take it; work that reaches the merging tester through
-// an unmerged joiner has no implementer either, while a joiner that merges itself is the head's implementer; delegated
-// work that names no merge choice is delivered by the reviewer that merges it; and a merger of another pull request
-// holds no notice back.
+// work; an implementer of another pull request, running or bound there in the plan, does not take it; a delivery on
+// another pull request leaves the notice to this one's tester; work that reaches the merging tester through an unmerged
+// joiner, or through a joiner that needs its replacement's key, has no implementer either, while a joiner that merges
+// itself is the head's implementer before the input it carries; delegated work that names no merge choice is delivered
+// by the reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once;
+// and only a merger with a session on this pull request holds the notice back.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -110,6 +112,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		definition dispatch.WorkflowTask
 		commit     string
 		onPull     int
+		replaced   bool
 	}
 	merges := func(merges bool) *bool { return &merges }
 	for _, row := range []struct {
@@ -126,22 +129,41 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "elsewhere", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull + 1},
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureOtherHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"work"}, Merges: merges(true)}}}},
+		{name: "an unstarted implementer bound to another pull request", role: "tester", slots: []string{"deliver"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "elsewhere", Role: "implementer", Merges: merges(true), Repository: liveRepo, PullRequest: reloadFailurePull + 1}},
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureOtherHead},
+			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"work"}, Merges: merges(true)}}}},
+		{name: "a delivery on another pull request", role: "tester", slots: []string{"check"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureOtherHead},
+			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"work"}, Merges: merges(true)}, onPull: reloadFailurePull + 1},
+			{definition: dispatch.WorkflowTask{ID: "check", Role: "tester"}}}},
 		{name: "work an unmerged joiner carries to the merging tester", role: "tester", slots: []string{"deliver"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "join", Role: "joiner", Needs: []string{"work"}, Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"join"}, Merges: merges(true)}}}},
-		{name: "the control: a joiner that merges itself", role: "implementer", slots: []string{"work", "join"}, tasks: []task{
+		{name: "the control: a joiner that merges itself", role: "implementer", slots: []string{"join", "work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "join", Role: "joiner", Needs: []string{"work"}, Merges: merges(true)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"join"}}}}},
+		{name: "a joiner that needs the replaced work's key", role: "tester", slots: []string{"deliver"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer"}, commit: reloadFailureHead, replaced: true},
+			{definition: dispatch.WorkflowTask{ID: "join", Role: "joiner", Merges: merges(false),
+				QualifiedNeeds: []dispatch.WorkflowQualifiedNeed{{Reference: custodyTestIssue + "/work", Issue: custodyTestIssue, TaskKey: "work"}}}},
+			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"join"}, Merges: merges(true)}}}},
 		{name: "delegated work with no merge choice", role: "reviewer", slots: []string{"deliver"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", ChildIssue: "LEG-2"}},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "reviewer", Attests: []string{"work"}, Merges: merges(true)}}}},
+		{name: "a merging acceptance", role: "architect", slots: []string{"accept"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
+			{definition: dispatch.WorkflowTask{ID: "accept", Role: "acceptance", Agent: "release-checker", Attests: []string{"work"}, Merges: merges(true)}}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Plan: &dispatch.WorkflowPlan{}}
 			for i, spec := range row.tasks {
 				slot := dispatch.WorkflowTaskSlot{ID: spec.definition.ID, Key: spec.definition.ID, Role: spec.definition.Role}
+				if spec.replaced {
+					snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: slot.ID, Key: slot.Key + "@replaced", Role: slot.Role, Cancelled: true})
+				}
 				snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, spec.definition)
 				if spec.commit != "" || spec.onPull != 0 {
 					attempt := dispatch.WorkflowAttempt{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), Task: slot.ID, TaskKey: slot.Key,
@@ -165,14 +187,43 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			}
 		})
 	}
-	t.Run("a merger of another pull request", func(t *testing.T) {
-		merger := func(onPull int) dispatch.WorkflowSnapshot {
+	t.Run("shared carriers name each checker once", func(t *testing.T) {
+		plan := &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "root", Role: "implementer", Merges: merges(false)}}}
+		previous := []string{"root"}
+		for pair := range 20 {
+			next := []string{fmt.Sprintf("a%d", pair), fmt.Sprintf("b%d", pair)}
+			for _, id := range next {
+				plan.Tasks = append(plan.Tasks, dispatch.WorkflowTask{ID: id, Role: "implementer", Needs: previous, Merges: merges(false)})
+			}
+			previous = next
+		}
+		plan.Tasks = append(plan.Tasks, dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: previous, Merges: merges(true)})
+		if checkers, delivered := taskCheckerDelivery(dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Plan: plan}, "root"); !delivered ||
+			!slices.Equal(checkers, []string{"deliver"}) {
+			t.Fatalf("the root's work is delivered %t by %d checkers, want once by deliver", delivered, len(checkers))
+		}
+	})
+	t.Run("a merger with a session on this pull request", func(t *testing.T) {
+		merger := func(onPull int, session string, retired bool) dispatch.WorkflowSnapshot {
 			return dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{{ID: "merger", Current: true,
 				Definition: dispatch.WorkflowTask{ID: "merger", Role: "merger"},
-				Launches:   []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
+				Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, Retired: retired,
+					Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
 		}
-		if taskMergeOrRetroRuns(merger(reloadFailurePull+1), pull) || !taskMergeOrRetroRuns(merger(reloadFailurePull), pull) || !taskMergeOrRetroRuns(merger(0), pull) {
-			t.Fatal("a merger held a notice for a pull request it does not merge, or released one for its own")
+		for _, c := range []struct {
+			name    string
+			snap    dispatch.WorkflowSnapshot
+			holding bool
+		}{
+			{"of another pull request", merger(reloadFailurePull+1, "session-merger", false), false},
+			{"retired", merger(reloadFailurePull, "session-merger", true), false},
+			{"with no session", merger(reloadFailurePull, "", false), false},
+			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
+			{"with no placement", merger(0, "session-merger", false), true},
+		} {
+			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
+				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)
+			}
 		}
 	})
 }

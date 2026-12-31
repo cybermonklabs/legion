@@ -2205,22 +2205,34 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-// taskMergeOrRetroRuns reports whether a launched retro, or a launched merger of the pull request, decides the response
-// to a CI failure on it. A merger whose launch names another pull request decides nothing for this one.
+// taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
+// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
+// session and is not retired. A merger whose launch names another pull request decides nothing for this one.
 func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		role := claim.Role(attempt.Definition.Role)
 		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 {
 			return false
 		}
-		return role == claim.RoleRetro || role == claim.RoleMerger && taskPlacementOnPull(attempt.Launches[len(attempt.Launches)-1].Placement, pull)
+		launch := attempt.Launches[len(attempt.Launches)-1]
+		switch claim.Role(attempt.Definition.Role) {
+		case claim.RoleRetro:
+			return true
+		case claim.RoleMerger:
+			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
+		}
+		return false
 	})
 }
 
+// taskCheckFailureRecipient chooses who hears of a CI failure at the pull request's head, among the tasks whose work
+// can be on it. An implementer whose work can be the head hears first, a producer that merges the head separately
+// before an input it carries. Work that only checking tasks merge has no implementer of its own, so a checker that
+// merges it hears next; a merging task of another role, such as an acceptance, hears through its launch, and the
+// architect until it launches. Then any tester, any reviewer, and last the architect.
 func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) (claim.Role, []dispatch.WorkflowTaskSlot) {
-	definitions := make(map[string]string, len(snapshot.Plan.Tasks))
+	definitions := make(map[string]dispatch.WorkflowTask, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
-		definitions[task.ID] = task.Role
+		definitions[task.ID] = task
 	}
 	held := make(map[claim.Role][]dispatch.WorkflowTaskSlot)
 	var deliverers []string
@@ -2228,9 +2240,9 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		if slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull) {
 			continue
 		}
-		role := taskRuntimeRole(cmp.Or(slot.Role, definitions[slot.ID]))
+		role := taskRuntimeRole(cmp.Or(slot.Role, definitions[slot.ID].Role))
 		if role == claim.RoleImplementer {
-			if checkers, delivered := taskCheckerDelivery(snapshot, slot.ID, map[string]bool{}); delivered {
+			if checkers, delivered := taskCheckerDelivery(snapshot, slot.ID); delivered {
 				deliverers = append(deliverers, checkers...)
 				continue
 			}
@@ -2240,47 +2252,88 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 		held[role] = append(held[role], slot)
 	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		slots := held[role]
-		if role != claim.RoleImplementer && len(deliverers) > 0 {
-			slots = slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
+	merges := func(slot dispatch.WorkflowTaskSlot) bool { return taskSeparatelyMerges(snapshot, definitions[slot.ID]) }
+	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
+		carried := slices.DeleteFunc(slices.Clone(implementers), merges)
+		return claim.RoleImplementer, append(slices.DeleteFunc(implementers, func(slot dispatch.WorkflowTaskSlot) bool { return !merges(slot) }), carried...)
+	}
+	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
+		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
+	}
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		if slots := delivering(held[role]); len(slots) > 0 {
+			return role, slots
 		}
-		if len(slots) > 0 {
+	}
+	var others []dispatch.WorkflowTaskSlot
+	for _, slot := range snapshot.Tasks {
+		if role := taskRuntimeRole(cmp.Or(slot.Role, definitions[slot.ID].Role)); role != claim.RoleTester && role != claim.RoleReviewer {
+			others = append(others, slot)
+		}
+	}
+	if slots := delivering(slices.DeleteFunc(others, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull)
+	})); len(slots) > 0 {
+		return claim.RoleArchitect, slots
+	}
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		if slots := held[role]; len(slots) > 0 {
 			return role, slots
 		}
 	}
 	return claim.RoleArchitect, nil
 }
 
-// taskCheckerDelivery reports whether the work of task id reaches main only through checkers that attest it and merge
-// it, as Dispatch's checkerDelivers decides, and returns those checkers. Such work has no implementer of its own:
-// Dispatch starts no fix of it for a CI failure, so a checker that delivers it hears instead. The work does not merge
-// separately, each producer that needs it is itself delivered by checkers, and work no producer needs is attested by a
-// checker that merges it.
-func taskCheckerDelivery(snapshot dispatch.WorkflowSnapshot, id string, visiting map[string]bool) ([]string, bool) {
+// taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that merge it, as
+// Dispatch's checkerDelivers decides, and names those tasks. Such work has no implementer of its own: Dispatch starts
+// no fix of it for a CI failure, so a checker that merges it hears instead.
+func taskCheckerDelivery(snapshot dispatch.WorkflowSnapshot, id string) ([]string, bool) {
 	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == id })
-	if at < 0 || visiting[id] || taskSeparatelyMerges(snapshot, snapshot.Plan.Tasks[at]) {
+	if at < 0 || taskSeparatelyMerges(snapshot, snapshot.Plan.Tasks[at]) {
 		return nil, false
 	}
-	visiting[id] = true
-	defer delete(visiting, id)
-	var checkers []string
-	for _, other := range snapshot.Plan.Tasks {
-		if other.ChildIssue != "" || !taskProducesWork(other) || !taskNeedsTask(snapshot, other, id) {
+	mergers := taskWorkMergers(snapshot, id, map[string]taskMergers{})
+	return mergers.checkers, !mergers.producer && len(mergers.checkers) > 0
+}
+
+// taskMergers names the checking tasks that merge a task's work and whether any producer merges it.
+type taskMergers struct {
+	checkers []string
+	producer bool
+}
+
+// taskWorkMergers follows Dispatch's workMergers: it follows the work of task id to the local tasks that need or
+// attest it and merge separately, through producers that carry it without merging. A plan has no cycle of needs or
+// attests, and known keeps the walk linear.
+func taskWorkMergers(snapshot dispatch.WorkflowSnapshot, id string, known map[string]taskMergers) taskMergers {
+	if mergers, found := known[id]; found {
+		return mergers
+	}
+	var mergers taskMergers
+	add := func(checkers ...string) {
+		for _, checker := range checkers {
+			if !slices.Contains(mergers.checkers, checker) {
+				mergers.checkers = append(mergers.checkers, checker)
+			}
+		}
+	}
+	for _, carrier := range snapshot.Plan.Tasks {
+		if carrier.ChildIssue != "" || !taskNeedsTask(snapshot, carrier, id) && !slices.Contains(carrier.Attests, id) {
 			continue
 		}
-		carriers, delivered := taskCheckerDelivery(snapshot, other.ID, visiting)
-		if !delivered {
-			return nil, false
+		switch separately := taskSeparatelyMerges(snapshot, carrier); {
+		case separately && taskProducesWork(carrier):
+			mergers.producer = true
+		case separately:
+			add(carrier.ID)
+		case taskProducesWork(carrier):
+			carried := taskWorkMergers(snapshot, carrier.ID, known)
+			mergers.producer = mergers.producer || carried.producer
+			add(carried.checkers...)
 		}
-		checkers = append(checkers, carriers...)
 	}
-	for _, checker := range snapshot.Plan.Tasks {
-		if !taskProducesWork(checker) && checker.Merges != nil && *checker.Merges && slices.Contains(checker.Attests, id) {
-			checkers = append(checkers, checker.ID)
-		}
-	}
-	return checkers, len(checkers) > 0
+	known[id] = mergers
+	return mergers
 }
 
 // taskSeparatelyMerges follows Dispatch's Plan.SeparatelyMerges: an explicit merges choice, else a local producer that
@@ -2301,31 +2354,43 @@ func taskProducesWork(task dispatch.WorkflowTask) bool {
 	return task.Role == "implementer" || task.Type == "implementation" || task.Role == "joiner" || task.Type == "joining"
 }
 
+// taskNeedsTask reports whether task needs task id, by name or by a same-issue reference to the key of id's live slot.
 func taskNeedsTask(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, id string) bool {
-	at := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
-	return slices.Contains(task.Needs, id) || at >= 0 && slices.ContainsFunc(task.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
+	if slices.Contains(task.Needs, id) {
+		return true
+	}
+	at := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id && !slot.Cancelled })
+	return at >= 0 && slices.ContainsFunc(task.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
 		return need.Issue == snapshot.Issue && need.TaskKey == snapshot.Tasks[at].Key
 	})
 }
 
-// taskSlotOnPull reports whether the slot's current work can be on the pull request: its attempt names no pull request,
-// or its report or latest launch names this one.
+// taskSlotOnPull reports whether the slot's current work can be on the pull request. The pull request its attempt's
+// report names decides, else the one its latest launch is placed on, else the one its task is bound to in the plan.
+// Work that names none of them can be on any pull request.
 func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, pull dispatch.WorkflowPull) bool {
 	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 	if slot.Attempt == "" || at < 0 {
-		return true
+		task := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
+		return task < 0 || taskNamesPull(snapshot.Plan.Tasks[task].Repository, snapshot.Plan.Tasks[task].PullRequest, pull)
 	}
 	attempt := snapshot.Attempts[at]
 	if attempt.Report != nil && attempt.Report.PullRequest != nil && attempt.Report.PullRequest.Number != 0 {
-		named := attempt.Report.PullRequest
-		return named.Number == pull.Number && (named.Repository == "" || strings.EqualFold(named.Repository, pull.Repository))
+		return taskNamesPull(attempt.Report.PullRequest.Repository, attempt.Report.PullRequest.Number, pull)
 	}
-	return len(attempt.Launches) == 0 || taskPlacementOnPull(attempt.Launches[len(attempt.Launches)-1].Placement, pull)
+	if n := len(attempt.Launches); n > 0 && attempt.Launches[n-1].Placement != nil && attempt.Launches[n-1].Placement.PullRequest != 0 {
+		return taskPlacementOnPull(attempt.Launches[n-1].Placement, pull)
+	}
+	return taskNamesPull(attempt.Definition.Repository, attempt.Definition.PullRequest, pull)
 }
 
 func taskPlacementOnPull(placement *report.Placement, pull dispatch.WorkflowPull) bool {
-	return placement == nil || placement.PullRequest == 0 ||
-		placement.PullRequest == pull.Number && (placement.Repository == "" || strings.EqualFold(placement.Repository, pull.Repository))
+	return placement == nil || taskNamesPull(placement.Repository, placement.PullRequest, pull)
+}
+
+// taskNamesPull reports whether a pull request reference names pull; a reference with no number names any.
+func taskNamesPull(repository string, number int, pull dispatch.WorkflowPull) bool {
+	return number == 0 || number == pull.Number && (repository == "" || strings.EqualFold(repository, pull.Repository))
 }
 
 // taskWorkCanBeHead reports whether the slot's work can be the failing head: its task has not started, its current
