@@ -21,6 +21,25 @@ func (p *orderPlay) calls() {
 	}
 }
 
+func (p *orderPlay) goesOn(length time.Duration) {
+	beat, ends := p.now.Add(90*time.Second), p.now.Add(length)
+	p.epoch++
+	for p.now.Before(ends) {
+		p.calls()
+		if p.answers("read", true, leaseOf(leaseHolder{}, p.epoch)) {
+			continue
+		}
+		if due := p.next(p.now, leaseMail{}); !due.at.IsZero() && due.at.Before(beat) {
+			p.now = due.at
+			p.waited(p.now)
+			continue
+		}
+		p.now, beat = beat, beat.Add(90*time.Second)
+		p.beats(p.now)
+	}
+	p.calls()
+}
+
 func (p *orderPlay) says(word func()) bool {
 	if p.seen.isEnding {
 		return false
@@ -83,6 +102,7 @@ var orderSteps = []struct {
 		return p.seen.ownEpoch != 0 && p.answers("read", true, leaseOf(leaseMine, p.seen.ownEpoch))
 	}},
 	{"the oldest look names B", func(p *orderPlay) bool { p.epoch++; return p.answers("read", false, leaseOf(leaseB, p.epoch)) }},
+	{"the last claim is refused by another process", func(p *orderPlay) bool { return p.answers("claim", true, refusalBy(leasePast)) }},
 }
 
 var orderStarts = map[string]string{
@@ -93,6 +113,7 @@ var orderStarts = map[string]string{
 	"a hold, and a claim beside it":      "0 2 0",
 	"a claim has to wait beside another": "0 9 5",
 	"an old look, and a claim beside it": "0 2 13 0",
+	"an older word's claim is out":       "0 0 9",
 }
 
 func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
@@ -113,7 +134,7 @@ func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
 					}
 					t.Errorf("%s: %s: %s", start, strings.Join(p.trace, ", "), what)
 				}
-				p.wrong, p.odd = tells, tells
+				p.wrong, p.odd, p.tellsLost = tells, tells, true
 				var first []int
 				for _, f := range strings.Fields(before) {
 					var n int
@@ -127,6 +148,9 @@ func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
 					}
 					p.calls()
 					p.now = p.now.Add(250 * time.Millisecond)
+				}
+				if p.lost.isOpen && p.lost.isTold && !p.seen.isEnding {
+					p.goesOn(5 * time.Minute)
 				}
 				return true
 			}

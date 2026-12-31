@@ -1937,7 +1937,7 @@ func TestLeaseADoubtWaitsForTheReadThatHasNoAnswer(t *testing.T) {
 	}
 }
 
-func TestLeaseALookEndsTheWishBehindTheForce(t *testing.T) {
+func TestLeaseALookBehindTheForceLeavesTheWishToTheSoftClaim(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
 	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
@@ -1947,10 +1947,9 @@ func TestLeaseALookEndsTheWishBehindTheForce(t *testing.T) {
 	h.beats(scriptTime(20.3))
 	claim := h.goesAt(20.3, "claim")
 	h.answered(h.goesAt(20.3, "read"), leaseOf(leaseB, 1), scriptTime(20.35))
-	h.heardLast(heardLost, leaseB)
+	h.heardLast(heardNothing, leaseHolder{})
 	h.answered(claim, heldAnswer(2), scriptTime(20.4))
-	h.heardLast(heardLost, leaseB)
-	h.callAt(20.4, "release")
+	h.heardLast(heardHeld, leaseHolder{})
 }
 
 func TestLeaseNoLeaseEndsTheReleaseOfAnOldEpochAndTheForceGoes(t *testing.T) {

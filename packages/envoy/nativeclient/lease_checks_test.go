@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"sync"
@@ -30,6 +31,11 @@ type leaseChecked struct {
 	wrong func(what string)
 	odd   func(what string)
 	seen  leaseSeen
+
+	lost      *lostCheck
+	lostCalls map[uint64]*lostCall
+	lostTold  int
+	tellsLost bool
 }
 
 type leaseSeen struct {
@@ -86,6 +92,43 @@ func (c *leaseChecked) notes(now time.Time) {
 		c.seen.calls, c.seen.over, c.seen.learned = map[uint64]uint64{}, map[uint64]uint64{}, map[uint64]moment{}
 	}
 	c.seen.at = now
+	if c.lost == nil {
+		c.lost, c.lostCalls = newLostCheck(lostHolder(c.me), c.previous, now, false), map[uint64]*lostCall{}
+	}
+}
+
+func (c *leaseChecked) checksLost(now time.Time) {
+	if c.lost == nil {
+		return
+	}
+	c.lost.passes(now)
+	for _, what := range c.lost.wrong[c.lostTold:] {
+		if c.tellsLost && c.wrong != nil {
+			c.wrong("16: " + what)
+		}
+	}
+	c.lostTold = len(c.lost.wrong)
+}
+
+func lostAnswerOf(a leaseAnswer) lostAnswer {
+	x := lostAnswer{result: a.result, epoch: a.epoch, holder: lostHolder(a.holder), isLive: a.holder.session != "" && !a.isAway, handedBack: a.handedBack, wait: max(a.wait, time.Second)}
+	switch {
+	case a.isBarred():
+		x.result = "not_allowed"
+	case !a.isDefinite():
+		x.result = "wait"
+	}
+	return x
+}
+
+func (c *leaseChecked) lostMail(now time.Time, epoch uint64, result string) {
+	c.lost.answered(now, c.lost.goes(now, &lostCall{verb: "page", epoch: epoch}), lostAnswer{result: result})
+}
+
+func (c *leaseChecked) unsent(call leaseCall, part uint32, now time.Time) {
+	c.notes(now)
+	c.lost.isUnsent(now)
+	c.lease.unsent(call, part, now)
 }
 
 func (c *leaseChecked) takes(out leaseOut) leaseOut {
@@ -98,6 +141,7 @@ func (c *leaseChecked) takes(out leaseOut) leaseOut {
 		c.wrong("15: the wish ends without a name, though the look behind the superseded has its answer")
 	}
 	for _, w := range out.words {
+		c.lost.hears(c.seen.at, map[leaseHeard]string{heardHeld: "held", heardPending: "pending", heardLost: "lost", heardNotAllowed: "not_allowed"}[w.kind])
 		var x checkedAnswer
 		if n := len(c.seen.answers); n != 0 {
 			x = c.seen.answers[n-1]
@@ -129,6 +173,7 @@ func (c *leaseChecked) claim(byForce bool, now time.Time) leaseOut {
 	if c.seen.word, c.seen.kind = c.seen.events, leaseClaims; byForce {
 		c.seen.kind = leaseForces
 	}
+	c.lost.says(now, true, byForce)
 	return c.takes(c.lease.claim(byForce, now))
 }
 
@@ -137,23 +182,28 @@ func (c *leaseChecked) letsGo(back bool, now time.Time) leaseOut {
 	if c.seen.word, c.seen.kind, c.seen.told = c.seen.events, leaseReleases, heardNothing; back {
 		c.seen.kind = leaseHandsBack
 	}
+	c.lost.says(now, false, false)
 	return c.takes(c.lease.letsGo(back, now))
 }
 
 func (c *leaseChecked) connects(now time.Time) leaseOut {
 	c.notes(now)
 	c.seen.linkedAt = now
+	c.lost.links(now, true)
 	return c.takes(c.lease.connects(now))
 }
 
 func (c *leaseChecked) disconnects(now time.Time) leaseOut {
 	c.notes(now)
+	c.lost.links(now, false)
 	return c.takes(c.lease.disconnects(now))
 }
 
 func (c *leaseChecked) changesRights(now time.Time) leaseOut {
 	c.notes(now)
 	c.seen.rightsAt = c.seen.events
+	c.lost.changesRights(now)
+	c.lost.links(now, false)
 	return c.takes(c.lease.changesRights(now))
 }
 
@@ -170,6 +220,7 @@ func (c *leaseChecked) waited(now time.Time) leaseOut {
 func (c *leaseChecked) finishes(bound time.Duration, now time.Time) leaseOut {
 	c.notes(now)
 	c.seen.isEnding = true
+	c.lost.ends(now)
 	return c.takes(c.lease.finishes(bound, now))
 }
 
@@ -182,6 +233,9 @@ func (c *leaseChecked) answered(number uint64, a leaseAnswer, now time.Time) lea
 		c.notesAnswer(t.call, c.seen.calls[number], a)
 		isForWish = t.call.verb == native.RoleCallVerbClaim && t.call.word != 0 && c.seen.calls[number] > c.seen.word
 		isRefusal = isForWish && c.seen.calls[number] == c.seen.claimAsked && c.endsWish(t.call, a)
+	}
+	if t != nil && t.isOpen() && c.isPresent(t) && a.result != "" && c.lostCalls[number] != nil {
+		c.lost.answered(now, c.lostCalls[number], lostAnswerOf(a))
 	}
 	out := c.takes(c.lease.answered(number, a, now))
 	c.seen.isWishOver = c.seen.isWishOver || isForWish && c.epoch() != 0
@@ -208,12 +262,18 @@ func (c *leaseChecked) mailEnds(e leaseMailEnd, now time.Time) leaseOut {
 	if e.isPage || e.rights == c.changes {
 		c.notesEnd(e.epoch)
 	}
+	if e.isPage || e.rights == c.changes {
+		c.lostMail(now, e.epoch, e.result)
+	}
 	return c.takes(c.lease.mailEnds(e, now))
 }
 
 func (c *leaseChecked) isNotAllowed(rights uint64, now time.Time) leaseOut {
 	if c.notes(now); rights == c.changes {
 		c.seen.barredAt, c.seen.barredIn = c.seen.events, rights
+	}
+	if rights == c.changes {
+		c.lostMail(now, 0, "not_allowed")
 	}
 	return c.takes(c.lease.isNotAllowed(rights, now))
 }
@@ -239,6 +299,7 @@ func (c *leaseChecked) sent(call leaseCall, part uint32, now time.Time) uint64 {
 		}
 	}
 	number := c.lease.sent(call, part, now)
+	c.lostCalls[number] = c.lost.goes(now, &lostCall{verb: call.verb, epoch: cmp.Or(call.epoch, call.seen), isHard: call.mode == native.RoleClaimModeHard})
 	if c.seen.calls[number] = c.seen.events; call.verb == native.RoleCallVerbRelease {
 		c.seen.releases = append(c.seen.releases, checkedRelease{asked: c.seen.events, epoch: call.epoch})
 	}
@@ -352,6 +413,7 @@ func (c *leaseChecked) isFreeAsSeen() bool {
 }
 
 func (c *leaseChecked) next(now time.Time, mail leaseMail) leaseDue {
+	c.checksLost(now)
 	if c.seen.mail = mail; c.wrong != nil {
 		for _, check := range []func(now time.Time) string{c.checksFree, c.checksHold, c.checksUnwanted, c.checksForgotten, c.checksEnd} {
 			if what := check(now); what != "" {

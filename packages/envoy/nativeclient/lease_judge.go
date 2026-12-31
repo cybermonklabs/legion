@@ -215,16 +215,13 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 	} else if held := t.held(); held != 0 && l.epoch() == held {
 		l.loses(t.answer.result, now)
 	}
-	if isLast {
+	isKept := !who.isPending() && !l.mayWinFrom(t.answer)
+	switch {
+	case !isLast:
+	case isWish && t.knew < l.known.epoch && (l.epoch() != 0 || l.known.who == leaseUnknown || l.isKept() && !isKept):
+		l.word.kind, l.word.served = leaseClaims, moment{}
+	default:
 		l.serves(t, now)
-	}
-	isTwins := who == leaseTwin || l.known.who == leaseTwin
-	isDoubtful := isTwins && !(l.isToldPending() && l.known.who.isPending())
-	if l.known.holder == t.answer.holder {
-		isDoubtful = l.known.who == leaseOther && !l.known.yields && l.mayWinFrom(t.answer)
-	}
-	if isLast && t.call.word == l.word.number && t.knew < l.known.epoch && l.known.who.isTaken() && isDoubtful {
-		l.word.unsure = l.now(now)
 	}
 }
 
@@ -320,25 +317,14 @@ func (l *lease) frees(epoch uint64) {
 }
 
 func (l *lease) answersForce(t *leaseTry, isLast bool, now time.Time) {
-	who, blind := l.known.who, l.blindTry()
-	if blind != nil && t.order < blind.order || blind == nil && t.answer.epoch == 0 && !isLast {
-		return
-	}
-	switch {
-	case blind != nil:
+	f, last := l.found(), l.claimOfWord()
+	switch isBlind := last != nil && last.isBlind(); {
+	case isBlind && t.order > last.order:
 		l.word.served = l.now(now)
-	case l.found().order == 0 || l.found().epoch == 0 && !who.isTaken():
+	case isBlind, !l.isForcing(), t.answer.epoch == 0 && !isLast:
+	case f.order == 0 || f.epoch == 0 && !l.known.who.isTaken():
 		l.word.found = leaseFound{moment: l.now(now), link: l.links, epoch: t.answer.epoch}
 	}
-}
-
-func (l *lease) blindTry() *leaseTry {
-	for i := len(l.tries) - 1; i >= 0; i-- {
-		if t := &l.tries[i]; t.call.word == l.word.number && t.isBlind() {
-			return t
-		}
-	}
-	return nil
 }
 
 func (l *lease) serves(t *leaseTry, now time.Time) {
@@ -348,9 +334,9 @@ func (l *lease) serves(t *leaseTry, now time.Time) {
 }
 
 func (l *lease) givesWay() bool {
-	f, blind := l.found(), l.blindTry()
+	f, last := l.found(), l.claimOfWord()
 	return l.isForcing() && f.order != 0 && f.epoch == 0 && l.known.who.isTaken() && l.known.order > f.order && l.known.asked > l.since() &&
-		(blind == nil || !blind.isOpen() || l.known.call > blind.number)
+		(last == nil || !last.isOpen() || l.known.call > last.number)
 }
 
 func (l *lease) isBeaten(now time.Time) bool {
@@ -372,19 +358,17 @@ func (l *lease) decides(now time.Time) {
 	if !l.isWishOpen() || l.isBarred() {
 		return
 	}
-	who, served, last := l.known.who, l.word.served.order, l.claimOfWord()
-	isServed := served != 0 && !l.isUnsure(now) && (last == nil || last.order < served || last.answer.isDefinite())
+	served, last := l.word.served.order, l.claimOfWord()
+	isServed := served != 0 && (last == nil || last.order < served || last.answer.isDefinite())
+	counts := l.givesWay() || l.isBeaten(now) || isServed && l.countsForWish()
 	switch {
 	case l.word.held, isServed && served == l.orders && l.epoch() != 0:
-	case l.givesWay(), l.isBeaten(now), isServed && (who.isTaken() && l.countsForWish() || l.asksWho() && l.isUnknownTooLong(now)):
-		if who.isPending() || who.isTaken() && !l.holdsAgainstUs() {
-			if l.isForcing() || who.isPending() && l.word.served.order == 0 {
-				l.word.served = l.now(now)
-			}
-			return
-		}
+	case counts && l.isKept(), isServed && l.asksWho() && l.isUnknownTooLong(now):
 		l.word.isLost = true
 	default:
+		if counts && l.known.who.isTaken() && (l.isForcing() || l.known.who.isPending() && served == 0) {
+			l.word.served = l.now(now)
+		}
 		return
 	}
 	l.word.over = l.now(now)

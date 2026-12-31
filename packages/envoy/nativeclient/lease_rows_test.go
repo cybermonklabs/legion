@@ -34,7 +34,6 @@ var leaseClaimRows = []leaseRow{
 		return !l.isWanted() || l.ending.order != 0 || l.isBarred()
 	}, ""},
 	{"N2", func(l *lease, t *leaseTry, now time.Time) bool { return l.isGivingUp(now) }, ""},
-	{"N4", func(l *lease, t *leaseTry, now time.Time) bool { return l.isUnsure(now) }, ""},
 	{"C1 beside N3", func(l *lease, t *leaseTry, now time.Time) bool { return hasNoEpochYet(l, t) && l.holds() }, "soft or not"},
 	{"N3", func(l *lease, t *leaseTry, now time.Time) bool { return hasNoEpochYet(l, t) }, ""},
 	{"W4", func(l *lease, t *leaseTry, now time.Time) bool {
@@ -47,7 +46,7 @@ var leaseClaimRows = []leaseRow{
 	{"W1", func(l *lease, t *leaseTry, now time.Time) bool { return l.isWishOpen() && t == nil }, "soft"},
 	{"W5", func(l *lease, t *leaseTry, now time.Time) bool { return l.isWishOpen() && !t.answer.isDefinite() }, "any"},
 	{"N5", func(l *lease, t *leaseTry, now time.Time) bool {
-		return l.known.who == leaseUnknown && l.isAsking() && !l.isDenied() && now.Before(l.known.at.Add(l.times.LossWithin)) && (t == nil || !isOwnRefusal(l, t))
+		return l.known.who == leaseUnknown && l.isAsking() && !l.isDenied() && now.Before(l.known.at.Add(l.times.LossWithin)) && (t == nil || !isOwnRefusal(l, t) && (!t.answer.isRefusal() || l.word.served.order != 0))
 	}, "later"},
 	{"W6", func(l *lease, t *leaseTry, now time.Time) bool {
 		return l.isWishOpen() && l.isPendingFor(t)

@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,6 +89,7 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 	h.tellsOnce(t, func() string {
 		return fmt.Sprintf("%s, with %+v and %+v in turn, after %v, beats %v", p.start, p.faults, p.inTurn, p.delays, p.every)
 	})
+	h.tellsLost = p.delays["read"] < 60 || !strings.HasSuffix(p.start, "by force")
 	steadyStarts[p.start](h)
 	now, beat, ends := scriptTime(11), scriptTime(p.beat), scriptTime(11+60*float64(p.minutes))
 	delays := p.delays

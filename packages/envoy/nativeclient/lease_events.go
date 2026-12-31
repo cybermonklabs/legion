@@ -247,7 +247,7 @@ func (l *lease) tells(now time.Time) (words []leaseNotice) {
 		isNamed := n.holder.session != "" && n.holder != lost.holder
 		isNew = lost.order == 0 || last.kind == heardNotAllowed && !l.hasLost() || isNamed && lost.holder.session != "" || l.word.over.order == l.orders && n.holder != lost.holder
 	default:
-		isNew = last.kind != n.kind || last.word != n.word
+		isNew = last.kind != n.kind || last.word != n.word || last.holder != n.holder
 	}
 	if !isNew {
 		return nil

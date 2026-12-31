@@ -216,7 +216,7 @@ func (l *lease) claimsAfter(turn leaseTurn, t *leaseTry, cause moment) leaseTurn
 }
 
 func (l *lease) claimTurn(now time.Time) (turn leaseTurn) {
-	if !l.isWanted() || l.isBarred() || l.ending.order != 0 || l.isGivingUp(now) || l.isUnsure(now) {
+	if !l.isWanted() || l.isBarred() || l.ending.order != 0 || l.isGivingUp(now) {
 		return turn
 	}
 	turn.call = leaseCall{verb: native.RoleCallVerbClaim, mode: native.RoleClaimModeSoft}
@@ -456,11 +456,6 @@ func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 		}
 		asks(q)
 	}
-	if l.isUnsure(now) {
-		q := l.asks(l.word.unsure)
-		turn.passes = turn.passes || q.isFirst
-		asks(q)
-	}
 	isAway, live := !l.isWanted() || l.isBarred(), l.epoch() != 0
 	if l.isBarred() && !l.barred.byRead && l.looked.order < l.barred.order {
 		q := l.asks(l.barred.moment)
@@ -500,9 +495,6 @@ func (l *lease) next(now time.Time, mail leaseMail) (due leaseDue) {
 	}
 	if l.known.who == leaseUnknown && l.isWanted() {
 		wake(l.known.at.Add(l.times.LossWithin))
-	}
-	if l.isUnsure(now) {
-		wake(l.word.unsure.at.Add(l.times.LossWithin))
 	}
 	if !l.canCall() {
 		return due

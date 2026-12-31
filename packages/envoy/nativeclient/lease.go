@@ -112,7 +112,6 @@ type leaseWord struct {
 	held   bool
 	served moment
 	found  leaseFound
-	unsure moment
 	over   moment
 	isLost bool
 	lost   leaseLoss
@@ -415,9 +414,11 @@ func (l *lease) isStillPending() bool {
 	return l.known.who.isPending() && last != nil && last.answer.holder == l.known.holder
 }
 
-func (l *lease) holdsAgainstUs() bool {
-	return l.known.who.isPending() || l.known.who.isTaken() && !l.known.yields
+func (l *lease) isKept() bool {
+	return l.known.who.isTaken() && !l.known.who.isPending() && !l.known.yields
 }
+
+func (l *lease) holdsAgainstUs() bool { return l.known.who.isPending() || l.isKept() }
 
 func (l *lease) isEnded(epoch uint64) bool {
 	return epoch < l.known.epoch || epoch == l.known.epoch && l.known.who != leaseOurs
@@ -468,10 +469,6 @@ func (l *lease) since() uint64 {
 		return max(l.word.order, l.barred.order, l.rights.order)
 	}
 	return l.word.order
-}
-
-func (l *lease) isUnsure(now time.Time) bool {
-	return l.word.unsure.order != 0 && l.known.asked <= l.word.unsure.order && now.Before(l.word.unsure.at.Add(l.times.LossWithin))
 }
 
 func (l *lease) rightsNumber() uint64 { return l.changes }

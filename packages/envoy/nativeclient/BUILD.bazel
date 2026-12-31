@@ -73,6 +73,7 @@ go_test(
         "lease_checks_test.go",
         "lease_form_test.go",
         "lease_late_test.go",
+        "lease_lost_test.go",
         "lease_orders_test.go",
         "lease_review_test.go",
         "lease_rows_test.go",

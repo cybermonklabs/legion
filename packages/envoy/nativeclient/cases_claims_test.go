@@ -5220,7 +5220,13 @@ func TestARefusalFromBeforeAHoldSaysNothingOfIt(t *testing.T) {
 				if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
 					t.Errorf("the lease is %+v, want the hold that the host heard of", l)
 				}
-				tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
+				got, want := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)), 2
+				if run.again {
+					got, want = got+len(r.svc.sent(native.RoleCallVerbRead, reviewer)), 3
+				}
+				if got != want {
+					t.Errorf("%d calls ask for the role, want %d: two claims, and one more claim or look behind a refusal that comes after the hold", got, want)
+				}
 				tenureReleased(t, r, reviewer)
 			})
 		})

@@ -208,30 +208,30 @@ func TestLeaseRule8NobodyIsNoLossWhileAClaimIsOpen(t *testing.T) {
 	h.knows(leaseOurs, 3)
 }
 
-func TestLeaseE5ARefusalThatCannotBePlacedBringsARead(t *testing.T) {
-	twin := leaseHolder{session: "me", process: "before"}
+func TestLeaseE5ARefusalThatCannotBePlacedBringsAClaim(t *testing.T) {
 	for name, run := range map[string]struct {
 		answer leaseAnswer
 		word   leaseHeard
 	}{
-		"the other process has it": {leaseOf(twin, 3), heardPending},
-		"the session has it":       {leaseOf(leaseB, 2), heardLost},
-		"no answer":                {leaseAnswer{}, heardLost},
+		"the other process has it": {refusalBy(leasePast), heardPending},
+		"the session has it":       {refusalBy(leaseB), heardLost},
+		"nobody has it":            {heldAnswer(3), heardHeld},
+		"no answer":                {leaseAnswer{}, heardNothing},
 	} {
 		h := newLeaseHand(t)
 		h.claim(false, scriptTime(0))
 		claim := h.goesAt(0, "claim")
 		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(5)), leaseOf(leaseB, 2), scriptTime(5.25))
-		h.answered(claim, refusalBy(twin), scriptTime(5.5))
+		h.answered(claim, refusalBy(leasePast), scriptTime(5.5))
 		if !h.isWishOpen() {
 			t.Errorf("%s: the refusal ends the wish", name)
 			continue
 		}
-		read := h.goesAt(5.5, "read")
-		if at := scriptTime(5.75); run.answer.result != "" {
-			h.answered(read, run.answer, at)
-		} else if h.waited(scriptTime(10.5)); h.isWishOpen() {
-			t.Errorf("%s: the wish goes on", name)
+		next := h.goesAt(5.5, "claim")
+		if run.answer.result != "" {
+			h.answered(next, run.answer, scriptTime(5.75))
+		} else {
+			h.nextClaimAt(5.5, 10.5)
 		}
 		if h.lease.heard.kind != run.word {
 			t.Errorf("%s: the host hears %+v", name, h.lease.heard)
@@ -391,7 +391,7 @@ func TestLeaseK13TwentiethAnotherProcessTakesTheRoleBehindTheHolderOfALook(t *te
 			h.heardLast(heardLost, other)
 		}
 		h.answered(claim, refusalBy(twin), scriptTime(16))
-		h.answered(h.goesAt(16, "read"), leaseOf(twin, 3), scriptTime(16.25))
+		h.answered(h.goesAt(16, "claim"), refusalBy(twin), scriptTime(16.25))
 		h.heardLast(heardPending, twin)
 		h.nextClaimAt(16.25, 21.25)
 	}
