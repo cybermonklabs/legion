@@ -160,7 +160,7 @@ func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[
 							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
 						}
 						held.Lock()
-						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
 						held.Unlock()
 					}
 				})
@@ -310,12 +310,16 @@ func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
 		project, access.PrincipalPerson, apitest.AsOfOtherPerson, by)
 }
 
-func answerWithoutItsReadTime(answer apitest.AsOfAnswer) string {
+func answerWithoutItsReadTime(answer apitest.AsOfAnswer, when string) string {
 	var body any
 	if err := json.Unmarshal(answer.Body, &body); err != nil {
 		return fmt.Sprintf("%d %s", answer.Status, answer.Body)
 	}
-	for _, member := range []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"} {
+	members := []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"}
+	if when == "now" {
+		members = append(members, "items.*.claim_liveness.takeable_at")
+	}
+	for _, member := range members {
 		apitest.DropMember(body, strings.Split(member, "."))
 	}
 	held, _ := json.Marshal(body)

@@ -139,7 +139,7 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			broker.Count(registry)
 			handler := testserver.SubscribersHandlerOn(t, database, envoyURL, broker)
 
-			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
+			requireWrite(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
 			counts := apitest.CommittedCounts(t, registry)
 			if counts["subscription.remove_requested"] != 1 || counts["subscription.removed"] != 0 {
 				t.Fatalf("counted %v, want subscription.remove_requested 1 and subscription.removed 0", counts)

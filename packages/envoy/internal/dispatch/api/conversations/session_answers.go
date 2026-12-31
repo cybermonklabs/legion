@@ -27,9 +27,10 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"Every other session keeps its history for every caller, so an agent with a personal token does too, and a session of a private project that nothing places there yet, " +
-	"such as one just started, is one of them: messages with no issue use no further check, and an answer, a decline or a comment on a conversation's file " +
-	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for. " +
+	"Every other session answers every caller, also where an agent reads its own with a personal token, and a session of a private project that nothing places there yet, " +
+	"such as one just started, is one of them: an answer, a decline or a comment on a conversation's file " +
+	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
+	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
@@ -71,9 +72,6 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	return false, refusal
 }
 
-// recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
-// query and have not read the list: a refused query is no use, and a list read before the record is
-// judged without it, while its cursor passes over what it left out.
 func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
 	if hidden {
 		return true
@@ -267,19 +265,19 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
-	if start.Before(now.Add(-sessionAnswersOldest)) {
+	oldest := now.Add(-sessionAnswersOldest)
+	if atCut {
+		if start.Before(oldest) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
+		return start, nil
+	}
+	if start.Before(oldest) {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
 	if start.After(now) {
