@@ -78,8 +78,8 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads the visibility of a session's conversations
-// (conversationVisibility), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or reads who asks for a session's conversations
+// (conversationViewer), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -273,7 +273,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := api.ConversationVisibilityForTest(r.Context(), nil); err != nil {
+					if _, err := api.ConversationViewerForTest(r.Context(), nil); err != nil {
 						api.ServerWriteHandlerErrorForTest(served, w, r, err)
 						return
 					}

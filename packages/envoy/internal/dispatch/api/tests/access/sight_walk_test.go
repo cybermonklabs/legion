@@ -29,6 +29,8 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
+const sightAgentRoutesHeldBy = "TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows reads an agent of a private project as its member and as an outsider"
+
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -70,6 +72,14 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {

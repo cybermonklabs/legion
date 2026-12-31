@@ -19,6 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps core.Deps) {
+	t.Helper()
+	testserver.MakeMessageProjectPrivate(t, deps)
+	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
+	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
+	apitest.SeedExec(t, deps.Store, "tie s1 to bob", `insert into session_owners (session_id, login) values ('s1', 'bob') on conflict do nothing`)
+}
+
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -39,7 +48,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	apitest.SeedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
 	apitest.SeedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)
 	apitest.SeedExec(t, database, "the delivery-only root sorts first", `update messages set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
-	testserver.MakeMessageProjectPrivate(t, deps)
+	makeVaultPrivateBesideItsAgent(t, handler, deps)
 
 	for _, login := range []string{"alice", "bob"} {
 		t.Run(login, func(t *testing.T) {
@@ -70,7 +79,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 	id := apitest.DecodeBody[model.Message](t, response).ID
 
 	assertAgentMessageList(t, handler, "bob", []string{id})
-	testserver.MakeMessageProjectPrivate(t, deps)
+	makeVaultPrivateBesideItsAgent(t, handler, deps)
 	for _, login := range []string{"alice", "bob"} {
 		assertAgentMessageList(t, handler, login, []string{id})
 		assertAgentMessagePage(t, handler, login, "?limit=1", 1, []string{id})
@@ -114,7 +123,7 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
-	testserver.MakeMessageProjectPrivate(t, deps)
+	makeVaultPrivateBesideItsAgent(t, handler, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
 		assertAgentMessagePage(t, handler, "bob", "", 0, nil)

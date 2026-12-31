@@ -103,13 +103,50 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 		map[string]any{"body": words, "delivery": "btw"}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-		return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
-	}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
-		if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
-			t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
-		}
-	})
+	requireMessage := func(t *testing.T) {
+		checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
+		}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+			if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
+				t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
+			}
+		})
+	}
+	t.Run("placed nowhere", requireMessage)
+	testserver.CreateProjectDocument(t, f.Handler, "OPEN", "Public handbook", "# Handbook\n")
+	apitest.SeedExec(t, f.Database, "place the session in OPEN",
+		`insert into session_projects (session_id, project_key) values ($1, 'OPEN')`, apitest.AnswersSession)
+	t.Run("placed in a public project", requireMessage)
+}
+
+func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing.T) {
+	t.Parallel()
+	for placed, seed := range map[string]string{
+		"by a recorded project": `insert into session_projects (session_id, project_key) values ($1, 'ANS')`,
+		"by the listener's list": `insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
+			jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
+	} {
+		t.Run(placed, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixture(t)
+			for _, login := range []string{"alice", "bob"} {
+				testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+			}
+			cursor := f.List(t, apitest.AnswersSession, "").Cursor
+			f.Write(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+				map[string]any{"body": "Review the private transfer.", "delivery": "btw"}, "alice")
+			f.PublishOutbox(t)
+			makeAnswersProjectPrivate(t, f)
+			apitest.SeedExec(t, f.Database, "place the session "+placed, seed, apitest.AnswersSession)
+			for login, want := range map[string]int{"alice": 1, "bob": 0} {
+				t.Run(login, func(t *testing.T) {
+					checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+						return apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, login)
+					}, want, nil)
+				})
+			}
+		})
+	}
 }
 
 func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {

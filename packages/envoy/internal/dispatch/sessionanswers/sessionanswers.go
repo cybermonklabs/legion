@@ -405,8 +405,6 @@ func postOwnerJoins(post string, atCut bool) string {
 	return join
 }
 
-// readablePost judges an ask by the rule of a comment and not by access.OwnedRowClause: the
-// published text of the route says that the answers on conversation files use no such check.
 func readablePost(viewer string, atCut bool) string {
 	project := "coalesce(i.project_key, ar.project_key)"
 	session := "ar.session_id"
@@ -414,7 +412,7 @@ func readablePost(viewer string, atCut bool) string {
 		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
 		session = "coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return access.ConversationFilePostClause(project, session, viewer) + ` and (` + project + ` is not null or not ` + sessionOutOfSight(session, viewer) + `)`
 }
 
 func readableMessage(viewer string, atCut bool) string {
@@ -578,6 +576,30 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // longer holds.
 const Window = 72 * time.Hour
 
+func sessionOutOfSight(session, viewer string) string {
+	return `((` + session + `) is distinct from (` + viewer + `::jsonb->>'session') and (exists (
+		select from session_projects placed
+		where placed.session_id = (` + session + `) and ` + access.HiddenPrivateProjectClause("placed.project_key", viewer) + `
+	) or exists (
+		select from route_roster_session_projects listener
+		cross join lateral jsonb_array_elements_text(listener.projects -> (` + session + `)) listed (project_key)
+		where listener.id and ` + access.HiddenPrivateProjectClause("listed.project_key", viewer) + `
+	)))`
+}
+
+var outOfSightQuery = `select ` + sessionOutOfSight("$1::text", "$2")
+
+func outOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return false, nil
+	}
+	var hidden bool
+	if err := q.QueryRow(asof.WithoutCut(ctx), outOfSightQuery, session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the session works in a project hidden from the reader: %w", err)
+	}
+	return hidden, nil
+}
+
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
@@ -593,6 +615,10 @@ const Window = 72 * time.Hour
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
+// A session that a session_projects pair or the listener's stored list places in a private project
+// viewer does not see lists nothing, unless viewer is that session; one that neither places there
+// keeps its list. A post on a file of such a session's conversation is left out of every other
+// session's list by the same rule.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -608,6 +634,13 @@ const Window = 72 * time.Hour
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	hidden, err := outOfSight(ctx, pool, viewer, session)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	if hidden {
+		return []model.SessionAnswer{}, nil
+	}
 	topic := contracts.LegacyAgentSubject(session)
 	forms, err := readOtherForms(ctx, pool, session)
 	if err != nil {

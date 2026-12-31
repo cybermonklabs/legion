@@ -366,6 +366,10 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
+		hidden, err := outOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
+			return err
+		}
 		forms, err := readOtherForms(ctx, tx, session)
 		if err != nil {
 			return err
