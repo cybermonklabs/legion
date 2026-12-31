@@ -40,7 +40,7 @@ func storingNewPullRequest(title string) []crossingWriter {
 
 func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 	t.Parallel()
-	for _, write := range storingNewPullRequest("GDGT-48: work") {
+	for _, write := range storingNewPullRequest(movedToProject + ": work") {
 		rows := storingRows(newPullRequest, pushedCommit)
 		for _, order := range [][2]crossingWriter{{rows, write}, {write, rows}} {
 			for _, locked := range []bool{true, false} {
