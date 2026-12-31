@@ -1,3 +1,7 @@
+INSERT INTO events.github_rate
+SELECT * FROM events.github_use_history_rows(first_day = 40, days = 1)
+WHERE cityHash64(message_id) % 2 = 0;
+
 -- Three streams of TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits's fixture, at the edges of
 -- what events.github_use_hourly reads. A daemon's stream on installation 171974193 sends seq 1 to
 -- 10 on day 1, listing old_caller, which no message lists again; it is quiet until day 40, where
@@ -7,7 +11,7 @@
 -- until day 40, where seq 11 and 12 are lost and 13 to 20 arrive: the hours from day 1 to day 40
 -- are the gap's, and those in the window read "not collected" though the broker sent no message
 -- there before day 40.
-INSERT INTO events.github_rate
+CREATE VIEW events.github_use_edge_quiet AS
 WITH (SELECT starts FROM events.github_use_fixture_clock) AS t0, toDateTime64(t0 - INTERVAL 1 HOUR, 9, 'UTC') AS started
 SELECT
     concat('github-rate.legion-daemon.edge.edge-quiet/1.', toString(toUnixTimestamp64Nano(started)), '.installation.171974193.', toString(seq)) AS message_id,
@@ -22,7 +26,9 @@ SELECT
     [] AS holds_set, [] AS malformed, 'legion-daemon' AS source, '' AS payload, '' AS subject, 'PUBLIC' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
 FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 != 11);
 
-INSERT INTO events.github_rate
+INSERT INTO events.github_rate SELECT * FROM events.github_use_edge_quiet;
+
+CREATE VIEW events.github_use_edge_lost AS
 WITH (SELECT starts FROM events.github_use_fixture_clock) AS t0, toDateTime64(t0 - INTERVAL 1 HOUR, 9, 'UTC') AS started
 SELECT
     concat('github-rate.broker.edge.edge-lost/1.', toString(toUnixTimestamp64Nano(started)), '.installation.171974196.', toString(seq)) AS message_id,
@@ -37,7 +43,9 @@ SELECT
     [] AS holds_set, [] AS malformed, 'broker' AS source, '' AS payload, '' AS subject, '' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
 FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 NOT IN (11, 12));
 
-INSERT INTO events.github_rate
+INSERT INTO events.github_rate SELECT * FROM events.github_use_edge_lost;
+
+CREATE VIEW events.github_use_edge_future AS
 WITH (SELECT starts FROM events.github_use_fixture_clock) AS t0, toDateTime64(t0, 9, 'UTC') AS started,
     (SELECT instant + INTERVAL 1 HOUR FROM events.github_use_fixture_clock) AS read_at
 SELECT
@@ -48,4 +56,6 @@ SELECT
     toUInt8(0) AS leaving,
     [tuple('core', toUInt64(15000), toUInt64(14999), toUInt64(1), read_at + INTERVAL 3600 SECOND)] AS windows,
     [tuple('caller0', [tuple('core', '2xx', toUInt64(1))])] AS callers,
-    [] AS holds_set, [] AS malformed, 'broker' AS source, '' AS payload, '' AS subject, '' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
+    [] AS holds_set, [] AS malformed, 'broker' AS source, '' AS payload, '' AS subject, '' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at;
+
+INSERT INTO events.github_rate SELECT * FROM events.github_use_edge_future;

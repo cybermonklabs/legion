@@ -15,7 +15,7 @@ SELECT throwIf(count() != 2
 FROM events.project_visibility FINAL
 WHERE project_key IN ('PUBLIC', 'PRIV') AND event_id = 1 AND is_snapshot = 1 AND empty(repositories);
 
-CREATE VIEW control.github_use_history_rows AS
+CREATE VIEW events.github_use_history_rows AS
 WITH assumeNotNull((SELECT starts FROM events.github_use_fixture_clock)) AS t0,
     1440 AS day_minutes, 8 AS streams,
     22 * day_minutes + 30 AS restart_minute, 20 * day_minutes AS leave_minute
@@ -71,11 +71,5 @@ FROM (
 );
 
 INSERT INTO events.github_rate
-SELECT * FROM control.github_use_history_rows(first_day = 0, days = 45)
+SELECT * FROM events.github_use_history_rows(first_day = 0, days = 45)
 SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 2048, max_insert_block_size = 2048, min_insert_block_size_rows = 2048;
-
-INSERT INTO events.github_rate
-SELECT * FROM control.github_use_history_rows(first_day = 40, days = 1)
-WHERE cityHash64(message_id) % 2 = 0;
-
-DROP VIEW control.github_use_history_rows SYNC;

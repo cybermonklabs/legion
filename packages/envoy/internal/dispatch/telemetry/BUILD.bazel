@@ -8,6 +8,7 @@ exports_files(
 
 _GITHUB_USE_HISTORY_SQL = [
     "testdata/github-use/history.sql",
+    "testdata/github-use/history-compact.sql",
     "testdata/github-use/history-edges.sql",
 ]
 

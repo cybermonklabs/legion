@@ -713,10 +713,11 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	}
 }
 
-func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
+func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) (string, bool) {
 	t.Helper()
-	const seeded = "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'github_use_fixture_clock'"
-	if count(t, store, seeded) == 0 {
+	const fixtureClock = "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'github_use_fixture_clock'"
+	seeded := count(t, store, fixtureClock) != 0
+	if !seeded {
 		if os.Getenv("TELEMETRY_GITHUB_USE_REQUIRE_SEED") == "1" {
 			t.Fatal("the ClickHouse service did not start with the GitHub-use fixture")
 		}
@@ -737,7 +738,47 @@ func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 			}
 		}
 	}
-	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM events.github_use_fixture_clock")
+	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM events.github_use_fixture_clock"), seeded
+}
+
+func checkGithubUseCompaction(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const changed = `SELECT table_name, sumIf(rows, stage = 'before') AS before_rows, sumIf(rows, stage = 'after') AS after_rows
+		FROM events.github_use_compaction_parts GROUP BY table_name
+		HAVING countIf(stage = 'before') != 1 OR countIf(stage = 'after') != 1 OR before_rows != after_rows
+		ORDER BY table_name`
+	if got := store.Query(t, telemetrytest.Admin, changed); got != "" {
+		t.Fatalf("compacting GitHub history changed physical rows (table, before, after):\n%s", got)
+	}
+	const compacted = `SELECT before_parts, after_parts FROM (
+		SELECT maxIf(parts, stage = 'before') AS before_parts, maxIf(parts, stage = 'after') AS after_parts
+		FROM events.github_use_compaction_parts WHERE table_name = 'github_rate'
+	) WHERE before_parts > after_parts AND after_parts > 0`
+	parts := store.Query(t, telemetrytest.Admin, compacted)
+	if parts == "" {
+		t.Fatal("the fixture's compaction did not leave fewer active parts in events.github_rate")
+	}
+	t.Logf("active parts in events.github_rate before and after compaction: %s", parts)
+}
+
+func checkGithubUseRawHistory(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const parity = `WITH fixture AS (
+		SELECT * FROM events.github_use_history_rows(first_day = 0, days = 45)
+		UNION ALL SELECT * FROM events.github_use_edge_quiet
+		UNION ALL SELECT * FROM events.github_use_edge_lost
+		UNION ALL SELECT * FROM events.github_use_edge_future
+	)
+	SELECT sum(stored), sum(expected), countIf(stored != expected) FROM (
+		SELECT * EXCEPT (side), countIf(side = 1) AS stored, countIf(side = 2) AS expected FROM (
+			SELECT *, 1 AS side FROM events.github_rate FINAL UNION ALL SELECT *, 2 AS side FROM fixture
+		) GROUP BY ALL
+	)`
+	got := strings.Split(store.Query(t, telemetrytest.Admin, parity), "\t")
+	if len(got) != 3 || got[0] != got[1] || got[0] == "0" || got[2] != "0" {
+		t.Fatalf("the raw GitHub history after FINAL differs from the fixture (stored, expected, mismatched): %v", got)
+	}
+	t.Logf("events.github_rate FINAL matches all %s raw fixture rows", got[0])
 }
 
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
@@ -779,8 +820,12 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	began := time.Now()
 	store := migratedStore(t)
-	instant := githubUseFixtureInstant(t, store)
+	instant, seeded := githubUseFixtureInstant(t, store)
 	t.Logf("the migrated store is ready in %s", time.Since(began).Round(time.Millisecond))
+	if seeded {
+		checkGithubUseCompaction(t, store)
+	}
+	checkGithubUseRawHistory(t, store)
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
 	const snapshots = `SELECT project_key, visibility, event_id, is_snapshot, repositories
@@ -972,9 +1017,9 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	store.FlushLogs(t)
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
-		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+
+		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code, read_rows FROM system.query_log "+
 			"WHERE log_comment = '"+comment+"' AND type != 'QueryStart' AND query_start_time_microseconds >= toDateTime64('"+since+"', 6, 'UTC') ORDER BY event_time_microseconds DESC LIMIT 1"), "\t")
-		if len(got) != 3 {
+		if len(got) != 4 {
 			t.Errorf("UNKNOWN: system.query_log holds no end of the panel's read, %s", read.label)
 			continue
 		}
@@ -989,7 +1034,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		if read.code == 0 && took >= 30_000 {
 			t.Errorf("the panel's read, %s, took %d ms, want under Grafana's 30 s", read.label, took)
 		}
-		t.Logf("the panel's read, %s: %.1f MB read in %d ms, exception %s", read.label, float64(bytes)/1e6, took, got[2])
+		t.Logf("the panel's read, %s: %.1f MB read in %d ms, exception %s (%s rows, %d bytes)", read.label, float64(bytes)/1e6, took, got[2], got[3], bytes)
 	}
 	githubUseLivePanel(t, store, before["github_use_hourly"])
 }
