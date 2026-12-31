@@ -19,7 +19,8 @@ claude-envoy is the same design for Claude Code.
   It leaves the tool in the list the model sees: the host has no single step that takes a tool out, and a read of the list followed by a write can lose another tool whose registration is pending.
 
 - When the release list names this plugin for `envoy`, the package also exposes `bin/envoy` on the session's `PATH`.
-  Its launcher resolves the native executable through the optional platform package or a verified release archive. [Legion CLI packages](../legion-cli/README.md)
+  Its launcher resolves the native executable through the optional platform package or a verified release archive.
+  [Legion CLI packages](../legion-cli/README.md) describes both.
 
 ## Invariants
 
