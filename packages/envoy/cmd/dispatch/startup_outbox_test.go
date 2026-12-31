@@ -11,8 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +41,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		t.Errorf("send histogram has no bound at 50ms: %v", outboxSendBuckets)
 	}
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	state, _ := startWithOutbox(t, url)
 	testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) { return true, state.replyPath.Connected() })
 	item := contracts.Envelope{
@@ -67,7 +66,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		t.Fatalf("startup's histogram did not observe the real acknowledgement:\n%s", body)
 	}
 	item.Topic = "notifications.dispatch.issue.invalid subject"
-	if err := testwait.Receive(t, "the invalid subject refused before a send", state.replyPath.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrRefused) {
+	if err := testwait.Receive(t, "the invalid subject refused before a send", state.replyPath.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, envoybustest.ErrRefused) {
 		t.Fatalf("invalid subject = %v, want ErrRefused", err)
 	}
 	if body := scrape(); !slices.Contains(strings.Split(body, "\n"), sample) {

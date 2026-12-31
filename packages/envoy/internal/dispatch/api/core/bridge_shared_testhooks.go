@@ -53,14 +53,11 @@ func ApiRouteColumnsForTest(v *ApiRoute) bool { return v.Columns }
 var ApiRouteDecodedForTest = ApiRoute.Decoded
 
 type ApiRouteFieldsForTest struct {
-	ApproveApprovalAsks bool
-	ApproveStates       []string
-	Delegation          DelegationWriteForAPI
-	Successor           Successor
-	Version             ApiVersion
-	Columns             bool
-	Ref                 RouteRef
-	RouteRow            RouteRow
+	Successor Successor
+	Version   ApiVersion
+	Columns   bool
+	Ref       RouteRef
+	RouteRow  RouteRow
 }
 
 type ApiRouteForTest = ApiRoute
@@ -185,7 +182,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = callerKind
+type CallerKindForTest = CallerKind
 
 const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
@@ -798,7 +795,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -1215,8 +1212,6 @@ func RosterCacheSilenceTTLForTest(v *RosterCache) *time.Duration { return &v.Sil
 func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeout }
 
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
-
-var RouteDeclBodyLimitForTest = RouteDecl.BodyLimitForAPI
 
 type RouteDeclForTest = RouteDecl
 

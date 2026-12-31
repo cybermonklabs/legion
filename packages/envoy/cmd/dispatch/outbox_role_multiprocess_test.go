@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // A process whose roles leave the outbox out does not depend on it. The server's grant lacks the
@@ -27,7 +27,7 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	start := func(role string) *dispatchProcess {
 		return startTaggedRole(t, database, "outbox-inbox-"+role, role, dispatchOptions{
 			NATSURL: server.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey,
-			Env: map[string]string{machineIDSetting: machine, bus.NkeySeedEnvVar: seed},
+			Env: map[string]string{machineIDSetting: machine, natscred.NkeySeedEnvVar: seed},
 		})
 	}
 	health := func(process *dispatchProcess, status int) map[string]any {
