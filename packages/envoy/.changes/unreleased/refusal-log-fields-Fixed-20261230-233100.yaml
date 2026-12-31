@@ -10,8 +10,9 @@ body: |-
   workflow report's pull request. The lines of a failed read of the secrets broker's metadata
   and of a token that GitHub or the sign-in pool did not revoke do too, as does the line of an
   identity read that ran past its bound.
-  A document test hook that fails answers `TEST_HOOK_FAILED` in
-  fixed words, and its log line holds the fields. A row of a command run's plan is skipped only with
+  A document test hook that fails answers `TEST_HOOK_FAILED` with
+  the words that Dispatch wrote itself for a document that it cannot read, and in fixed words for
+  any other error, and its log line holds the fields. A row of a command run's plan is skipped only with
   the plan's own words: any other failure to resolve the row answers as a worker error.
 time: 2026-12-30T23:31:00Z
 custom:

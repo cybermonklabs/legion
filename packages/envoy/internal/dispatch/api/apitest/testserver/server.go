@@ -69,12 +69,14 @@ import (
 // fails the binary if any request of a test wrote a refusal code its route does not declare,
 // listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
 // does, still fails the run. It also holds the body of each refusal an /api/v2 route
-// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
-// committed /api/v2 document declares for its operation at that status (heldV2Answers,
-// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
-// checked once, so no case's time pays for the check. It prints how many bodies it held and how
-// long the checks took, and fails the binary on a body that holds to none, naming its operation,
-// its status and its code (takeHeldV2Refusals).
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema that the
+// route's committed document (OpenAPIPathOf: a test hook has the hooks' own) declares for its
+// operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
+// the tests end each distinct body is checked once, so no case's time pays for the check. It prints
+// how many bodies it held and how long the checks took, and fails the binary on a body that holds to
+// none or whose route is in no document, naming its operation, its status and its code
+// (takeHeldV2Refusals). It lists the routes that a test left undocumented, each with the reason
+// (LeaveV2RouteUndocumented).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M) int {
 	if !flag.Parsed() {

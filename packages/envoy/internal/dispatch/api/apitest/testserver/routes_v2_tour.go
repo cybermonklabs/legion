@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -220,21 +219,21 @@ type TourContract struct {
 
 func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
-	contract, err := loadTourContract()
+	contract, err := loadTourContract(api.OpenAPIV2DocumentPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+func loadTourContract(path string) (*TourContract, error) {
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		return nil, err
 	}
-	document, err := committedOpenAPI[api.OpenAPIV2DocumentPath]()
+	document, err := committedOpenAPI[path]()
 	if err != nil {
-		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
+		return nil, fmt.Errorf("read the committed %s: %w", path, err)
 	}
 	return TourContractOf(location, document)
 }
@@ -242,16 +241,16 @@ func loadTourContract() (*TourContract, error) {
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("read the /api/v2 document: %w", err)
+		return nil, fmt.Errorf("read the document at %s: %w", location, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		return nil, errors.New("the /api/v2 document is no JSON object")
+		return nil, fmt.Errorf("the document at %s is no JSON object", location)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		return nil, fmt.Errorf("load the /api/v2 document: %w", err)
+		return nil, fmt.Errorf("load the document at %s: %w", location, err)
 	}
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }

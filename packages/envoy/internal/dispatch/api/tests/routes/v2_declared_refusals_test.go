@@ -38,6 +38,8 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 	}
 }
 
+const undocumentedProbe = "a probe row of TestAV2HandlerWritingAnUndeclaredCodeFails, in no table"
+
 // A handler of a row of either form that writes a code its row does not
 // declare is a violation, reported with the route, the scope it wrote in and the code; and so is
 // one that writes a code only a layer writes, or one the document publishes that its row's columns
@@ -81,9 +83,9 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				name := strings.NewReplacer(" ", "-", "'", "", ",", "").Replace(row.name)
+				testserver.LeaveV2RouteUndocumented(http.MethodGet, "/api/v2/probe-"+name, undocumentedProbe)
 				route, mux := probeRoute(t, declaring(row.plain), name, writesCode(row.wrote))
 				response := apitest.TokenRequest(t, mux, http.MethodGet, "/api/v2/probe-"+name, nil, "agent-token", "")
-				testserver.TakeHeldV2RefusalsOf(http.MethodGet, "/api/v2/probe-"+name)
 				if response.Code != row.status {
 					t.Errorf("the probe answered %d %s, want its handler's own %d: a violation changes no answer", response.Code, response.Body.String(), row.status)
 				}
@@ -121,11 +123,11 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				row := declaring(layer.plain)
 				row.Versions, row.Pattern = core.OnlyV2ForTest, "/probe-"+name
 				route := api.MountRowForTest(row)[0]
+				testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, undocumentedProbe)
 				mux := http.NewServeMux()
 				mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, writesCode(layer.wrote)))
 				response := httptest.NewRecorder()
 				mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/probe-"+name, nil))
-				testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
 				got := apitest.TakeRoutePolicyViolations(route.Method + " " + route.Pattern)
 				var want []apirefusal.Violation
 				if layer.violate {
