@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -143,5 +144,35 @@ func TestAnAttemptKeepsTheFirstTurnAfterWhichItsAgentIsAsked(t *testing.T) {
 		if asked, err := s.AskedForReport(ctx, step.launch, step.turn, func() error { return nil }); err != nil || asked != step.want {
 			t.Errorf("%s: asked %t, %v; want %t", step.name, asked, err, step.want)
 		}
+	}
+}
+
+func TestTheWaitsThatDispatchTookReadBackWithTheirTurns(t *testing.T) {
+	t.Parallel()
+	ctx, s := context.Background(), taskwayStore(t)
+	for i, ended := range []shimwire.LauncherTurnEnded{
+		{Generation: 3, Session: "ses-1", End: shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: "completed", Saved: []string{"report-1", "own-job"}}},
+		{Generation: 4, Session: "ses-1", End: shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: "completed", Saved: []string{"event", "refused"}}},
+		{Generation: 4, Session: "ses-1", End: shimwire.LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: "completed"}},
+		{Generation: 5, Session: "ses-2", End: shimwire.LauncherTurnEnd{Turn: "turn-4", Number: 1, Reason: "completed", Saved: []string{"another"}}},
+	} {
+		if _, err := s.SaveTurnEnd(ctx, taskwayToken, ended, at(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"own-job", "event", "another", "in-a-turn-that-runs", "own-job"} {
+		if err := s.KeepTakenWait(ctx, id, id == "own-job"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]TakenWait{
+		"own-job": {Turn: "turn-1", Generation: 3, OwnJob: true},
+		"event":   {Turn: "turn-2", Generation: 4},
+	}
+	if got, err := s.TakenWaits(ctx, "ses-1"); err != nil || !maps.Equal(got, want) {
+		t.Errorf("the session reads the waits %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := s.TakenWaits(ctx, "ses-3"); err != nil || len(got) != 0 {
+		t.Errorf("a session without a turn reads the waits %+v, %v; want none", got, err)
 	}
 }

@@ -157,7 +157,8 @@ func keptVolumeSince(s *sandbox) time.Time {
 }
 
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
-	ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: r.launchers.AgentRuns != nil}
+	agentRuns := r.launchers.AgentRuns != nil
+	ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: agentRuns, DeclaredWaits: agentRuns && hello.SavedWaits}
 	switch kind.(type) {
 	case issuePod:
 		ack.MemoryGuard = r.earlierMemoryGuard

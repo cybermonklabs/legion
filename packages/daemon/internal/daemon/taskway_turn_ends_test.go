@@ -26,8 +26,15 @@ type endRecorder struct {
 	saved  []savedEnd
 	asked  map[string]string
 	asking func()
+	taken  map[string]bool
+	rests  []restingClaim
 	err    error
 	again  bool
+}
+
+type restingClaim struct {
+	generation uint64
+	activity   claim.SessionActivity
 }
 
 func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
@@ -190,4 +197,23 @@ func TestATurnEndOfAnAgentThatIsGoneIsSaved(t *testing.T) {
 	if got := recorder.ends(); len(got) != 1 {
 		t.Fatalf("the daemon saved the ends %+v, want the one of the dead agent", got)
 	}
+}
+
+func (r *endRecorder) TakenWaits(_ context.Context, session string) (map[string]store.TakenWait, error) {
+	waits := map[string]store.TakenWait{}
+	for _, saved := range r.ends() {
+		for _, key := range saved.ended.End.Saved {
+			if ownJob, taken := r.taken[key]; taken && saved.ended.Session == session {
+				waits[key] = store.TakenWait{Turn: saved.ended.End.Turn, Generation: saved.ended.Generation, OwnJob: ownJob}
+			}
+		}
+	}
+	return waits, nil
+}
+
+func (r *endRecorder) PutClaimActivity(_ context.Context, _ claim.Token, generation uint64, activity claim.SessionActivity) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rests = append(r.rests, restingClaim{generation, activity})
+	return true, nil
 }
