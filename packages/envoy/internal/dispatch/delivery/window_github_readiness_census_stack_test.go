@@ -16,19 +16,22 @@ import (
 // TestAStackErrorOfOnePullRequestLeavesTheReadinessCensusRunning answers the readiness census
 // with a GraphQL error at the stack of #7, its first node, at the stack field itself or at a field
 // below it. The error makes only #7's stack unread, and the census's log line names it: the census
-// reads on and stores #8's observation. Where nothing else answers #7, the census ends incomplete
-// for #7's stack instead of refused as a whole. Where #7 is a draft, which keeps it from being
-// ready whatever its stack, the census counts #7 as answered and still logs its unread stack.
+// reads on and stores #8's observation, on the same page or on the next one. Where nothing else
+// answers #7, the census ends incomplete for #7's stack instead of refused as a whole. Where #7 is a
+// draft, which keeps it from being ready whatever its stack, the census counts #7 as answered and
+// still logs its unread stack.
 func TestAStackErrorOfOnePullRequestLeavesTheReadinessCensusRunning(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		below []any
 		draft bool
+		paged bool
 	}{
-		{"at the stack", nil, false},
-		{"below the stack", []any{"baseRefName"}, false},
-		{"at the stack of a draft", nil, true},
+		{"at the stack", nil, false, false},
+		{"below the stack", []any{"baseRefName"}, false, false},
+		{"at the stack of a draft", nil, true, false},
+		{"at the stack, with #8 on the next page", nil, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -45,6 +48,9 @@ func TestAStackErrorOfOnePullRequestLeavesTheReadinessCensusRunning(t *testing.T
 			}
 			fake.mu.Lock()
 			fake.pulls = []map[string]any{seven, eight}
+			if row.paged {
+				fake.pullsPerPage = 1
+			}
 			fake.mu.Unlock()
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)

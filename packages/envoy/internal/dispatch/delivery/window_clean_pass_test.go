@@ -229,7 +229,11 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			notRetainedSeen := false
 			for _, p := range all {
+				if p.Head.Number == row.notRetained {
+					notRetainedSeen = p.Facts != nil
+				}
 				if slices.Contains(row.failing, p.Head.Number) || p.Facts == nil {
 					continue
 				}
@@ -247,6 +251,9 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				if !slices.Equal(unread, want) {
 					t.Errorf("#%d after the pass that answers every read = %v unread (%v), want %v", p.Head.Number, unread, p.Facts.UnreadCauses, want)
 				}
+			}
+			if row.notRetained != 0 && !notRetainedSeen {
+				t.Errorf("#%d has no facts row after the pass, want the row the readiness census stored, with %q unread", row.notRetained, mergewindow.UnreadState)
 			}
 			for fact := range row.facts {
 				requireWindowUnread(t, r, row.number, fact, false, "")

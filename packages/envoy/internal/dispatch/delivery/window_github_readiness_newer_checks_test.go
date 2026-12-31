@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -289,8 +290,9 @@ func TestAChecksWriteWhoseReadinessCheckFailsCommitsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			event, legacy := windowNewerChecksRecords(t, true)
-			if err := route.prepare(t, pool, event, legacy)(ctx, pool); err == nil {
-				t.Fatalf("control: %s of a newer run answered no error, though its readiness invalidation is refused", route.name)
+			err := route.prepare(t, pool, event, legacy)(ctx, pool)
+			if err == nil || !strings.Contains(err.Error(), "the test refuses the readiness invalidation") {
+				t.Fatalf("control: %s of a newer run answered %v, want the refusal of its readiness invalidation", route.name, err)
 			}
 			if runs := checksRowsOfSeven(t, ctx, pool); runs != 0 {
 				t.Errorf("%s committed %d checks rows of #7 at h1 though the drop of the stale readiness head checks failed; want none", route.name, runs)
@@ -423,10 +425,12 @@ func TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne(t *testing.T) {
 
 // TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID: #7's readiness head checks show deploy
 // passing as GitHub created it at 09:04. Where every deploy status of 09:04 that the two records
-// hold carries GitHub's id, the newest of them by id is the one the head checks must show, in
-// either record and whether or not the event view is current: an older one counts for nothing.
-// Where one of them has no id, the second is decided as before (see
-// TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne).
+// hold carries an id, a legacy status that a status of that second outranks by id counts for
+// nothing, whether or not the event view is current. An event status counts whatever its id: the
+// event store gives a status that a repair read without an id the id of the status it held before
+// (cievents' TestAStatusMarkerIsAnIncompleteReadOfItsContext keeps that id), so the view's id can
+// be lower than GitHub's id of a newer status. Where one of them has no id, the second is decided as before
+// (see TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne).
 func TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID(t *testing.T) {
 	t.Parallel()
 	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
@@ -447,7 +451,9 @@ func TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID(t *testing.T) {
 		{"a legacy failure beside a current view with no deploy status", status{"deploy", "failure", 1}, status{"lint", "success", 2}, current, false},
 		{"a legacy failure older by id than an event success, in a stale view", status{"deploy", "failure", 1}, status{"deploy", "success", 2}, stale, true},
 		{"a legacy failure newer by id than an event success, in a current view", status{"deploy", "failure", 2}, status{"deploy", "success", 1}, current, false},
-		{"a legacy success newer by id than an event failure, in a current view", status{"deploy", "success", 2}, status{"deploy", "failure", 1}, current, true},
+		{"a legacy success newer by id than an event failure, in a current view", status{"deploy", "success", 2}, status{"deploy", "failure", 1}, current, false},
+		{"a legacy success newer by id than an event failure, in a stale view", status{"deploy", "success", 2}, status{"deploy", "failure", 1}, stale, false},
+		{"a legacy success older by id than an event success, in a stale view", status{"deploy", "success", 1}, status{"deploy", "success", 2}, stale, true},
 		{"a legacy failure with an id beside an event success with none, in a current view", status{"deploy", "failure", 2}, status{"deploy", "success", 0}, current, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -475,39 +481,45 @@ func TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID(t *testing.T) {
 }
 
 // TestTheLegacyRecordKeepsTheNewestStatusOfASecondByGitHubsID: the window's legacy record merges
-// each delivered deploy status into the one it holds. Of two statuses of 09:04 that both keep
-// GitHub's id, it keeps the one with the higher id, from a delivery of statuses alone or of a whole
-// settlement, and a status of the same second with a higher id is news. Without an id, a delivery
-// of statuses alone keeps the held status of that second, and a whole settlement replaces it.
+// each delivered deploy status into the one it holds (reduceWindowChecks). Of two statuses of 09:04
+// that both keep GitHub's id, it keeps the one with the higher id as a number (10 above 9), in
+// either order of arrival, from a delivery of the same generation (statuses alone) or of a newer
+// one (a whole settlement), and a status of the same second with a higher id is news. Without an
+// id, a delivery of the same generation keeps the held status of that second, and a newer
+// generation replaces it.
 func TestTheLegacyRecordKeepsTheNewestStatusOfASecondByGitHubsID(t *testing.T) {
 	t.Parallel()
 	const at = "2026-12-20T09:04:00Z"
+	nine := cistore.StatusRef{ID: "9", Context: "deploy", State: "failure", CreatedAt: at}
+	ten := cistore.StatusRef{ID: "10", Context: "deploy", State: "success", CreatedAt: at}
+	failure := cistore.StatusRef{Context: "deploy", State: "failure", CreatedAt: at}
+	success := cistore.StatusRef{Context: "deploy", State: "success", CreatedAt: at}
 	for _, row := range []struct {
 		name           string
 		held, incoming cistore.StatusRef
-		statusesOnly   bool
+		newer          bool
 		kept           string
 		news           bool
 	}{
-		{"a newer status by id in a delivery of statuses alone", cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at},
-			cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at}, true, "success", true},
-		{"an older status by id in a whole settlement", cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at},
-			cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at}, false, "success", false},
-		{"a newer status by id in a whole settlement", cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at},
-			cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at}, false, "success", true},
-		{"a status with no id in a delivery of statuses alone", cistore.StatusRef{Context: "deploy", State: "failure", CreatedAt: at},
-			cistore.StatusRef{Context: "deploy", State: "success", CreatedAt: at}, true, "failure", false},
-		{"a status with no id in a whole settlement", cistore.StatusRef{Context: "deploy", State: "failure", CreatedAt: at},
-			cistore.StatusRef{Context: "deploy", State: "success", CreatedAt: at}, false, "success", false},
+		{"a newer status by id at the same generation", nine, ten, false, "success", true},
+		{"an older status by id at the same generation", ten, nine, false, "success", false},
+		{"a newer status by id at a newer generation", nine, ten, true, "success", true},
+		{"an older status by id at a newer generation", ten, nine, true, "success", false},
+		{"a status with no id at the same generation", failure, success, false, "failure", false},
+		{"a status with no id at a newer generation", failure, success, true, "success", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			held, incoming := []cistore.StatusRef{row.held}, []cistore.StatusRef{row.incoming}
-			merged := mergeWindowStatuses(held, incoming, row.statusesOnly)
-			if len(merged) != 1 || merged[0].State != row.kept {
-				t.Errorf("%s: the record keeps %+v, want deploy %s", row.name, merged, row.kept)
+			held := windowSettlement{Summary: cistore.Summary{Kind: "checks", Generation: 5, Statuses: []cistore.StatusRef{row.held}}}
+			in := cistore.Summary{Kind: "checks", Generation: 5, Statuses: []cistore.StatusRef{row.incoming}}
+			if row.newer {
+				in.Generation = 6
 			}
-			if news := windowStatusNews(held, incoming); news != row.news {
+			merged := reduceWindowChecks(&held, in)
+			if len(merged.Statuses) != 1 || merged.Statuses[0].State != row.kept {
+				t.Errorf("%s: the record keeps %+v, want deploy %s", row.name, merged.Statuses, row.kept)
+			}
+			if news := windowStatusNews(held.Statuses, in.Statuses); news != row.news {
 				t.Errorf("%s: news = %t, want %t", row.name, news, row.news)
 			}
 		})

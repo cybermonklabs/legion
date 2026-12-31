@@ -369,7 +369,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 					state.initialReads[number]++
 				}
 			}
-			if state.stackRefused && len(nodes) > 0 && nodes[0] != nil {
+			if state.stackRefused && start == 0 && len(nodes) > 0 && nodes[0] != nil {
 				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
