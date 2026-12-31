@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,12 +17,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sees the project from then on, a restricted member included, once they have signed in. A person the list " +
 			"names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 " +
 			"already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
-		Handler:     (&server{Server: s}).putProjectAccessPerson,
-		GoingExempt: core.GoingWriteProjectAccess,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       core.ScopeProjectForAPI,
-		ProjectOf:   core.ProjectPathProjectForAPI,
-		Resource:    "persons", Kind: core.KindItemForAPI, Key: "{email}",
-		Refusals: projectAccessWriteRefusals(accessListFullRefusal),
+		Handler:   (&server{Server: s}).putProjectAccessPerson,
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:     core.ScopeProjectForAPI,
+		ProjectOf: core.ProjectPathProjectForAPI,
+		Resource:  "persons", Kind: core.KindItemForAPI, Key: "{email}",
+		Refusals:    projectAccessWriteRefusals(accessListFullRefusal),
+		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

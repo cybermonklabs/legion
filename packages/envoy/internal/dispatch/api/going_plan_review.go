@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -196,6 +196,8 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeGoingRunNotFound(w, r)
 	case errors.As(err, &refused):
 		core.WriteError(w, r, apicode.GoingPlanReviewInput, refused.Error())
+	case errors.Is(err, goingplan.ErrUnseen):
+		core.WriteError(w, r, apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
@@ -226,12 +228,20 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 }
 
 func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool) (*goingplan.Plan, error) {
+	login := model.CanonicalLogin(person.ID)
+	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
+	sights, err := s.goingReviewSights(ctx, id, caller.Actor, input)
+	if err != nil {
+		return nil, err
+	}
 	return core.WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
-		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, lost, holders)
+		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, lost, holders, sights)
 	}, core.ErrPlanClaimContended)
 }
 
-func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
+func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool, holders map[string]core.PlanHolder, sights goingplan.Sights) (*goingplan.Plan, error) {
+	login := model.CanonicalLogin(person.ID)
+	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -240,7 +250,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return nil, err
 	}
-	login := model.CanonicalLogin(person.ID)
 	state, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
@@ -266,13 +275,13 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	case err != nil:
 		return nil, err
 	}
-	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
 	reader, err := s.GoingPlanBackend(ctx, tx, caller.Actor)
 	if err != nil {
 		return nil, err
 	}
 	reader.Holders = holders
-	if err := reader.ReleaseForAPI(ctx, plan); err != nil {
+	reader.Lookups.Sights = sights
+	if err := reader.Release(ctx, plan); err != nil {
 		return nil, err
 	}
 	next, refreshed := *plan, false
@@ -341,7 +350,8 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err != nil {
 		return nil, err
 	}
-	if err := reader.ReleaseForAPI(ctx, &next); err != nil {
+	reader.Lookups.Sights = sights
+	if err := reader.Release(ctx, &next); err != nil {
 		return nil, err
 	}
 	if err := reader.TellForAPI(ctx, &next); err != nil {
@@ -351,4 +361,40 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	return &next, nil
+}
+
+func (s *server) confirmGoingSignInOn(ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
+	if grant.Kind == core.GoingGrantSignIn {
+		if err := s.GoingSignInStands(ctx, q, grant, true, core.CurrentGoingMembership); err != nil {
+			return endedSignInRefusal(err, "your sign-in ended")
+		}
+	}
+	return nil
+}
+
+// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
+// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
+// failed, which says nothing about the credential, so a retry has to run it again.
+func endedSignInRefusal(err error, message string) error {
+	if core.GoingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+		return core.Errorf(apicode.GoingPlanChanged, "%s", message)
+	}
+	return err
+}
+
+func (s *server) goingReviewSights(ctx context.Context, id string, person model.Actor, input goingReviewInput) (goingplan.Sights, error) {
+	sights := goingplan.Sights{}
+	plan, err := goingplan.PlanOf(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(person.ID))
+	if err != nil || plan == nil || plan.Number != input.Plan || plan.Version != input.Version {
+		return sights, err
+	}
+	if !slices.ContainsFunc(plan.Rows, func(row goingplan.Row) bool { return goingplan.IsCall(row.Tool) && !row.Kept() }) {
+		return sights, nil
+	}
+	reader, err := s.GoingPlanBackend(ctx, s.Deps.Store.Pool, person)
+	if err != nil {
+		return sights, err
+	}
+	sights.SeeReview(ctx, reader.Lookups, *plan, input.Rows)
+	return sights, nil
 }

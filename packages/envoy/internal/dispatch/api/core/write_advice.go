@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -44,7 +45,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -73,7 +74,7 @@ var sessionWritesSinceHumanQuery = `
 
 const adviceOpenAskLimit = 2
 
-type adviceAsks struct {
+type AdviceAsks struct {
 	excluded []string
 	opened   []string
 }
@@ -84,7 +85,7 @@ func (s *Server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	moved adviceAsks,
+	moved AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -237,7 +238,7 @@ func (s *Server) WriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	asks AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -259,7 +260,7 @@ func (s *Server) writeAdviceBefore(
 	actor model.Actor,
 	status string,
 	row adviceIssueRow,
-	asks adviceAsks,
+	asks AdviceAsks,
 ) *displaymodel.WriteAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, "", false, &row)
 }
@@ -270,7 +271,7 @@ func (s *Server) adviseWrite(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	asks AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -341,7 +342,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 	}
 }
 
-func (s *Server) supersededApprovalAdvice(
+func (s *Server) SupersededApprovalAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
 	ledger *docs.Ledger,
@@ -423,7 +424,7 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 	}
 }
 
-func (s *Server) movedApprovalRequestAdvice(
+func (s *Server) MovedApprovalRequestAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
 	ledger *docs.Ledger,

@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "needs_row": {
+      "type": "integer"
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "waits"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "asked",
+        "not_asked",
+        "unsure",
+        "needs",
+        "always_waits",
+        "agent_session",
+        "text"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "outcome",
+    "reason"
+  ],
+  "type": "object"
+}

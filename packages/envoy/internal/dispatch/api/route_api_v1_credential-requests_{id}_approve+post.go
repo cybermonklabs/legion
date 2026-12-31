@@ -16,7 +16,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).approveCredentialRecord(arg0, arg1)
 	},
-	GoingExempt:       core.GoingWriteNoToolYet,
 	Successor:         core.SuccessorIs(http.MethodPut, "/credential-requests/{id}/state"),
 	WriteClass:        core.ScopeDeploymentForAPI,
 	ID:                &core.IdRoute{Reason: "a credential request id"},

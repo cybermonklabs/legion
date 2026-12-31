@@ -247,3 +247,142 @@ test("an issue's focused link keeps its focus when that issue's status changes",
   expect(screen.getAllByTestId("going-block-item")[0]).toHaveFocus();
   await chipsRead(10);
 });
+
+test("in a narrow table the issue keeps to its key beside a title column, short values stay on one line and long words wrap at a readable width", async () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Open sub-issues by status",
+    spec: {
+      source: "run",
+      params: {},
+      table: "the chain's answer",
+      columns: ["issue", "title", "status", "assignee", "priority"],
+    },
+    rows: [
+      {
+        assignee: "ben@example.com",
+        issue: "DEMO-7",
+        priority: 1,
+        status: "in_progress",
+        title: "Board: drag to reorder columns",
+      },
+      {
+        assignee: "",
+        issue: "DEMO-8",
+        priority: 3,
+        status: "backlog",
+        title: "Board: dark mode contrast of column headers",
+      },
+    ],
+  };
+  renderWithQueries(<TableBlock block={block} />);
+  await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+  const table = screen.getByTestId("going-block-table");
+  expect(within(table).queryAllByTestId("item-chip-title")).toEqual([]);
+  const [issue, title, status, assignee, priority] = within(
+    within(table).getAllByRole("row")[1] as HTMLElement
+  ).getAllByRole("cell") as HTMLElement[];
+  expect(issue?.textContent?.startsWith("DEMO-7")).toBe(true);
+  expect(issue?.textContent).not.toContain("The issue DEMO-7");
+  expect(title?.className).toContain("break-words");
+  expect(title?.firstElementChild?.className).toContain("min-w-48");
+  for (const cell of [status, assignee, priority]) {
+    expect(cell?.className).toContain("whitespace-nowrap");
+  }
+});
+
+test("an issue column with no title column beside it shows each title in the chip, cut to the chip's width", async () => {
+  renderWithQueries(<TableBlock block={issues} />);
+  await chipsRead(8);
+  const link = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
+  expect(link.className).toContain("max-w-64");
+});
+
+const subIssues: BlockOf<"table"> = {
+  kind: "table",
+  title: "Open sub-issues by status",
+  spec: {
+    source: "run",
+    params: {},
+    table: "the chain's answer",
+    columns: ["issue", "title", "status", "assignee", "priority"],
+  },
+  rows: [
+    {
+      assignee: "ben@example.com",
+      issue: "DEMO-7",
+      priority: 1,
+      status: "in_progress",
+      title: "Board: drag to reorder columns",
+    },
+    {
+      assignee: "",
+      issue: "DEMO-8",
+      priority: 3,
+      status: "backlog",
+      title: "Board: dark mode contrast of column headers",
+    },
+  ],
+};
+
+function drawnAt(width: number): { restore: () => void } {
+  const measured = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () =>
+      ({
+        bottom: 300,
+        height: 300,
+        left: 0,
+        right: width,
+        toJSON: () => ({}),
+        top: 0,
+        width,
+        x: 0,
+        y: 0,
+      }) as DOMRect
+  );
+  return { restore: () => measured.mockRestore() };
+}
+
+test("a table too narrow for its columns shows each row as a card: the issue with its title, then each other value under its column's name", async () => {
+  const narrow = drawnAt(370);
+  try {
+    renderWithQueries(<TableBlock block={subIssues} />);
+    await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+    expect(screen.queryByRole("table")).toBeNull();
+    const list = screen.getByRole("list", { name: "Open sub-issues by status" });
+    const [first, second] = within(list).getAllByRole("listitem") as HTMLElement[];
+    expect(within(first as HTMLElement).getByTestId("going-block-item")).toHaveAttribute(
+      "href",
+      "/issues/DEMO-7"
+    );
+    expect(within(first as HTMLElement).getByTestId("item-chip-title")).toBeTruthy();
+    const facts = (item: HTMLElement) =>
+      [...item.querySelectorAll("dt")].map((name) => [
+        name.textContent,
+        name.nextElementSibling?.textContent,
+      ]);
+    expect(facts(first as HTMLElement)).toEqual([
+      ["Status", "In progress"],
+      ["Assignee", "ben@example.com"],
+      ["Priority", "P1"],
+    ]);
+    expect(facts(second as HTMLElement)).toEqual([
+      ["Status", "Backlog"],
+      ["Priority", "P3"],
+    ]);
+  } finally {
+    narrow.restore();
+  }
+});
+
+test("a table with room for its columns stays a table", async () => {
+  const wide = drawnAt(900);
+  try {
+    renderWithQueries(<TableBlock block={subIssues} />);
+    await waitFor(() => expect(screen.getAllByTestId("item-chip-status")).toHaveLength(2));
+    expect(screen.getByRole("table", { name: "Open sub-issues by status" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Open sub-issues by status" })).toBeNull();
+  } finally {
+    wide.restore();
+  }
+});

@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
@@ -39,6 +40,7 @@ export interface MarginProps {
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
+  railRight?: string;
   width?: number;
 }
 
@@ -47,6 +49,7 @@ export function Margin({
   collapsed,
   onCollapsedChange,
   onWidthChange,
+  railRight,
   width,
 }: MarginProps): ReactNode {
   const { key } = useLocation();
@@ -124,6 +127,7 @@ export function Margin({
           aria-label="Collapsed margin"
           className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
+          style={railRight === undefined ? undefined : { right: railRight }}
         >
           <button
             aria-label="Show margin"
@@ -277,12 +281,14 @@ function DetailsDrawer({
         : null;
     if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
     const closeOnEscape = (event: KeyboardEvent) => {
+      if (inputMethodKey(event)) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
       const field =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.tagName === "SELECT" ||
+          target.matches('[role="combobox"]') ||
           target.tagName === "TEXTAREA" ||
           (target instanceof HTMLInputElement &&
             !["button", "checkbox", "radio", "reset", "submit"].includes(target.type)));

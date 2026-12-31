@@ -6,19 +6,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +37,8 @@ func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
 const questionClaimSQL = `update issues set
 	claimed_by = case when $2::text = '' then null else jsonb_build_object('kind', split_part($2, ':', 1), 'id', split_part($2, ':', 2)) end,
 	claimed_at = case when $2::text = '' then null else now() end where key = $1`
+
+const failingListenerWords = "ghs_" + "canaryOfTheListenersFailure"
 
 type claimQuestionListener struct {
 	url   string
@@ -61,7 +64,9 @@ func newClaimQuestionListener(t *testing.T) *claimQuestionListener {
 			}
 		}
 		if session == "s-failing" {
-			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"`+failingListenerWords+`"}`)
 			return
 		}
 		apitest.WriteSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},{"session_id":"s-live-3","title":"working"}]`, session)
@@ -151,7 +156,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
 			reply, err := client.Call(testwait.Context(t), req)
 			if tc.refusal != "" {
-				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 				var refused *agentwire.Error
 				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
 					t.Errorf("refusal %v, want %q", err, tc.refusal)
@@ -237,7 +242,7 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	client, req := testserver.E4Lease(t, served, id)
 	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the two held issues", Changes: []agentwire.PlanChange{e4Claim(t, first), e4Claim(t, second)}}
 	reply, err := client.Call(testwait.Context(t), req)
-	e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 	var refused *agentwire.Error
 	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "change 0 (dispatch_claim): the issue's claim is held by someone else") {
 		t.Errorf("refusal %v, want the first row's held claim before the second row's failed read", err)
@@ -255,9 +260,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
 			document := testserver.SeedCommandDocument(t, w)
 			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
-			args := document.DirectEdit()
-			args["artifact"] = document.Artifact
-			edit := agentwire.PlanChange{Tool: testserver.CommandDocumentEditTool, Arguments: apitest.CommandJSON(t, args)}
+			edit := document.EditChange(t)
 			apitest.SeedExec(t, w.Db, "give the first claim to a session", questionClaimSQL, first, "session:s-gone")
 			if approval {
 				path, _ := w.Propose(t, "Claim the first issue and edit the second", e4Claim(t, first), edit)
@@ -268,8 +271,8 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				listener.watch(t, w.Db, plan.Run, "", nil)
 				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if !strings.Contains(review.Body.String(), "ENVOY_UNAVAILABLE") {
-					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE", review.Body)
+				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
+					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
 				}
 				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {
 					t.Errorf("the failed approval changed its plan: %+v", stored)
@@ -282,25 +285,14 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				client, req := testserver.E4Lease(t, w.Server, id)
 				req.Proposal = &agentwire.PlanProposal{Summary: "Claim the first issue and edit the second", Changes: []agentwire.PlanChange{e4Claim(t, first), edit}}
 				reply, err := client.Call(testwait.Context(t), req)
-				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallFailed, "")
+				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallFailed.FrameName(), "")
+				if answered := fmt.Sprintf("%+v %v", reply, err); strings.Contains(answered, failingListenerWords) {
+					t.Errorf("the plan call's refusal repeats the listener's words: %s", answered)
+				}
 				e4RequirePlanCounts(t, w.Db, id, e4PlanCounts{})
 			}
 			listener.requireAsked(t, "s-failing")
 		})
-	}
-}
-
-func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
-	t.Parallel()
-	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
-	b := core.NewPlanBackendForTest(core.PlanBackendFieldsForTest{
-		Writer: core.IssueWriter{Actor: model.Actor{Kind: "user", ID: "bob"}, Credential: core.PersonCredentialForTest},
-		Holders: map[string]core.PlanHolder{"TAKE-1": *core.NewPlanHolderForTest(core.PlanHolderFieldsForTest{
-			Judged: core.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
-		})},
-	})
-	if err := core.PlanBackendClaimPermittedForTest(b, t.Context(), model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
-		t.Errorf("a person-scope release whose holder read failed: %v, want it permitted", err)
 	}
 }
 
@@ -356,7 +348,7 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim held issues", Changes: tc.changes(t, visible, private)}
 			reply, err := client.Call(testwait.Context(t), req)
-			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 			var refused *agentwire.Error
 			if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
 				t.Errorf("refusal %v, want %q", err, tc.refusal)

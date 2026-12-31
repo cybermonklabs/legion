@@ -24,6 +24,7 @@ import {
   readAloneFromItsBatch,
   recordable,
   recordedWrite,
+  settleCapturedReads,
 } from "../stub/recording";
 import {
   familyOf,
@@ -1044,6 +1045,73 @@ describe("every committed recording answers what the generated contract declares
       "PATCH /api/v1/issues/CORE-1",
     ]);
     expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+  });
+
+  async function heldReads() {
+    let handle: ((route: Route) => Promise<unknown>) | undefined;
+    const page = {
+      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+        handle = handler;
+      },
+    };
+    const read = await captureReads(page as unknown as Pick<Page, "route">);
+    const route = (path: string, answered: Promise<void>) =>
+      handle?.({
+        abort: async () => undefined,
+        continue: async () => undefined,
+        fetch: async () => {
+          await answered;
+          return {
+            body: async () => Buffer.from("{}"),
+            headers: () => ({ "content-type": "application/json" }),
+            headersArray: () => [{ name: "content-type", value: "application/json" }],
+            status: () => 200,
+            statusText: () => "OK",
+          };
+        },
+        fulfill: async () => undefined,
+        request: () => ({
+          headersArray: async () => [],
+          headerValue: async () => "application/json",
+          method: () => "GET",
+          postDataBuffer: () => null,
+          url: () => `http://127.0.0.1:4319${path}`,
+        }),
+      } as unknown as Route);
+    return { read, route };
+  }
+
+  test("a recording keeps a read the page sent before the row's last step and the server answered after it", async () => {
+    const { read, route } = await heldReads();
+    const answer = Promise.withResolvers<void>();
+    const sent = route("/api/v2/me/inbox", answer.promise);
+    const settling = settleCapturedReads(read, { quietMs: 10, withinMs: 5_000 });
+    answer.resolve();
+    expect(await settling).toBe(0);
+    expect(read.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v2/me/inbox",
+    ]);
+    await sent;
+  });
+
+  test("a recording keeps a read the page sends after the row's last step, before it goes quiet", async () => {
+    const { read, route } = await heldReads();
+    const settling = settleCapturedReads(read, { quietMs: 50, withinMs: 5_000 });
+    const answer = Promise.withResolvers<void>();
+    const sent = route("/api/v1/issues?open=true&project=OPS", answer.promise);
+    answer.resolve();
+    expect(await settling).toBe(0);
+    expect(read.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues?open=true&project=OPS",
+    ]);
+    await sent;
+  });
+
+  test("a recording stops waiting at its bound for a read the server never answers", async () => {
+    const { read, route } = await heldReads();
+    void route("/api/v1/issues/CORE-1", Promise.withResolvers<void>().promise);
+    expect(await settleCapturedReads(read, { quietMs: 10, withinMs: 20 })).toBe(1);
+    expect(read.log.entries).toEqual([]);
   });
 
   test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {

@@ -2,6 +2,7 @@
 package goingplan
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -25,15 +27,23 @@ type Holder struct {
 }
 
 // Observation is the person-visible result of inspecting a proposed change.
-// Before may include inherited priority for display; it is not a value to write back.
+// Before may include inherited priority for display; it is not a value to write back. Tag is the
+// ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
 type Observation struct {
-	Item    string          `json:"item"`
-	Issue   string          `json:"issue,omitempty"`
-	Fields  []string        `json:"fields,omitempty"`
-	Before  json.RawMessage `json:"before"`
-	After   json.RawMessage `json:"after"`
-	Claim   *Holder         `json:"claim,omitempty"`
-	Deleted bool            `json:"-"`
+	Item     string                `json:"item"`
+	Issue    string                `json:"issue,omitempty"`
+	Fields   []string              `json:"fields,omitempty"`
+	Before   json.RawMessage       `json:"before"`
+	After    json.RawMessage       `json:"after"`
+	Claim    *Holder               `json:"claim,omitempty"`
+	Undoable bool                  `json:"undoable"`
+	Editable []string              `json:"editable,omitempty"`
+	Says     string                `json:"says,omitempty"`
+	Values   []goingapi.Value      `json:"values,omitempty"`
+	Source   *Source               `json:"source,omitempty"`
+	Deleted  bool                  `json:"-"`
+	Keeps    goingtools.WriteClass `json:"-"`
+	Tag      string                `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
@@ -42,13 +52,29 @@ type Observation struct {
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
+	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
+	Review    *RowReview            `json:"review,omitempty"`
 	Observation
+}
+
+// The outcomes of Auto-review's judgment of a row.
+const (
+	ReviewPassed = "passed"
+	ReviewWaits  = "waits"
+)
+
+// RowReview is how Auto-review judged a row of a run in that mode: passed, so the row was written
+// with no wait, or waits for the person, and why. NeedsRow names the earlier row whose wait a row
+// that needs it waits for. A plan of a run in Ask has none.
+type RowReview struct {
+	Outcome  string `json:"outcome" enum:"passed,waits"`
+	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text"`
+	NeedsRow *int   `json:"needs_row,omitempty"`
 }
 
 // Plan is the persisted, person-visible review and execution state of one proposal.
@@ -71,9 +97,6 @@ type Backend interface {
 	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
-	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
 // Refusal identifies invalid proposal input rather than a failure of the backend.
@@ -107,17 +130,8 @@ func RefusalText(err error) (string, bool) {
 	}
 }
 
-var registeredWrites = func() map[string]goingtools.Tool {
-	writes := goingtools.Writes()
-	byName := make(map[string]goingtools.Tool, len(writes))
-	for _, tool := range writes {
-		byName[tool.Spec.Name] = tool
-	}
-	return byName
-}()
-
-// Build validates the complete proposal before inspection, expands status options into
-// separate rows, and checks the person's permission for each resulting operation.
+// Build validates the complete proposal before inspection and checks the person's permission for
+// each operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
 	if count := len(proposal.Changes); count < 1 || count > MaxRows {
@@ -130,9 +144,13 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	if err != nil {
 		return Plan{}, err
 	}
-	changes, err := expandStatusOptions(ctx, inputs, backend)
-	if err != nil {
-		return Plan{}, err
+	changes := make([]agentwire.PlanChange, len(inputs))
+	for index, input := range inputs {
+		arguments, err := json.Marshal(input.args)
+		if err != nil {
+			return Plan{}, changeError(index, input.tool, err)
+		}
+		changes[index] = agentwire.PlanChange{Tool: input.tool, Arguments: arguments, Needs: append([]int{}, input.need...)}
 	}
 	plan := Plan{Run: run.ID, Mode: run.Mode, State: agentwire.StateWaiting, Summary: proposal.Summary, Rows: make([]Row, 0, len(changes))}
 	for index, change := range changes {
@@ -149,8 +167,9 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		if shown.Item == "" {
 			return Plan{}, changeError(index, change.Tool, errors.New("backend did not identify the item"))
 		}
+		class := cmp.Or(shown.Keeps, goingtools.Call)
 		plan.Rows = append(plan.Rows, Row{
-			Number: index, Tool: change.Tool, Class: registeredWrites[change.Tool].Class, State: agentwire.StateWaiting,
+			Number: index, Tool: change.Tool, Class: class, State: agentwire.StateWaiting,
 			Arguments: change.Arguments, Needs: change.Needs, Observation: shown,
 		})
 	}
@@ -193,8 +212,7 @@ type proposalInput struct {
 func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 	inputs := make([]proposalInput, len(changes))
 	for index, change := range changes {
-		tool, ok := registeredWrites[change.Tool]
-		if !ok {
+		if !IsCall(change.Tool) {
 			return nil, changeError(index, change.Tool, refusal("not a registered write"))
 		}
 		needs := slices.Clone(change.Needs)
@@ -207,10 +225,7 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 		}
 		arguments, err := decodeArguments(change.Arguments)
 		if err == nil {
-			err = checkArguments(tool, arguments)
-		}
-		if err == nil {
-			err = checkIssueRefs(tool, arguments, needs, changes[:index])
+			_, err = checkCallInput(change.Arguments, needs, changes[:index])
 		}
 		if err != nil {
 			return nil, changeError(index, change.Tool, err)

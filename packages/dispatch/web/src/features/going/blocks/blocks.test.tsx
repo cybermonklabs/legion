@@ -128,3 +128,13 @@ test("a block's caption is its title, with the time its read was made where one 
   );
   expect(blockCaption("", at)).toBe(`As of ${clockWords(at)}`);
 });
+
+test("a block adds no space above itself: the answer that holds it spaces its parts", () => {
+  const figure = draw({
+    kind: "progress",
+    rows: [{ done: 2, label: "tasks", total: 5 }],
+    spec: { ...source, done: "done", label: "label", total: "total" },
+    title: "Progress",
+  });
+  expect(figure?.className.split(/\s+/u).filter((look) => /^m[ty]?-/u.test(look))).toEqual([]);
+});

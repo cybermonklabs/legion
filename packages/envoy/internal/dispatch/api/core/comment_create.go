@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -431,8 +430,9 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner Owner, askID *stri
 	if owner.IssueKey == nil {
 		return commentRoute{}, false, nil
 	}
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return commentRoute{}, false, Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return commentRoute{}, false, err
 	}
 	var ask *string
 	if askID != nil {
@@ -442,7 +442,7 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner Owner, askID *stri
 	}
 	var stored *string
 	var sessionRoutes bool
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err = pool.QueryRow(ctx, `
 		select i.route,
 		       coalesce(i.claimed_by ->> 'kind' = 'session' and coalesce(i.claimed_by ->> 'id', '') <> '', false)
 		       or exists (select 1 from `+askrows.FollowersUnchecked+` f where f.ask_id = $2::uuid)
@@ -682,7 +682,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			appending = ""
 		}
 		advice = s.WriteAdvice(
-			r.Context(), tx, RouteName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, appending, false,
+			r.Context(), tx, RouteName(r.Context()), *owner.IssueKey, actor, AdviceAsks{}, *status, appending, false,
 		)
 		if record && advice != nil {
 			advice.SessionWritesSinceHuman = nil
@@ -890,24 +890,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			return
 		}
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation := GoingMutation(r.Context()); mutation != nil {
-		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
-			mutation.document == nil || mutation.Item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
-			s.WriteHandlerError(w, r, ErrGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = GoingValue(struct {
-				ID string `json:"id"`
-			}{comment.ID})
-			return mutation.Keep(ctx, tx, &goingplan.Effect{
-				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
-				Comment: comment.ID, Fields: []string{"suggestion"},
-			}, http.StatusCreated)
-		}
-	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

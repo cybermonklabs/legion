@@ -25,7 +25,7 @@ func (s *Server) judgeDocumentEdit(ctx context.Context, q Queryer, caller RuleCa
 	if err != nil {
 		return nil, err
 	}
-	if err := editedDocumentRefusal(ctx, q, artifact); err != nil {
+	if err := EditedDocumentRefusal(ctx, q, artifact); err != nil {
 		return nil, err
 	}
 	if err := OpenOwnerRefusal(ctx, q, OwnerForArtifact(artifact), RefusedWhenClosed); err != nil {

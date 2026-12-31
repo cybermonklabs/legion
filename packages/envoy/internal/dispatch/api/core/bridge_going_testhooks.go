@@ -8,10 +8,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+var AgentFrameCodesForTest = agentFrameCodes
 
 var AgentListenerEndForTest = (*AgentListener).end
 
@@ -41,6 +45,44 @@ func AgentListenerWgForTest(v *AgentListener) *sync.WaitGroup { return &v.wg }
 
 type AgentResponseForTest = AgentResponse
 
+const AutoReviewYesForTest = autoReviewYes
+
+func CallerKindFactsPersonsOwnSignInOfForTest(v CallerKindFacts) bool { return v.PersonsOwnSignIn }
+
+const ChangeEarlierTurnsForTest = goingEarlierTurns
+
+const GoingApproverAutoReviewForTest = goingApproverAutoReview
+
+var GoingAutoReviewQuestionsForTest = goingAutoReviewQuestions
+
+type GoingAutoReviewStateForTest = goingAutoReviewState
+
+type GoingAutoReviewTurnForTest = goingAutoReviewTurn
+
+var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
+
+var GoingAutoReviewWordsForTest = goingAutoReviewWords
+
+const GoingRowMovedWordsForTest = goingRowMovedWords
+
+const GoingRowUnknownWordsForTest = goingRowUnknownWords
+
+var GoingRowWordsForTest = goingRowWords
+
+const ReviewAgentSessionForTest = reviewAgentSession
+
+const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
+
+const ReviewAskedForTest = reviewAsked
+
+const ReviewNeedsForTest = reviewNeeds
+
+const ReviewNotAskedForTest = reviewNotAsked
+
+const ReviewTextForTest = reviewText
+
+const ReviewUnsureForTest = reviewUnsure
+
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
@@ -65,8 +107,6 @@ type GoingAnswerItemsFieldsForTest struct {
 var GoingBarCallerForTest = GoingBarCaller
 
 const GoingCallTimeForTest = GoingCallTime
-
-type GoingDocumentBaseForTest = goingDocumentBase
 
 var GoingEndReasonForTest = GoingEndReason
 
@@ -132,8 +172,6 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingRowCheckRefusalForTest = goingRowCheckRefusal
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -170,6 +208,8 @@ func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 }
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
+
+var ServerGoingRowCheckRefusalForTest = (*Server).goingRowCheckRefusal
 
 const GoingWordsHiddenForTest = GoingWordsHidden
 
@@ -214,8 +254,6 @@ func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
 	return &PlanHolder{judged: f.Judged, err: f.Err}
 }
 
-var PlanBackendClaimPermittedForTest = (*PlanBackend).claimPermitted
-
 type PlanBackendFieldsForTest struct {
 	Writer  IssueWriter
 	Holders map[string]PlanHolder
@@ -248,10 +286,10 @@ const GoingBoundContinueForTest = goingBoundContinue
 
 const GoingGrantIAPForTest = goingGrantIAP
 
-var GoingWorkerErrorForTest = goingWorkerError
+func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
+	return (&Server{}).GoingWorkerError(call, run, err)
+}
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
 }
-
-var PlanBackendAskForTest = (*PlanBackend).ask

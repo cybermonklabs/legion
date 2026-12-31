@@ -16,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const (
@@ -76,6 +78,9 @@ type Agent struct {
 	Writer Writer
 	// Proser is the model that words an answer as it streams.
 	Proser Proser
+	// Catalogue is the Dispatch API operations a plan's rows may call. The agent's main builds it
+	// from the route table the server mounts, in the same binary; nil plans with no operation.
+	Catalogue *goingapi.Catalogue
 	// Log says what the agent did. It names no person's words.
 	Log *slog.Logger
 	// Now reads the clock the agent dates its requests by.
@@ -205,7 +210,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 func (a *Agent) claim(ctx context.Context) (claim agentwire.ClaimAnswer, err error) {
 	defer a.survive("claim a command-bar run", "", func() {
-		err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: "the claim of a command-bar run panicked"}
+		err = &agentwire.Error{Code: apicode.AgentCallPanicked.FrameName(), Message: "the claim of a command-bar run panicked"}
 	})
 	return a.Wire.Claim(ctx, agentwire.ClaimRequest{Instance: a.Instance})
 }
@@ -253,7 +258,7 @@ func refusedError(refused agentwire.RefusedRun) *agentwire.Error {
 	if refused.Error != nil {
 		return refused.Error
 	}
-	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the server no longer serves this run"}
+	return &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the server no longer serves this run"}
 }
 
 func (a *Agent) renewable() []agentwire.Lease {
@@ -376,5 +381,5 @@ func refusalOf(err error) *agentwire.Error {
 	if errors.As(err, &refusal) {
 		return refusal
 	}
-	return &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the server did not answer"}
+	return &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server did not answer"}
 }

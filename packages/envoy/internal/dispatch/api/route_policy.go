@@ -26,10 +26,6 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	return codes
 }
 
-func handlerRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
-	return append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
-}
-
 func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	var codes []apicode.Code
 	if p.ApproveApprovalAsks {
@@ -52,9 +48,10 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route)
+	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerRefusalCodes(p, facts), apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		}, slowWriteLayerCodes())...),
@@ -63,12 +60,12 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	}
 }
 
-func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+func planWritePolicy(route core.ApiRoute, planWrites map[[2]string]bool, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
+	if policy == nil || route.Method == http.MethodGet || !planWrites[[2]string{route.Method, route.Pattern}] {
 		return policy
 	}
 	planned := *policy
-	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged)
+	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged, apicode.IssueChanged, apicode.NotFound)
 	return &planned
 }
 

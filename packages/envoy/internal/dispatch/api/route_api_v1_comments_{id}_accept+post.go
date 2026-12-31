@@ -29,7 +29,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).acceptComment(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteLeftOutToolCall,
 	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},

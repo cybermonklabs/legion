@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -15,11 +16,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names its session in actor. An issue nobody " +
 			"holds answers the issue and writes nothing. " + issueClaimText + " 409 ISSUE_CLAIMED names the holder this " +
 			"caller may not release; 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Kept: goingapi.KeptClaim, Auto: true},
 		Handler:  (&server{Server: s}).releaseIssueClaimV2,
 		Resource: "claim", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ClaimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: claimCycleRefusals(),
+		Refusals:    claimCycleRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -105,7 +105,7 @@ func TestAPlannerReadSaysWhetherItsSourcesWaitToBeSaved(t *testing.T) {
 
 func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 	t.Parallel()
-	named := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the edit queue is full", Reason: apicode.EditQueueFull.Name()}
+	named := &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the edit queue is full", Reason: apicode.EditQueueFull.Name()}
 	for _, tc := range []struct {
 		name        string
 		kills       int
@@ -126,8 +126,8 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			before := w.Issues(t)
 			apitest.SeedExec(t, w.Db, "count the run's stops", `update going_runs set kills = $2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), tc.kills)
 			faulty := http.NewServeMux()
-			faulty.HandleFunc("/", func(out http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			})
 			(*api.ServerGoingWritesForTest(w.Server)) = faulty
 			_, listener := testserver.AgentOf(w.Server, t.Context())
@@ -146,7 +146,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			if got.State != tc.state || got.Reason != tc.told {
 				t.Fatalf("after %s the change is %s %q (refusal %v), want %s %q", tc.name, got.State, got.Reason, refusal, tc.state, tc.told)
 			}
-			if wantRefused := tc.state == "approved"; (refusal != nil && refusal.Code == agentwire.CodeCallFailed) != wantRefused {
+			if wantRefused := tc.state == "approved"; (refusal != nil && refusal.Code == apicode.AgentCallFailed.FrameName()) != wantRefused {
 				t.Fatalf("after %s the write answers %v; want a refusal the agent may try again: %t", tc.name, refusal, wantRefused)
 			}
 			w.Unchanged(t, before)
@@ -181,8 +181,8 @@ func TestARenewalRefusesARunWhosePersonLostSightOfASourceItRead(t *testing.T) {
 		return answer.Refused, len(answer.Refused) != 0
 	})
 	if len(refused) != 1 || refused[0].Run != run.ID || refused[0].Error == nil ||
-		refused[0].Error.Code != agentwire.CodeGrantEnded || refused[0].Error.Reason != core.GoingGrantSourceLostForTest {
-		t.Fatalf("after bob lost VAULT the renewal refuses %+v, want run %s refused %s for %s", refused, run.ID, agentwire.CodeGrantEnded, core.GoingGrantSourceLostForTest)
+		refused[0].Error.Code != apicode.AgentGrantEnded.FrameName() || refused[0].Error.Reason != core.GoingGrantSourceLostForTest {
+		t.Fatalf("after bob lost VAULT the renewal refuses %+v, want run %s refused %s for %s", refused, run.ID, apicode.AgentGrantEnded.FrameName(), core.GoingGrantSourceLostForTest)
 	}
 }
 

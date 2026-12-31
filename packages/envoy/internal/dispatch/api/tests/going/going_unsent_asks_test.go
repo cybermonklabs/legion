@@ -3,10 +3,7 @@
 package going_test
 
 import (
-	"errors"
 	"net/http"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -14,12 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func TestAnAnswersLinkAndAPlanReadTheAsksTheyName(t *testing.T) {
+func TestAnAnswersLinkReadsTheAsksItNames(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	type asked struct {
@@ -35,7 +31,7 @@ func TestAnAnswersLinkAndAPlanReadTheAsksTheyName(t *testing.T) {
 		asks[project] = apitest.DecodeBody[asked](t, response)
 	}
 	rig.MakePrivate(t)
-	for reader, sees := range map[string][]string{
+	for reader := range map[string][]string{
 		apitest.BrokerTestPerson: {apitest.BrokerTestProject, apitest.PrivateTestProject},
 		apitest.UnlistedPerson:   {apitest.BrokerTestProject},
 	} {
@@ -52,26 +48,6 @@ func TestAnAnswersLinkAndAPlanReadTheAsksTheyName(t *testing.T) {
 		}
 		if written, found := items.ItemText("ask", public.IssueKey, apitest.MissingResult); core.GoingAnswerItemsErrForTest(items) != nil || found {
 			t.Errorf("a link of %s to an ask that does not exist reads %q, %t, %v, want none", reader, written, found, core.GoingAnswerItemsErrForTest(items))
-		}
-		plan, err := api.ServerGoingPlanReaderForTest(rig.Served, t.Context(), rig.Database.Pool, actor)
-		if err != nil {
-			t.Fatalf("read a plan as %s: %v", reader, err)
-		}
-		for project, ask := range asks {
-			visible := slices.Contains(sees, project)
-			for _, ref := range []string{ask.ID, strings.ToUpper(ask.ID), ask.ID[:8]} {
-				named, err := core.PlanBackendAskForTest(plan, t.Context(), ref)
-				if visible {
-					if err != nil || named.ID != ask.ID || named.IssueKey == nil || *named.IssueKey != ask.IssueKey {
-						t.Errorf("a plan of %s names ask %s as %+v, %v, want %s on %s", reader, ref, named, err, ask.ID, ask.IssueKey)
-					}
-					continue
-				}
-				var refusal goingplan.Refusal
-				if !errors.As(err, &refusal) || named.ID != "" {
-					t.Errorf("a plan of %s names the hidden ask %s as %+v, %v, want the refusal of a missing target", reader, ref, named, err)
-				}
-			}
 		}
 	}
 }

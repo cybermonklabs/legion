@@ -9,7 +9,6 @@ import {
   getIssueResults,
   listIssueMessages,
   listIssues,
-  replyToMessageDelivery,
   setNewIssueSettings,
 } from "./api";
 import { sessionIds } from "./session-ids";
@@ -63,8 +62,8 @@ test.beforeEach(async () => {
   await createIssue({ project: "CORE", title: "Hull plating survey" });
 });
 
-// SLOW(>=2s): the bar makes an issue, writes its criterion, routes it and sends its first
-test("the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone", async ({
+// SLOW(>=2s): the bar makes an issue, writes its criterion and routes it
+test("the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
@@ -94,23 +93,11 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     expect(issue.labels).toEqual([label]);
     expect(issue.route).toBe(`session:${session}`);
 
-    await expect
-      .poll(async () => (await getSentMessages()).map((message) => message.target_session))
-      .toEqual([session]);
-    const messages = await listIssueMessages(key);
-    expect(messages.map((message) => message.message.body)).toEqual([words]);
-    const first = messages[0];
-    if (first === undefined) {
-      throw new Error("the issue holds no message to answer");
-    }
-    await replyToMessageDelivery(
-      first.message.id,
-      { attempt: 1, body: "Taking the rota now." },
-      { id: session, kind: "session" }
-    );
-
-    await page.goto(`/issues/${key}/conversation`);
-    await expect(page.getByText("Taking the rota now.")).toBeVisible();
+    expect(
+      await listIssueMessages(key),
+      "the first message a new issue no longer writes"
+    ).toHaveLength(0);
+    expect(await getSentMessages(), "the messages sent to any session").toHaveLength(0);
   } finally {
     await context.close();
   }

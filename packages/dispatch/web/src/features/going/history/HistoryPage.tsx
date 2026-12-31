@@ -94,7 +94,9 @@ function ConversationRow({
         to={conversationPath(conversation.id)}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <span className={`min-w-0 flex-1 text-sm font-medium ${textPrimaryOnSurface}`}>
+          <span
+            className={`min-w-[min(100%,16rem)] flex-1 text-sm font-medium ${textPrimaryOnSurface}`}
+          >
             {conversation.title}
           </span>
           <StateChip state={state} />

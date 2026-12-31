@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -47,7 +48,7 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")
 		}
-		var read http.Handler = withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route))
+		var read http.Handler = withMountedRoute(route, nil, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route))
 		if gate := s.Deps.ReferenceReadGate; gate != nil {
 			read = gate(read)
 		}
@@ -142,7 +143,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
 		return nil, "", referenceReadRefusal(read)
 	}
-	sub := r.Clone(ctx)
+	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
 	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
 	sub.RequestURI = read

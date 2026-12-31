@@ -35,7 +35,7 @@ func TestTheLastTryGivesEachChangeItsRetriesAndItsFinalCall(t *testing.T) {
 		held.Lock()
 		calls[strings.TrimPrefix(r.URL.Path, "/api/v2/issues/")]++
 		held.Unlock()
-		core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the edit queue is full"})
+		core.WriteErrorForTest(out, r, apicode.EditQueueFull, "the edit queue is full")
 	})
 	(*api.ServerGoingWritesForTest(w.Server)) = full
 	w.PlannerCarriesOut(t, 2*time.Second)
@@ -72,13 +72,13 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		status int
-		first  core.ErrorBodyForTest
-		told   string
+		name  string
+		code  apicode.Code
+		words string
+		told  string
 	}{
-		{"after a named refusal", apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the edit queue is full"}, "the edit queue is full"},
-		{"after server faults alone", http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"}, core.GoingRowUnwrittenWordsForTest},
+		{"after a named refusal", apicode.EditQueueFull, "the edit queue is full", "the edit queue is full"},
+		{"after server faults alone", apicode.InternalError, "internal server error", core.GoingRowUnwrittenWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,10 +92,10 @@ func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *tes
 			faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				writes++
 				if writes == 1 {
-					core.WriteJSON(out, tc.status, tc.first)
+					core.WriteErrorForTest(out, r, tc.code, tc.words)
 					return
 				}
-				core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			})
 			(*api.ServerGoingWritesForTest(w.Server)) = faulty
 			w.PlannerCarriesOut(t, lastTryAtOnce)
@@ -149,7 +149,7 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 			go routes.ServeHTTP(httptest.NewRecorder(), r.WithContext(context.WithoutCancel(r.Context())))
 			testwait.Until(t, "the last try's write to wait at its commit", func() (int, bool) { n := queued(); return n, n >= 1 })
 		}
-		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
 	(*api.ServerGoingWritesForTest(w.Server)) = lost
 	released := make(chan struct{})
@@ -229,7 +229,7 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 		refused := key == keys[2] || (calls[key] <= 2 && key != keys[3])
 		held.Unlock()
 		if refused {
-			core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the edit queue is full"})
+			core.WriteErrorForTest(out, r, apicode.EditQueueFull, "the edit queue is full")
 			return
 		}
 		routes.ServeHTTP(out, r)
@@ -264,7 +264,7 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	slow := http.NewServeMux()
 	slow.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
-		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
 	*api.ServerGoingWritesForTest(w.Server) = slow
 	planner, run := w.PlannerClaims(t, time.Minute)
@@ -330,7 +330,7 @@ func TestOnlyALastTryLeavesAnApprovedChangeUntried(t *testing.T) {
 	_, listener, run := w.PlannerClaimsOn(t, time.Minute)
 	request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute,
 		Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments, Last: true, Untried: true}
-	if _, refusal := core.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != agentwire.CodeCallRefused {
+	if _, refusal := core.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != apicode.AgentCallRefused.FrameName() {
 		t.Fatalf("an untried call on a claim before the last = %v, want CALL_REFUSED", refusal)
 	}
 	w.RequireStillApproved(t, path, before, "an untried call on a claim before the last")
@@ -353,10 +353,10 @@ func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
 		writes.Unlock()
 		<-r.Context().Done()
 		if !final {
-			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			return
 		}
-		core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the issue stayed busy until the write's time ended"})
+		core.WriteErrorForTest(out, r, apicode.EditQueueFull, "the issue stayed busy until the write's time ended")
 	})
 	*api.ServerGoingWritesForTest(w.Server) = busy
 	planner, run := w.PlannerClaims(t, time.Minute)

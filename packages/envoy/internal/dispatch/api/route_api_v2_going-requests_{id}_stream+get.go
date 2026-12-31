@@ -4,14 +4,17 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: core.SightOwnForAPI,
 		Read: core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI,
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
@@ -50,5 +53,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

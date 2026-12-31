@@ -14,8 +14,9 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+	locks  queuedLocks
+	stored func(id int64)
 
-	watched    []Owner
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
@@ -48,8 +49,19 @@ func RunOf(ctx context.Context) string {
 	return run
 }
 
+type storedEventsKey struct{}
+
+// WithStoredEvents returns ctx under which each batch a write sends (RunWrite) gives observe the id
+// of each event it stores, as its row is written in the write's transaction. A write that runs
+// again gives the ids of its new attempt too; an id an attempt that rolled back stored names no row
+// of the transaction that commits.
+func WithStoredEvents(ctx context.Context, observe func(id int64)) context.Context {
+	return context.WithValue(ctx, storedEventsKey{}, observe)
+}
+
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	stored, _ := ctx.Value(storedEventsKey{}).(func(int64))
+	return WriteBatch{run: RunOf(ctx), stored: stored}
 }
 
 func (b *WriteBatch) Run() string { return b.run }
@@ -61,6 +73,14 @@ func (b *WriteBatch) WithoutRun(step func(*WriteBatch) error) error {
 	b.run = ""
 	defer func() { b.run = run }()
 	return step(b)
+}
+
+// StoredEvent gives id, the id of an event the batch stored, to the observer of the context the
+// batch was made under (WithStoredEvents), if it has one.
+func (b *WriteBatch) StoredEvent(id int64) {
+	if b.stored != nil {
+		b.stored(id)
+	}
 }
 
 const LatestEventID = `(select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id')))`
@@ -149,10 +169,7 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.locks(tx, b.watched)
-		b.watched = nil
-	}
+	b.locks.sent(tx)
 	last := b.last
 	b.last = nil
 	for _, statement := range last {

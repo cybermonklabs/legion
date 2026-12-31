@@ -9,6 +9,7 @@ import (
 
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -35,24 +36,6 @@ type BoundaryMaskFieldsForTest struct {
 }
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
-
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
 
 var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
 
@@ -125,6 +108,14 @@ var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 type PersonNodesV2QueryForTest = personNodesV2Query
 
 func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
+func PlanWritePolicyForTest(route core.ApiRoute, planWrites map[[2]string]bool) (policed, refusesChangedPlan bool) {
+	base := routeRefusalPolicy(route)
+	if base == nil {
+		return false, false
+	}
+	return true, planWritePolicy(route, planWrites, base).HandlerCodes.Has(apicode.GoingPlanChanged)
+}
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
@@ -220,8 +211,6 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
-var ServerSettleRequestKeyForTest = (*server).settleRequestKey
-
 var ServerThroughLayersForTest = (*server).throughLayers
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
@@ -253,8 +242,6 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 type UserStateForTest = userState
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
-
-var WithMountForTest = withMount
 
 var WithinHandlerScopeForTest = withinHandlerScope
 

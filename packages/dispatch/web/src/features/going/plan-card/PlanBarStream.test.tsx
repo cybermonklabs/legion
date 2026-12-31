@@ -3,7 +3,7 @@ import { within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
+import { ASKED, flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -131,6 +131,72 @@ test("the steps fold to one line once the answer's words start, and a click open
     expect(runView().querySelector("[data-plan-working]")).toBeNull();
     await bar.user.click(fold);
     expect(shown.querySelector("ul")?.textContent).toContain("Read DEMO-7");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a finished answer ends with Done, its level and its model calls", async () => {
+  const bar = openBar();
+  const foot = () => runView().querySelector<HTMLElement>("[data-run-foot]");
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: WHOLE });
+    expect(foot()).toBeNull();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reply: WHOLE,
+      state: "done",
+      used: { calls: 5, tokens: 12_000, working_ms: 14_000 },
+    });
+    await give(bar, "run-1", "reply", { items: [], text: WHOLE });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(foot()?.textContent).toBe("Done · Standard · 5 model calls");
+    const answer = runView().querySelector("[data-plan-answer]");
+    expect(answer?.compareDocumentPosition(foot() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the question is a bubble of the person's own words, its You for a screen reader", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
+    expect(turn?.querySelector("h2")?.textContent).toBe(ASKED);
+    expect(turn?.querySelector(".sr-only")?.textContent).toBe("You");
+    expect(turn?.className).toContain("w-fit");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a table in an answer's words lets each cell wrap down to 6em, so three columns fit the docked panel", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const table =
+      "| CRDT | What it stores | One use |\n| --- | --- | --- |\n| G-Counter (grow-only counter) | A map of replica ID to count | Page views |";
+    await give(bar, "run-1", "text", { text: table });
+    await give(bar, "run-1", "reply", { items: [], text: table });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const words = runView().querySelector("[data-plan-answer] table")?.closest("[data-plan-words]");
+    expect(words?.className.split(/\s+/u)).toContain(
+      "[&_:is(th,td)>p]:min-w-[max(1em,min(var(--proof-cell-line,0px),6em))]!"
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("on a phone the bar's run head gives its title the whole first line, and its buttons the line under it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const head = document.querySelector<HTMLElement>("[data-plan-head]");
+    expect(head?.className.split(/\s+/u)).toContain("flex-wrap");
+    expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("max-md:basis-full");
   } finally {
     bar.restore();
   }

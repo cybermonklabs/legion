@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -53,11 +54,16 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		defer stop()
 		_, _ = io.Copy(io.Discard, standardIn)
 	}()
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		slog.Error("dispatch: the agent built no catalogue of the routes a plan calls", "error", err)
+		return 1
+	}
 	var wire goingagent.Wire = agentwire.Client{Path: socket, Secret: secret}
 	if wrapAgentWireForTest != nil {
 		wire = wrapAgentWireForTest(wire)
 	}
-	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser}
+	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser, Catalogue: &catalogue}
 	if err := agent.Run(ctx); err != nil {
 		slog.Error("dispatch: the agent stopped", "error", err)
 		return 1

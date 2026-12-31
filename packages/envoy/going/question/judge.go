@@ -111,28 +111,37 @@ func (l firstLook) listsAsks() bool {
 // generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
 func (l firstLook) generalOnly() bool { return l.general && !l.records }
 
-// lookAtSubject asks, before any read, whether the question asks what general knowledge answers,
-// what Dispatch or GitHub holds, or both.
-func (a *answer) lookAtSubject(ctx context.Context) error {
+// lookAtSubject starts the judgment of whether the question asks what general knowledge answers,
+// what Dispatch or GitHub holds, or both. It reads only the request, so it runs beside the first
+// reads; the function it returns waits for it.
+func (a *answer) lookAtSubject(ctx context.Context) (func() error, error) {
 	state := a.state()
 	state.ThisIssue = a.request.Issue
 	encoded, err := json.Marshal(state)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
 	for id, words := range knowledgeAspects {
 		questions[id] = noul("%s", words)
 	}
-	found, err := a.run.Decide(ctx, encoded, questions)
-	if err != nil {
-		return err
-	}
-	if missed := misanswered(questions, found); missed != "" {
-		return fmt.Errorf("question: the decision model answered no %s", missed)
-	}
-	a.look.general, a.look.records = decisions(found).yes(aspectGeneral), decisions(found).yes(aspectRecords)
-	return nil
+	var found decisions
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		found, err = a.run.Decide(ctx, encoded, questions)
+		done <- err
+	}()
+	return func() error {
+		if err := <-done; err != nil {
+			return err
+		}
+		if missed := misanswered(questions, found); missed != "" {
+			return fmt.Errorf("question: the decision model answered no %s", missed)
+		}
+		a.look.general, a.look.records = found.yes(aspectGeneral), found.yes(aspectRecords)
+		return nil
+	}, nil
 }
 
 func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop.Question {

@@ -20,9 +20,17 @@ type GoingDeps struct {
 	Decider *Decider
 	// ChangeWriter writes the words of a planned change that the person did not give. A server
 	// with it and a Decider turns command-bar requests into plans.
-	ChangeWriter   ChangeWriter
-	WebSearch      websearch.Provider
-	GoingRunEvents *GoingRunEventSignal
+	ChangeWriter ChangeWriter
+	WebSearch    websearch.Provider
+	// WouldDeliver says whether a change's event would reach an agent session, and on which owner
+	// subjects it is sent, so that Auto-review makes its row wait (cmd/dispatch:
+	// outbox.WouldDeliver). Nil makes every such row wait.
+	WouldDeliver DeliveryRule
+	// WouldDeliverStored is WouldDeliver over the events a write stored in its open transaction,
+	// which Auto-review checks before the write of a row it passed commits (cmd/dispatch:
+	// outbox.WouldDeliverStored). Nil puts every such row back to wait.
+	WouldDeliverStored StoredDeliveryRule
+	GoingRunEvents     *GoingRunEventSignal
 	// GoingRunLease replaces how far ahead the server answering a run renews the run's lease
 	// while the run works (goingRunLease, going.go). Zero keeps thirty seconds; only a test sets
 	// a shorter one, so a row that holds a run past several terms of its lease runs in seconds.

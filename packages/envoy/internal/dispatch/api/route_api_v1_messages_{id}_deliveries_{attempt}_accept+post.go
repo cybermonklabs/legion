@@ -16,10 +16,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).acceptDelivery(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
-	WriteClass:  core.ScopeSessionForAPI,
-	ID:          &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	Successor:  core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
+	WriteClass: core.ScopeSessionForAPI,
+	ID:         &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.AcceptedDelivery{}, Request: acceptDeliveryInput{},
 	},

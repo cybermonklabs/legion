@@ -2,12 +2,26 @@ import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { inheritedPriorityWords } from "../../issue/issue-priority";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
-import type { ChangePlan, PlanRow } from "./run-api";
+import { issueKeyPattern } from "../../refs/page-routes";
+import {
+  editedValue,
+  inputText,
+  isProse,
+  stable,
+  type ValueEdits,
+  type ValueInput,
+  valueInput,
+  valueLabel,
+  valueName,
+  valueProblem,
+} from "./call-values";
+import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
 export type Part =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "none"; readonly text: string }
   | { readonly kind: "label"; readonly name: string }
+  | { readonly kind: "item"; readonly text: string }
   | { readonly kind: "issue"; readonly key: string; readonly title: string | undefined }
   | {
       readonly kind: "new";
@@ -33,6 +47,27 @@ export interface RowBody {
   readonly text: string;
 }
 
+export interface ValueChoice {
+  readonly key: string;
+  readonly value: unknown;
+  readonly words: string;
+}
+
+export interface ValueView {
+  readonly before: readonly Part[];
+  readonly choices: readonly ValueChoice[];
+  readonly chosen: string | undefined;
+  readonly input: ValueInput | undefined;
+  readonly label: string;
+  readonly name: string;
+  readonly now: unknown;
+  readonly parts: readonly Part[];
+  readonly problem: string | undefined;
+  readonly prose: boolean;
+  readonly text: string;
+  readonly where: PlanValue["in"];
+}
+
 export interface RowView {
   readonly body: RowBody | undefined;
   readonly changes: readonly ValueChange[];
@@ -47,6 +82,7 @@ export interface RowView {
   readonly row: number;
   readonly sentence: readonly Part[];
   readonly summary: string | undefined;
+  readonly values: readonly ValueView[];
 }
 
 export type RowEdits = Readonly<Record<number, string>>;
@@ -111,6 +147,7 @@ function partText(part: Part): string {
   switch (part.kind) {
     case "text":
     case "none":
+    case "item":
       return part.text;
     case "label":
       return part.name;
@@ -125,28 +162,52 @@ export function partsText(parts: readonly Part[]): string {
   return parts.map(partText).join(" ");
 }
 
+function plainWords(value: unknown): string {
+  if (value === null || value === undefined) return NO_VALUE_WORD;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) {
+    return value.length === 0 ? NO_VALUE_WORD : value.map(plainWords).join(", ");
+  }
+  if (typeof value === "object") {
+    const members = Object.entries(value).map(
+      ([name, inner]) => `${valueName(name)} ${plainWords(inner)}`
+    );
+    return members.length === 0 ? NO_VALUE_WORD : `(${members.join(", ")})`;
+  }
+  return String(value);
+}
+
+const ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "u");
+
 function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
-function targetOf(row: PlanRow): string {
-  return row.class === "create_plain" ? `$${row.row}` : (row.issue ?? row.item);
+function targetOf(row: PlanRow): string | undefined {
+  if (row.class === "create_plain") return `$${row.row}`;
+  return row.class === "call" ? row.issue : (row.issue ?? row.item);
 }
 
 export function planCount(rows: readonly PlanRow[]): string {
-  const issues = new Set(rows.map(targetOf)).size;
-  return `${plural(rows.length, "change")} on ${plural(issues, "issue")}`;
+  const targets = rows.map(targetOf);
+  const changes = plural(rows.length, "change");
+  return targets.includes(undefined)
+    ? changes
+    : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
-    private readonly edits: RowEdits
+    private readonly edits: RowEdits,
+    private readonly valueEdits: ValueEdits = {}
   ) {}
 
   newTitle(row: PlanRow): string {
     const title = valuesOf(row.after).title;
-    return this.edits[row.row] ?? (typeof title === "string" ? title : "");
+    const edited = this.edits[row.row] ?? this.valueEdits[row.row]?.title;
+    if (typeof edited === "string") return edited;
+    return typeof title === "string" ? title : "";
   }
 
   body(row: PlanRow, label: string): RowBody | undefined {
@@ -238,6 +299,81 @@ class RowReader {
       before: before === null ? [] : this.valueBefore(field, before),
       field,
       label,
+    };
+  }
+
+  reference(value: string): Part | undefined {
+    const symbolic = NEW_ISSUE.exec(value);
+    if (symbolic === null) {
+      return this.plan.titles?.[value] === undefined ? undefined : this.issue(value);
+    }
+    const at = Number(symbolic[1]);
+    const earlier = this.plan.rows?.[at];
+    return earlier === undefined || (earlier.created === undefined && this.newTitle(earlier) === "")
+      ? text(`what change ${at + 1} makes`)
+      : this.issue(value);
+  }
+
+  callParts(name: string, value: unknown): readonly Part[] {
+    const none: Part = { kind: "none", text: NO_VALUE_WORD };
+    if (Array.isArray(value)) {
+      if (value.length === 0) return [none];
+      if (LIST_FIELDS[name] !== undefined && value.every((item) => typeof item === "string")) {
+        return this.listParts(name, value);
+      }
+      return value.map(
+        (item): Part =>
+          (typeof item === "string" ? this.reference(item) : undefined) ?? {
+            kind: "item",
+            text: plainWords(item),
+          }
+      );
+    }
+    if (typeof value === "object" && value !== null) {
+      const members = Object.entries(value);
+      if (members.length === 0) return [none];
+      return members.map(([member, inner], at) =>
+        text(`${valueName(member)} ${plainWords(inner)}${at < members.length - 1 ? "," : ""}`)
+      );
+    }
+    const named = typeof value === "string" ? this.reference(value) : undefined;
+    if (named !== undefined) return [named];
+    const known = FIELD_LABELS[name] === undefined ? [] : this.value(name, value);
+    if (known.length > 0) return known;
+    return value === null || value === undefined ? [none] : [text(plainWords(value))];
+  }
+
+  valueView(row: PlanRow, value: PlanValue, typed: unknown, before: Values | null): ValueView {
+    const input = valueInput(row, value);
+    const edit = input === undefined ? undefined : typed;
+    const now = editedValue(value, edit);
+    const prose = isProse(value);
+    const was = before?.[value.name];
+    const changed =
+      !prose &&
+      value.in === "body" &&
+      before !== null &&
+      value.name in before &&
+      stable(was) !== stable(now);
+    const choices = (value.allowed ?? []).map((option) => ({
+      key: stable(option),
+      value: option,
+      words: partsText(this.callParts(value.name, option)),
+    }));
+    const pathIssue = value.in === "path" && typeof now === "string" && ISSUE_KEY.test(now);
+    return {
+      before: changed ? this.callParts(value.name, was) : [],
+      choices,
+      chosen: choices.find((choice) => choice.key === stable(now))?.key,
+      input,
+      label: FIELD_LABELS[value.name] ?? valueLabel(value.name),
+      name: value.name,
+      now,
+      parts: pathIssue ? [this.issue(now)] : this.callParts(value.name, now),
+      problem: valueProblem(row, value, edit),
+      prose,
+      text: inputText(value, edit),
+      where: value.in,
     };
   }
 }
@@ -343,20 +479,32 @@ export function cannotUndo(row: PlanRow): boolean {
   return row.undoable === undefined ? row.class === "send" : !row.undoable;
 }
 
+function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
+  const said = says?.trim() ?? "";
+  const [first] = values;
+  if (first === undefined) return said;
+  const lead = `${valueName(first.name)} `;
+  const at = said.indexOf(": ");
+  if (at > 0 && said.startsWith(lead, at + 2)) return said.slice(0, at);
+  return said === "" || said.startsWith(lead) ? "" : undefined;
+}
+
 export function rowView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
-  edits: RowEdits
+  edits: RowEdits,
+  valueEdits: ValueEdits = {}
 ): RowView {
-  return { ...classView(row, plan, edits), kept: cannotUndo(row) };
+  return { ...classView(row, plan, edits, valueEdits), kept: cannotUndo(row) };
 }
 
 function classView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
-  edits: RowEdits
+  edits: RowEdits,
+  valueEdits: ValueEdits
 ): RowView {
-  const reader = new RowReader(plan, edits);
+  const reader = new RowReader(plan, edits, valueEdits);
   const after = valuesOf(row.after);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
@@ -370,9 +518,24 @@ function classView(
     quote: undefined,
     row: row.row,
     summary: undefined,
+    values: [],
   };
   const subject = reader.issue(row.issue ?? row.item);
   switch (row.class) {
+    case "call": {
+      const values = row.values ?? [];
+      const head = callHead(row.says, values);
+      const named = head === undefined || row.issue === undefined ? [] : [reader.issue(row.issue)];
+      const edited = valueEdits[row.row] ?? {};
+      return {
+        ...base,
+        kept: row.undoable === false,
+        sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
+        values: values
+          .filter((value) => named.length === 0 || value.in !== "path" || value.value !== row.issue)
+          .map((value) => reader.valueView(row, value, edited[value.name], before)),
+      };
+    }
     case "create_plain": {
       const chips = NEW_ISSUE_FIELDS.filter(
         (field) => field !== "parent" && after[field] !== undefined

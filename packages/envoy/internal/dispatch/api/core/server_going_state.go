@@ -4,11 +4,15 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type ServerGoingState struct {
 	Going              GoingCatalogue           `json:"-" dispatch:"private"`
 	GoingV2            GoingCatalogue           `json:"-" dispatch:"private"`
+	GoingAPI           goingapi.Catalogue       `json:"-" dispatch:"private"`
+	GoingMounts        map[[2]string]bool       `json:"-" dispatch:"private"`
 	GoingRunEvents     *GoingRunEventSignal     `json:"-" dispatch:"private"`
 	AgentReads         http.Handler             `json:"-" dispatch:"private"`
 	AgentReadRoutes    *http.ServeMux           `json:"-" dispatch:"private"`

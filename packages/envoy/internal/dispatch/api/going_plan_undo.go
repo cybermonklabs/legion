@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -160,16 +159,23 @@ func storedGoingReversalVisible(ctx context.Context, reader *core.PlanBackend, r
 
 func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
 	effect := l.Effect
+	if goingCallEffect(effect) {
+		if receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row || len(receipt.Fields) != len(effect.Fields) {
+			return nil, false
+		}
+		for i, field := range effect.Fields {
+			if receipt.Fields[i].Field != field {
+				return nil, false
+			}
+		}
+		return keys, true
+	}
 	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
 		len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
 		return nil, false
 	}
 	switch effect.Kind {
 	case "create", "claim", "field":
-	case "suggestion":
-		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
-			return nil, false
-		}
 	default:
 		return nil, false
 	}
@@ -258,6 +264,16 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		if l.Effect == nil {
 			continue
 		}
+		if goingCallEffect(l.Effect) {
+			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l)
+			if err != nil {
+				return out, err
+			}
+			if visible {
+				found = append(found, goingReversal{landing: l, line: line})
+			}
+			continue
+		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
 			return out, err
@@ -299,12 +315,15 @@ func readableGoingReversals(ctx context.Context, reader *core.PlanBackend, found
 			named = append(named, reversal)
 		}
 	}
-	if len(keys) == 0 {
+	if len(named) == 0 {
 		return lines, nil
 	}
-	visible, err := reader.VisibleIssues(ctx, keys)
-	if err != nil {
-		return nil, err
+	visible := map[string]bool{}
+	if len(keys) != 0 {
+		var err error
+		if visible, err = reader.VisibleIssues(ctx, keys); err != nil {
+			return nil, err
+		}
 	}
 	start := 0
 	for i, reversal := range named {
@@ -334,6 +353,16 @@ func goingRunReversals(ctx context.Context, reader *core.PlanBackend, landings [
 		case l.Effect == nil:
 		case l.Reversal != nil:
 			found = append(found, goingReversal{landing: l, line: *l.Reversal})
+		case ended && !undoable && goingCallEffect(l.Effect):
+			if l.Effect.Undo == nil {
+				continue
+			}
+			visible, err := goingReversalArtifactVisible(ctx, reader, l.Effect)
+			var hidden goingplan.Refusal
+			if err != nil && !errors.As(err, &hidden) {
+				return nil, false, err
+			}
+			undoable = err == nil && visible
 		case ended && !undoable:
 			err := goingEffectVisible(ctx, reader, l.Effect)
 			var hidden goingplan.Refusal
@@ -448,20 +477,21 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			answer, code, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
 			if err != nil {
 				return line, false, err
 			}
-			code := core.GoingAnswerCode(answer)
 			switch {
+			case code == apicode.WriteConflict:
+				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
-			case code == apicode.KeyInFlight.Name():
+			case code == apicode.KeyInFlight:
 				refused = core.ErrRequestKeyTakenOver
-			case code == apicode.IssueChanged.Name():
+			case code == apicode.IssueChanged:
 			case core.GoingPassingCodes[code]:
-				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
-			case answer.Status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name():
+				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code.Name())
+			case goingUndoRefusalPasses(answer.Status, code):
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
 				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
@@ -543,56 +573,24 @@ func keptGoingLine(line goingplan.UndoLine, reason string) goingplan.UndoLine {
 
 func goingEffectVisible(ctx context.Context, reader *core.PlanBackend, effect *goingplan.Effect) error {
 	defer core.AuthTimeOf(ctx).Span()()
-	if effect.Kind == "suggestion" {
-		if effect.Artifact == "" {
-			return core.PlanTargetRefusal()
-		}
-		_, artifact, err := reader.Document(ctx, effect.Item, effect.Artifact)
-		if err == nil && artifact.ID != effect.Artifact {
-			return core.PlanTargetRefusal()
-		}
-		return err
-	}
-	_, err := reader.IssueForAPI(ctx, effect.Item)
+	_, err := reader.Issue(ctx, effect.Item)
 	return err
 }
 
 func goingReversalArtifactVisible(ctx context.Context, reader *core.PlanBackend, effect *goingplan.Effect) (bool, error) {
-	if effect.Kind != "suggestion" {
-		return true, nil
+	if goingCallEffect(effect) {
+		if effect.Read == "" {
+			return true, nil
+		}
+		status, _, _, err := reader.Get(ctx, effect.Read)
+		return err == nil && status == http.StatusOK, err
 	}
-	err := goingEffectVisible(ctx, reader, effect)
-	var hidden goingplan.Refusal
-	if errors.As(err, &hidden) {
-		return false, nil
-	}
-	return err == nil, err
+	return true, nil
 }
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *core.GoingRouteMutation, error) {
 	m := &core.GoingRouteMutation{Item: effect.Item, Fields: effect.Fields}
-	if effect.Kind == "suggestion" {
-		tool, ok := goingtools.Lookup("dispatch_suggest")
-		if !ok || effect.Comment == "" {
-			return goingplan.Call{}, nil, core.ErrGoingMutation
-		}
-		for _, route := range tool.Routes {
-			if len(route.UndoRoutes) == 0 {
-				continue
-			}
-			method, path, ok := strings.Cut(route.UndoRoutes[0], " ")
-			if !ok {
-				return goingplan.Call{}, nil, core.ErrGoingMutation
-			}
-			m.Reject = effect
-			m.KeptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
-			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
-			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
-				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
-		}
-		return goingplan.Call{}, nil, core.ErrGoingMutation
-	}
-	issue, err := reader.IssueForAPI(ctx, effect.Item)
+	issue, err := reader.Issue(ctx, effect.Item)
 	if err != nil {
 		return goingplan.Call{}, nil, err
 	}

@@ -59,7 +59,7 @@ export function AnswerBlock({
   }
   const caption = blockCaption(block.title, asOf);
   return (
-    <figure className="mt-3 w-full" data-kind={block.kind} data-testid="going-block">
+    <figure className="w-full" data-kind={block.kind} data-testid="going-block">
       {caption === "" ? null : (
         <figcaption
           className={`mb-1 text-xs font-medium ${textSecondaryOnSurface}`}

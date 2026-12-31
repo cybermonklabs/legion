@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type rowWrite struct {
@@ -28,7 +29,7 @@ func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int, lastClaim b
 		defer mu.Unlock()
 		if next == len(refusals) {
 			t.Errorf("write %d past the %d the test answers", next+1, len(refusals))
-			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeInternal, Message: "unanswered"}
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.InternalError.Name(), Message: "unanswered"}
 		}
 		refusal := refusals[next]
 		next++
@@ -63,9 +64,9 @@ func carriedOut(t *testing.T, refusals []*agentwire.Error, rows int, lastClaim b
 
 func TestAWriteTriesLastOnceItsRowTimePassesAndNamesItsRefusal(t *testing.T) {
 	t.Parallel()
-	newer := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the document is newer", Reason: "DOC_NEWER_CONTENT"}
-	contended := &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the parent is contended", Reason: "PARENT_CONTENDED"}
-	unavailable := &agentwire.Error{Code: agentwire.CodeSignInUnavailable, Message: "sign-in is unavailable"}
+	newer := &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the document is newer", Reason: "DOC_NEWER_CONTENT"}
+	contended := &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the parent is contended", Reason: "PARENT_CONTENDED"}
+	unavailable := &agentwire.Error{Code: apicode.AgentSignInUnavailable.FrameName(), Message: "sign-in is unavailable"}
 	t.Run("each change of the last claim gets its retries before its final call", func(t *testing.T) {
 		t.Parallel()
 		writes, ends := carriedOut(t, []*agentwire.Error{newer, unavailable, nil, contended, nil}, 2, true)

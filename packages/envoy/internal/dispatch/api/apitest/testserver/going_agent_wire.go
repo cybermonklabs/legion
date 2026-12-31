@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -56,7 +57,7 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *cor
 	listener := api.NewAgentListenerForTest(api.AgentListenerFieldsForTest{S: s, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{}),
 		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: api.GoingPlannerDecisionTimeForTest})
 	core.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
-	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner"}
+	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner", Catalogue: &s.GoingAPI}
 	agent.Writer, agent.Proser = depsWriter{s}, depsProser{s}
 	return agent, listener
 }
@@ -68,7 +69,7 @@ type depsWriter struct{ s *api.ServerForTest }
 func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
 	writer := api.ServerDepsForTest(d.s).ChangeWriter
 	if writer == nil {
-		return changeplan.Written{}, &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+		return changeplan.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	}
 	return writer.Write(ctx, bound, system, input)
 }

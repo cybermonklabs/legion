@@ -153,7 +153,7 @@ func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.
 }
 
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, nil, documents, specform.ActRestore)
+	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, TermsUnheld(), documents, specform.ActRestore)
 	if err != nil {
 		return "", err
 	}
@@ -169,5 +169,5 @@ func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, 
 }
 
 func (s askServer) Advise(ctx context.Context, tx pgx.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice {
-	return s.WriteAdvice(ctx, tx, RouteName(ctx), issue, who, adviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
+	return s.WriteAdvice(ctx, tx, RouteName(ctx), issue, who, AdviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
 }

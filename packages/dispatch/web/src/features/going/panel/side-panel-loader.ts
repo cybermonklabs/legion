@@ -1,6 +1,7 @@
 import { lazy, useEffect, useSyncExternalStore } from "react";
 
 import { importWhenOnline } from "../../shell/DeploymentResilience";
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { panelState, resumePanel, subscribePanel } from "./panel-store";
 import type { SidePanel } from "./SidePanel";
 
@@ -23,9 +24,19 @@ export function usePanelOpen(): boolean {
   return useSyncExternalStore(subscribePanel, () => panelState().open);
 }
 
-export function usePanelCovers(): boolean {
+export const PANEL_DOCKED_WIDTH = "26rem";
+
+export function usePanelDocks(): boolean {
   return useSyncExternalStore(subscribePanel, () => {
     const state = panelState();
-    return state.open && state.width === "wide";
+    return state.open && state.width === "side";
   });
+}
+
+export function usePanelCovers(): boolean {
+  const compact = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const width = useSyncExternalStore(subscribePanel, () =>
+    panelState().open ? panelState().width : undefined
+  );
+  return width === "wide" || (width !== undefined && compact);
 }

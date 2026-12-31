@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -237,8 +238,7 @@ func TestAnUndoThatDispatchRefusedTellsNoEvent(t *testing.T) {
 		map[string]any{"status": "testing"}, ""), http.StatusOK)
 	apitest.RequireCommandStatus(t, "give it to Legion", apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
-	path := w.CarryOutAll(t, "move it back to todo", agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	path := w.CarryOutAll(t, "move it back to todo", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 	before := w.RowsAndEnd(t, path)
 	line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
 	if len(line.Fields) != 1 || !strings.Contains(line.Fields[0].Message, issue+" stays todo") {
@@ -260,7 +260,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	end := func(run, lease, reason string) {
 		t.Helper()
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: run, LeaseToken: lease,
-			State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
+			State: agentwire.StateFailed, Reason: apicode.AgentCallFailed.FrameName()}); err != nil {
 			t.Fatalf("end the run: %v", err)
 		}
 		apitest.SeedExec(t, w.Db, "let the stored reason name the issue",
@@ -315,8 +315,7 @@ func TestAnUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 	apitest.RequireCommandStatus(t, "close the ferry work", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
 		"/api/v2/issues/"+issue, map[string]any{"status": "done"}, ""), http.StatusOK)
-	path := w.CarryOutAll(t, "reopen the ferry work", agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	path := w.CarryOutAll(t, "reopen the ferry work", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 	apitest.RequireCommandStatus(t, "put the open vault work under the ferry work", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
 		"/api/v2/issues/"+private, map[string]any{"parent": issue}, ""), http.StatusOK)
 	send := func(key string) *httptest.ResponseRecorder {
@@ -523,7 +522,7 @@ func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
 	const told = "upstream transport failure: diagnostic-marker-419"
 	for _, row := range []struct{ reason, want string }{
 		{told, unknownEndWords},
-		{agentwire.CodeCallFailed, "CALL_FAILED: the agent could not finish this run"},
+		{apicode.AgentCallFailed.FrameName(), "CALL_FAILED: the agent could not finish this run"},
 	} {
 		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))

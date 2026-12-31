@@ -20,7 +20,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:   core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Resource: "acks", Kind: core.KindItemForAPI, Key: "{store}",
 		NoRequestKey: true,
-		GoingExempt:  "a listed store acknowledges the project's privacy revision itself, which no agent's command does",
-		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
+			{Condition: apicode.PrivacyAckHeldInvalid, Code: apicode.InvalidBody},
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

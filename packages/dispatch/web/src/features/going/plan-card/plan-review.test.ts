@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, commentCall, issueCall, planRow } from "./plan-fixture";
 import {
   approveHeld,
   approveWords,
@@ -117,4 +117,62 @@ test("Approve is held while a ticked message or comment has no words", () => {
   expect(approveHeld([message, comment], {}, { 4: " " })).toBe("A message needs words.");
   expect(approveHeld([message, comment], {}, { 5: "" })).toBe("A post needs words.");
   expect(approveHeld([message, comment], { 4: false }, { 4: "" })).toBeUndefined();
+});
+
+test("an approval sends each edited call value by its type, a query value too, and no value left as it was or not editable", () => {
+  const plan = changePlan([issueCall]);
+  expect(
+    reviewOf(
+      plan,
+      {},
+      {},
+      {
+        0: {
+          labels: "docs",
+          notify: true,
+          priority: " 1 ",
+          status: "done",
+          title: "  Export the board as CSV ",
+        },
+      }
+    )
+  ).toEqual({
+    decision: "approve",
+    plan: 1,
+    rows: [
+      {
+        row: 0,
+        tick: true,
+        values: { notify: true, priority: 1, status: "done", title: "Export the board as CSV" },
+      },
+    ],
+    version: "v1",
+  });
+  expect(
+    reviewOf(plan, {}, {}, { 0: { notify: false, priority: "2", title: "Export the board " } }).rows
+  ).toEqual([{ row: 0, tick: true }]);
+  expect(reviewOf(plan, { 0: false }, {}, { 0: { priority: "1" } }).rows).toEqual([
+    { row: 0, tick: false },
+  ]);
+});
+
+test("an edited comment call goes with the approval as its body", () => {
+  expect(
+    reviewOf(changePlan([commentCall]), {}, {}, { 0: { body: " The ferry is an hour late. " } })
+      .rows
+  ).toEqual([{ row: 0, tick: true, values: { body: "The ferry is an hour late." } }]);
+});
+
+test("Approve is held while a ticked call value does not fit its type", () => {
+  expect(approveHeld([issueCall], {}, {}, { 0: { priority: "1.5" } })).toBe(
+    "Priority needs a whole number."
+  );
+  expect(approveHeld([issueCall], {}, {}, { 0: { priority: "" } })).toBe(
+    "Priority needs a whole number."
+  );
+  expect(approveHeld([commentCall], {}, {}, { 0: { body: "  " } })).toBe("Body needs words.");
+  expect(approveHeld([issueCall], { 0: false }, {}, { 0: { priority: "x" } })).toBe(
+    "No change is ticked."
+  );
+  expect(approveHeld([issueCall], {}, {}, { 0: { priority: "3" } })).toBeUndefined();
 });

@@ -34,13 +34,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"fix_check holding U+0000 is 400 NUL_CHARACTER; an id whose record is a run of another issue is 409 " +
 			"STEP_OTHER_ISSUE, a write that names no identity to an id no record has 404 STEP_NOT_FOUND, and an " +
 			"issue that does not exist 404 ISSUE_NOT_FOUND.",
-		Handler:     (&server{Server: s}).putIssueStepCommits,
-		GoingExempt: goingWriteLegionRecord,
-		Resource:    "commit-set", Kind: core.KindSingletonForAPI,
+		Handler:  (&server{Server: s}).putIssueStepCommits,
+		Resource: "commit-set", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepCommitsInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		IDs:      &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
-		Refusals: stepWriteRefusals(),
+		IDs:         &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Refusals:    stepWriteRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

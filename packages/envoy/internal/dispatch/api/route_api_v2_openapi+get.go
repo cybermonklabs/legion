@@ -3,8 +3,10 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const openAPIV2Pattern = "/openapi"
@@ -14,6 +16,7 @@ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/openapi", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
+		Going: goingapi.Declared{LeftOut: "it describes the route table, which the bar reads from the table itself"},
 		Sight: core.SightDeploymentForAPI,
 		Read:  core.ReadNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
@@ -54,6 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OpaqueContentTypes: []string{"application/json"},
 			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

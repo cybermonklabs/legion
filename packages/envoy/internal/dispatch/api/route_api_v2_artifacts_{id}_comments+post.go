@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 )
 
@@ -19,12 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
 			"404 ARTIFACT_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).createArtifactCommentV2,
+		Going:    goingapi.Declared{Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}},
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs:      v2DocumentIDs(),
-		Replay:   core.ReplayRecovered(s, s.ReplayComment),
-		Refusals: core.CommentWriteRefusals(projectDocumentRefusals()...),
+		IDs:         v2DocumentIDs(),
+		Replay:      core.ReplayRecovered(s, s.ReplayComment),
+		Refusals:    core.CommentWriteRefusals(projectDocumentRefusals(core.AnchorDocumentMissingRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -11,7 +11,7 @@ import (
 
 const ActReadForTest = ActRead
 
-type AdviceAsksForTest = adviceAsks
+type AdviceAsksForTest = AdviceAsks
 
 type ApprovedSpecDocumentFieldsForTest struct {
 	Id      string

@@ -3,13 +3,16 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it ends a credential grant"},
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Revoke a credential grant as the caller, as the secrets broker decides: its approver, or the " +
 			"person its enrollment acts for, ends it whatever project it touches, and a revoke has no way back. 204. " +
@@ -22,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each time it read it, three times in a row, is 409 GRANT_MOVING, revoking nothing; the same revoke " +
 			"succeeds once it stays put. A caller Dispatch calls a restricted member ends a grant only as the " +
 			"person its enrollment acts for: every other grant they may see is refused them with that same 403, " +
-			"saying why. While Dispatch does not " +
+			"with Dispatch's own message for that code. While Dispatch does not " +
 			"answer the broker what kind of member the caller is (a timeout, a failed connection, a gateway's 502, " +
 			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code " +
 			"or INTERNAL, which Dispatch answers while its database fails), and the broker did not keep the caller as " +
@@ -38,9 +41,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:    core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
-		Scope:    core.ScopeDeploymentForAPI,
-		IDs:      &core.IdRoute{Reason: "a credential grant id"},
-		Refusals: core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a credential grant id"},
+		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		RefusalForm: core.RefusalProblem,
 	}
 })

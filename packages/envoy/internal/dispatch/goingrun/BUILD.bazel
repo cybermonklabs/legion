@@ -8,6 +8,7 @@ go_library(
         "interaction.go",
         "lease.go",
         "levels.go",
+        "mode.go",
         "plan_transition.go",
         "run.go",
         "terminal.go",

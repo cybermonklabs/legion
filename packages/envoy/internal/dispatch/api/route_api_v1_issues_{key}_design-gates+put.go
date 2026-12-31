@@ -15,9 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).putIssueDesignGates(arg0, arg1)
 	},
-	GoingExempt: goingWriteLegionRecord,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass:  core.ScopeProjectForAPI,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
+	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: issueDesignGates{}, Request: issueDesignGatesInput{},
 	},

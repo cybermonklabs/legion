@@ -50,7 +50,7 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 		t.Fatalf("first send: status=%d body=%s", first.Code, first.Body.String())
 	}
 	original := apitest.DecodeBody[apitest.BroadcastResponse](t, first)
-	if got := sendTargets(original); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(original); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("first send's recipients = %v", got)
 	}
 	if len(original.Excluded) != 1 || original.Excluded[0].SessionID != "reviewer" ||
@@ -66,7 +66,7 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 	if again.ID != original.ID {
 		t.Fatalf("the repeat answered broadcast %s, want the original %s", again.ID, original.ID)
 	}
-	if got := sendTargets(again); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(again); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("the repeat's recipients = %v", got)
 	}
 	if len(again.Excluded) != 1 || again.Excluded[0] != original.Excluded[0] {

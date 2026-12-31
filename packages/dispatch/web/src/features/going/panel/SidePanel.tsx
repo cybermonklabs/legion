@@ -20,6 +20,7 @@ import {
   borderStrong,
   card,
   dangerText,
+  secondaryButtonCompact,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -61,7 +62,7 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const START_FAILED = "Dispatch could not start the question.";
 
-const PANEL = "z-40 flex flex-col overflow-hidden border-l";
+const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
 const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3`;
 
@@ -134,6 +135,7 @@ function PanelBody({
 
   useEffect(() => {
     if (taking === undefined || taken.current === taking.key) return;
+    if (taking.kind === "ask" && login === undefined) return;
     taken.current = taking.key;
     setFailed(undefined);
     setRetry(undefined);
@@ -235,7 +237,7 @@ function PanelBody({
           {title}
         </h2>
         <Link
-          className={`shrink-0 rounded-md px-2 py-1 text-xs font-medium no-underline ${textMutedOnSurface}`}
+          className={`inline-flex items-center no-underline ${secondaryButtonCompact}`}
           to={HISTORY_PATH}
         >
           History
@@ -254,7 +256,7 @@ function PanelBody({
         />
         <IconButton icon="close" label="Close the panel" onClick={() => closePanel()} />
       </div>
-      <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-5xl" : ""}`}>
+      <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-3xl" : ""}`}>
         {changeBar.view === undefined || runView === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
             {failed ?? (taking === undefined ? FIRST_WORDS : "Asking…")}

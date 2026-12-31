@@ -363,6 +363,8 @@ test("a conversation continued from History shows its earlier turns, and a follo
     await shell.user.keyboard("{Enter}");
     await flush();
     expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+    await answered(shell, "run-3", "Nobody holds it yet.");
+    expect(panel().querySelector("[data-plan-carried]")?.textContent).toBeUndefined();
   } finally {
     shell.restore();
   }
@@ -447,6 +449,102 @@ test("a follow-up keeps the earlier question and its answer above it, and brings
   }
 });
 
+test("a follow-up to the question the bar gave the panel carries that turn and says nothing is left out", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    expect(runsStarted(shell)[1]).toMatchObject({
+      continues: "run-1",
+      words: "which waits longest",
+    });
+    expect(panel().querySelector("[data-plan-carried]")?.textContent).toBeUndefined();
+    expect(
+      panel().querySelector(":scope [data-plan-turn] ~ [data-plan-answer]")?.textContent
+    ).toContain("DEMO-10 waits longest.");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a follow-up's answer that grows past the view's end keeps the new question at the top of the view", async () => {
+  const shell = openShell();
+  // A browser scrolls a view no further than its content reaches: while the new turn holds only
+  // its question, the view cannot bring it to the top. When the turn above then grows (its table
+  // is drawn), the browser moves the view by as much to keep what is shown in place, and says so
+  // with a scroll event, though the person scrolled nothing.
+  let reach = 300;
+  let above = 800;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(300);
+    above = 900;
+    reach = 400;
+    view.scrollTop = 400;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    reach = 2000;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
+    expect(view.scrollTop).toBe(900);
+  } finally {
+    place.mockRestore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    shell.restore();
+  }
+});
+
+test("a person who scrolls up while the answer grows keeps the place they scrolled to", async () => {
+  const shell = openShell();
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(800);
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
+    expect(view.scrollTop).toBe(200);
+  } finally {
+    place.mockRestore();
+    shell.restore();
+  }
+});
+
 test("after a reload the panel opens again with every turn of its conversation", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();
@@ -523,4 +621,122 @@ test("the panel's title is the conversation's first question, also after a follo
   } finally {
     shell.restore();
   }
+});
+
+test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
+  const shell = openShell({ signedIn: false });
+  try {
+    await askAtTheSide();
+    expect(runsStarted(shell)).toEqual([]);
+    shell.signIn();
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+function stackOf(node: Element): number {
+  const level = node.className
+    .toString()
+    .split(/\s+/u)
+    .map((token) => /^z-\[?(\d+)\]?$/u.exec(token)?.[1])
+    .find((found) => found !== undefined);
+  return level === undefined ? 0 : Number(level);
+}
+
+test("the bar opened over the panel dims the panel too: the panel lies under the bar's backdrop", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    const backdrop = document.querySelector('div[aria-hidden="true"].fixed.inset-0');
+    expect(backdrop).not.toBeNull();
+    expect(stackOf(panel())).toBeGreaterThan(0);
+    expect(stackOf(panel())).toBeLessThan(stackOf(backdrop ?? panel()));
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the widened panel reads in one column of at most 48rem, its box under it, as mockup A6", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(
+      within(panel()).getByRole("button", { name: "Widen to the whole page" })
+    );
+    await flush();
+    const column = within(panel()).getByTestId("plan-run").parentElement;
+    expect(column?.className.split(/\s+/u)).toEqual(
+      expect.arrayContaining(["mx-auto", "max-w-3xl"])
+    );
+    expect(column?.contains(panelBox())).toBe(true);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's head draws History with the same border as New", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    const history = within(panel()).getByRole("link", { name: "History" }).className.split(/\s+/u);
+    const fresh = within(panel())
+      .getByRole("button", { name: "New conversation" })
+      .className.split(/\s+/u);
+    for (const look of ["border", "rounded-lg", "min-h-11", "sm:min-h-7"]) {
+      expect(fresh).toContain(look);
+      expect(history).toContain(look);
+    }
+  } finally {
+    shell.restore();
+  }
+});
+
+function onScreenNarrowerThan80rem(narrow: boolean): () => void {
+  const before = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: narrow && query === "(width < 80rem)",
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = before;
+  };
+}
+
+async function chipBesideAnEmptyPanel(narrow: boolean): Promise<HTMLElement | null> {
+  const screenAt = onScreenNarrowerThan80rem(narrow);
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(within(panel()).getByRole("button", { name: "New conversation" }));
+    await flush();
+    expect(panel()).toBeTruthy();
+    return screen.queryByTestId("going-chip");
+  } finally {
+    shell.restore();
+    screenAt();
+  }
+}
+
+test("beside the docked panel the page keeps the chip of a run the panel does not show", async () => {
+  expect(await chipBesideAnEmptyPanel(false)).not.toBeNull();
+});
+
+test("on a screen the panel covers, no chip of another run floats over the panel's box", async () => {
+  expect(await chipBesideAnEmptyPanel(true)).toBeNull();
 });

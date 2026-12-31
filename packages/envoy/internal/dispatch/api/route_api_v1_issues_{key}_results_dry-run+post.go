@@ -24,7 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).dryRunCheckResult(arg0, arg1)
 	},
-	GoingExempt:    "a dry run writes nothing; dispatch_result's record row is the write",
 	Successor:      core.SuccessorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
 	WriteClass:     core.ScopeProjectForAPI,
 	DelegationRead: true,

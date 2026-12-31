@@ -36,7 +36,7 @@ func SettledVersionNumber(ctx context.Context, q Queryer, artifactID string) (in
 	return *latest, nil
 }
 
-func versionOfText(ctx context.Context, q Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
+func VersionOfText(ctx context.Context, q Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
 	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
 }
 
@@ -232,7 +232,7 @@ func (s *Server) QueueApprovalReviews(
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
 	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
-		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, tx, request, document, state)
+		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, HoldTerms(tx), request, document, state)
 	})
 	if err != nil {
 		return nil, nil, err

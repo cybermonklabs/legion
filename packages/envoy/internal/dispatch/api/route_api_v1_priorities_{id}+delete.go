@@ -15,9 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).deletePriority(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/priorities/{id}"),
-	WriteClass:  core.ScopeDeploymentForAPI,
-	ID:          &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-	Shape:       core.RouteShape{Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true},
+	Successor:  core.SuccessorIs(http.MethodDelete, "/priorities/{id}"),
+	WriteClass: core.ScopeDeploymentForAPI,
+	ID:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+	Shape:      core.RouteShape{Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true},
 })

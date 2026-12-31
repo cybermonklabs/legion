@@ -88,7 +88,7 @@ type staleWire struct {
 
 func (s staleWire) saw(err error) error {
 	var refusal *agentwire.Error
-	if errors.As(err, &refusal) && refusal.Code == agentwire.CodeStaleLease {
+	if errors.As(err, &refusal) && refusal.Code == apicode.AgentStaleLease.FrameName() {
 		select {
 		case s.stale <- struct{}{}:
 		default:
@@ -193,11 +193,11 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	next := testserver.RunCount(t, w, `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, id)
 	step := agentwire.StepRequest{Run: id, LeaseToken: old.Token, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
 	read := agentwire.CallRequest{Run: id, LeaseToken: old.Token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
-	if _, refusal := core.AgentListenerStepForTest(first, ctx, step); refusal == nil || refusal.Code != agentwire.CodeStaleLease {
-		t.Errorf("a step under the old lease is answered %v; want %s", refusal, agentwire.CodeStaleLease)
+	if _, refusal := core.AgentListenerStepForTest(first, ctx, step); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+		t.Errorf("a step under the old lease is answered %v; want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
-	if _, refusal := core.AgentListenerCallForTest(first, ctx, read); refusal == nil || refusal.Code != agentwire.CodeStaleLease {
-		t.Errorf("a call under the old lease is answered %v; want %s", refusal, agentwire.CodeStaleLease)
+	if _, refusal := core.AgentListenerCallForTest(first, ctx, read); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+		t.Errorf("a call under the old lease is answered %v; want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
 	step.LeaseToken, read.LeaseToken = taken.Run.LeaseToken, taken.Run.LeaseToken
 	if _, refusal := core.AgentListenerStepForTest(second, ctx, step); refusal != nil {

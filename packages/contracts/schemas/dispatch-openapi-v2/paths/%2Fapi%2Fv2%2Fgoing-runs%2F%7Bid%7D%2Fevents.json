@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Stream the caller's run frames after Last-Event-ID. Each event's name is one that Dispatch writes: reply, text, replace, call, block, plan, row or end. When the caller can no longer see something that Dispatch read for the run, one reply frame with a fixed sentence and no id stands for all that Dispatch said in it; its plan, row and end frames still come. When a run does not say what Dispatch read for it, the frames that name an issue or a project the caller cannot see now are left out. Its reply, text, call and block frames are also left out while the caller cannot see an issue or a project that the run, or an earlier run in its conversation, read. A plan, row or end frame whose reason names one keeps its state and loses the reason. An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
+    "description": "Stream the caller's run frames after Last-Event-ID. Each event's name is one that Dispatch writes: reply, text, replace, call, block, plan, row or end. When the caller can no longer see something that Dispatch read for the run, one reply frame with a fixed sentence and no id stands for all that Dispatch said in it; its plan, row and end frames still come. When a run does not say what Dispatch read for it, the frames that name an issue or a project the caller cannot see now are left out. Its reply, text, call and block frames are also left out while the caller cannot see an issue or a project that the run, or an earlier run in its conversation, read. A plan, row or end frame whose reason names one keeps its state and loses the reason. An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. A read's call frame comes when the read starts, with state running, and again when it ends, with state done and the same step and call; a read that Dispatch holds until it knows that the question needs it shows only its end. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
     "operationId": "getApiV2GoingRunsByIdEvents",
     "parameters": [
       {
@@ -22,7 +22,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -33,9 +33,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -67,14 +67,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -110,10 +110,12 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

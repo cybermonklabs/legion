@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,12 +82,13 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
+		lacks         []string
 	}{
 		{"a linked read GitHub answered 500", func(linked *apitest.LinkedGitHub) { linked.Erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", false},
+			http.StatusBadGateway, "", false, []string{"status 500", "Server Error"}},
 		{"a linked read GitHub rate-limited", func(linked *apitest.LinkedGitHub) { linked.RateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, true},
-		{"a linked read GitHub answered", func(*apitest.LinkedGitHub) {}, http.StatusCreated, "", false},
+			http.StatusBadGateway, wait, true, []string{"API rate limit exceeded", "installation ID 77"}},
+		{"a linked read GitHub answered", func(*apitest.LinkedGitHub) {}, http.StatusCreated, "", false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -146,6 +148,11 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 					}
 				} else if header != row.dryRetryAfter {
 					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
+				}
+				for _, banned := range row.lacks {
+					if strings.Contains(answer.response.Body.String(), banned) {
+						t.Errorf("the /api/v2 %s reads %s, want none of GitHub's words %q", answer.name, answer.response.Body.String(), banned)
+					}
 				}
 			}
 			if rows := apitest.ResultRowsOn(t, database, issue); rows != 0 {

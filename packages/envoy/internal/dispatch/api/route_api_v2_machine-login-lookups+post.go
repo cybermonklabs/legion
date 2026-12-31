@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,5 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CreatesCredential: true,
 		Scope:             core.ScopeDeploymentForAPI,
 		Refusals:          core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, core.BrokerLookupCall),
+		Going:             goingapi.Declared{Own: goingapi.OwnAccess},
+		RefusalForm:       core.RefusalProblem,
 	}
 })

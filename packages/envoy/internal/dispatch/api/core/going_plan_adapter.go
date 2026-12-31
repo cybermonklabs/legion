@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,24 +20,24 @@ import (
 
 var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
 	body, err := WithClaimHolders(ctx, a.S, func(ctx context.Context, holders map[string]PlanHolder) ([]byte, error) {
 		return a.storePlan(ctx, request, holders)
 	}, ErrPlanClaimContended)
 	if err != nil {
-		var refused *agentwire.Error
+		var refused *apirefusal.AgentRefusal
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
 			return agentwire.CallAnswer{}, refused
 		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "%v", err)
 		default:
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+			return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
@@ -85,28 +86,58 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return err
 		}
-		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
+		if err := reader.Release(ctx, plan); err != nil {
 			return err
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err
 	})
-	return body, err
+	if err != nil {
+		return nil, err
+	}
+	reviewed, err := a.autoReview(ctx, request, plan)
+	if err != nil {
+		return nil, err
+	}
+	if reviewed != nil {
+		return json.Marshal(goingPlanCallAnswer(reviewed))
+	}
+	return body, nil
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 	answer := agentwire.PlanAnswer{Plan: plan.Number, Rows: make([]agentwire.PlanRowRead, 0, len(plan.Rows))}
 	for _, row := range plan.Rows {
-		answer.Rows = append(answer.Rows, agentwire.PlanRowRead{
+		read := agentwire.PlanRowRead{
 			Row: row.Number, Tool: row.Tool, Arguments: row.Arguments, Item: row.Item, Fields: row.Fields, Now: row.Before,
-		})
+		}
+		if row.Review != nil && row.Review.Outcome == goingplan.ReviewWaits {
+			read.Waits = []string{row.Review.Reason}
+		}
+		answer.Rows = append(answer.Rows, read)
+		if row.State == "approved" {
+			answer.Run = append(answer.Run, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number},
+				Tool: row.Tool, Arguments: row.Arguments})
+		}
 	}
+	answer.RowsWait = goingRowsWait(plan)
 	return answer
+}
+
+// goingRowsWait says that a row of the plan waits for the person, so that the plan waits for them
+// once its approved rows are written, as goingplan.KeepLanding decides.
+func goingRowsWait(plan *goingplan.Plan) bool {
+	for _, row := range plan.Rows {
+		if row.State == agentwire.StateWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 var goingPlanNames = []string{
 	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
-	"status", "assignee", "kind", "route", "rank", "priority_from",
+	"status", "assignee", "kind", "route", "rank", "priority_from", "method", "path", "query", "body",
 }
 
 func WithoutWords(written json.RawMessage) json.RawMessage {

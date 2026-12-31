@@ -23,6 +23,12 @@ type Run interface {
 	// Get reads path, a route that a run may read, saves the answer as a step of the run, and shows
 	// label as that step.
 	Get(ctx context.Context, label, path string) (Read, error)
+	// Hold makes the reads that follow read at once and save and show nothing until Release. A
+	// held read's Step is 0.
+	Hold()
+	// Release saves and shows the held reads, in the order they were read, when keep is true, and
+	// drops them when it is false.
+	Release(ctx context.Context, keep bool) error
 	// Decide asks the typed decision model a batch of questions about state.
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	// Write asks the chat model for words, and calls onText with each piece as it is written.
@@ -85,10 +91,21 @@ const (
 	FrameReply   = "reply"
 )
 
-// StepData is a step frame: one read or one computation, as it happens.
+// StepData is a step frame: one read or one computation, as it happens. A read shows one frame
+// with State StepRunning when it starts, and one with State StepDone and the same Step and Call
+// when it ends. A read held until the judgment that keeps it shows only its end.
 type StepData struct {
 	Label string `json:"label"`
+	Step  int    `json:"step,omitempty"`
+	Call  int    `json:"call,omitempty"`
+	State string `json:"state,omitempty"`
 }
+
+// The states of a read's step frame.
+const (
+	StepRunning = "running"
+	StepDone    = "done"
+)
 
 // TextData is a piece of the answer as the model writes it.
 type TextData struct {

@@ -250,7 +250,6 @@
 ["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
-["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
 ["TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide"]	300
 ["TestTheEventFeedClosesOnceItsPersonNoLongerResolves"]	300
@@ -272,7 +271,6 @@
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
 ["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300
-["TestTheV2CatalogueServesEachArgumentsBounds"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300
 ["TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments"]	300
 ["TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite"]	300

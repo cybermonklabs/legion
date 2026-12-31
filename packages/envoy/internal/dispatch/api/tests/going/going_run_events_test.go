@@ -32,8 +32,8 @@ func TestCommandBarTellsTheRunsReaderWhatBecameOfEachApprovedChange(t *testing.T
 	path, _ := w.Propose(t, "close all four", apitest.GoingClose(t, made), apitest.GoingClose(t, closed), apitest.GoingClose(t, hidden), needing)
 	apitest.RequireCommandStatus(t, "approve the four closes", w.Review(t, path, w.ReadPlan(t, path),
 		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}, apitest.CommandTick{Row: 2, Tick: true}, apitest.CommandTick{Row: 3, Tick: true}), http.StatusOK)
-	w.AnswerWritesTo(closed, apicode.IssueClosed.Status(), core.ErrorBodyForTest{Code: apicode.IssueClosed.Name(), Error: "the issue is closed"})
-	w.AnswerWritesTo(hidden, apicode.IssueClosed.Status(), core.ErrorBodyForTest{Code: apicode.IssueClosed.Name(), Error: apitest.CommandWitnessProject + "-9999 holds it"})
+	w.AnswerWritesTo(closed, apicode.IssueClosed, "the issue is closed")
+	w.AnswerWritesTo(hidden, apicode.IssueClosed, apitest.CommandWitnessProject+"-9999 holds it")
 	w.PlannerCarriesOut(t, lastTryAtOnce)
 	run := w.Reaches(t, path, "done")
 
@@ -61,7 +61,7 @@ func TestARowEventNamesNoIssueThatAReaderOfTheRunMayNotSee(t *testing.T) {
 	child, grandchild, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Pier work"), w.VaultIssue(t)
 	apitest.SeedExec(t, w.Db, "put the vault issue under the ferry issue", `update issues set parent_key = $1 where key = $2`, child, private)
 	apitest.SeedExec(t, w.Db, "put the pier issue under the vault issue", `update issues set parent_key = $1 where key = $2`, private, grandchild)
-	path, _ := w.Propose(t, "move it", agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{"issue": child, "parent": grandchild})})
+	path, _ := w.Propose(t, "move it", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": grandchild}))
 	apitest.RequireCommandStatus(t, "approve the move", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	w.PlannerCarriesOut(t, lastTryAtOnce)
 	w.Reaches(t, path, "done")

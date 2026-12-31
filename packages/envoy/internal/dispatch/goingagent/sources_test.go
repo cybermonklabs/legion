@@ -2,20 +2,23 @@ package goingagent
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":   `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v1/people":               `[]`,
-		"/api/v2/issues/DEMO-1":        `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels": `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
 	}
 	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
 	for _, tc := range []struct {
@@ -33,6 +36,8 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 				switch {
 				case request.Kind == agentwire.KindDecision:
 					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+				case request.Kind == agentwire.KindPlan:
+					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Read != "":
 					answer, known := reads[request.Read]
 					if !known {
@@ -67,5 +72,95 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 				t.Errorf("the run did not save its last read just before its plan:\n%s", strings.Join(said, "\n"))
 			}
 		})
+	}
+}
+
+func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	for _, tc := range []struct {
+		name   string
+		answer string
+		writes int
+		end    string
+	}{
+		{"no row runs before the person", `{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`, 0, agentwire.StateWaiting},
+		{"every row was approved", `{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}],
+			"run":[{"plan":1,"row":0,"tool":"dispatch","arguments":{}}]}`, 1, agentwire.StateDone},
+		{"a row still waits", `{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}},{"row":1,"tool":"dispatch","arguments":{}}],
+			"run":[{"plan":1,"row":0,"tool":"dispatch","arguments":{}}],"rows_wait":true}`, 1, agentwire.StateWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				switch {
+				case request.Kind == agentwire.KindDecision:
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+				case request.Kind == agentwire.KindPlan:
+					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
+				case request.Read != "":
+					if answer, known := reads[request.Read]; known {
+						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+					}
+					t.Errorf("a read of %s the test does not answer", request.Read)
+					return agentwire.CallAnswer{Status: 404}, nil
+				}
+				return agentwire.CallAnswer{Status: 200}, nil
+			}
+			run := agentwire.ClaimedRun{ID: "run-auto", LeaseToken: "lease-auto", Words: "label DEMO-1 wontfix", Person: "person@example.com"}
+			(&Agent{Wire: wire}).Work(t.Context(), run)
+			said := wire.said()
+			plan := slices.Index(said, "call "+agentwire.KindPlan)
+			writes := 0
+			for at, line := range said {
+				if line == "write row 0" {
+					writes++
+					if at < plan {
+						t.Errorf("the row was written before its plan was kept:\n%s", strings.Join(said, "\n"))
+					}
+				}
+			}
+			if plan < 0 || writes != tc.writes || said[len(said)-1] != "end "+tc.end+" " {
+				t.Fatalf("want a plan, %d writes and the end %q:\n%s", tc.writes, tc.end, strings.Join(said, "\n"))
+			}
+		})
+	}
+}
+
+func TestAReadThePersonMayNotHaveIsNothingThere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		found  bool
+		failed bool
+	}{
+		{http.StatusOK, true, false},
+		{http.StatusForbidden, false, false},
+		{http.StatusNotFound, false, false},
+		{http.StatusBadRequest, false, false},
+		{http.StatusInternalServerError, false, true},
+	} {
+		wire := &fakeWire{answer: func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
+			return agentwire.CallAnswer{Status: tc.status, Body: []byte(`{"key":"DEMO-1"}`)}, nil
+		}}
+		w := &Work{a: &Agent{Wire: wire}, run: agentwire.ClaimedRun{ID: "run-read", LeaseToken: "lease-read"}}
+		body, found, err := w.Read(t.Context(), "/api/v2/issues/DEMO-1", nil)
+		var refusal *agentwire.Error
+		if found != tc.found || (err != nil) != tc.failed || tc.failed && (!errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName()) ||
+			found && string(body) != `{"key":"DEMO-1"}` {
+			t.Errorf("a read answered %d gave %s, found %t, error %v", tc.status, body, found, err)
+		}
+		if tc.status == http.StatusForbidden {
+			if _, found, err := w.Issue(t.Context(), "DEMO-1"); found || err != nil {
+				t.Errorf("an issue read answered 403 is found %t, error %v; want nothing there", found, err)
+			}
+		}
 	}
 }

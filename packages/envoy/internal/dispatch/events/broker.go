@@ -255,6 +255,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		batch.StoredEvent(event.ID)
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
 			if err != nil {
@@ -557,8 +558,6 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
-
 // CommittedMetric is the counter of the events this process committed, by type.
 const CommittedMetric = "envoy_dispatch_events_committed_total"
 
@@ -600,5 +599,3 @@ func (b *Broker) Publish(e model.Event) {
 	b.Committed(e)
 	b.stream.Publish(e)
 }
-
-func (b *Broker) CloseAll() { b.stream.CloseAll() }

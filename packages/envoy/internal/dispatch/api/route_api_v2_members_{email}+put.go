@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,15 +21,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"group is not made restricted: 409 MEMBER_OWNS, naming each such project the administrator sees. An email " +
 			"nobody has signed in with is 404 MEMBER_NOT_FOUND, and an email that names nobody or another kind 400 " +
 			"MEMBER_INPUT. Answers the person as the write left them.",
-		Handler:     (&server{Server: s}).putMember,
-		GoingExempt: core.GoingWriteProjectAccess,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: memberInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
-		Scope:       core.ScopeDeploymentForAPI,
-		Resource:    "members", Kind: core.KindItemForAPI, Key: "{email}",
+		Handler:  (&server{Server: s}).putMember,
+		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: memberInput{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
+		Scope:    core.ScopeDeploymentForAPI,
+		Resource: "members", Kind: core.KindItemForAPI, Key: "{email}",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		RefusalForm: core.RefusalProblem,
 	}
 })

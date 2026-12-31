@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,7 +74,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	if len(messageIDs) != 2 {
 		t.Fatalf("recipients share a message: %#v", created.Recipients)
 	}
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("recipient sessions = %v", got)
 	}
 	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
@@ -101,7 +100,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	if stored.Delivery != "steer" || stored.Body != "Stand down and report status." {
 		t.Fatalf("stored broadcast = %#v", stored)
 	}
-	if got := sendTargets(stored); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(stored); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("stored recipients = %v", got)
 	}
 	for _, recipient := range stored.Recipients {
@@ -109,15 +108,6 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 			t.Fatalf("%s stored attempts = %#v", recipient.SessionID, recipient.Message.Deliveries)
 		}
 	}
-}
-
-func sendTargets(response apitest.BroadcastResponse) []string {
-	targets := make([]string, 0, len(response.Recipients))
-	for _, recipient := range response.Recipients {
-		targets = append(targets, recipient.SessionID)
-	}
-	sort.Strings(targets)
-	return targets
 }
 
 // LEGION-540. A broadcast's body is the text its author wrote, line breaks and Markdown
@@ -336,7 +326,7 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, response)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("recipients = %v, want both sessions the store holds", got)
 	}
 	if len(created.Excluded) != 0 {
@@ -399,13 +389,72 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 			retried.Code, retried.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, retried)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("the retry's recipients = %v, want both selected sessions", got)
 	}
 	if len(created.Excluded) != 0 {
 		t.Fatalf("the retry's exclusions = %#v, want the refused read to have left none behind", created.Excluded)
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
+}
+
+func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *testing.T) {
+	t.Parallel()
+	const canary = "ghs_0123456789abcdefghijklmnopqrstuvwxyz"
+	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/tester" {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if err := json.NewEncoder(w).Encode(map[string]string{"error": "listener lookup failed with " + canary}); err != nil {
+			t.Errorf("write the listener's failure: %v", err)
+		}
+		return true
+	})
+	logged, logger := apitest.ServerLog()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			before := len(logged.String())
+			path := "/api/" + version + "/broadcasts"
+			response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{
+				"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
+			}, "alice", "canary-broadcast-"+version)
+			apiLog := logged.String()[before:]
+			if strings.Contains(response.Body.String(), canary) || strings.Contains(apiLog, canary) {
+				t.Fatal("the broadcast refusal exposed the upstream canary in its answer or the API's own log")
+			}
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			const message = "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again"
+			wantType := "application/json"
+			if version == "v2" {
+				wantType = "application/problem+json"
+			}
+			if response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" ||
+				refusal.Error != message || response.Header().Get("Content-Type") != wantType {
+				t.Errorf("broadcast lookup refusal = %d %s %s, want the fixed 503 ENVOY_UNAVAILABLE under %s",
+					response.Code, response.Header().Get("Content-Type"), response.Body.String(), wantType)
+			}
+			var conversions []string
+			for _, line := range strings.Split(apiLog, "\n") {
+				if strings.Contains(line, `msg="dispatch: the Envoy listener did not answer for every session a broadcast names"`) {
+					conversions = append(conversions, line)
+				}
+			}
+			if len(conversions) != 1 {
+				t.Fatalf("the lookup failure wrote %d conversion log lines, want one", len(conversions))
+			}
+			for _, field := range []string{
+				"level=WARN", "code=ENVOY_UNAVAILABLE", `operation="POST ` + path + `"`,
+				"error_types=", "site=", "broadcasts.go:",
+			} {
+				if !strings.Contains(conversions[0], field) {
+					t.Errorf("the API's conversion log lacks %s: %s", field, conversions[0])
+				}
+			}
+		})
+	}
 }
 
 // INFRA-249. A send answers only once it has decided every selected session. The resolution's
@@ -451,7 +500,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 			retried.Code, retried.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, retried)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("the retry's recipients = %v, want both selected sessions", got)
 	}
 	if len(created.Excluded) != 0 {

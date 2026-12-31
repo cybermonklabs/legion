@@ -35,13 +35,13 @@ func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 	}
 }
 
-func TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems(t *testing.T) {
+func TestTheShortAnswerOfNoAnswerIsAskedForWhatTheItemsShow(t *testing.T) {
 	t.Parallel()
-	const closest = "Nothing names the owner, but the auth route's spec says who reviews it."
+	const shows = "The auth route's spec says who reviews the route. The full answer reads the asks, comments and documents of the route."
 	runCheckRow(t, checkRow{
 		words:   "who owns the broadcast order",
-		replies: []string{"Dispatch holds no answer to that question.", closest},
-		calls:   2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: closest,
+		replies: []string{"Dispatch holds no answer to that question.", shows},
+		calls:   2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: shows,
 	})
 }
 
@@ -197,18 +197,18 @@ func TestAReferenceIsNoNumberOfTheAnswer(t *testing.T) {
 	}
 }
 
-func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems(t *testing.T) {
+func TestTheShortAnswerToAQuestionOfLinksIsAskedForWhatTheItemsShow(t *testing.T) {
 	t.Parallel()
 	const (
 		blocked = "how many blocked issues are in DEMO?"
-		closest = "The auth route's spec says what DEMO's next change waits on."
+		shows   = "The auth route's spec says what DEMO's next change waits on. The full answer reads the links of the DEMO issues."
 	)
 	for _, row := range []checkRow{
-		{name: "what the links decide", words: blocked, replies: []string{"DEMO has no blocked issues.", closest},
-			calls: 2, asked: map[int]string{1: going.NoLinkRead}, shown: closest},
-		{name: "the no-answer words", words: blocked, replies: []string{"Dispatch holds no answer to that question.", closest},
-			calls: 2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: closest},
-		{name: "the closest items", words: blocked, replies: []string{closest}, calls: 1, shown: closest},
+		{name: "what the links decide", words: blocked, replies: []string{"DEMO has no blocked issues.", shows},
+			calls: 2, asked: map[int]string{1: going.NoLinkRead}, shown: shows},
+		{name: "the no-answer words", words: blocked, replies: []string{"Dispatch holds no answer to that question.", shows},
+			calls: 2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: shows},
+		{name: "what the items show", words: blocked, replies: []string{shows}, calls: 1, shown: shows},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-runs/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: core.SightOwnForAPI,
 		Description: "Read the caller's run, including its latest plan when it has one. reply holds every reply and question that Dispatch gave in the run, the oldest first, " +
 			"or one fixed sentence when the caller can no longer see something that Dispatch read for the run. A missing run and another person's run both return 404. " +
@@ -17,7 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A stop reason that Dispatch did not write reads as a sentence that says Dispatch does not know the reason. reversals gives what Undo did to each change, as the answer of the Undo gives it in lines, and undoable is true while the run has ended and a change of an issue the caller may read is not reversed, also when the plan is left out.",
 		Handler: (&server{Server: s}).getGoingRun, Resource: "going-runs", Kind: core.KindItemForAPI, Key: "{id}",
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
-		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		IDs:         &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
