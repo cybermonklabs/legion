@@ -810,6 +810,9 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, so no arm over meaning_vectors answered it", search.name, shape)
 		}
+		if asked := testserver.SearchRecordsWhere(t, w.database, "id = $1 and steps @> $2::jsonb", at.SearchID, `[{"name":"second_connection"}]`); len(asked) != 0 {
+			t.Errorf("%s at the cut asked for a second connection beside those of its vector queue", search.name)
+		}
 		if found := at.hit("ask", ask) != nil; found != search.found {
 			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)
 		}
