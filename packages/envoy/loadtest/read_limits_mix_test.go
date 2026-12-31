@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
@@ -367,7 +366,7 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delivery":{"mode":"consumer"}}`))}, nil
 			})}
 			census := &censusRegistrar{plan: &listenerPopulation{live: 1, stopped: 1}, log: lg,
-				listener: &listenerclient.Client{URL: "http://listener.example", HTTP: client}}
+				listener: newListenerClient("http://listener.example", "", client)}
 			if err := census.start(t.Context(), issue); err != nil {
 				t.Fatal(err)
 			}

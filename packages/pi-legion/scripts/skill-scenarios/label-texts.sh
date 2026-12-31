@@ -244,7 +244,7 @@ run_daemon() {
 compile() {
   local bin=$1
   cd "$daemon" || return 1
-  go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
+  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
 }
 
 build() {

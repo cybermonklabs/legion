@@ -162,6 +162,13 @@ itest_service(
 clickhouse_state(
     name = "state_migrated",
     memory = "858993459",
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+clickhouse_state(
+    name = "state_change_base",
+    base = "@envoy_migrations_base//:base",
+    memory = "858993459",
 )
 
 clickhouse_state(
@@ -199,6 +206,10 @@ clickhouse_state(
     fill = "//packages/envoy/internal/dispatch/telemetry:github_use_history_fill",
     memory = "858993459",
 )
+
+# Servers that hold every refreshable view from their start, through each restore of their state
+# (run-clickhouse.sh, CLICKHOUSE_HOLD_VIEWS): a test starts each view it refreshes.
+_HOLDS_VIEWS = ["server_volume_timeline_held"]
 
 [
     itest_service(
@@ -239,7 +250,7 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({"CLICKHOUSE_HOLD_VIEWS": "1"} if name in _HOLDS_VIEWS else {}) | ({
             "CLICKHOUSE_REPLICA_STATE": "$(rlocationpath :replicas_state_migrated)/" + replica,
         } if restored else {}),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
@@ -267,9 +278,9 @@ clickhouse_state(
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
-        ("server_claims", "3435973836", "", "", ""),
+        ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
-        ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
+        ("server_migrated_in_memory", "858993459", "", ":state_change_base", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
@@ -282,6 +293,7 @@ clickhouse_state(
         ("replica_1_migrated", "858993459", "clickhouse-1", "", ""),
         ("replica_2_migrated", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
+        ("server_volume_timeline_held", "1717986918", "", ":state_migrated", "512"),
     ]
     for restored in [name.endswith("_migrated") and replica != ""]
     for keeper in [":keeper_migrated" if restored else ":keeper"]

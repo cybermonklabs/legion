@@ -14,6 +14,7 @@ go_library(
         "lacking_servers.go",
         "role_stores.go",
         "topology.go",
+        "waiting_items.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
@@ -35,6 +36,7 @@ go_test(
         "lacking_servers_test.go",
         "role_stores_test.go",
         "topology_test.go",
+        "waiting_items_test.go",
     ],
     deps = [
         ":topology",
