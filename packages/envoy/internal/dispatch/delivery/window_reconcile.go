@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WindowReconcileInterval is the ordinary repository reconcile's period.
@@ -463,6 +464,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var prior string
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
+	}
+	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
+			"repo", full, "error", err)
 	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
@@ -1359,7 +1364,8 @@ const parkableLinkReads = `
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
 func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return store.ExecLockWait(ctx, tx, store.PullRequestHeadsLock, repo, numbers)
+	_, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx)
+	return err
 }
 
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {

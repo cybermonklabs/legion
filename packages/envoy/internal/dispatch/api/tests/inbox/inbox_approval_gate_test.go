@@ -14,10 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -116,9 +116,24 @@ func seedGateReply(t *testing.T, handler http.Handler, issue, kind string) strin
 
 func readIssueApprovalGate(t *testing.T, handler http.Handler, key string) json.RawMessage {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	apitest.RequireGateStatus(t, response, http.StatusOK)
-	return apitest.DecodeBody[apitest.GateReadRow](t, response).Gate
+	read := func(target string) json.RawMessage {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireGateStatus(t, response, http.StatusOK)
+		_, documents := apitest.DecodeBody[map[string]json.RawMessage](t, response)["artifacts"]
+		if left := strings.Contains(target, "exclude=artifacts"); documents == left {
+			t.Fatalf("GET %s: answers artifacts = %t, want %t", target, documents, !left)
+		}
+		return apitest.DecodeBody[apitest.GateReadRow](t, response).Gate
+	}
+	gate := read("/api/v1/issues/" + key)
+	for _, query := range []string{"?include=approval_gate", "?exclude=artifacts&include=approval_gate"} {
+		target := "/api/v2/issues/" + key + query
+		if got := read(target); !bytes.Equal(got, gate) {
+			t.Fatalf("GET %s: gate = %s, want the /api/v1 read's %s", target, got, gate)
+		}
+	}
+	return gate
 }
 
 func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate json.RawMessage) {
@@ -167,7 +182,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
 		seeded[key] = item
-		threads = append(threads, api.InboxDismissReplyPrefixForTest+seedGateReply(t, handler, key, kind))
+		threads = append(threads, inbox.InboxDismissReplyPrefixForTest+seedGateReply(t, handler, key, kind))
 		return key
 	}
 	add(gateSeed{project: "FREE", spec: "approved"}, "An approved spec", "comment")
@@ -466,7 +481,7 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 		read(path, "unread", map[string]bool{seed.First: false, seed.Second: false, seed.Other: false, seed.Document: false, seed.Agent: false})
 		read(path, "inbox", map[string]bool{seed.First: true, seed.Second: true, seed.Other: true, seed.Document: false, seed.Agent: false})
 	}
-	if n := testserver.DismissRows(t, handler, seed.Database, "alice", api.InboxDismissReplyPrefixForTest+seed.First, api.InboxDismissReplyPrefixForTest+seed.Document, api.InboxDismissAgentPrefixForTest+seed.Agent); n != 3 {
+	if n := testserver.DismissRows(t, handler, seed.Database, "alice", inbox.InboxDismissReplyPrefixForTest+seed.First, inbox.InboxDismissReplyPrefixForTest+seed.Document, inbox.InboxDismissAgentPrefixForTest+seed.Agent); n != 3 {
 		t.Fatalf("dismissed %d threads, want an issue, a project document and an Agent thread", n)
 	}
 	for _, path := range paths {

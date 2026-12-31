@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,8 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -53,14 +57,20 @@ const (
 
 type relayLiveRig struct {
 	edgeLiveHub
-	binary   string
-	broker   *ciphertest.Rig
-	access   *projectaccesstest.Server
-	projects *projectaccess.Client
-	proxy    *httptest.Server
-	answers  *relayLiveAnswers
-	stub     *ciphertokentest.StubBroker
-	a, b     *listenerProcess
+	binary             string
+	broker             *ciphertest.Rig
+	access             *projectaccesstest.Server
+	projects           *projectaccess.Client
+	proxy              *httptest.Server
+	answers            *relayLiveAnswers
+	stub               *ciphertokentest.StubBroker
+	a, b               *listenerProcess
+	controlA, controlB *listenertest.Control
+	lifecycle          *clocktest.Fake
+	driver             *relayLiveDriver
+	instances          map[*relaySocketClient]uint64
+	seqA, seqB         uint64
+	operation          sync.Mutex
 
 	observer natsgo.JetStreamContext
 }
@@ -76,10 +86,11 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	if options.edgeProjects == "" {
 		options.edgeProjects = relayLiveProject
 	}
-	rig := &relayLiveRig{binary: cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
-	})}
+	origin := time.Now().UTC().Truncate(time.Second)
+	rig := &relayLiveRig{
+		binary: observedRelayListenerBinary(t), lifecycle: clocktest.New(origin),
+		driver: newRelayLiveDriver(origin), instances: make(map[*relaySocketClient]uint64),
+	}
 
 	grants := map[string]natsgrant.Permissions{
 		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch, storeWords),
@@ -118,21 +129,39 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 			rig.projects.UseClock(options.accessClock)
 		}
 		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
-			ciphertest.WithProjectAccess(rig.projects))
+			ciphertest.WithAccessClock(rig.lifecycle), ciphertest.WithProjectAccess(rig.projects))
 		target, err := url.Parse(rig.broker.URL)
 		if err != nil {
 			t.Fatalf("read the broker's URL: %v", err)
 		}
-		rig.answers = &relayLiveAnswers{}
-		rig.proxy = httptest.NewServer(rig.answers.relay(httputil.NewSingleHostReverseProxy(target)))
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy.Transport = listenerFixtureHTTP(t).Transport
+		rig.answers = &relayLiveAnswers{now: rig.lifecycle.Now}
+		rig.proxy = httptest.NewServer(rig.answers.relay(proxy))
 		t.Cleanup(rig.proxy.Close)
 		brokerURL, accountToken = rig.proxy.URL, rig.broker.ListenerToken
 	}
 
-	start := func(machineID string) *listenerProcess {
-		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken, bus.NkeySeedEnvVar+"="+rig.seeds[machineID])
+	start := func(machineID string) (*listenerProcess, *listenertest.Control) {
+		account := filepath.Join(t.TempDir(), "account-token")
+		if err := os.WriteFile(account, []byte(accountToken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		listener := listenertest.Start(t, listenertest.Options{
+			Binary: rig.binary, NATSURL: rig.uri, MachineID: machineID,
+			PublicURL: true, Observe: true, Unprovisioned: true,
+			Env: []string{
+				config.EdgeProjectsEnvVar + "=" + options.edgeProjects,
+				EnvBrokerURL + "=" + brokerURL,
+				EnvBrokerAccountTokenFile + "=" + account,
+				bus.NkeySeedEnvVar + "=" + rig.seeds[machineID],
+				"ENVOY_OBSERVATION_CLOCK_START=" + origin.Format(time.RFC3339),
+			},
+		})
+		return &listenerProcess{Process: listener.Process, port: listener.Port}, listener.Control
 	}
-	rig.a, rig.b = start(relayLiveA), start(relayLiveB)
+	rig.a, rig.controlA = start(relayLiveA)
+	rig.b, rig.controlB = start(relayLiveB)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("replica A's output:\n%s", rig.a.Output.String())
@@ -141,6 +170,13 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	})
 	rig.a.waitHealthy(t)
 	rig.b.waitHealthy(t)
+	for _, control := range []*listenertest.Control{rig.controlA, rig.controlB} {
+		for _, name := range []string{"token-lifecycle", "socket-check"} {
+			if got := control.NamedClock(t, name).Now; !got.Equal(origin) {
+				t.Fatalf("%s began at %s, want shared lifecycle origin %s", name, got, origin)
+			}
+		}
+	}
 	return rig
 }
 
@@ -178,10 +214,12 @@ type relayLiveSession struct {
 func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
-	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport), Timeout: 30 * time.Second}}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, transport)}}
 }
 
-func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...string) ciphertoken.Introspection {
+func (r *relayLiveRig) stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...string) ciphertoken.Introspection {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&s.key.PublicKey)
 	if err != nil {
@@ -189,12 +227,14 @@ func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...st
 	}
 	return ciphertoken.Introspection{
 		Active: true, Session: s.id, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: r.lifecycle.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 	}
 }
 
 func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
 	session := newRelayLiveSession(t, id)
 	address, err := url.Parse(r.broker.URL)
 	if err != nil {
@@ -209,7 +249,7 @@ func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession 
 	if err != nil {
 		t.Fatalf("redeem %s's device login: %v", person, err)
 	}
-	session.renewed = time.Now()
+	session.renewed = r.lifecycle.Now()
 	return session
 }
 
@@ -222,20 +262,23 @@ type tradeAnswer struct {
 
 func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
 	ctx := testwait.Context(t)
 	pastGiveUp := func() bool {
 		deadline, bounded := ctx.Deadline()
 		return bounded && !time.Now().Before(deadline)
 	}
-	if time.Since(s.renewed) > relayLiveTokenLife/2 {
+	if r.lifecycle.Now().Sub(s.renewed) > relayLiveTokenLife/2 {
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
+			r.driver.stop(err)
 			if pastGiveUp() {
 				return tradeAnswer{}, err
 			}
 			t.Fatalf("renew %s's device login: %v", s.id, err)
 		}
-		s.machine, s.renewed = renewed, time.Now()
+		s.machine, s.renewed = renewed, r.lifecycle.Now()
 	}
 	form := url.Values{
 		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
@@ -250,21 +293,28 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		t.Fatalf("build the trade: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	asked := time.Now()
+	asked := r.lifecycle.Now()
 	response, err := (&http.Client{Transport: s.signer.Transport}).Do(request)
 	if err != nil {
+		r.driver.stop(err)
 		if pastGiveUp() {
 			return tradeAnswer{}, err
 		}
 		t.Fatalf("trade %s's device login: %v", s.id, err)
 	}
 	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		r.driver.stop(err)
+		return tradeAnswer{}, err
+	}
 	var answer struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 		Description string `json:"error_description"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+	if err := json.Unmarshal(body, &answer); err != nil {
+		r.driver.stop(err)
 		if pastGiveUp() {
 			return tradeAnswer{}, err
 		}
@@ -288,13 +338,17 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 
 func (r *relayLiveRig) askPersonNow(t *testing.T, person string) {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
 	_, _ = r.projects.MemberKind(projectaccess.AskedNow(testwait.Context(t)), person)
 }
 
 func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
 	form := url.Values{"token": {token}, "client_id": {oauthwire.ExchangeClientID}}
-	request, err := http.NewRequest(http.MethodPost, r.broker.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, r.broker.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("build the revoke: %v", err)
 	}
@@ -302,10 +356,15 @@ func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	request.Header.Set("Authorization", "Bearer "+r.broker.UIToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
+		r.driver.stop(err)
 		t.Fatalf("revoke the token: %v", err)
 	}
-	body, _ := io.ReadAll(response.Body)
+	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
+	if err != nil {
+		r.driver.stop(err)
+		t.Fatalf("read the revoke's answer: %v", err)
+	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("the revoke was answered %d %s", response.StatusCode, body)
 	}
@@ -313,6 +372,8 @@ func (r *relayLiveRig) revoke(t *testing.T, token string) {
 
 func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person string) {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
 	if status, body := r.broker.UI(t, http.MethodPost, "/v1/launcher-credentials/"+s.credential+"/revoke-by-approver", map[string]any{"approver": person}); status != http.StatusOK {
 		t.Fatalf("the revoke of %s's device login was answered %d %s", s.id, status, body)
 	}
@@ -320,7 +381,9 @@ func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person str
 
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
+	finish := r.signedCall(t)
+	defer finish()
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
@@ -330,10 +393,15 @@ func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerPro
 	request.Header.Set("Authorization", "DPoP "+token)
 	response, err := s.signer.Do(request)
 	if err != nil {
+		r.driver.stop(err)
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer response.Body.Close()
-	answer, _ := io.ReadAll(response.Body)
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		r.driver.stop(err)
+		t.Fatalf("%s %s: read the answer: %v", method, path, err)
+	}
 	return response.StatusCode, string(answer)
 }
 
@@ -362,6 +430,11 @@ func (c *upgradeCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerProcess, token string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
+	finish := r.signedCall(t)
+	defer finish()
+	if edge != r.b {
+		t.Fatal("the live lifecycle driver only admits sockets on B")
+	}
 	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
 	capture := &upgradeCapture{}
 	signing, err := http.NewRequest(http.MethodGet, "http://"+origin+relaySocketPath(s.id), nil)
@@ -373,12 +446,25 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 		t.Fatalf("sign the upgrade: %v", err)
 	}
 	header := http.Header{"Authorization": {capture.last.Header.Get("Authorization")}, "DPoP": {capture.last.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 10 * time.Second}
-	conn, response, err := dialer.Dial("ws://"+origin+relaySocketPath(s.id), header)
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws://"+origin+relaySocketPath(s.id), header)
 	if err != nil {
+		if response == nil {
+			r.driver.stop(err)
+		} else {
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil {
+				r.driver.stop(readErr)
+				t.Fatalf("read the refused upgrade's answer: %v", readErr)
+			}
+			response.Body = io.NopCloser(strings.NewReader(string(body)))
+		}
 		return nil, response, err
 	}
-	return startRelaySocketClient(t, conn), response, nil
+	client := startRelaySocketClient(t, conn)
+	r.awaitOpen(t, s.id, client)
+	return client, response, nil
 }
 
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {
@@ -393,8 +479,9 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	case <-client.pongs:
 	case err := <-client.closed:
 		t.Fatalf("the socket of %s closed before its first pong: %v", s.id, err)
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("the socket of %s answered no ping in time", s.id)
+	case <-testwait.Context(t).Done():
+		r.driver.stop(errors.New("the first pong missed the shared give-up"))
+		t.Fatalf("the socket of %s answered no ping by the shared give-up", s.id)
 	}
 	return client
 }
@@ -419,25 +506,8 @@ type relayLiveAnswer struct {
 type relayLiveAnswers struct {
 	mu   sync.Mutex
 	seen []relayLiveAnswer
+	now  func() time.Time
 }
-
-type relayLiveCapture struct {
-	http.ResponseWriter
-	status int
-	body   strings.Builder
-}
-
-func (c *relayLiveCapture) WriteHeader(status int) {
-	c.status = status
-	c.ResponseWriter.WriteHeader(status)
-}
-
-func (c *relayLiveCapture) Write(p []byte) (int, error) {
-	c.body.Write(p)
-	return c.ResponseWriter.Write(p)
-}
-
-func (c *relayLiveCapture) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 func (a *relayLiveAnswers) relay(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -445,24 +515,33 @@ func (a *relayLiveAnswers) relay(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		arrived := time.Now()
+		arrived := a.now()
 		form, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read the introspection: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 		r.Body = io.NopCloser(strings.NewReader(string(form)))
-		capture := &relayLiveCapture{ResponseWriter: w, status: http.StatusOK}
+		capture := httptest.NewRecorder()
 		next.ServeHTTP(capture, r)
-		relayed := time.Now()
+		relayed := a.now()
+		response := capture.Result()
+		defer response.Body.Close()
 		values, err := url.ParseQuery(string(form))
 		var answer oauthwire.Introspection
-		if err != nil || capture.status != http.StatusOK || json.Unmarshal([]byte(capture.body.String()), &answer) != nil {
-			return
+		if err == nil && response.StatusCode == http.StatusOK && json.Unmarshal(capture.Body.Bytes(), &answer) == nil {
+			a.mu.Lock()
+			a.seen = append(a.seen, relayLiveAnswer{token: values.Get("token"), arrived: arrived, relayed: relayed, answer: answer})
+			a.mu.Unlock()
 		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.seen = append(a.seen, relayLiveAnswer{token: values.Get("token"), arrived: arrived, relayed: relayed, answer: answer})
+		for key, values := range response.Header {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, response.Body)
+		for key, values := range response.Trailer {
+			w.Header()[http.TrailerPrefix+key] = values
+		}
 	})
 }
 
@@ -493,9 +572,20 @@ func relayLiveEarliestExpiryClose(exp int64) time.Time {
 	return time.Unix(exp, 0).Add(-oauthwire.ValidForSkew - time.Second)
 }
 
-func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
+func (r *relayLiveRig) requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
 	t.Helper()
-	deadline := time.After(within)
+	socket := r.driver.sockets[r.instances[client]]
+	until := r.lifecycle.Now().Add(within)
+	for !socket.exited && r.lifecycle.Now().Before(until) {
+		r.step(t)
+	}
+	if !socket.exited || socket.result == nil {
+		t.Fatalf("%s: the socket was still open %s later, want it closed %d %q", what, within, code, reason)
+	}
+	if socket.result.Code != code || socket.result.Reason != reason {
+		t.Fatalf("%s: the check closed %d %q, want %d %q", what, socket.result.Code, socket.result.Reason, code, reason)
+	}
+	ctx := testwait.Context(t)
 	for {
 		select {
 		case err := <-client.closed:
@@ -506,11 +596,14 @@ func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration
 			if closed.Code != code || closed.Text != reason {
 				t.Fatalf("%s: the socket closed %d %q, want %d %q", what, closed.Code, closed.Text, code, reason)
 			}
-			return time.Now()
+			if socket.result.Outcome == "context-ended" {
+				t.Fatalf("%s: the socket's check ended with its context", what)
+			}
+			return socket.result.At
 		case <-client.frames:
-		case <-deadline:
-			t.Fatalf("%s: the socket was still open %s later, want it closed %d %q", what, within, code, reason)
-			return time.Time{}
+		case <-ctx.Done():
+			r.driver.stop(ctx.Err())
+			t.Fatalf("%s: the socket supplied no close frame by the shared give-up", what)
 		}
 	}
 }
@@ -524,7 +617,7 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	sent := rig.publish(t, s.id)
-	frame := client.next(15 * time.Second)
+	frame := client.next(testwait.UntilGiveUp(t))
 	if got := envelopeOf(t, frame); got.EventID != sent.EventID || frame.sid(t) != 1 {
 		t.Fatalf("the socket sent %s, want the message %s under sid 1", frame.raw, sent.EventID)
 	}
@@ -557,8 +650,9 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 			if frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {
 				t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", subject, frame.raw, relayErrSubjectNotGranted, sid)
 			}
-		case <-time.After(listenerWaitBound(t)):
-			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
+		case <-testwait.Context(t).Done():
+			rig.driver.stop(errors.New("the subject refusal missed the shared give-up"))
+			t.Fatalf("a sub to %s was answered nothing by the shared give-up, want err %s", subject, relayErrSubjectNotGranted)
 		}
 	}
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
@@ -573,7 +667,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	}
 
 	client.pub(bus.RelayReplyPrefix+"never.forwarded", bus.RelayReplyDone)
-	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
+	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}
 	rig.requireNoViolation(t)
@@ -607,7 +701,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if state := send(); state != sessionStateConnected {
 		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %q, want %q", s.id, state, sessionStateConnected)
 	}
-	frame := client.next(15 * time.Second)
+	frame := client.next(testwait.UntilGiveUp(t))
 	if _, probe := frame.Headers[bus.ConnectionProbeHeader]; probe {
 		t.Fatalf("the socket forwarded the connection probe: %s", frame.raw)
 	}
@@ -620,14 +714,12 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("close the socket: %v", err)
 	}
-	<-client.closed
-	var state string
-	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
-		state = send()
-		return state == sessionStateStopped
-	}) {
-		t.Fatalf("a send to %s, whose socket closed, read %q for the time it was given, want %q", s.id, state, sessionStateStopped)
-	}
+	testwait.Receive(t, "the client-closed socket's close", client.closed)
+	rig.awaitClientExit(t, client)
+	testwait.Until(t, "a send to "+s.id+" to read its closed socket as stopped", func() (string, bool) {
+		state := send()
+		return state, state == sessionStateStopped
+	})
 	rig.requireNoViolation(t)
 }
 
@@ -640,8 +732,8 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	rig.revoke(t, token.token)
-	revoked := time.Now()
-	closed := requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "its token's revoke")
+	revoked := rig.lifecycle.Now()
+	closed := rig.requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "its token's revoke")
 	if closed.After(token.expires) {
 		t.Fatalf("the socket closed at %s, after its token's expiry %s: the revoke closed nothing", closed, token.expires)
 	}
@@ -659,25 +751,11 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	kept := rig.login(t, "ses_live_reset_kept", relayLiveOtherPerson)
 	resetToken, keptToken := rig.mustTrade(t, reset), rig.mustTrade(t, kept)
 	resetClient, keptClient := rig.open(t, reset, resetToken.token), rig.open(t, kept, keptToken.token)
-	type closedAt struct {
-		at  time.Time
-		err error
-	}
-	keptClosed := make(chan closedAt, 1)
-	watching := make(chan struct{})
-	t.Cleanup(func() { close(watching) })
-	go func() {
-		select {
-		case err := <-keptClient.closed:
-			keptClosed <- closedAt{at: time.Now(), err: err}
-		case <-watching:
-		}
-	}()
 	rig.register(t, reset, resetToken.token, "epoch-1")
 
 	rig.revokeLogin(t, reset, relayLivePerson)
-	revoked := time.Now()
-	closed := requireClosed(t, resetClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, relayLivePerson+"'s device login's revoke")
+	revoked := rig.lifecycle.Now()
+	closed := rig.requireClosed(t, resetClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, relayLivePerson+"'s device login's revoke")
 	if closed.After(resetToken.expires) {
 		t.Fatalf("the socket closed at %s, after its token's expiry %s: the revoke closed nothing", closed, resetToken.expires)
 	}
@@ -685,12 +763,19 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if _, response, err := rig.dial(t, reset, rig.b, resetToken.token); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("an upgrade with the token traded from the revoked login = %v (%s), want 401", err, describeUpgrade(response))
 	}
-	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
-		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
-	}
-	var ended closedAt
-	if window := min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second); window > 0 {
-		ended, _ = testwait.Within(keptClosed, window)
+	func() {
+		finish := rig.signedCall(t)
+		defer finish()
+		if _, err := reset.login.Refresh(t, reset.key, reset.machine); !oauthrefusal.EndsGrant(err) {
+			rig.driver.stop(errors.New("the revoked login's refresh did not return a grant-ending refusal"))
+			t.Fatalf("the revoked device login's refresh = %v, want HTTP 400 or 401 invalid_grant", err)
+		}
+	}()
+	window := min(relayLiveCloseBound, keptToken.expires.Sub(rig.lifecycle.Now())-time.Second)
+	until := rig.lifecycle.Now().Add(window)
+	keptSocket := rig.driver.sockets[rig.instances[keptClient]]
+	for !keptSocket.exited && rig.lifecycle.Now().Before(until) {
+		rig.step(t)
 	}
 	expiring, ok := rig.answers.find(func(seen relayLiveAnswer) bool {
 		return seen.token == keptToken.token && seen.answer.ExpiresAt > 0
@@ -709,15 +794,14 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if len(asked) < 2 {
 		t.Logf("the watch of %s's socket ended with %d answer(s) asked for after the revoke: this run does not show the listener's second verdict", relayLiveOtherPerson, len(asked))
 	}
-	var frame *websocket.CloseError
-	switch {
-	case ended.err == nil:
-	case !errors.As(ended.err, &frame) || frame.Code != relaySocketCloseExpired || frame.Text != relaySocketReasonExpired:
-		t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open, or closed %d %q by its token's expiry",
-			relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, relaySocketCloseExpired, relaySocketReasonExpired)
-	case ended.at.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)):
-		t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), %s before its token's exp, want it open until that exp less oauthwire.ValidForSkew and one whole second of valid_for",
-			relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, exp.Sub(ended.at).Round(time.Millisecond))
+	if keptSocket.exited {
+		ended := rig.requireClosed(t, keptClient, 0, relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s socket, whose login stands")
+		if ended.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) {
+			t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke, %s before its token's exp, want it open until that exp less oauthwire.ValidForSkew and one whole second of valid_for",
+				relayLiveOtherPerson, ended.Sub(revoked).Round(time.Millisecond), exp.Sub(ended).Round(time.Millisecond))
+		}
+	} else {
+		rig.stillOpen(t, keptClient, 0, relayLiveOtherPerson+"'s socket, whose login stands")
 	}
 	rig.requireNoViolation(t)
 }
@@ -736,14 +820,14 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 
 	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
 	removedAt := answers.Now()
-	closed := requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired,
+	closed := rig.requireClosed(t, removedClient, removedToken.expires.Sub(rig.lifecycle.Now()), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
 	expiring, ok := rig.answers.find(func(seen relayLiveAnswer) bool { return seen.token == removedToken.token && seen.answer.ExpiresAt > 0 })
 	if !ok || closed.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) {
 		t.Fatalf("the socket closed %s before its token's expiry, before exp %d less oauthwire.ValidForSkew and one whole second of valid_for (exp read: %t), want it open until then",
 			removedToken.expires.Sub(closed).Round(time.Millisecond), expiring.answer.ExpiresAt, ok)
 	}
-	requireClosed(t, keptClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
+	rig.requireClosed(t, keptClient, max(0, keptToken.expires.Sub(rig.lifecycle.Now())), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
 
 	answers.Set(removedAt.Add(projectaccess.CacheTTL))
 	var reopened tradeAnswer
@@ -774,19 +858,19 @@ func TestAnOpenSocketClosesWhenTheAnswersProjectsChange(t *testing.T) {
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true, edgeProjects: "INFRA,PRIV"})
 	s := newRelayLiveSession(t, "ses_live_changed")
 	says := func(token string, projects ...string) {
-		rig.stub.Says(token, stubAnswer(t, s, relayLivePerson, projects...))
+		rig.stub.Says(token, rig.stubAnswer(t, s, relayLivePerson, projects...))
 	}
 	const first, second = "access-token-first-answered-priv", "access-token-second-answered-priv"
 	says(first, relayLiveProject)
 	client := rig.open(t, s, first)
 	rig.register(t, s, first, "epoch-1")
 	says(first, "INFRA", relayLiveProject)
-	requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA PRIV]")
+	rig.requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA PRIV]")
 
 	says(second, relayLiveProject)
 	client = rig.open(t, s, second)
 	says(second, "INFRA")
-	requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA]")
+	rig.requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA]")
 	rig.requireNoViolation(t)
 }
 
@@ -799,7 +883,7 @@ func TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	rig.proxy.Close()
-	requireClosed(t, client, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable, "the broker stopped")
+	rig.requireClosed(t, client, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable, "the broker stopped")
 	if _, response, err := rig.dial(t, s, rig.b, token.token); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade while the broker cannot be asked = %v (%s), want 503", err, describeUpgrade(response))
 	}
@@ -811,20 +895,20 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true})
 	held, kept := newRelayLiveSession(t, "ses_live_held"), newRelayLiveSession(t, "ses_live_held_kept")
 	const heldToken, keptToken = "access-token-of-a-held-person", "access-token-of-a-person-not-held"
-	rig.stub.Says(heldToken, stubAnswer(t, held, relayLivePerson, relayLiveProject))
-	rig.stub.Says(keptToken, stubAnswer(t, kept, relayLiveOtherPerson, relayLiveProject))
+	rig.stub.Says(heldToken, rig.stubAnswer(t, held, relayLivePerson, relayLiveProject))
+	rig.stub.Says(keptToken, rig.stubAnswer(t, kept, relayLiveOtherPerson, relayLiveProject))
 	heldClient, keptClient := rig.open(t, held, heldToken), rig.open(t, kept, keptToken)
 	rig.register(t, held, heldToken, "epoch-1")
 	sent := rig.publish(t, held.id)
-	if got := envelopeOf(t, heldClient.next(15*time.Second)); got.EventID != sent.EventID {
+	if got := envelopeOf(t, heldClient.next(testwait.UntilGiveUp(t))); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}
 
-	answer := stubAnswer(t, held, relayLivePerson, relayLiveProject)
+	answer := rig.stubAnswer(t, held, relayLivePerson, relayLiveProject)
 	answer.Held = true
 	rig.stub.Says(heldToken, answer)
-	requireClosed(t, heldClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonMembershipHeld, "the answer that "+relayLivePerson+" is held")
-	keptClient.stillOpen(relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose answer names no hold")
+	rig.requireClosed(t, heldClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonMembershipHeld, "the answer that "+relayLivePerson+" is held")
+	rig.stillOpen(t, keptClient, relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose answer names no hold")
 	if _, response, err := rig.dial(t, held, rig.b, heldToken); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("an upgrade with the held person's token = %v (%s), want 401", err, describeUpgrade(response))
 	}
@@ -837,26 +921,26 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	lapsed, kept := newRelayLiveSession(t, "ses_live_lapsed"), newRelayLiveSession(t, "ses_live_lapsed_kept")
 	const lapsedToken, keptToken = "access-token-of-a-person-past-the-deadline", "access-token-of-a-person-before-it"
 	until := func(token string, s *relayLiveSession, person string, deadline int64) {
-		answer := stubAnswer(t, s, person, relayLiveProject)
+		answer := rig.stubAnswer(t, s, person, relayLiveProject)
 		answer.NotHeldUntil = deadline
 		if deadline == oauthwire.NotHeldUntilPassed {
 			answer.ValidFor = new(int64(0))
 		}
 		rig.stub.Says(token, answer)
 	}
-	ahead := time.Now().Add(time.Hour).Unix()
+	ahead := rig.lifecycle.Now().Add(time.Hour).Unix()
 	until(lapsedToken, lapsed, relayLivePerson, ahead)
 	until(keptToken, kept, relayLiveOtherPerson, ahead)
 	lapsedClient, keptClient := rig.open(t, lapsed, lapsedToken), rig.open(t, kept, keptToken)
 	rig.register(t, lapsed, lapsedToken, "epoch-1")
 	sent := rig.publish(t, lapsed.id)
-	if got := envelopeOf(t, lapsedClient.next(15*time.Second)); got.EventID != sent.EventID {
+	if got := envelopeOf(t, lapsedClient.next(testwait.UntilGiveUp(t))); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}
 
 	until(lapsedToken, lapsed, relayLivePerson, oauthwire.NotHeldUntilPassed)
-	requireClosed(t, lapsedClient, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed, "the answer that "+relayLivePerson+"'s deadline passed")
-	keptClient.stillOpen(relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose deadline is an hour ahead")
+	rig.requireClosed(t, lapsedClient, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed, "the answer that "+relayLivePerson+"'s deadline passed")
+	rig.stillOpen(t, keptClient, relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose deadline is an hour ahead")
 	if _, response, err := rig.dial(t, lapsed, rig.b, lapsedToken); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade with the token past its person's deadline = %v (%s), want 503", err, describeUpgrade(response))
 	}

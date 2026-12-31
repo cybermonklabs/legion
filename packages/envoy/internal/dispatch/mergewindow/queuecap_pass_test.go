@@ -530,10 +530,13 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	}
 }
 
-// A queued pull request that was pushed needs a verdict at its new head.
-// A passing review and settled CI do not make the pushed head current. Once
-// GitHub observes that head, the window keeps that failure until the queue
-// answers the push's move. The queue cap then decides the verdict.
+// A queued pull request that was pushed needs a verdict at its new head. Until GitHub's facts of
+// that head are read, a review and CI there do not make it current: the window posts Not judged.
+// Once they are read, the new head's run is no confirmed success, so the queue cap cannot keep it
+// (keptAsRecorded): approved and passing at the new head, #3 gets the verdict the cap alone
+// decides at once, while the push's move still waits for a read of the queue. With its own
+// recorded entry still counted, #3 waits. The queue read frees that place for #2, and of #3's
+// wait only the figures in its summary change.
 func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -556,14 +559,13 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 		create(pushed, "action_required", "Not judged: #3 waits for its GitHub facts at its current head and base"))
 	h.ReadGitHub(3)
 	h.Pass()
-	w.require(t, "#3 observed at its new head before a read of the queue")
-	if conclusion, title, _, ok := published(t, h, pushed); !ok || conclusion != "failure" ||
-		title != "Not judged: #3 waits for its GitHub facts at its current head and base" {
-		t.Fatalf("the unread queue move replaced the new head's failure: found=%t, %q %q", ok, conclusion, title)
+	w.require(t, "#3 observed at its new head before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	if conclusion, title, _, ok := published(t, h, pushed); !ok || conclusion != "failure" || title != capTitle(3, 1) {
+		t.Fatalf("the new head's run while its queue move waits: found=%t, %q %q; want the cap's wait", ok, conclusion, title)
 	}
 	h.Reconcile()
 	h.Pass()
-	w.require(t, "the queue read after the push", create(heads[2], "success", freeTitle(2)), retitle(pushed, capTitle(3, 1)), patch(heads[1]))
+	w.require(t, "the queue read after the push", create(heads[2], "success", freeTitle(2)), patch(pushed), patch(heads[1]))
 }
 
 // A pull request the recorded queue names keeps its published run while a dequeue of it waits for

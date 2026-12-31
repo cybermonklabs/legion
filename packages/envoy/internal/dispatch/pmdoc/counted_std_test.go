@@ -676,11 +676,12 @@ func stdCheck(t *testing.T) countedMeasurement {
 	}
 	var emptyLoopStatements [2]uint64
 	for i, text := range []string{"", strings.Repeat("a", stdCheckBytes)} {
-		before := countedStatementsRead(true)
-		last := countedEmptyLoop(text)
-		after := countedStatementsRead(false)
-		checkCountedNativeWindow(t, before[2], after[2])
-		emptyLoopStatements[i] = countedStatementGrowth(t, before, after)
+		var last int
+		loop := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
+			last = countedEmptyLoop(text)
+			return countedResult{text: "empty loop"}
+		}, true)
+		emptyLoopStatements[i] = loop.Stages.StdStatements
 		if last != len(text)-1 {
 			t.Fatalf("the empty loop over %d ASCII bytes returned %d, want %d", len(text), last, len(text)-1)
 		}

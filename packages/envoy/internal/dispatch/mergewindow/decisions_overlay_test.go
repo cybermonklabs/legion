@@ -247,7 +247,9 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 //     decides. Reading the checks gives the bot a settled refusal, since it takes only branches
 //     of the repository, so no read makes #2 a holder.
 //   - #2's body declares an issue key that names no issue of the repository, read and settled,
-//     while its checks are unread: the merge bot leaves such a pull request out.
+//     while its checks are unread: the merge bot leaves such a pull request out, so it never
+//     holds. Where the worker answers that #2 conflicts with #1, #1 is Free; while that answer is
+//     pending, #1 is Not judged and #2 is not named.
 //   - The merge bot refused #2 on every fact it reads (Take false, nothing unread) while its
 //     checks are unread: a read of the checks changes none of those facts, so #2 holds nothing,
 //     and #1 is Free where the worker answers that #2 conflicts with it. Beside #3, which the bot
@@ -263,8 +265,10 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 // is #2 of this repository with the same facts unread, whose title names its required checks. A
 // merge group the bot has in flight holds what it conflicts with whatever GitHub says of its
 // review, so the window still asks about #2 in flight while GitHub reports changes requested at
-// its head, and #1 is Not judged on that conflict while the worker's answer is pending. Its
-// control is #2 in flight with its effective rules and checks unread, which is named.
+// its head, and #1 is Not judged on that conflict while the worker's answer is pending, which names
+// #2. No read clears the request for changes, so no fact of #2's own is listed after the conflict.
+// Its control is #2 in flight with its effective rules and checks unread, which is named and lists
+// one fact of #2 after the conflict.
 func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	t.Parallel()
 	named := func(t *testing.T, s mergewindow.Snapshot, pending bool) bool {
@@ -357,10 +361,14 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
 			return s
 		}
-		if !named(t, peer(false), false) {
-			t.Error("the control, #2 whose issue key names an issue, with its checks unread, is not named: a read of those checks can make it a holder")
+		for _, pending := range []bool{false, true} {
+			if !named(t, peer(false), pending) {
+				t.Errorf("the control, #2 whose issue key names an issue, with its checks unread (answer pending %t), is not named: a read of those checks can make it a holder", pending)
+			}
 		}
-		if named(t, peer(true), false) {
+		s := peer(true)
+		requireKind(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1, mergewindow.Free, freeTitle(1))
+		if named(t, s, true) {
 			t.Error("#2 is named while its issue key names no issue: the merge bot leaves it out whatever its checks say")
 		}
 	})
@@ -448,15 +456,20 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 		if !asks(s, headOf(1), headOf(2)) {
 			t.Fatal("the window does not ask about #2 in flight: a group in flight holds what it conflicts with whatever GitHub says of its review")
 		}
-		h, v := verdictOf(t, mergewindow.Evaluate(s, nil).Heads, 1)
-		if want := "Not judged: #1 waits for its conflict with #2"; v.Kind != mergewindow.NotJudged || h.Title != want {
-			t.Fatalf("#1 = kind %v on %q, title %q; want Not judged with title %q while the answer about #2 in flight is pending", v.Kind, v.Unread, h.Title, want)
+		if !named(t, s, true) {
+			t.Error("#2 is not named while the merge bot has it in flight: a group in flight holds what it conflicts with whatever GitHub says of its review, so the pending answer can make it a holder")
 		}
 		for _, refused := range []bool{false, true} {
+			// A request for changes GitHub answered at #2's head and base is settled: no read of #2
+			// clears it, so #2 owes no fact of its own after the conflict.
+			own := 1
+			if refused {
+				own = 0
+			}
 			_, v := verdictOf(t, mergewindow.Evaluate(peer(refused), nil).Heads, 1)
-			if fact := "the conflict of #1 with #2"; len(v.Asked) != 1 || v.Asked[fact] != 2 || len(v.Unread) != 2 || v.Unread[0] != fact {
-				t.Errorf("a request for changes %t: #1 names %v as possible holders by fact, on %q; want %q alone to name #2, listed first, and one fact of #2 after it",
-					refused, v.Asked, v.Unread, fact)
+			if fact := "the conflict of #1 with #2"; len(v.Asked) != 1 || v.Asked[fact] != 2 || len(v.Unread) != 1+own || v.Unread[0] != fact {
+				t.Errorf("a request for changes %t: #1 names %v as possible holders by fact, on %q; want %q alone to name #2, listed first, and %d facts of #2 after it",
+					refused, v.Asked, v.Unread, fact, own)
 			}
 		}
 	})
@@ -646,7 +659,11 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		peer := func(base string) mergewindow.Snapshot {
 			return window(
 				pull(1, issueAt("ACME", 30)),
-				pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = base, false }),
+				pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+					p.BaseRef, p.StackKnown = base, false
+					p.GitHubReadiness.BaseRef, p.GitHubReadiness.Base = base, ""
+					p.Unread = append(p.Unread, mergewindow.UnreadStack)
+				}),
 				pull(3, issueAt("ACME", 40), atHead(headOf(1))),
 				pull(4, issueAt("ACME", 50)),
 			)
@@ -935,8 +952,9 @@ func possibleHolders(line string) []int {
 // the predicate, which a caller sees only where it asks BotRefuses. A pull request whose issue key
 // names no issue has no Dispatch issue, so its own rank never lets it hold #1: that row checks the
 // bot alone, and the refusal this test adds shows that the window asks the same predicate. The
-// control is #2 with no refusal: the bot leaves it out on its unread checks, gives it a running
-// take while its check runs, and the window does not judge #1 and names #2 on both paths.
+// control is #2 with no refusal, whose issue's results are read with the owner's acceptance passed:
+// the bot leaves it out on its unread checks, gives it a running take while its check runs, and the
+// window does not judge #1 and names #2 on both paths.
 //
 // Not parallel: the refusal it adds holds for the whole package until it ends.
 func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
@@ -977,7 +995,7 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 			rs := mergewindow.Snapshot{Repo: s.Repo, DefaultBranch: s.DefaultBranch, BaseSHA: s.BaseSHA, PullRequests: []mergewindow.PullRequest{running}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{s.Repo: mergebot.ModePrint},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, nil
 				},
 			}
 			if take := (mergebot.View{Bot: bot}).WouldTake(t.Context(), rs, running, rs.BaseSHA); take.Take || take.Running != (row.refusal == "") {
