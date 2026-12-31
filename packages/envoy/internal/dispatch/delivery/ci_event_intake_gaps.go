@@ -810,15 +810,19 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			}
 		}
 		if !copyLane || stored.epoch == reading.epoch {
+			firstRetained := reading.firstSeq
+			if copyLane && reading.answer.Epoch == reading.epoch {
+				firstRetained = min(firstRetained, reading.answer.FirstSeq)
+			}
 			finding.recoveryUnknown, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
 				stored.lastAppliedSeq, stored.lastAppliedPublishedAt, !stored.publishedKnown, bus.NotificationStreamState{
-					Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+					Epoch: reading.epoch, FirstSeq: firstRetained, LastSeq: reading.lastSeq, Now: reading.now,
 				})
 			if err != nil {
 				return finding, nil, err
 			}
 			if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-				finding.incomplete = append(finding.incomplete, ciLossWindow{stored.epoch, stored.lastAppliedSeq + 1, reading.firstSeq - 1})
+				finding.incomplete = append(finding.incomplete, ciLossWindow{stored.epoch, stored.lastAppliedSeq + 1, firstRetained - 1})
 				finding.recoveryUnknown = ""
 			}
 		}
