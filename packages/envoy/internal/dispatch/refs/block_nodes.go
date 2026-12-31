@@ -670,7 +670,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
 		from p
-		where `+isNamedLink+` and num_nulls(r.node_kind) = 1
+		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
