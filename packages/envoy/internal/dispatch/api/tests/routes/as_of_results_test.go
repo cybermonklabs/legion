@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,6 +259,9 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	for _, query := range pastResultsQueries {
 		past.read(t, query)
 	}
+	if paged := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, "/api/v2/issues/"+past.issue+"/checks", past.cut)); paged.Status != http.StatusOK {
+		t.Fatalf("the /api/v2 checks at the cut: status=%d body=%s, want 200", paged.Status, paged.Body)
+	}
 	if rows := storedRowContents(t, past.Database); rows != beforeRows {
 		t.Errorf("the reads at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
 	}
@@ -310,6 +314,31 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 					t.Errorf("a result of check %s gives %s %v at the cut, want it left out", id, member, value)
 				}
 			}
+		}
+	}
+
+	old, _ := past.read(t, "")
+	whole := apitest.DecodeAnswer[struct{ Checks []any }](t, old.Body).Checks
+	pageAt := func(limit, offset int) apitest.AsOfAnswer {
+		target := "/api/v2/issues/" + past.issue + "/checks?limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
+		return apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, target, past.cut))
+	}
+	for _, page := range []struct{ limit, offset int }{{50, 0}, {2, 0}, {2, 1}, {1, 5}} {
+		answer := pageAt(page.limit, page.offset)
+		body := apitest.DecodeAnswer[struct {
+			Items []any
+			Total int
+		}](t, answer.Body)
+		want := whole[page.offset:min(page.offset+page.limit, len(whole))]
+		if answer.Status != http.StatusOK || body.Total != len(whole) || !reflect.DeepEqual(body.Items, want) {
+			t.Errorf("the /api/v2 checks from %d, %d a page, at the cut: status=%d total=%d items=%v, want %d in all and %v",
+				page.offset, page.limit, answer.Status, body.Total, body.Items, len(whole), want)
+		}
+		named := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
+		if !slices.Contains(named, "/items/*/pass_stands") || slices.ContainsFunc(named, func(pointer string) bool {
+			return !slices.Contains(v2Pointers(strings.Split(absent, ","), "checks"), pointer)
+		}) {
+			t.Errorf("the /api/v2 checks from %d, %d a page, at the cut name %v absent, want members of the /api/v1 list", page.offset, page.limit, named)
 		}
 	}
 }

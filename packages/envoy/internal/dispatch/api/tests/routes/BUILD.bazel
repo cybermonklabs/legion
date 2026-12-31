@@ -23,6 +23,7 @@ go_test(
         "as_of_threads_test.go",
         "as_of_token_test.go",
         "as_of_undated_writes_test.go",
+        "as_of_v2_reads_test.go",
         "broker_token_approve_test.go",
         "conditional_reads_test.go",
         "conditional_reads_v1_test.go",

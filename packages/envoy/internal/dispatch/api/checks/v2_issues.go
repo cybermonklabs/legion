@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -26,6 +28,7 @@ const (
 )
 
 type issueChecksV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	At             string `query:"at"`
 }
@@ -52,17 +55,22 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	query := core.V2Query[issueChecksV2Query](r)
+	if core.RefuseAtCut(w, r, apiform.RefuseAtCut(r, "at", core.ResultsCommitAtCutReason)) {
+		return
+	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	query := core.V2Query[issueChecksV2Query](r)
 	if query.At != core.NoCommitNamed && !commitid.Valid(query.At) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{
+		QueueWriters: true, PlaceAtACut: placeInPage(query.PageQuery),
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -75,6 +83,16 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
+}
+
+func placeInPage(page core.PageQuery) func(index int) string {
+	at := asof.ElementsOf("/items")
+	return func(index int) string {
+		if index < page.Offset || index-page.Offset >= page.Limit {
+			return ""
+		}
+		return at(index - page.Offset)
+	}
 }
 
 func comparedNothingV2(ctx context.Context, reader *core.ComparisonReader, check displaymodel.CheckBlock) string {

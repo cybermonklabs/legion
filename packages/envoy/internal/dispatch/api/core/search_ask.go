@@ -54,7 +54,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		step = trace.start(searchStepAsksAtCut)
-		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.Trees)
+		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.HitsAt, parameters.Trees)
 		step.endWith(ctx, SearchFailed(ctx, err))
 		if err != nil {
 			return err

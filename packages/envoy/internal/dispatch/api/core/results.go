@@ -80,6 +80,9 @@ type ResultsView struct {
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	QueueWriters  bool   `json:"-" dispatch:"private"`
+	// PlaceAtACut is the JSON pointer in the answer of the check at an index of the checks the view
+	// keeps, or "" for one that the answer does not give. Without it, the checks are the elements of /checks.
+	PlaceAtACut func(index int) string `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -194,6 +197,10 @@ func (s *Server) discoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
+	placeAtACut := view.PlaceAtACut
+	if placeAtACut == nil {
+		placeAtACut = asof.ElementsOf("/checks")
+	}
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
@@ -201,7 +208,9 @@ func (s *Server) discoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			if place := placeAtACut(index); place != "" {
+				checkAtTheCut(ctx, check, place, ci)
+			}
 		} else if view.Standing {
 			keepStandingResults(check)
 		}

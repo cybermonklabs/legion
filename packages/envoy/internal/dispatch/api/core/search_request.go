@@ -55,6 +55,8 @@ type SearchParameters struct {
 	LogKey         string       `json:"-" dispatch:"private"`
 	Clock          clock.Clock  `json:"-" dispatch:"private"`
 	Deadline       time.Time    `json:"-" dispatch:"private"`
+	// HitsAt is the JSON pointer of the array of the hits in the answer.
+	HitsAt string `json:"-" dispatch:"private"`
 }
 
 func (p SearchParameters) boundClock() clock.Clock {
