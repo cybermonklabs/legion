@@ -3,11 +3,13 @@ body: |-
   Shared listeners that read the private-project bucket return `503 private_projects_unknown`
   with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
   `synced` marker, including on the first read after startup. While the list is unknown, a
-  frame or a message that names a project the session's own token does not name waits, and the
-  session gets it once the list stands; Slack messages wait too. A registration that reaches
-  renewal still renews the holding process's role claims, and a failed list read frees no claim.
-  A registration that needs the list to check a stated holder epoch or a stored role lane renews
-  first and is then answered `503`. The listener that records the renewal failure refuses a
+  frame or a message that names a project the session's own token does not name waits, and so
+  do Slack messages: the session gets one once the list stands only while the stream still
+  keeps it, for 72 hours, and a wake for a followed topic is tried 20 times and then given up.
+  A registration that reaches renewal still renews the holding process's role claims, and a
+  failed list read frees no claim. A registration that needs the list to check a stated holder
+  epoch or a stored role lane is answered `503`; before that refusal an eligible claim can
+  renew, when the session's entry renews. The listener that records the renewal failure refuses a
   same-session soft claim from another process while that failure is within the live window.
   Each listener has its own record of renewal failures. A finished list that names no private
   project stands as any other list does: through failed reads while the stream's leader says

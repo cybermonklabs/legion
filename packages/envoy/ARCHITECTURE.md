@@ -1283,7 +1283,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
   A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
 
-- The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
+- The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and Dispatch writes the completion marker `synced`.
+  On a hub that no Dispatch serves, `envoy-infra buckets create --empty-private-projects` writes that marker alone, a finished list that names no private project, and only in a bucket that has never held a message.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
@@ -1307,7 +1308,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   While the list is unknown, a registration that reaches renewal still renews the holding process's role claims, and a failed list read frees no claim.
-  A registration that needs the list to check a stated holder epoch or a stored role lane renews first and is then answered `503`.
+  A registration that needs the list to check a stated holder epoch or a stored role lane is answered `503`; before that refusal an eligible claim can renew, when the session's entry renews.
   The receiving listener records the renewal failure in its own registry and refuses a second process's soft claim under the same session while the failure is within the live window.
   Other listeners decide whether to grant an aged claim using their own role view and records of renewal failures.
 
