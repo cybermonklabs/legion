@@ -87,6 +87,7 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
+	launchSettle          launchSettle
 	supervisor            *supervisor
 	trees                 outboxTrees
 	tokens                appauth.Tokens
@@ -3926,6 +3927,11 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	if request.Reason == "" {
 		request.Reason = fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)
 	}
+	why, release := r.settleBeforeMove(ctx, machine)
+	if why != "" {
+		return why, false, nil
+	}
+	defer release()
 	held, err = endClaim(ctx, machine, request)
 	if err != nil {
 		return "", false, err
