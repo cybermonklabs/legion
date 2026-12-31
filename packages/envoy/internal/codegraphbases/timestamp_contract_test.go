@@ -217,6 +217,9 @@ func TestIndexGoldenPublishedAtSchema(t *testing.T) {
 	}
 }
 
+// The schema checks the bytes WriteIndex stores for a retired entry that keeps its publication identity,
+// so a Go field that stops writing run or commit as a string fails here. The numeric arms change one
+// member of those bytes and show the schema refuses it.
 func TestIndexSchemaTypesRetiredPublicationIdentity(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join("testdata", "index.schema.json"))
 	if err != nil {
@@ -236,31 +239,40 @@ func TestIndexSchemaTypesRetiredPublicationIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := readObjectGolden(t, "index")
+	const run, commit = "d63667f7-34fb-4249-a705-23ca11d93397", "0123456789abcdef0123456789abcdef01234567"
+	fake, store := newObjectTestStore(t)
+	retiredEntry := RetiredEntry{
+		Generation: objectTestGeneration, RunSequence: 3, Run: run, Commit: commit,
+		LeftAt: time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC),
+	}
+	if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, Index{Engine: objectTestEngine(), Retired: []RetiredEntry{retiredEntry}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	written := fake.objects[objectTestIndexName()][fake.live[objectTestIndexName()]]
+	fake.mu.Unlock()
 	for _, tc := range []struct {
 		name   string
 		member string
 		value  any
 		valid  bool
 	}{
-		{name: "legacy", valid: true},
-		{name: "run", member: "run", value: "d63667f7-34fb-4249-a705-23ca11d93397", valid: true},
-		{name: "commit", member: "commit", value: "0123456789abcdef0123456789abcdef01234567", valid: true},
+		{name: "written", valid: true},
 		{name: "numeric_run", member: "run", value: float64(7)},
 		{name: "numeric_commit", member: "commit", value: float64(7)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var index map[string]any
-			if err := json.Unmarshal(golden, &index); err != nil {
-				t.Fatal(err)
+			if err := json.Unmarshal(written, &index); err != nil {
+				t.Fatalf("WriteIndex stored %q: %v", written, err)
 			}
 			retired, ok := index["retired"].([]any)
-			if !ok || len(retired) == 0 {
-				t.Fatal("index golden must contain at least one retired entry")
+			if !ok || len(retired) != 1 {
+				t.Fatalf("WriteIndex stored retired %v, want the one retired entry it was given", index["retired"])
 			}
 			entry, ok := retired[0].(map[string]any)
 			if !ok {
-				t.Fatal("the first retired golden entry must be an object")
+				t.Fatalf("WriteIndex stored retired entry %v, want an object", retired[0])
 			}
 			if tc.member != "" {
 				entry[tc.member] = tc.value
@@ -268,7 +280,10 @@ func TestIndexSchemaTypesRetiredPublicationIdentity(t *testing.T) {
 			err := schema.Validate(index)
 			if tc.valid {
 				if err != nil {
-					t.Fatalf("index schema rejected a valid retired entry: %v", err)
+					t.Fatalf("index schema rejected the index WriteIndex stored: %v", err)
+				}
+				if entry["run"] != run || entry["commit"] != commit {
+					t.Fatalf("WriteIndex stored retired run %v and commit %v, want %q and %q", entry["run"], entry["commit"], run, commit)
 				}
 				return
 			}
@@ -276,7 +291,7 @@ func TestIndexSchemaTypesRetiredPublicationIdentity(t *testing.T) {
 				t.Fatalf("index schema accepted retired %s %v", tc.member, tc.value)
 			}
 			if !strings.Contains(err.Error(), "/retired/0/"+tc.member) {
-				t.Fatalf("index schema rejected the fixture for another reason: %v", err)
+				t.Fatalf("index schema rejected the stored index for another reason: %v", err)
 			}
 		})
 	}
