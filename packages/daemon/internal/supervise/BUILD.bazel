@@ -116,6 +116,7 @@ go_test(
         "early_refusal_test.go",
         "end_cause_test.go",
         "end_left_tree_test.go",
+        "end_run_test.go",
         "end_task_test.go",
         "end_test.go",
         "endedwork_test.go",
