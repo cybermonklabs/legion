@@ -19,7 +19,7 @@ const (
 // rows, nor for an index whose condition no row of its sample meets, so the values that the scrub and
 // the shift took out of the rows would stay there. It follows the last write of a part of the copy.
 func (mp *copyMultiplier) renewStatistics(ctx context.Context, step string, logger *log.Logger) error {
-	if done, err := mp.progress.done(ctx, step, "", 0); err != nil || done {
+	if done, err := mp.progress.done(ctx, step, "", 0); err != nil || !done {
 		return err
 	}
 	rows, err := mp.db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
