@@ -159,8 +159,9 @@ class Inputs:
         if not known:
             return {}
         snapshots, bazel_output = scratch / 'snapshots', scratch / 'output'
-        if snapshots.exists():
-            shutil.rmtree(snapshots)
+        for directory in (snapshots, bazel_output):
+            if directory.exists():
+                shutil.rmtree(directory)
         with self.checkout(scratch, revision) as source:
             stage = (
                 'import pathlib, runpy, sys; '
