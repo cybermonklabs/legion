@@ -60,9 +60,6 @@ func writeWheel(t *testing.T) string {
 	return path
 }
 
-// uvSharedInodes makes a venv of the declared python, installs the wheel into it, and returns the
-// installed files that are inodes uv's cache also holds. uv is told the interpreter and may not
-// download one, so it reads no Python of the machine that runs the test.
 func uvSharedInodes(t *testing.T, uv, python, wheel, linkMode string) []string {
 	t.Helper()
 	dir := t.TempDir()
