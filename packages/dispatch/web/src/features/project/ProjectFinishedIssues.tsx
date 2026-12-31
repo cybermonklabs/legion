@@ -86,7 +86,7 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  opening: boolean;
+  opening: "next" | "previous" | null;
   page: PageOfFinishedIssue;
   setOffset: (offset: number) => void;
 }
@@ -118,17 +118,17 @@ export function ProjectFinishedIssues({ opening, page, setOffset }: FinishedIssu
         <div className="flex flex-wrap justify-end gap-2">
           <StepButton
             onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
-            pending={opening}
+            pending={opening !== null}
             refused={page.offset === 0 ? "This is the first page." : undefined}
           >
-            Previous page
+            {opening === "previous" ? "Loading previous page…" : "Previous page"}
           </StepButton>
           <StepButton
             onClick={() => setOffset(nextOffset)}
-            pending={opening}
+            pending={opening !== null}
             refused={nextOffset >= page.total ? "This is the last page." : undefined}
           >
-            Next page
+            {opening === "next" ? "Loading next page…" : "Next page"}
           </StepButton>
         </div>
       ) : null}

@@ -114,10 +114,11 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   if (page === undefined) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
+  const reading = query.data === undefined && query.fetchStatus !== "idle";
   return (
     <ProjectPageContent
       finishedPages={{
-        opening: query.data === undefined && query.fetchStatus !== "idle",
+        opening: reading ? (asked.offset < page.offset ? "previous" : "next") : null,
         page,
         read,
         setOffset: (offset) => {

@@ -327,16 +327,28 @@ test("Next page of Finished keeps the page and the focus while its read is out, 
     expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
     expect(next).toHaveFocus();
     expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveTextContent(/^Loading next page…$/u);
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeInTheDocument();
     answer.resolve();
     expect(await screen.findByText(FINISHED_OLD)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
     expect(next).toHaveFocus();
     expect(next).not.toHaveAttribute("aria-disabled");
+    expect(next).toHaveTextContent(/^Next page$/u);
     held.status = 200;
     await user.keyboard("{Enter}");
     await screen.findByRole("link", { name: "CORE-2 Import statements" });
     await waitFor(() => expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus());
     expect(screen.queryByText(FINISHED_OLD)).not.toBeInTheDocument();
+    const back = Promise.withResolvers<void>();
+    held.answer = back.promise;
+    const previous = screen.getByRole("button", { name: "Previous page" });
+    act(() => previous.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(previous).toHaveTextContent(/^Loading previous page…$/u));
+    expect(previous).toHaveFocus();
+    back.resolve();
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
   } finally {
     answer.resolve();
     stopFixup();
