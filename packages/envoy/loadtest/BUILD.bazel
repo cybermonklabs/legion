@@ -106,6 +106,7 @@ go_library(
         "hold_check.go",
         "issuelist.go",
         "listener_census.go",
+        "listread.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -320,6 +321,7 @@ go_binary(
 )
 
 # gazelle:exclude replay_due_date_test.go
+# gazelle:exclude replay_fetch_test.go
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
 # gazelle:exclude replay_reconstruction_fixture_test.go
@@ -329,6 +331,7 @@ go_test(
     size = "small",
     srcs = [
         "replay_due_date_test.go",
+        "replay_fetch_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
@@ -432,6 +435,7 @@ go_test(
         "hold_check_test.go",
         "issuelist_test.go",
         "listener_census_test.go",
+        "listread_test.go",
         "lists_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",

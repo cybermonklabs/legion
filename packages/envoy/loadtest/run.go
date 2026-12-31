@@ -1091,13 +1091,8 @@ func reportedSubscriberRefusal(template, mode string, res callResult) bool {
 		}
 		return "{id}"
 	})
-	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/") {
-		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
-	}
-	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+	return reportOnly("GET "+route, mode) && res.status == http.StatusServiceUnavailable &&
+		(res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name())
 }
 
 type step struct {

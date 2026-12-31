@@ -44,8 +44,7 @@ type refsCensusCandidate struct {
 
 type refsCensusReader struct {
 	Kind         string   `json:"kind"`
-	Login        string   `json:"login,omitempty"`
-	Owner        string   `json:"owner,omitempty"`
+	Person       string   `json:"person,omitempty"`
 	Service      string   `json:"service,omitempty"`
 	Session      string   `json:"session,omitempty"`
 	Project      string   `json:"project,omitempty"`
@@ -312,12 +311,14 @@ func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any)
 }
 
 func (c *refsCensusClient) edges(ctx context.Context, address string, statuses map[string]int) ([]refsCensusEdge, int, error) {
-	query := url.Values{"to": {address}}.Encode()
+	var edges []refsCensusEdge
 	for attempt := 1; ; attempt++ {
 		var answer struct {
-			Edges []refsCensusEdge `json:"edges"`
+			Items []refsCensusEdge `json:"items"`
+			Total int              `json:"total"`
 		}
-		status, err := c.get(ctx, "/api/v1/references", query, &answer)
+		query := url.Values{"to": {address}, "limit": {strconv.Itoa(listPageRows)}, "offset": {strconv.Itoa(len(edges))}}.Encode()
+		status, err := c.get(ctx, "/api/v2/references", query, &answer)
 		label := "transport"
 		if status != 0 {
 			label = strconv.Itoa(status)
@@ -338,10 +339,17 @@ func (c *refsCensusClient) edges(ctx context.Context, address string, statuses m
 		case http.StatusBadRequest, http.StatusNotFound:
 			return nil, status, nil
 		case http.StatusOK:
-			if answer.Edges == nil {
-				return nil, status, fmt.Errorf("%s: Dispatch answered without an edges array", address)
+			if answer.Items == nil {
+				return nil, status, fmt.Errorf("%s: Dispatch answered without an items array", address)
 			}
-			return answer.Edges, status, nil
+			edges = append(edges, answer.Items...)
+			if len(edges) >= answer.Total {
+				return edges, status, nil
+			}
+			if len(answer.Items) == 0 {
+				return nil, status, fmt.Errorf("%s: the list ends at %d of its %d edges", address, len(edges), answer.Total)
+			}
+			attempt = 0
 		default:
 			return nil, status, fmt.Errorf("%s: HTTP %d", address, status)
 		}
@@ -350,12 +358,12 @@ func (c *refsCensusClient) edges(ctx context.Context, address string, statuses m
 
 func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw, n int) (censusDistribution, refsCensusReport, error) {
 	report := refsCensusReport{Reads: make(map[string]map[string]int, len(draws))}
-	status, err := c.get(ctx, "/api/v1/whoami", "", &report.Reader)
+	status, err := c.get(ctx, "/api/v2/me", "", &report.Reader)
 	if err != nil {
-		return censusDistribution{}, report, fmt.Errorf("ordinary references census incomplete: read whoami: %w", err)
+		return censusDistribution{}, report, fmt.Errorf("ordinary references census incomplete: read the caller: %w", err)
 	}
 	if status != http.StatusOK || report.Reader.Kind == "" {
-		return censusDistribution{}, report, fmt.Errorf("ordinary references census incomplete: no reader identity from whoami (HTTP %d)", status)
+		return censusDistribution{}, report, fmt.Errorf("ordinary references census incomplete: no reader identity from /api/v2/me (HTTP %d)", status)
 	}
 	var available int
 	for _, d := range draws {

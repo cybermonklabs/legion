@@ -13,11 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -46,7 +43,6 @@ type route struct {
 	due         float64
 	value       string
 	seedIDs     *routeSeedIDs
-	clock       clock.Clock
 }
 
 type requestReader string
@@ -133,7 +129,7 @@ func pollsSourceOf(name string) *pollsSource {
 }
 
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref", "event_head", "roster_middle", "roster_end",
+	names := []string{"key", "project", "artifact_id", "key_ref", "event_head",
 		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
 		"search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
@@ -146,15 +142,6 @@ var routePlaceholders = func() []string {
 }()
 
 const eventHeadHole = "event_head"
-
-const (
-	rosterMiddleHole = "roster_middle"
-	rosterEndHole    = "roster_end"
-	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
-	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
-)
-
-const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 var loopPlaceholders = map[string]loopNeed{
 	"artifact_id":              loopNeedPart,
@@ -464,10 +451,6 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead st
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
 				b.WriteString(r.seedIDs.render(index, rng, &drawn))
@@ -483,14 +466,6 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead st
 func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
 	res, _ := a.sendRoute(ctx, &r, path, id, userAgent)
 	return res
-}
-
-func (r route) rosterPosition(back time.Duration) string {
-	clk := r.clock
-	if clk == nil {
-		clk = clock.Real()
-	}
-	return clk.Now().Add(-back).UTC().Format(rosterPositionLayout) + ","
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
@@ -513,10 +488,6 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			if pollsSourceOf(name) == nil {
 				r.writeIssueList(&b, name)
@@ -567,10 +538,6 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			r.writeIssueList(&b, r.holes[i])
 		}

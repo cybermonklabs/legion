@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -174,7 +175,6 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	}
 	_, l.Streamed = fields["stream_fetches"]
 	_, l.FirstByte = fields["first_byte_ms"]
-	l.ToLastByte = l.routeKey() == "GET /api/v1/projects/{key}/artifacts"
 	_, holdStart := fields["stream_hold_start_ms"]
 	_, hold := fields["stream_hold_ms"]
 	l.Held = holdStart && hold
@@ -453,6 +453,21 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 	return rows
 }
 
+func unreadRoutes(lines []accessLine, rows []routeReport) string {
+	counts := map[string]int{}
+	for _, l := range lines {
+		counts[l.routeKey()]++
+	}
+	for _, r := range rows {
+		delete(counts, r.Route)
+	}
+	var unread []string
+	for _, route := range slices.Sorted(maps.Keys(counts)) {
+		unread = append(unread, fmt.Sprintf("`%s` %d", route, counts[route]))
+	}
+	return strings.Join(unread, ", ")
+}
+
 func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	head := []string{"route", "offered", "completed", "p50 ms", "p95 ms", "p99 ms", "≥ 1 s", "5xx", "4xx", "499"}
 	rule := []string{"---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"}
@@ -522,7 +537,7 @@ func runAccessLog(args []string) error {
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's jsonPayload or textPayload lines, one to a line (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")
-	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
+	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once, with the log's other routes named and counted under it (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
 	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes.<route name>.count, every request the generator sent on a line of the mix in the window, is what that line offered its Dispatch route and, in the issue list's report, its form, its filter, the list of one priority and the size classes of its form's answers; with -v2-forms, its requests.routes.<route name>.cursor is what each form's answers did to its pager over the window (default: offers and pagers not known)")
 	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report and the -v1-forms report alone read it")
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
@@ -532,7 +547,7 @@ func runAccessLog(args []string) error {
 	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
 	v1Forms := fs.Bool("v1-forms", false, "give the report of a -mix whose every row names "+wholeWord+" (routes-INFRA-7548-v1-tenfold.txt, c-v1-tenfold): each form of GET /api/v1/issues over the reads that started in the window, each to its end, the route over the window and over its last 5 minutes, the readers of those 5 minutes apart, their waits for a connection, the streams' cost, and one verdict line for each rule, exiting 1 when one fails; it takes -from, -to, -mix, -summary, -samples and -counts, and reads no -judge")
 	countsPath := fs.String("counts", "", "with -v1-forms, each form's issues as SQL counts them for its filters, one line each: the form, a tab and the count")
-	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms, with GET /api/v1/projects/{key}/artifacts always using elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; served at least 95% of what was offered; and no 4xx but 499) and exit 1 when one fails, as a route with no completed request does. The report of every route then takes -summary only with -mix and a count for each line of the mix, does not judge the share served without -summary, and refuses a window with no request line, with no verdict. The issue list's report judges its routes, the list of one priority, the filters and the size classes so, except that a line of the list of one priority, alone or with open, is judged by elapsed_ms even when it streams; it fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
+	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; served at least 95% of what was offered; and no 4xx but 499) and exit 1 when one fails, as a route with no completed request does. The report of every route then takes -summary only with -mix and a count for each line of the mix, does not judge the share served without -summary, and refuses a window with no request line, with no verdict. The issue list's report judges its routes, the list of one priority, the filters and the size classes so, except that a line of the list of one priority, alone or with open, is judged by elapsed_ms even when it streams; it fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -666,6 +681,9 @@ func runAccessLog(args []string) error {
 	fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
 	if err := writeAccessReport(os.Stdout, rows, *judge); err != nil {
 		return err
+	}
+	if unread := unreadRoutes(lines, rows); unread != "" {
+		fmt.Printf("\nNot read, as no line of the mix names the route: %s\n", unread)
 	}
 	if !*judge {
 		return nil
