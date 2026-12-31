@@ -163,7 +163,7 @@ export function refusalFrom(
   unseen?: Unseen
 ): Error {
   const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
-  const open = isKeyOfAnotherRequest(refusal) ? "elsewhere" : unseen;
+  const open = isKeyOfAnotherRequest(refusal, carried) ? "elsewhere" : unseen;
   return open === undefined ? refusal : leftOpenBy(refusal, open);
 }
 

@@ -1987,6 +1987,7 @@ test("a write stays open after a send that got no answer, until a handler refuse
       { answers: [slowDown, dropped(), forbidden(true)], unseen: "under-key" },
       { answers: [keyReused()], unseen: "elsewhere" },
       { answers: [dropped(), keyReused()], unseen: "elsewhere" },
+      { answers: [new ApiError(422, {})], unseen: "elsewhere" },
     ] as const;
     for (const { answers, unseen } of cases) {
       const { writes } = storeOf();

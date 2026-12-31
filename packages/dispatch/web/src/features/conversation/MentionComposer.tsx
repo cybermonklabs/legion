@@ -282,25 +282,24 @@ function refusalMessage(
   anchor: ComposerAnchor | undefined,
   anchorRefusal: AnchorRefusal | undefined
 ): string {
+  if (refusal instanceof SendMovedError) return refusal.message;
+  const refused = refusedText(refusal, anchor, anchorRefusal);
+  if (request === undefined || !endedWithoutVerdict(refusal)) return refused;
+  const { made, what } = SEND_KIND_WORDS[sendKind(request)];
+  const note = stoppedWriteNote(what, made, { method: sendMethod(request), stopped: refusal });
+  return refusal instanceof SendStoppedError ? note : `${refused}. ${note}`;
+}
+
+function refusedText(
+  refusal: Error,
+  anchor: ComposerAnchor | undefined,
+  anchorRefusal: AnchorRefusal | undefined
+): string {
   const anchorMissing = isAnchorMissing(refusal);
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
-  if (
-    request !== undefined &&
-    refusal instanceof SendStoppedError &&
-    !(refusal instanceof SendMovedError)
-  ) {
-    const words = SEND_KIND_WORDS[sendKind(request)];
-    return stoppedWriteNote(words.what, words.made, {
-      method: sendMethod(request),
-      stopped: refusal,
-    });
-  }
-  return anchorMissing ||
-    refusal instanceof SendMovedError ||
-    isCapExceeded(refusal) ||
-    isDecisionBlockInBody(refusal)
+  return anchorMissing || isCapExceeded(refusal) || isDecisionBlockInBody(refusal)
     ? refusal.message
     : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
 }
@@ -384,7 +383,8 @@ function outlineRefusalMessage(
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
-  if (refusal instanceof SendStoppedError) {
+  const doubted = request?.edit === undefined && mayStandUnderAnotherKey(refusal);
+  if (refusal instanceof SendStoppedError && !doubted) {
     const { after, before } = answers.stopped.unconfirmed;
     return `${before}${KEY_HOURS}${after}`;
   }
@@ -392,7 +392,7 @@ function outlineRefusalMessage(
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
     return answers.refused[refusal.code];
   }
-  return answers.refused.other;
+  return doubted ? answers.refused.KEY_REUSED : answers.refused.other;
 }
 
 function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {

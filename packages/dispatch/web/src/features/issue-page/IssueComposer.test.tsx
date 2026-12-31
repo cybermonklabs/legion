@@ -546,6 +546,78 @@ const GONE_TARGETS = [
   },
 ] as const;
 
+const MAY_STAND =
+  "This may be posted already from an earlier try, so your words are kept, and a Retry may post them a second time.";
+const KEY_TAKEN_ANSWERS = [{ code: "KEY_REUSED", error: "the key was already used" }, {}];
+const refusalText = () => within(composerBox()).getByRole("alert").querySelector("p")?.textContent;
+
+for (const { name, row } of [
+  { name: "a comment", row: undefined },
+  { name: "a comment on a statement", row: "spec#b-r1" },
+  { name: "a reply to a comment", row: "comment-1" },
+  { name: "a reply to a message", row: "message-1" },
+  { name: "a reply to a question", row: "ask-2" },
+]) {
+  test(`${name} whose key Dispatch had already taken says that it may be posted already, also when the answer lost its code`, async () => {
+    const user = userEvent.setup();
+    for (const answer of KEY_TAKEN_ANSWERS) {
+      for (const send of ["createComment", "createMessage"] as const) {
+        stub(spyOn(api, send).mockRejectedValue(new ApiError(422, answer)));
+      }
+      const page = renderPage({}, messageOutline());
+      if (row === undefined) await user.click(writeField());
+      else await page.press(user, row, "r");
+      await waitFor(() => expect(writeField()).toHaveFocus());
+      await user.keyboard("Agreed{Enter}");
+      await waitFor(() => expect(refusalText()).toBe(MAY_STAND));
+      expect(writeField().value).toBe("Agreed");
+      cleanup();
+    }
+  });
+}
+
+test("a comment whose key was taken and whose Retry is then stopped still says that it may be posted already", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const createComment = stub(
+    spyOn(api, "createComment").mockRejectedValue(new ApiError(422, KEY_TAKEN_ANSWERS[0] ?? {}))
+  );
+  const { client } = renderPage();
+  try {
+    await user.click(writeField());
+    await user.keyboard("Agreed{Enter}");
+    await tick(0);
+    createComment.mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+    await stopTheLateWrite(client);
+    expect(refusalText()).toBe(MAY_STAND);
+  } finally {
+    realClock();
+  }
+});
+
+test("an edit in the box goes under no key, so a 422 that lost its code says only that it was refused", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new ApiError(422, {}));
+    })
+  );
+  const page = renderPage();
+  await act(async () => rowOf("comment-2").focus());
+  await act(async () => page.writer().edit("comment-2", "My own words"));
+  await waitFor(() =>
+    expect(
+      within(composerBox()).getByRole("textbox", { name: CONTROL_LABELS.composer_edit })
+    ).toHaveFocus()
+  );
+  await user.keyboard("{Control>}a{/Control}My better words{Enter}");
+  await waitFor(() => expect(refusalText()).toBe(COMPOSER_ANSWER_WORDS.refused.other));
+});
+
 async function keepFor(
   user: UserEvent,
   page: DrawnPage,

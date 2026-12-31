@@ -362,7 +362,7 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
   const answer = Promise.withResolvers<void>();
   let holds = false;
   await touchPage(browser, async (page) => {
-    await page.route(`**/api/v1/issues/${key}/comments`, async (route) => {
+    await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       if (holds) {
         reached.resolve();

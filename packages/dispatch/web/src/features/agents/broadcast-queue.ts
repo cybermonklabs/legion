@@ -4,8 +4,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { api, type WriteBounds } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
+import { movedToV2 } from "../writes/moved-to-v2";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,

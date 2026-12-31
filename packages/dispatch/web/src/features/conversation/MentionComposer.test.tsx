@@ -4229,6 +4229,80 @@ test("nothing went out: a comment a reload interrupted before its request went o
   }
 });
 
+const KEY_TAKEN = "the key was already used for a different request";
+const COMMENT_MAY_STAND =
+  "Dispatch has not confirmed your comment: it may have been posted. With a Retry, it can be posted twice.";
+const MESSAGE_MAY_STAND =
+  "Dispatch has not confirmed your message: it may have been delivered. With a Retry, it can be delivered twice.";
+
+const KEY_TAKEN_SENDS: readonly (readonly [string, ComposerOptions, string])[] = [
+  ["a comment", {}, COMMENT_MAY_STAND],
+  [
+    "a reply to a comment",
+    { replyTo: { actor: plannerAuthor, excerpt: "Status?", id: "comment-9" } },
+    COMMENT_MAY_STAND,
+  ],
+  [
+    "a reply to a message",
+    {
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Status?",
+        id: "message-9",
+        parentKind: "message",
+      },
+    },
+    MESSAGE_MAY_STAND,
+  ],
+  ["a message", { owner: { kind: "session", sessionId: "A" } }, MESSAGE_MAY_STAND],
+];
+
+test.each(KEY_TAKEN_SENDS)(
+  "%s whose key Dispatch had already taken says that it may stand, also when the answer lost its code",
+  async (_send, options, mayStand) => {
+    const user = userEvent.setup();
+    for (const [answer, said] of [
+      [{ code: "KEY_REUSED", error: KEY_TAKEN }, KEY_TAKEN],
+      [{}, "Dispatch request failed (422)"],
+    ] as const) {
+      const sends = (["createAgentMessage", "createComment", "createMessage"] as const).map(
+        (send) => spyOn(api, send).mockRejectedValue(new ApiError(422, answer))
+      );
+      const { view } = renderComposer(options);
+      try {
+        await user.type(screen.getByLabelText("Comment"), "Agreed");
+        await user.click(screen.getByRole("button", { name: "Send" }));
+        await screen.findByText(`Couldn't send — ${said}. ${mayStand}`);
+        expect(screen.getByLabelText<HTMLTextAreaElement>("Comment").value).toContain("Agreed");
+      } finally {
+        view.unmount();
+        for (const send of sends) send.mockRestore();
+      }
+    }
+  }
+);
+
+test("an edit goes under no key, so a 422 that lost its code says only that it was refused", async () => {
+  const user = userEvent.setup();
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    return Promise.reject(new ApiError(422, {}));
+  });
+  const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" } });
+  try {
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    await user.type(screen.getByLabelText("Edit comment"), " words");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Couldn't send — Dispatch request failed (422)");
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
 const interruptedAfterItWent: Record<
   "comment" | "message",
   { readonly mutationKey: MutationKey; readonly owner: ComposerOwner; readonly text: string }

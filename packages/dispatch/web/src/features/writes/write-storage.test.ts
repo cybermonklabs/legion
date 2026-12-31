@@ -348,6 +348,7 @@ const ENDINGS = {
   "a 404 of the handler": refused(404, "SUBSCRIBER_NOT_FOUND"),
   "a 409 with a cut body": () => new ApiError(409, {}),
   "a 422 for a key of another write": refused(422, "KEY_REUSED"),
+  "a 422 with a cut body": () => new ApiError(422, {}),
   "a 422 of the handler": refused(422, "COMMENT_INVALID"),
   "a stop": () => new SendStoppedError(),
   "an expired key": () => new SendExpiredError(),
@@ -365,6 +366,7 @@ const LEFT_OPEN: Record<
     "a 404 of the handler": ANEW,
     "a 409 with a cut body": ANEW,
     "a 422 for a key of another write": ANEW,
+    "a 422 with a cut body": ANEW,
     "a 422 of the handler": ANEW,
     "a stop": { note: TWICE, own: OWN_WORDS.perhaps },
     "an expired key": ANEW,
@@ -375,6 +377,7 @@ const LEFT_OPEN: Record<
     "a 404 of the handler": NOT_SAVED,
     "a 409 with a cut body": NOT_SAVED,
     "a 422 for a key of another write": ANEW,
+    "a 422 with a cut body": ANEW,
     "a 422 of the handler": NOT_SAVED,
     "a stop": { note: SAME_KEY, own: SAME_KEY },
     "an expired key": { note: EXPIRED, own: OWN_WORDS.anew },
@@ -385,6 +388,7 @@ const LEFT_OPEN: Record<
     "a 404 of the handler": NOT_SAVED,
     "a 409 with a cut body": ANEW,
     "a 422 for a key of another write": ANEW,
+    "a 422 with a cut body": ANEW,
     "a 422 of the handler": NOT_SAVED,
     "a stop": { note: SAME_KEY, own: SAME_KEY },
     "an expired key": { note: EXPIRED, own: OWN_WORDS.anew },
@@ -426,12 +430,34 @@ test.each(
   }
 );
 
-test("a kept 422 for a key of another write says that the write may have been made, whatever was kept with it", () => {
-  const kept = keptRefusal(new ApiError(422, { code: "KEY_REUSED", error: "the key is used" }));
-  for (const unseen of [undefined, "elsewhere", "under-key"] as const) {
-    const refusal = refusalFrom(kept, KEY, KEYED, PRESSED_AT, unseen);
-    expect(unseenUnderANewKey(refusal)).toBe("elsewhere");
-    expect(retryNote(true, refusal, "saved")).toBe(TWICE);
+test("a kept 422 for a key of another write, also one that lost its code, says that the write may have been made, whatever was kept with it", () => {
+  for (const code of ["KEY_REUSED", undefined]) {
+    const kept = keptRefusal(new ApiError(422, { code, error: "the key is used" }));
+    for (const unseen of [undefined, "elsewhere", "under-key"] as const) {
+      const refusal = refusalFrom(kept, KEY, KEYED, PRESSED_AT, unseen);
+      expect(unseenUnderANewKey(refusal)).toBe("elsewhere");
+      expect(retryNote(true, refusal, "saved")).toBe(TWICE);
+    }
+  }
+});
+
+test("a 422 with a cut body for a write that goes under no key says before and after a reload that nothing was made", async () => {
+  const request = { method: "PUT", path: "/api/v2/comments/comment-1/body" } as const;
+  const before = await writeUnderKey(
+    ({ sent }) => {
+      sent?.(request);
+      return Promise.reject(new ApiError(422, {}));
+    },
+    KEY,
+    { carried: null }
+  ).then(
+    () => new Error("the write landed"),
+    (ended: Error) => ended
+  );
+  const after = refusalFrom(keptRefusal(before), KEY, request, PRESSED_AT);
+  for (const refusal of [before, after]) {
+    expect(refusal).toMatchObject({ code: undefined, status: 422 });
+    expect(endedWithoutVerdict(refusal)).toBe(false);
   }
 });
 

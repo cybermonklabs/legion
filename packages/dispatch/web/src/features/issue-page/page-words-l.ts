@@ -165,7 +165,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
       "Dispatch could not take this as it is written, so your words are kept to change and send again.",
     ISSUE_CLOSED: "This issue is closed and takes no question, so your words are kept.",
     KEY_REUSED:
-      "Dispatch had already taken other words under this send's key, so this was not sent and your words are kept.",
+      "This may be posted already from an earlier try, so your words are kept, and a Retry may post them a second time.",
     POST_DELETED:
       "What you wrote this for has been deleted, so it cannot go there and your words are kept.",
     other: "Dispatch refused this message or did not answer, and your words are kept.",
