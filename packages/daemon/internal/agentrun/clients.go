@@ -33,7 +33,7 @@ func (t *turn) messageID() string {
 
 func (t *turn) stopReason() acp.StopReason {
 	switch {
-	case t.stopped:
+	case t.stopped, t.ending.Reason == launcherwire.EndReasonStopped:
 		return acp.StopReasonCancelled
 	case t.ending.Reason == launcherwire.EndReasonCompleted:
 		return cmp.Or(t.reason, acp.StopReasonEndTurn)

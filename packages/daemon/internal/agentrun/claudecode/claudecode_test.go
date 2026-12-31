@@ -390,6 +390,10 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{succeeded},
 			want:     journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
 		},
+		"a turn of its own that a stop cut off": {
+			messages: []string{`{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.5,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification"}}`},
+			want:     journal.Ending{Reason: launcherwire.EndReasonStopped, CostUSD: 0.5},
+		},
 		"a turn of its own without a result": {
 			want: journal.Ending{Reason: launcherwire.EndReasonCompleted},
 		},

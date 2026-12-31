@@ -179,13 +179,22 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
-	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
+	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped && !r.cutOffBy(t) {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
 	if ending.Reason == launcherwire.EndReasonInterrupted {
 		r.gone(failure)
 	}
 	return &ending
+}
+
+// cutOffBy says whether the stop of a turn before this one can have cut it off. Claude Code can still work when its
+// adapter has answered a stop: on the end of a job that came before the stopped message, or on that message, which it
+// had not begun. It then has a turn of its own, which it says was stopped.
+func (r *runner) cutOffBy(t *turn) bool {
+	last, _ := r.journal.LastEnd()
+	return t.kind == journal.KindProgram && (last.Reason == launcherwire.EndReasonStopped ||
+		slices.ContainsFunc(append(slices.Clone(r.queue), r.turn), func(other *turn) bool { return other != nil && other.stopped }))
 }
 
 func (r *runner) interrupt() {

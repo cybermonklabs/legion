@@ -495,3 +495,85 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 		wantPrompts(t, r, "Do it.", "And this.", "The next work.")
 	})
 }
+
+// The adapter of Claude Code answers a stop at once. Claude Code itself can still work then: on the end of a job, before
+// the message that was stopped, or on that message, which it had not begun yet. It says of both that they were aborted.
+func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
+	t.Parallel()
+	const prompt = "67df848a-03fd-4c51-96e2-652c033f3e11"
+	state := func(state string) map[string]any {
+		return map[string]any{"type": "system", "subtype": "session_state_changed", "state": state}
+	}
+	request := func(prompts ...string) map[string]any {
+		return map[string]any{"type": "system", "subtype": "status", "status": "requesting", "user_message_uuids": prompts}
+	}
+	interrupted := func(origin string, prompts ...string) map[string]any {
+		return map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "total_cost_usd": 2,
+			"terminal_reason": "aborted_streaming", "origin": map[string]any{"kind": origin}, "user_message_uuids": prompts}
+	}
+	for name, tc := range map[string]struct {
+		before, after []map[string]any
+		cancel        bool
+	}{
+		"the message waited behind the end of a job": {
+			before: []map[string]any{request()},
+			after:  []map[string]any{interrupted("task-notification"), state("idle")},
+		},
+		"the message was stopped right after it was sent": {
+			after: []map[string]any{state("running"),
+				{"type": "command_lifecycle", "command_uuid": prompt, "state": "queued"},
+				{"type": "command_lifecycle", "command_uuid": prompt, "state": "started"},
+				request(prompt), interrupted("human", prompt), state("idle")},
+		},
+		"the controller cancelled the message that waited": {
+			before: []map[string]any{request()},
+			after:  []map[string]any{interrupted("task-notification"), state("idle")},
+			cancel: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					r.agent.Jobs("local_agent", "first")
+					return agentruntest.Outcome{Subagent: true}
+				}
+				r.launch()
+				r.turn("m-1", "Begin.").next()
+				pass(time.Second)
+				var answer func(acp.StopReason)
+				r.agent.Aside = func(answers func(acp.StopReason)) { answer = answers }
+				r.agent.Jobs("local_agent")
+				r.turn("m-2", "And this.")
+				pass(20 * time.Millisecond)
+				r.agent.Raw(tc.before...)
+				pass(time.Second)
+				turn := r.running()
+				if tc.cancel {
+					go func() { _, _ = r.daemon.orders().CancelTurn(t.Context(), r.opened, turn) }()
+				} else {
+					r.stopTurn(turn)
+				}
+				pass(10 * time.Millisecond)
+				r.agent.Aside = nil
+				answer(acp.StopReasonCancelled)
+				synctest.Wait()
+				r.agent.Raw(tc.after...)
+				pass(time.Hour)
+				if got, want := r.prompts(), []string{"Begin.", "And this."}; !slices.Equal(got, want) {
+					t.Errorf("a person stopped the message, and the agent got %q, want %q", got, want)
+				}
+				wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped, launcherwire.EndReasonStopped)
+				lines := r.view("watch").earlier()
+				if cancelled := strings.Count(strings.Join(lines, "\n")+"\n", " with cancelled\n"); cancelled != 2 {
+					t.Errorf("a client saw %q, want that both turns were cancelled", lines)
+				}
+				r.turn("m-3", "Go on.").next()
+				pass(time.Minute)
+				wantPrompts(t, r, "Begin.", "And this.", "Go on.")
+			})
+		})
+	}
+}

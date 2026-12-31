@@ -28,6 +28,8 @@ const Model = "claude-scripted-1"
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation.
+// Aside takes the prompts in the agent's place, and answers when it likes. What Claude Code says of such a prompt
+// then comes from Agent.Raw.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
@@ -38,6 +40,7 @@ type Agent struct {
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
+	Aside     func(answer func(acp.StopReason))
 	Steering  bool
 	Steered   func(message string) (outcome string)
 	Hang      func() <-chan struct{}
@@ -142,6 +145,16 @@ func (a *Agent) Jobs(kind string, ids ...string) {
 	}
 	served.mu.Unlock()
 	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
+}
+
+// Raw sends these messages of Claude Code itself at once, outside the script of a turn.
+func (a *Agent) Raw(messages ...map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	for _, message := range messages {
+		served.raw(message)
+	}
 }
 
 // Send sends this session/update of the conversation at once, outside the script of a turn.
@@ -337,6 +350,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				l.refuse(id, refusal)
 				return
 			}
+		}
+		if l.agent.Aside != nil {
+			l.agent.Aside(func(reason acp.StopReason) { l.reply(id, map[string]any{"stopReason": reason}) })
+			return
 		}
 		l.turns.Go(func() {
 			turn := l.take("human", asked.Prompt)

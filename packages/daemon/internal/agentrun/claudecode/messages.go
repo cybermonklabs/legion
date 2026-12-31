@@ -35,6 +35,7 @@ type result struct {
 	Failed  bool     `json:"is_error"`
 	Status  int      `json:"api_error_status"`
 	Subtype string   `json:"subtype"`
+	Why     string   `json:"terminal_reason"`
 	Text    string   `json:"result"`
 	Errors  []string `json:"errors"`
 	ID      string   `json:"uuid"`
@@ -212,6 +213,8 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
+	case ended.result != nil && strings.HasPrefix(ended.result.Why, "aborted_"): // aborted_streaming and aborted_tools: a stop.
+		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result != nil && ended.result.Failed:
 		ending.Reason = launcherwire.EndReasonFailed
 		ending.Error = ended.failure(errors.New(cmp.Or(ended.result.Text, strings.Join(ended.result.Errors, " "), ended.result.Subtype)))
