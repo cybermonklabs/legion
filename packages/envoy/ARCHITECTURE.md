@@ -1587,12 +1587,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`, today `envoy_private_projects`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
-  Where two steps give one at the same time, the later write stands and the next step keeps it.
+  Where two steps make the store at the same time, the identity of the first stands.
+  Where two give one to a store that has none, the later write stands.
+  The next step keeps it in both cases.
   The identity is always random, never derived from the store's name or creation time.
   A recovery gives a store a new identity in place, so a derived one could bring back the one from before the loss, and a reader would hear of no loss and pass over messages.
   A random one costs a reader at worst one more full read.
-  Once this step has run on a stack, no older one may run there: an older step removes the identity and the recovery's keys, since its row declares neither.
+  Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
+  No command writes an `envoy_recovery.` key yet, and no program reads the identity of `envoy_private_projects` yet.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.

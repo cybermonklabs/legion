@@ -71,12 +71,11 @@ still pass in both runs on the unpatched copy and must fail in the named run on 
 copy. The script refuses any other value, more than one `# fails in:` line, or a `# fails in:`
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
-A nats-*.patch in internal/topology/testdata/mutants plants a fault in the topology step.
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup/mailrules, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup/mailrules, internal/topology, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census or infra/hubfile.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),

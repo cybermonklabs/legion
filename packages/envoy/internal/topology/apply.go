@@ -68,13 +68,14 @@ func unansweredWrite(err error, changes ...Change) error {
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 //
-// A store that carries an identity (topology.Store.CarriesStreamID) is made with a new random one
-// (NewStream). Apply keeps the identity such a store holds and its metadata keys that start
+// A store that carries an identity (topology.Store.CarriesStreamID) is made with a new random one.
+// Apply keeps the identity such a store holds and its metadata keys that start
 // topology.RecoveryMetadataPrefix. To such a store that holds no identity it gives a new random one, in
 // place, which the change it returns calls a fresh identity: one derived from the store could be the
 // one an operator's recovery replaced. Where two calls give one at the same time, the later update
-// stands. Where another call made the store after the read, Apply reads it again and keeps the
-// identity it holds.
+// stands. Where another call made such a store after the read, Apply reads it again and keeps the
+// identity it holds. No other store needs that: the server answers a second create of the same
+// configuration as it answered the first, and two random identities never make the same one.
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -125,7 +126,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		err := makeStream(ctx, conn, NewStream(store))
+		err := makeStream(ctx, conn, newStream(store))
 		switch {
 		case err == nil:
 			changes := []Change{{Stream: name}}

@@ -39,7 +39,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, NewStream(store))
+		err := makeStream(ctx, conn, newStream(store))
 		switch {
 		case err == nil:
 			changes = append(changes, Change{Stream: name})

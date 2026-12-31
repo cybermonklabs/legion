@@ -2,7 +2,6 @@
 # package: ./internal/topology/
 # must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
-# must fail: TestNewStreamAddsAnIdentityOfItsOwnToEachCreate
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
 @@ -375,7 +375,7 @@

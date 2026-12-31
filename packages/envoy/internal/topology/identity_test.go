@@ -386,16 +386,3 @@ func TestApplysReadAfterARefusedCreateWritesItsLine(t *testing.T) {
 		t.Fatalf("Apply wrote the API error lines %+v, want %+v", got, want)
 	}
 }
-
-func TestNewStreamAddsAnIdentityOfItsOwnToEachCreate(t *testing.T) {
-	t.Parallel()
-	row := rowNamed(t, "KV_"+topology.PrivateProjectsBucket)
-	first, second := reconcile.NewStream(row), reconcile.NewStream(row)
-	one, two := first.Metadata[bus.StreamIDMetadataKey], second.Metadata[bus.StreamIDMetadataKey]
-	if one == "" || two == "" || one == two {
-		t.Fatalf("two creates carry the identities %q and %q, want two of their own", one, two)
-	}
-	if other := reconcile.NewStream(eventsRow(t)); len(other.Metadata) > 0 {
-		t.Fatalf("a create of %s carries the metadata %v, want none", other.Name, other.Metadata)
-	}
-}

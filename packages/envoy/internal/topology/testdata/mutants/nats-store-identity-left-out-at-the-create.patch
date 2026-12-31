@@ -2,13 +2,12 @@
 # package: ./internal/topology/
 # must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
 # must fail: TestAStoresIdentity/IsMadeByCreateOnly
-# must fail: TestNewStreamAddsAnIdentityOfItsOwnToEachCreate
 --- a/packages/envoy/internal/topology/identity.go
 +++ b/packages/envoy/internal/topology/identity.go
-@@ -14,7 +14,7 @@
- // (topology.Store.CarriesStreamID) it holds a new random one, under bus.StreamIDMetadataKey, on each
- // call.
- func NewStream(store topology.Store) nats.StreamConfig {
+@@ -11,7 +11,7 @@
+ )
+ 
+ func newStream(store topology.Store) nats.StreamConfig {
 -	return declaredFor(store, nats.StreamConfig{})
 +	return store.Config()
  }

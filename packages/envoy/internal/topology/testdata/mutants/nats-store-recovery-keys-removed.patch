@@ -3,7 +3,7 @@
 # must fail: TestAStoresIdentity/StaysWithTheRecoveryKeysAndNoOtherUndeclaredOne
 --- a/packages/envoy/internal/topology/identity.go
 +++ b/packages/envoy/internal/topology/identity.go
-@@ -24,7 +24,7 @@
+@@ -21,7 +21,7 @@
  	}
  	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
  	for key, value := range deployed.Metadata {

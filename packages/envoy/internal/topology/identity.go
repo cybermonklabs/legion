@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// NewStream returns the configuration of one create of store. For a store that carries an identity
-// (topology.Store.CarriesStreamID) it holds a new random one, under bus.StreamIDMetadataKey, on each
-// call.
-func NewStream(store topology.Store) nats.StreamConfig {
+func newStream(store topology.Store) nats.StreamConfig {
 	return declaredFor(store, nats.StreamConfig{})
 }
 
