@@ -284,7 +284,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 
 	beforeDocRev := mMoved.DocumentRev
-	mustExec(`update asks set state = 'answered', answer = '{"text":"Monday"}' where id = $1::uuid`, q2)
+	mustExec(`select by_hand.settle($1::uuid, 'answered', '{"text":"Monday"}')`, q2)
 	mAns, mdAns, pAns, _ := readMap(cache, watched.Pool, doc)
 	if mdAns != 0 || pAns != 0 {
 		t.Fatalf("answer block ask: markdown=%d parses=%d, want 0, 0", mdAns, pAns)

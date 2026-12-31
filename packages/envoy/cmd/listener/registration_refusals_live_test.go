@@ -63,7 +63,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedPathTooOld, refusedPathElsewhere, refusedPathUnknown,
+			refusedSessionNotBound, refusedPathTooOld, refusedPathElsewhere, refusedPathUnknown, refusedRegistrationNotProven,
 			refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable, refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
@@ -640,6 +640,19 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration whose path the broker cannot tell", status, body, http.StatusServiceUnavailable, "makes nothing new for "+sessionID)
 		rows.requireCode(t, "a registration whose path the broker cannot tell", body)
 		return oneRefusal(refusedPathUnknown)
+	})
+	rows.row(t, refusedRegistrationNotProven, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_unproven"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
+		requireAnswer(t, "the session's registration", status, body, http.StatusOK, "")
+		stranger := ciphertokentest.NewCaller(t)
+		const token = "access-token-of-another-person"
+		answer := sessionAnswer(sessionID, "another-person@example.test", stranger.JKT())
+		answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		broker.Says(token, answer)
+		status, body = registerOn(t, sessionID, dpop(t, stranger, listenerBrokerOrigin, token))
+		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "changing the registration principal requires its current key, its current proof")
+		return oneRefusal(refusedRegistrationNotProven)
 	})
 	rows.row(t, refusedBrokerUnreachable, func(t *testing.T) map[registrationRefusal]int {
 		const token = "access-token-the-broker-cannot-answer"
