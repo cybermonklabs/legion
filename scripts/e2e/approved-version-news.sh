@@ -175,8 +175,6 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
-  [ -n "$(find "$tree/packages/envoy/internal/dispatch/api" -name 'route_api_v2_projects+post.go' -print -quit 2>/dev/null)" ] ||
-    control_adapt "$tree" - "the base's Dispatch serves no POST /api/v2/projects" '"/api/v2/projects"' '"/api/v1/projects"'
 }
 
 control_adapt() {
