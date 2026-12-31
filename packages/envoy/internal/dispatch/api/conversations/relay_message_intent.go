@@ -274,6 +274,9 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 }
 
 func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
+	if err := lockMessageAttemptTx(ctx, tx, m.Intent.PostID, m.Intent.Attempt); err != nil {
+		return settledAttempt{}, false, err
+	}
 	var mine bool
 	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
 		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`

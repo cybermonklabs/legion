@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -132,17 +136,18 @@ const notQueuedForGhost = "no live session ghost; Dispatch could not queue it fo
 type queuedPublishRig struct {
 	handler   http.Handler
 	database  *store.Store
+	deps      core.Deps
 	served    *api.ServerForTest
 	clock     *clocktest.Fake
 	message   model.Message
 	published []contracts.Envelope
 }
 
-func newQueuedPublishRig(t *testing.T, stored bool, unanswered ...error) *queuedPublishRig {
+func newQueuedPublishRig(t *testing.T, takeover time.Duration, stored bool, unanswered ...error) *queuedPublishRig {
 	t.Helper()
 	rig := &queuedPublishRig{clock: clocktest.Held()}
-	rig.handler, rig.database, _, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: apitest.StoppedAndLive(t).Url, Clock: rig.clock, TakeoverWindow: shortTakeoverWindow,
+	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: apitest.StoppedAndLive(t).Url, Clock: rig.clock, TakeoverWindow: takeover,
 		AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			rig.published = append(rig.published, envelope)
 			if try := len(rig.published) - 1; try < len(unanswered) {
@@ -210,7 +215,7 @@ func TestAnExitThatCutsAQueuedPublishLeavesItsAttemptPending(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newQueuedPublishRig(t, false, row.cut)
+			rig := newQueuedPublishRig(t, shortTakeoverWindow, false, row.cut)
 			err := testserver.RelayOnce(t, rig.served, rig.database, rig.message.ID)
 			if !errors.Is(err, row.cut) || errors.Is(err, model.ErrRelayUnsent) != row.noSend {
 				t.Fatalf("the relay answered %v; want the publish's %v as its own error, saying it made no send: %t", err, row.cut, row.noSend)
@@ -235,7 +240,7 @@ func TestAQueuedPublishWithNoAnswerIsTriedAgainUntilItsLimit(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newQueuedPublishRig(t, row.stored, row.unanswered...)
+			rig := newQueuedPublishRig(t, shortTakeoverWindow, row.stored, row.unanswered...)
 			var failure string
 			for index, unanswered := range row.unanswered {
 				if err := testserver.RelayOnce(t, rig.served, rig.database, rig.message.ID); err != nil {
@@ -257,6 +262,7 @@ func TestAQueuedPublishWithNoAnswerIsTriedAgainUntilItsLimit(t *testing.T) {
 type answeredPost struct {
 	name   string
 	tries  int
+	sends  int
 	answer string
 	relays int
 	state  string
@@ -264,10 +270,18 @@ type answeredPost struct {
 }
 
 var answeredPosts = []answeredPost{
-	{name: "a reply", tries: 1, answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
-	{name: "a reply, and a late relay of the same intent", tries: 1, answer: "body", relays: 2, state: model.DeliveryStateSent, lines: 1},
-	{name: "an error in place of the reply", tries: 1, answer: "error", relays: 1, state: model.DeliveryStateFailed, lines: 1},
+	{name: "a reply", tries: 1, sends: 1, answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
+	{name: "a reply, and a late relay of the same intent", tries: 1, sends: 1, answer: "body", relays: 2, state: model.DeliveryStateSent, lines: 1},
+	{name: "an error in place of the reply", tries: 1, sends: 1, answer: "error", relays: 1, state: model.DeliveryStateFailed, lines: 1},
+	{name: "a reply after a try that found no live session", tries: 1, answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
 	{name: "a reply before the first try", answer: "body", relays: 1, state: model.DeliveryStateSent},
+}
+
+func (row answeredPost) takeover() time.Duration {
+	if row.sends < row.tries {
+		return apitest.PastTheRun
+	}
+	return shortTakeoverWindow
 }
 
 func (row answeredPost) relayPastTheAnswer(
@@ -304,7 +318,7 @@ func TestAReplyBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 	for _, row := range answeredPosts {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newQueuedPublishRig(t, false, bus.ErrUnacknowledged)
+			rig := newQueuedPublishRig(t, row.takeover(), false, bus.ErrUnacknowledged)
 			if _, err := rig.database.Pool.Exec(t.Context(),
 				`insert into session_titles (session_id, title, titled_at) values ('ghost', $1, now())`, title,
 			); err != nil {
@@ -328,8 +342,83 @@ func TestAReplyBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 					t.Fatalf("the receipt names the session %q titled %q, want ghost titled %q", session, named, title)
 				}
 			}
-			if len(rig.published) != row.tries {
-				t.Fatalf("the relay published %d times, want %d", len(rig.published), row.tries)
+			if len(rig.published) != row.sends {
+				t.Fatalf("the relay published %d times, want %d", len(rig.published), row.sends)
+			}
+		})
+	}
+}
+
+func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		overlaps bool
+	}{
+		{name: "the second starts while the first commits"},
+		{name: "the second has read the answer before the first settles", overlaps: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newQueuedPublishRig(t, shortTakeoverWindow, false, bus.ErrUnacknowledged)
+			if err := testserver.RelayOnce(t, rig.served, rig.database, rig.message.ID); err != nil {
+				t.Fatalf("the relay's first try: %v", err)
+			}
+			requireCreatedMessage(t, apitest.ReplyAs(t, rig.handler, rig.message.ID, "ghost", "Already on it."))
+			intent := testserver.IntentOfPost(t, rig.database, rig.message.ID)
+			relay := func(served *api.ServerForTest, fence model.Fence) <-chan error {
+				settled := make(chan error, 1)
+				go func() {
+					outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, fence)
+					if err == nil && (!outcome.Settled || outcome.State != model.IntentSent) {
+						err = fmt.Errorf("the relay answered %+v, want the intent settled sent", outcome)
+					}
+					settled <- err
+				}()
+				return settled
+			}
+
+			gate, config := storetest.NewStatementGate(), rig.database.Pool.Config()
+			config.ConnConfig.Tracer = gate
+			second, _, secondBackend := testserver.OneConnectionServerOn(t, rig.deps, config)
+			var secondSettled <-chan error
+			readOn, letSecondOn := apitest.HeldUntilReleased(t)
+			if row.overlaps {
+				read := make(chan struct{}, 1)
+				gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == delivery.ResolveSessionTitlesQuery },
+					func(context.Context, *pgx.Conn) {
+						read <- struct{}{}
+						<-readOn
+					})
+				secondSettled = relay(second, model.Fence{})
+				testwait.Receive(t, "the second relay to have read the answered attempt", read)
+			}
+
+			committing := make(chan uint32, 1)
+			commitOn, letFirstCommit := apitest.HeldUntilReleased(t)
+			firstSettled := relay(rig.served, model.Fence{Hold: func(_ context.Context, tx pgx.Tx) error {
+				committing <- tx.Conn().PgConn().PID()
+				<-commitOn
+				return nil
+			}})
+			firstBackend := testwait.Receive(t, "the first relay's settle to reach its commit", committing)
+			letSecondOn()
+			if !row.overlaps {
+				secondSettled = relay(second, model.Fence{})
+			}
+			if err, early := storetest.WaitForQueuedBehindBackend(t, rig.database, firstBackend, secondBackend, secondSettled); early {
+				t.Fatalf("the second relay ended before the first one's commit: %v", err)
+			}
+			letFirstCommit()
+			if err := testwait.Receive(t, "the first relay to end", firstSettled); err != nil {
+				t.Errorf("the first relay: %v", err)
+			}
+			if err := testwait.Receive(t, "the second relay to end", secondSettled); err != nil {
+				t.Errorf("the second relay: %v", err)
+			}
+			want := []apitest.DeliveryReceipt{{Attempt: 1, State: model.DeliveryStateSent}}
+			if receipts := apitest.MessageDeliveryReceiptRows(t, rig.database, rig.message.ID); !slices.Equal(receipts, want) {
+				t.Fatalf("delivery receipts = %#v, want %#v", receipts, want)
 			}
 		})
 	}

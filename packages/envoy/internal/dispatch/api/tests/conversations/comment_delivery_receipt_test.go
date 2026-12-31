@@ -275,11 +275,12 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 	for _, row := range answeredPosts {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
-				session: {Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true},
-			})
+			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{})
+			if row.sends > 0 {
+				listener.AddSession(session, apitest.FakeSession{Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true})
+			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention answered between two tries", "before")
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -296,8 +297,8 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 			if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, target, 1); receipts != want {
 				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q", receipts, want)
 			}
-			if sent := listener.SentTo(session); len(sent) != row.tries {
-				t.Fatalf("the listener took %d sends, want %d", len(sent), row.tries)
+			if sent := listener.SentTo(session); len(sent) != row.sends {
+				t.Fatalf("the listener took %d sends, want %d", len(sent), row.sends)
 			}
 		})
 	}
