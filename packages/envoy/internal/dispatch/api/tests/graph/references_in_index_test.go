@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -86,7 +86,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	}
 	t.Logf("readEdgeRows reads into a node of %d kinds, %v, and sends no statement for %v", len(resolved), resolved, unresolved)
 
-	query, _, _, err := api.ReferencesQueryForForTest("dispatch://"+seed.key+"/artifact/"+slug, "", "", text.Origins{})
+	query, _, _, err := graph.ReferencesQueryForForTest("dispatch://"+seed.key+"/artifact/"+slug, "", "", text.Origins{})
 	if err != nil {
 		t.Fatalf("build the Query of GET /api/v1/references?to= for %s: %v", document, err)
 	}
