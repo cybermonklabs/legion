@@ -1140,6 +1140,30 @@ test("a session's change in the same millisecond as its subagent's comes after i
   expect(sessionFirst.last().plan).toEqual(childFirst.last().plan)
 })
 
+test("two subagents' changes in the same millisecond give one list, in whichever order their records are read", () => {
+  const time = "23:36:00.000"
+  const one = [
+    ...childUpdate("one-1", "1", "completed", time),
+    ...childUpdate("one-2", "2", "completed", time),
+    ...childUpdate("one-3", "2", "in_progress", time),
+  ]
+  const other = childUpdate("other-1", "1", "in_progress", time).map((row) => ({
+    ...row,
+    agentId: `${CHILD}-other`,
+  }))
+  const statuses = [
+    [...one, ...other],
+    [...other, ...one],
+  ].map((records) => {
+    const view = watching(BEFORE_ROWS)
+    view.feed(withoutList)
+    for (const row of [...childOwn, ...records]) view.work.childTasks(row)
+    return view.last().plan.map(({ status }) => status)
+  })
+  expect(statuses[0]?.slice(0, 2)).toEqual(["in_progress", "in_progress"])
+  expect(statuses[1]).toEqual(statuses[0])
+})
+
 test("a subagent's older task calls, first read after a TaskList answer, leave the list as the answer gave it", () => {
   const view = watching(BEFORE_ROWS)
   view.feed([...childTasks, ...reopened("23:40:00.000")])

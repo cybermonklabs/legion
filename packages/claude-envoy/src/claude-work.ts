@@ -169,7 +169,7 @@ type TaskChange =
 interface LoggedChange {
   readonly at: number
   readonly change: TaskChange
-  readonly childCall?: string
+  readonly child?: string
 }
 
 const CHILD_TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate"])
@@ -411,7 +411,7 @@ export class ClaudeWork {
   }
 
   #change(change: TaskChange, at: number | undefined): boolean {
-    const lastOwn = this.#changes.findLastIndex(({ childCall }) => childCall === undefined)
+    const lastOwn = this.#changes.findLastIndex(({ child }) => child === undefined)
     const floor = this.#changes[lastOwn]?.at ?? Number.NEGATIVE_INFINITY
     const when = Math.max(at ?? this.#changes.at(-1)?.at ?? floor, floor)
     const later = this.#changes.findIndex((logged, index) => index > lastOwn && logged.at > when)
@@ -421,13 +421,20 @@ export class ClaudeWork {
     return changed
   }
 
-  #childChange(change: TaskChange, at: number | undefined, childCall: string): boolean {
+  #childChange(
+    change: TaskChange,
+    at: number | undefined,
+    childCall: string,
+    child: string,
+  ): boolean {
     if (at === undefined) return false
     this.#childApplied.add(childCall)
     const later = this.#changes.findIndex(
-      (logged) => logged.at > at || (logged.at === at && logged.childCall === undefined),
+      (logged) =>
+        logged.at > at ||
+        (logged.at === at && (logged.child === undefined || logged.child > child)),
     )
-    return this.#log({ at, change, childCall }, later)
+    return this.#log({ at, change, child }, later)
   }
 
   #log(logged: LoggedChange, later: number): boolean {
@@ -455,6 +462,7 @@ export class ClaudeWork {
       rememberBoundedEntry(this.#childCalls, id, call, WORK_ROWS_MAX)
     }
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
+    const child = text(row["agentId"]) ?? ""
     let changed = false
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
@@ -465,7 +473,7 @@ export class ClaudeWork {
       if (result["is_error"] === true) continue
       const change = childTaskChange(call, result)
       if (change === undefined) continue
-      changed = this.#childChange(change, timeOf(row["timestamp"]), id) || changed
+      changed = this.#childChange(change, timeOf(row["timestamp"]), id, child) || changed
     }
     return changed
   }
