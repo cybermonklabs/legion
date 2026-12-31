@@ -154,6 +154,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type brokenDatabase struct{ broken atomic.Bool }
+
+func (database *brokenDatabase) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.broken.Load() && (readsRestriction(query) || readsReader(query.SQL)) {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (*brokenDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type silentDatabase struct{ silent atomic.Bool }
 
 func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -636,6 +647,28 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
 		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
 	}
+}
+
+func TestAnAgentViewComesBackAfterAnOutageOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	rig := newPrivacyRig(t, database, true)
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.Sockets(t, 1)
+	rig.passAccessRefresh(t)
+	rig.openAgentView(t, client, vaultAgent)
+	database.broken.Store(true)
+	rig.passAccessRefresh(t)
+	for again, view := range []string{"the open view", "the view that the page opened again"} {
+		if again > 0 {
+			client.SubscribeAgent(t, "agent", vaultAgent)
+		}
+		if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
+			t.Fatalf("%s ended as %q, want %q", view, reason, api.LiveEndedDroppedForTest)
+		}
+	}
+	database.broken.Store(false)
+	rig.openAgentView(t, client, vaultAgent)
 }
 
 func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {
