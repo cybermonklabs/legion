@@ -590,6 +590,13 @@ func (in *Intake) windowLog() *slog.Logger {
 }
 
 func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+	return parkWindowEvents(ctx, pool, []string{repo}, number, reason, cause, baseRef)
+}
+
+// parkWindowEvents records, in one transaction that claims the delivery, what a parked delivery
+// leaves owed in each repository it names, repos in the order their positions lock (an
+// organization's ruleset wake names each repository of the organization the window reads).
+func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -598,23 +605,25 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
 		return err == nil, err
 	}
-	if number > 0 && reason != windowRepairMalformed {
-		err = oweWindowRepair(ctx, tx, repo, number, reason)
-	} else {
-		err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
-	}
-	if err != nil {
-		return false, err
-	}
-	if baseRef != "" {
-		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+	for _, repo := range repos {
+		if number > 0 && reason != windowRepairMalformed {
+			err = oweWindowRepair(ctx, tx, repo, number, reason)
+		} else {
+			err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
+		}
+		if err != nil {
 			return false, err
 		}
-	}
-	if err := recordWindowPosition(ctx, tx, repo); err != nil {
-		return false, err
+		if baseRef != "" {
+			if _, err := tx.Exec(ctx, `
+				insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+				return false, err
+			}
+		}
+		if err := recordWindowPosition(ctx, tx, repo); err != nil {
+			return false, err
+		}
 	}
 	return false, tx.Commit(ctx)
 }
@@ -637,7 +646,11 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	if errors.As(window.err, &owed) {
 		baseRef = owed.ref
 	}
-	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, baseRef)
+	repos := source.wakes
+	if len(repos) == 0 {
+		repos = []string{source.repo}
+	}
+	alreadyRecorded, err := parkWindowEvents(ctx, in.pool, repos, source.number, reason, window.err, baseRef)
 	return err == nil && !alreadyRecorded, err
 }
 
