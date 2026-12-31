@@ -29,7 +29,6 @@
 --     select string_agg(distinct w.project, ', ' order by w.project) into held from (
 --       select i.project from task_workflow_imports i
 --         where i.receipt is not null or i.payload ? 'plan' or i.payload ? 'person_wait'
---           or i.imported_at is not null and exists (select from issues s where s.key = i.issue and not issues_left_workflow(s.status))
 --       union select split_part(r.issue, '-', 1) from task_take_requests r
 --       union select split_part(l.issue, '-', 1) from task_agent_launches l) w;
 --   end if;
