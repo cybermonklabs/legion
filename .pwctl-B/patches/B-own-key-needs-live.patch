@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -82,7 +82,7 @@
+ 	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+ 		return read.Tree, "", err
+ 	}
+-	if read.Tree != issue && !read.TreeLive {
++	if !read.TreeLive {
+ 		return "", "", nil
+ 	}
+ 	if label == labelValue(issue) && !read.OwnTreeLive {

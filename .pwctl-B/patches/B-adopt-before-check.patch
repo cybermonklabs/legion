@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/runtime/sandbox/warmpool.go
++++ b/packages/daemon/internal/runtime/sandbox/warmpool.go
+@@ -505,9 +505,6 @@
+ 	case err == nil:
+ 		return nil, nil
+ 	case failure.Class != fault.Gone:
+-		return nil, err
+-	}
+-	if err := r.refuseLeftTree(ctx, *l); err != nil {
+ 		return nil, err
+ 	}
+ 	for _, guest := range r.readyGuests(l.spec.Repository) {
