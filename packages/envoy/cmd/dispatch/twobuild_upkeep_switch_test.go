@@ -528,7 +528,9 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 
 	recordUpkeepSwitchModelWrites(t, run.database)
+	probeSlowStore(t, run.database)
 	identity := changeEarlierSwitchModel(t, run)
+	probeSwitchState(t, run.database, identity)
 	waitForSwitchModelVector(t, run, "comment_block", window, textA, identity, []string{first, incoming})
 	pendingText := switchWindowTitle + "\n\nA newly queued window on the switched schema."
 	waitForSwitchModelVector(t, run, "comment_block", pendingWindow, pendingText, identity, []string{pendingBlock})
@@ -596,5 +598,38 @@ func requireSwitchModelWrites(t *testing.T, database *store.Store, kind, id, tex
 		Scan(&writes, &valid))
 	if !valid {
 		t.Fatalf("the model change did not queue and store only alpha for %s %s: %v", kind, id, writes)
+	}
+}
+
+func probeSlowStore(t *testing.T, database *store.Store) {
+	t.Helper()
+	upkeepExec(t, database, `create table test_slow_log (at timestamptz, pid int, app text, op text, query text)`)
+	upkeepExec(t, database, `create function test_slow_store() returns trigger language plpgsql as $$ begin
+		insert into test_slow_log values (clock_timestamp(), pg_backend_pid(), current_setting('application_name'), tg_op, left(regexp_replace(current_query(), '\s+', ' ', 'g'), 160));
+		perform pg_sleep(tg_argv[0]::float8); return null;
+	end $$`)
+	upkeepExec(t, database, `create trigger test_slow_ins after insert on embeddings for each row when (new.embedding is not null) execute function test_slow_store('0.5');
+	create trigger test_slow_upd after update on embeddings for each row when (old.embedding is null and new.embedding is not null) execute function test_slow_store('0.5')`)
+}
+
+func probeSwitchState(t *testing.T, database *store.Store, identity string) {
+	t.Helper()
+	for i := range 24 {
+		var rows, queue, writes, locks []string
+		var lacking int
+		upkeepRequire(t, database.Pool.QueryRow(testwait.Context(t), `select
+			(select count(*) from embeddings where embedding is null or model is distinct from $1),
+			(select coalesce(array_agg(kind || ' ' || right(id, 12) || ' ' || coalesce(right(model, 14), 'none') || ' ' || (embedding is not null) order by kind, id), '{}') from embeddings),
+			(select coalesce(array_agg(kind || ' ' || right(id, 12) || ' due ' || next_attempt_at::time order by next_attempt_at, kind, id), '{}') from embedding_queue),
+			(select coalesce(array_agg(at::time || ' ' || pid || ' ' || op || ' ' || query order by at), '{}') from test_slow_log),
+			(select coalesce(array_agg(distinct l.pid || ' ' || l.locktype || ' since ' || a.xact_start::time || ' ' || left(regexp_replace(a.query, '\s+', ' ', 'g'), 110)), '{}')
+				from pg_locks l join pg_stat_activity a using (pid) where l.locktype = 'advisory' and a.xact_start is not null and a.pid <> pg_backend_pid())`, identity).
+			Scan(&lacking, &rows, &queue, &writes, &locks))
+		t.Logf("probe %d: lacking %d rows %q queue %q locks %q", i, lacking, rows, queue, locks)
+		if lacking == 0 || i == 23 {
+			t.Logf("probe writes: %q", writes)
+			return
+		}
+		upkeepExec(t, database, `select pg_sleep(1)`)
 	}
 }
