@@ -8,9 +8,11 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -843,4 +845,40 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
+}
+
+func TestR3ProofEveryStepOfAStopRunsWhenOneEndsItsGoroutine(t *testing.T) {
+	database := storetest.Open(t)
+	failing := &r3ProofStepTB{TB: t}
+	_, _, _, stop := testserver.NewStoppableTestServer(failing, testserver.TestServerOptions{Store: database})
+	name := database.Pool.Config().ConnConfig.Database
+	if listed := len(testserver.QuietServersOn(name)); listed != 1 {
+		t.Fatalf("the server is listed %d times as a quiet server of its database, want once", listed)
+	}
+	failing.armed.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stop()
+	}()
+	<-done
+	if !failing.ended.Load() {
+		t.Fatalf("no step of the stop called Helper, so none ended its goroutine")
+	}
+	if left := len(testserver.QuietServersOn(name)); left != 0 {
+		t.Errorf("a step of the stop ended its goroutine, and a step registered before it did not run: the server is still listed %d time(s) as a quiet server of its database", left)
+	}
+	t.Logf("a step of the stop ended its goroutine; the server is listed %d time(s) as a quiet server of its database", len(testserver.QuietServersOn(name)))
+}
+
+type r3ProofStepTB struct {
+	testing.TB
+	armed, ended atomic.Bool
+}
+
+func (s *r3ProofStepTB) Helper() {
+	if s.armed.CompareAndSwap(true, false) {
+		s.ended.Store(true)
+		runtime.Goexit()
+	}
 }
