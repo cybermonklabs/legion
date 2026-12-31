@@ -474,7 +474,7 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 	if err := json.Unmarshal(stored, &head); err != nil {
 		return 0, 0, fmt.Errorf("read the event of the park of %s at %d: %w", current.Key, park.Seq, err)
 	}
-	if park.Seq == fact.Seq && !unnamed {
+	if park != nil {
 		return fact.Seq, head.ID, nil
 	}
 	read := func(context.Context, string, int64) (json.RawMessage, bool, error) { return stored, true, nil }
