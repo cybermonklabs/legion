@@ -190,13 +190,24 @@ func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 
 func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
+	return rig.baseMessage(t, session, model.Message{Body: body}, nil)
+}
+
+// baseMessage writes alice's message to session as the build before release 1 does: the message with its event, then
+// attempt 1 with its intent, in one transaction.
+func (rig *relayRig) baseMessage(t *testing.T, session string, message model.Message, quote *string) string {
+	t.Helper()
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	author, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatalf("encode the message's author: %v", err)
 	}
-	id, target := uuid.NewString(), "session:"+session
+	id, target, owner := uuid.NewString(), "session:"+session, "agent:"+session
+	if message.IssueKey != nil {
+		owner = *message.IssueKey
+	}
+	message.ID, message.Author, message.Target = id, alice, &target
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the base's message write: %v", err)
@@ -204,10 +215,13 @@ func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) strin
 	defer func() { _ = tx.Rollback(ctx) }()
 	var created model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("", `insert into messages (id, author, body, target) values ($1, $2, $3, $4)`, id, author, body, target)
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, id, message.IssueKey, author, message.Body, target, message.InReplyTo, message.RepliesToBlock, quote)
 		return rig.broker.QueueAppend(b, model.Event{
-			Type: "message.created", Actor: alice,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: id, Author: alice, Body: body, Target: &target}},
+			IssueKey: message.IssueKey, Type: "message.created", Actor: alice,
+			Payload: model.MessageEventPayload{Message: message},
 		}, func(appended model.Event) { created = appended })
 	}); err != nil {
 		t.Fatalf("write the base's message and its event: %v", err)
@@ -220,7 +234,7 @@ func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) strin
 		)
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
-		id, author, target, created.ID, "agent:"+session, created.Seq, session, model.MessageIdempotencyKey(id, "steer"),
+		id, author, target, created.ID, owner, created.Seq, session, model.MessageIdempotencyKey(id, "steer"),
 	); err != nil {
 		t.Fatalf("write the base's attempt 1 and its intent: %v", err)
 	}
