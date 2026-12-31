@@ -2,8 +2,24 @@
 
 
 dispatch_url() { printf '%s' "$dispatch_base"; }
+dispatch_path() {
+  case $1 in
+    /*) printf '%s' "$1" ;;
+    *) printf '/api/v1/%s' "$1" ;;
+  esac
+}
 dispatch_get() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)$(dispatch_path "$1")"
+}
+dispatch_steps() {
+  local tasks='[]' taken=0 page
+  while :; do
+    page=$(dispatch_get "/api/v2/issues/$1/step-tasks?limit=200&offset=$taken") || return 1
+    tasks=$(jq -cs '.[0] + (.[1].items // [])' <<<"$tasks $page") || return 1
+    taken=$(jq length <<<"$tasks")
+    jq -e --argjson taken "$taken" '(.items | length) > 0 and $taken < .total' <<<"$page" >/dev/null || break
+  done
+  jq -c --arg issue "$1" '{issue: $issue, tasks: .}' <<<"$tasks"
 }
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
@@ -18,9 +34,9 @@ dispatch_human() {
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/v1/$path"
+      --data "$body" "$(dispatch_url)$(dispatch_path "$path")"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$(dispatch_path "$path")"
   fi
 }
 new_issue() {
@@ -28,7 +44,7 @@ new_issue() {
   [ -n "$spec" ] || spec=$(smoke_spec)
   payload=$(jq -cn --arg project "$project" --arg title "$title" --arg parent "$parent" --arg spec "$spec" \
     'if $parent == "" then {project:$project,title:$title,labels:["legion"],spec:$spec,force:true} else {project:$project,title:$title,parent:$parent,force:true} end')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 smoke_spec() {
   printf '%s\n' "## Summary" "" \
@@ -36,7 +52,7 @@ smoke_spec() {
     "## Scope" "" \
     "A review of the pull request may ask for one more line appended to that same file; that is in scope. Nothing else changes."
 }
-set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
+set_status() { dispatch_human PATCH "/api/v2/issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
 
 
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }

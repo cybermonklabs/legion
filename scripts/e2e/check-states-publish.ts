@@ -732,7 +732,7 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
 }
 
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "Each change of a check's state is published.\n\n:::requirement{#r1}\nA state event comes for each change of a check's state.\n:::\n",

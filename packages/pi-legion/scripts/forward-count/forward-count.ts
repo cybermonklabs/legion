@@ -2,13 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type {
-  Comment,
-  IssueCoverage,
-  IssueSteps,
-  MessageRead,
-  StepRecord,
-} from "@legion/contracts";
+import type { Comment, MessageRead, StepRecord } from "@legion/contracts";
+import type { IssueCoverage, PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
@@ -1202,7 +1197,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     const phaseSteps = new Map<string, { issue: string; task: string; record: StepRecord }>();
     const reads = await mapLimit(issues, 8, async (issue) => {
       try {
-        return await dispatch.get<IssueSteps>(`/api/v1/issues/${issue.key}/steps`);
+        return { issue: issue.key, tasks: await issueStepTasks(dispatch, issue.key) };
       } catch (error) {
         cannotRead(project, `the steps of ${issue.key} did not answer: ${messageOf(error)}`);
         return null;
@@ -1210,7 +1205,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     });
     for (const read of reads) {
       if (read === null) continue;
-      for (const task of read.tasks ?? []) {
+      for (const task of read.tasks) {
         const steps = task.steps ?? [];
         for (const record of steps) {
           if (record.kind !== "retro" && record.kind !== "merge") continue;
@@ -1379,7 +1374,7 @@ async function lineOf(input: {
   let requirementIds: string[] | null = null;
   if (kind === "retro") {
     try {
-      const read = await dispatch.get<IssueCoverage>(`/api/v1/issues/${row.issue}/coverage`);
+      const read = await dispatch.get<IssueCoverage>(`/api/v2/issues/${row.issue}/coverage`);
       if (read.requirements === null)
         throw new ReadFailed("the response holds no requirements array");
       requirementIds = read.requirements.map((requirement) => requirement.block_id);
@@ -1464,6 +1459,22 @@ export function buildReturnLine(
     causes: causeRecords(facts, stated),
     answers: [...transcript.answers, ...timeline.items],
   };
+}
+
+async function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTask[]> {
+  const tasks: StepTask[] = [];
+  const limit = 200;
+  let total: number | undefined;
+  for (;;) {
+    const page = await dispatch.get<PageOfStepTask>(
+      `/api/v2/issues/${issue}/step-tasks?limit=${limit}&offset=${tasks.length}`
+    );
+    total ??= page.total;
+    if (page.total !== total) throw new ReadFailed("the list changed between two pages");
+    const items = page.items ?? [];
+    tasks.push(...items);
+    if (items.length === 0 || tasks.length >= total) return tasks;
+  }
 }
 
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {

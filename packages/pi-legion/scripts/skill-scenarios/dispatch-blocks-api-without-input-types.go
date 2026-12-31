@@ -12,7 +12,9 @@ import (
 func skillScenariosReadInput(route string, request *http.Request) (known, untyped bool, err error) {
 	switch route {
 	case "POST /api/v1/issues", "PATCH /api/v1/issues/{key}", "POST /api/v1/issues/{key}/claim",
-		"DELETE /api/v1/issues/{key}/claim", "POST /api/v1/artifacts/{id}/approval-requests":
+		"DELETE /api/v1/issues/{key}/claim", "POST /api/v2/issues", "PATCH /api/v2/issues/{key}",
+		"PUT /api/v2/issues/{key}/claim", "DELETE /api/v2/issues/{key}/claim",
+		"POST /api/v1/artifacts/{id}/approval-requests":
 		return true, true, decodeJSON(request, new(map[string]json.RawMessage))
 	}
 	return false, false, nil
