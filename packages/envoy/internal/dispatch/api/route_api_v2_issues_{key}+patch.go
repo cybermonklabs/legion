@@ -40,8 +40,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
-			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
-			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
+			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
+			"that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
 			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
 			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
 			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
@@ -60,7 +60,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			childReopenRuleText+
 			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
+			"changes nothing appends no event. needs or blocked_by replaces the dependencies that its writer may see, and [] "+
+			"clears them; a dependency on an issue that its writer may not see stays. "+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
 			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
 			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
