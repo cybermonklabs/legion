@@ -229,6 +229,8 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 		name, question, body string
 		status               int
 	}{
+		{"a decline of an open ask that names an edit it never had", matrixAskFollow,
+			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict},
 		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK},
 		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK},
 		{"an answer of an open ask that names a former answer", matrixAskResolveOpen,

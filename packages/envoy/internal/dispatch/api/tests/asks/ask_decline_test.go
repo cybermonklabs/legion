@@ -317,3 +317,102 @@ func TestADeclineOfAReadableOpenApprovalRequestAnswersItsNoteAndIssueStatusCheck
 	}
 	apitest.RequireAskState(t, database, "after the declines of the approval request alice may not read", hiddenApproval, "open")
 }
+
+// openRewordableAsk opens an ask that the asking session can reword, as an agent does between a person's
+// read of the ask and their decline of it.
+func openRewordableAsk(t *testing.T, handler http.Handler, issueKey, question string) apitest.EditableAsk {
+	t.Helper()
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
+		"question": question, "options": []map[string]string{{"label": "HTTP"}, {"label": "MCP"}}, "actor": apitest.SessionActor(),
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("open %q: status=%d body=%s", question, created.Code, created.Body.String())
+	}
+	ask := apitest.DecodeBody[apitest.EditableAsk](t, created)
+	if ask.EditedAt != nil {
+		t.Fatalf("the new ask %q reads edited_at %s, want null", question, *ask.EditedAt)
+	}
+	return ask
+}
+
+func rewordAsk(t *testing.T, handler http.Handler, ask apitest.EditableAsk, question string) apitest.EditableAsk {
+	t.Helper()
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
+		"question": question, "actor": apitest.SessionActor(),
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("reword ask %s: status=%d body=%s", ask.ID, edited.Code, edited.Body.String())
+	}
+	current := apitest.DecodeBody[apitest.EditableAsk](t, edited)
+	if current.EditedAt == nil || ask.EditedAt != nil && *current.EditedAt == *ask.EditedAt {
+		t.Fatalf("the reworded ask %s reads %s, want an edited_at past the version it had", ask.ID, edited.Body.String())
+	}
+	return current
+}
+
+func TestADeclineOnAPIV2ThatNamesTheVersionItReadDeclinesThatVersionAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "DEV", "Declining the version read", "A spec")
+	decline := func(ask string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body["state"], body["reason"] = "declined", "Not mine to decide."
+		return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask+"/state", body, "alice")
+	}
+	resolutions := func(ask string) int {
+		t.Helper()
+		count := 0
+		for _, payload := range apitest.EventPayloads(t, handler, issue.Key, "ask.resolved") {
+			if payload["id"] == ask {
+				count++
+			}
+		}
+		return count
+	}
+	requireDeclined := func(what, ask string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, strings.TrimSpace(response.Body.String()))
+		}
+		apitest.RequireAskState(t, database, what, ask, "resolved")
+		if resolution := apitest.StoredAskResolution(t, database, ask); resolution.Kind != model.AskResolutionDeclined {
+			t.Fatalf("%s: the stored resolution's kind = %q, want declined", what, resolution.Kind)
+		}
+		if count := resolutions(ask); count != 1 {
+			t.Fatalf("%s: ask %s has %d ask.resolved events, want one", what, ask, count)
+		}
+	}
+	requireRefused := func(what, ask string, response *httptest.ResponseRecorder, status int, want apicode.Code) {
+		t.Helper()
+		if code, _ := testserver.RefusalOf(t, response); response.Code != status || code != want.Name() {
+			t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, strings.TrimSpace(response.Body.String()), status, want.Name())
+		}
+		apitest.RequireAskState(t, database, what, ask, "open")
+		if count := resolutions(ask); count != 0 {
+			t.Fatalf("%s: ask %s has %d ask.resolved events, want none", what, ask, count)
+		}
+	}
+
+	never := openRewordableAsk(t, handler, issue.Key, "Which transport, never reworded?")
+	requireRefused("a decline of a never-edited ask that names an edit it never had", never.ID,
+		decline(never.ID, map[string]any{"expected_edited_at": "2026-12-28T00:00:00Z"}), http.StatusConflict, apicode.AskEdited)
+	requireDeclined("a decline of a never-edited ask that names null", never.ID,
+		decline(never.ID, map[string]any{"expected_edited_at": nil}))
+
+	read := openRewordableAsk(t, handler, issue.Key, "Which transport, as the person read it?")
+	first := rewordAsk(t, handler, read, "Which transport, reworded once?")
+	latest := rewordAsk(t, handler, first, "Which transport, reworded twice since the person read it?")
+	requireRefused("a decline that names the unedited version an agent has reworded since", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": nil}), http.StatusConflict, apicode.AskEdited)
+	requireRefused("a decline that names an edit the ask has moved past", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": *first.EditedAt}), http.StatusConflict, apicode.AskEdited)
+	requireRefused("a decline whose expected_edited_at is not a timestamp", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": 7}), http.StatusBadRequest, apicode.InvalidAnswer)
+	requireDeclined("a decline that names the version the ask holds", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": *latest.EditedAt}))
+
+	unnamed := openRewordableAsk(t, handler, issue.Key, "Which transport, declined with no version named?")
+	rewordAsk(t, handler, unnamed, "Which transport, reworded and then declined with no version named?")
+	requireDeclined("a decline that names no version, as each caller did before expected_edited_at", unnamed.ID,
+		decline(unnamed.ID, map[string]any{}))
+}
