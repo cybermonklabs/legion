@@ -90,6 +90,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
   The build service runs the full suite.
+  The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
+  That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
