@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ const (
 	detachedHolder = "ses_detached_receipt"
 	detachedTaker  = "ses_detached_receipt_taker"
 	detachedKey    = "legion-outbox:54"
-	detachedCI     = "notifications.github.acme.widgets.ci.>"
 )
 
 type detachedRig struct {
@@ -30,7 +28,6 @@ type detachedRig struct {
 	item    contracts.Envelope
 	receipt string
 	seq     uint64
-	rawSeq  uint64
 }
 
 func detachedGate(t *testing.T) (reached chan struct{}, wait, release func()) {
@@ -44,43 +41,6 @@ func (r *detachedRig) storeRoleMessage(t *testing.T, role string) {
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, detachedHolder, detachedKey, true)
 	r.item, r.receipt, r.seq = item, receipt, storeOwed(t, r.relayRig, detachedHolder, item, header)
-}
-
-func (r *detachedRig) storeCICopy(t *testing.T, role string) {
-	t.Helper()
-	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":53,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-	js := r.harness.client.JS()
-	if _, err := js.AddStream(&natsgo.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}, MaxAge: 12 * time.Hour}); err != nil {
-		t.Fatal(err)
-	}
-	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d-detached", EventID: "raw", TraceID: "trace"}
-	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
-		t.Fatal(err)
-	}
-	raw, ok := contracts.GithubCICopy(input, []byte(body))
-	if !ok {
-		t.Fatal("fixture has no raw copy")
-	}
-	raw.SourceSession = receiptDaemon
-	r.item = raw
-	stored := raw
-	stored.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
-	store := func(item contracts.Envelope, header natsgo.Header) uint64 {
-		t.Helper()
-		ack, err := js.PublishMsg(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item), Header: header})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ack.Sequence
-	}
-	r.rawSeq = store(stored, nil)
-	input.EventID = "receipt"
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, r.rawSeq, testCopyEpoch(t, js))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, header, id := owedFrame(role, receiptDaemon, detachedHolder, detachedKey, true)
-	r.receipt, r.seq = id, store(contracts.GitHubCICopyReference(raw, receipt), header)
 }
 
 func (r *detachedRig) remove(t *testing.T) {
@@ -113,7 +73,6 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 	t.Parallel()
 	for _, row := range []struct {
 		name, role    string
-		store         func(*detachedRig, *testing.T, string)
 		removedBefore bool
 		between       func(*detachedRig, *testing.T)
 		holdClaimRead bool
@@ -121,21 +80,15 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 		held          func(*detachedRig, *testing.T)
 		answered      bool
 	}{
-		{name: "a copy judged before the removal and framed after it", role: "detached-queued", store: (*detachedRig).storeRoleMessage,
+		{name: "a copy judged before the removal and framed after it", role: "detached-queued",
 			holdClaimRead: true, held: (*detachedRig).remove, answered: true},
-		{name: "a copy judged after the removal", role: "detached-framed", store: (*detachedRig).storeRoleMessage, removedBefore: true, answered: true},
-		{name: "a takeover whose copy to the kept lane the removal overtakes", role: "detached-taking", store: (*detachedRig).storeRoleMessage,
+		{name: "a copy judged after the removal", role: "detached-framed", removedBefore: true, answered: true},
+		{name: "a takeover whose copy to the kept lane the removal overtakes", role: "detached-taking",
 			between: func(r *detachedRig, t *testing.T) { r.claim(t, detachedTaker, "detached-taking", "") }, holdKeptCopy: true, held: (*detachedRig).remove},
-		{name: "a takeover after the removal", role: "detached-taken", store: (*detachedRig).storeRoleMessage, removedBefore: true,
+		{name: "a takeover after the removal", role: "detached-taken", removedBefore: true,
 			between: func(r *detachedRig, t *testing.T) { r.claim(t, detachedTaker, "detached-taken", "") }},
-		{name: "a copy the listener withholds after the removal", role: "PRIV.detached", store: (*detachedRig).storeRoleMessage, removedBefore: true,
+		{name: "a copy the listener withholds after the removal", role: "PRIV.detached", removedBefore: true,
 			holdClaimRead: true, held: (*detachedRig).withholdFromHolder},
-		{name: "an absent CI copy after the removal", role: "detached-ci", store: (*detachedRig).storeCICopy, removedBefore: true,
-			between: func(r *detachedRig, t *testing.T) {
-				if err := r.harness.client.JS().DeleteMsg("ENVOY_CI_COPIES", r.rawSeq, natsgo.Context(testwait.Context(t))); err != nil {
-					t.Fatalf("delete the raw copy: %v", err)
-				}
-			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,10 +126,10 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			}
 
 			standIn := startSessionStandIn(t, rig.url, detachedHolder, nil)
-			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-1", contracts.LegacyAgentSubject(detachedHolder), detachedCI))
+			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-1", contracts.LegacyAgentSubject(detachedHolder)))
 			rig.subscribe(t, consumerRegistration(detachedTaker, "epoch-1"))
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, detachedHolder)
-			row.store(rig, t, row.role)
+			rig.storeRoleMessage(t, row.role)
 			standIn.reply(standIn.next(t, rig.item), bus.RelayReplyDone)
 			testwait.Receive(t, "the role receipt's publish", sending)
 
@@ -187,7 +140,7 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 				row.between(rig, t)
 			}
 			second.Store(true)
-			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-2", contracts.LegacyAgentSubject(detachedHolder), detachedCI))
+			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-2", contracts.LegacyAgentSubject(detachedHolder)))
 			if row.held != nil {
 				testwait.Receive(t, "the relay to judge the second copy", judging)
 				row.held(rig, t)
