@@ -129,7 +129,6 @@ import {
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
-  listenerRoleKey,
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
@@ -255,7 +254,6 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "./legion-phase-hook"
-import { refuseLegionRoleMove } from "./legion-role-claim"
 import {
   answerLegionTool,
   LEGION_TOOL_NAME,
@@ -360,7 +358,7 @@ function undefinedOnUnparseable(error: unknown): undefined {
 }
 
 const sameRole = (role: string, other: string | undefined): boolean =>
-  other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
+  other !== undefined && role === other
 
 export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as const
 
@@ -4239,7 +4237,7 @@ function installRoleRecord(
     const earlier = await readPersistedRole(file).catch(undefinedOnUnparseable)
     if (
       earlier !== undefined &&
-      earlier.client_instance_id !== own &&
+      earlier.client_instance_id === own &&
       !sameRole(earlier.role, role) &&
       mayActOnRoleRecord(earlier.client_instance_id, own, holdsOwnRole())
     ) {
@@ -4260,6 +4258,7 @@ function installRoleRecord(
   const takeRole = async (role: string): Promise<void> => {
     if (vars.shuttingDown) return
     await moveToRole(role, options.clientInstanceID, true)
+    vars.roleTransferFrom = undefined
     await giveBackLeft()
   }
 
@@ -4310,11 +4309,6 @@ function installRoleRecord(
         role,
         `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
       )
-      const refused = await olderRecord()
-      if (refused !== undefined) {
-        const { record } = refused
-        await giveBack({ ...record, left_by: record.client_instance_id })
-      }
       await returnToLeftRole(role)
       await removeRoleRecord(file)
       return undefined
@@ -4323,7 +4317,7 @@ function installRoleRecord(
     const released = await moveToRole(role, asked.client_instance_id, claim.claimed)
     if (released !== undefined && toldRole !== role) {
       toldRole = role
-      tellOfRole(role, heldRoleText(role, undefined))
+      tellOfRole(role, heldRoleText(role, released))
     }
     if (!claim.claimed) return "pending"
     await removeRoleRecord(file)
@@ -4343,7 +4337,7 @@ function installRoleRecord(
     try {
       settled = await claimAskedRole(previousSessionID)
     } catch (error) {
-      await restoreHeld()
+      restoredRole = undefined
       throw error
     }
     settled ??= await restoreHeld()
@@ -4864,6 +4858,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
         await transferRole()
+        await giveBackLeft()
         await syncRegisteredInterests()
       })
       vars.registrationFailed = false
@@ -4917,7 +4912,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   })
   await serialized(async () => {
     await restoreStartRole({ identity, vars, restoreRole, sessionStderr })
-    await giveBackLeft()
   })
   for (const prune of [
     staleHandoffPrune({ options }),
@@ -5291,7 +5285,6 @@ export async function executeEnvoyTool(
     case EnvoyToolOperation.setRole: {
       const args = parseArguments(spec, input)
       refuseClaimWhileStopping(runtime.session, args.role)
-      refuseLegionRoleMove(runtime.session, args.role)
       const sessionID = identity.id
       return await runtime.session.whileClaiming(args.role, async (released) => {
         const result = await runtime.client.setRole({
