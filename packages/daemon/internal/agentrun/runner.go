@@ -177,6 +177,7 @@ type runner struct {
 	deaf         bool
 	failed       *turn
 	ended        []journal.End
+	lostWork     bool
 	unshown      map[string]*turn
 	untaken      map[string]bool
 	passed       map[string]bool
@@ -281,6 +282,7 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
+	r.lostWork = r.journal.LostWork(r.settings.Conversation)
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -358,10 +360,16 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 }
 
 func (r *runner) goOn() error {
-	if r.session == nil || r.closing || !r.free() || !r.owes() {
+	if r.session == nil || r.closing || !r.free() {
 		return nil
 	}
-	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	if r.owes() {
+		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	}
+	if _, owed := r.journal.Owed(); r.lostWork && !owed {
+		return r.begin(journal.KindWork, "", lostWorkPrompt(r.hasTask()))
+	}
+	return nil
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
