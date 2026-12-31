@@ -309,8 +309,12 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if l.silent.CompareAndSwap(true, false) {
 		close(l.asked)
-		<-l.hangsUp
-		return nil, errors.New("the broker hung up")
+		select {
+		case <-l.hangsUp:
+			return nil, errors.New("the broker hung up")
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -320,6 +324,9 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 // broker's kept answer, or that holds its issue for as long as a broker says nothing. An outage is no
 // end: it is answered 503 and stores nothing, and the same keyed request is stored once the broker
 // answers again.
+//
+// Each row goes on once a connection of the request itself waits behind the held lock: the server's
+// own work and the request's admission wait for locks too.
 func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
 	const token, keptFor = "a-token-behind-a-lock", oauthwire.MaxValidFor - time.Second
@@ -357,7 +364,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 			line := &brokerLine{asked: make(chan struct{}), hangsUp: make(chan struct{})}
 			hangUp := sync.OnceFunc(func() { close(line.hangsUp) })
 			testcleanup.Add(t, hangUp)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) {
 				options.Now, options.HTTP = fake.Now, &http.Client{Transport: line}
 			})
 			caller := testserver.NewBrokerCaller(t)
@@ -378,8 +385,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 				fake.Advance(row.admitted)
 			}
 			hold := apitest.HoldIssueElsewhere(t, rig.Database, issue)
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			apitest.AwaitLockWaiters(t, rig.Database, 1)
+			answer := apitest.StartBehind(t, rig.Handler, write(), hold)
 			if row.admitted == 0 {
 				row.end(t, rig, line)
 			}
@@ -433,7 +439,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 		t.Run(fmt.Sprintf("revoked: %t", revoked), func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
-			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) { options.Now = fake.Now })
 			rig.SaySession(token, project, apitest.BrokerTestSession)
 			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
 			write := func() *http.Request {
@@ -449,8 +455,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 			}
 			binding := lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "the controller's binding", Step: "binding"},
 				`select 1 from project_controllers where project_key = $1 for update`, project)
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			apitest.AwaitLockWaiters(t, rig.Database, 1)
+			answer := apitest.StartBehind(t, rig.Handler, write(), binding)
 			if revoked {
 				rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
 			}

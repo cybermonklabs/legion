@@ -117,6 +117,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -326,8 +327,8 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations, then migrated where it is not nil, and then each of
-// templateSteps, in order (runTemplateSteps).
+// migrateTemplate runs this tree's migrations, calls migrated if set, then runs the template
+// steps and loads facts.HandWrittenRows, which the templates of an older schema cannot hold.
 func migrateTemplate(ctx context.Context, database *store.Store, migrated func(context.Context, *store.Store)) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
@@ -335,7 +336,13 @@ func migrateTemplate(ctx context.Context, database *store.Store, migrated func(c
 	if migrated != nil {
 		migrated(ctx, database)
 	}
-	return runTemplateSteps(ctx, database)
+	if err := runTemplateSteps(ctx, database); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+		return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
+	}
+	return nil
 }
 
 var openMigrated func(ctx context.Context, database *store.Store)
@@ -1061,6 +1068,14 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeBuilt(built, end, bounded)
 	}, nil)
+}
+
+// OpenSnapshot clones a prepared template on the test server and drops the writable clone
+// after t ends. The caller selects the template that matches the test's inputs.
+func OpenSnapshot(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
 }
 
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a

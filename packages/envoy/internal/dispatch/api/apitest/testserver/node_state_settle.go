@@ -37,7 +37,7 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Settled by whom", "spec": "An opening paragraph.\n",
 	})
 	if created.Code != http.StatusCreated {
