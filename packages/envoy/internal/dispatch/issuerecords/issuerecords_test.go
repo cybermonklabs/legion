@@ -397,7 +397,7 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		{
 			name: "a result that a hidden issue recorded", eventType: "result.recorded",
 			stored: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
-			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`,
+			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves"}`,
 		},
 		{
 			name: "a document by agents of a hidden and a visible project", eventType: "artifact.created",

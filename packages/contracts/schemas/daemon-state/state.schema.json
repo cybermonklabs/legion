@@ -4121,6 +4121,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "pane": {
           "type": "string"
         },
