@@ -204,7 +204,7 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 				was.DispatchStatus != "in_progress" || was.LastDispatchSeq != 3 || was.StoppedBy != "" || !was.Slot {
 				t.Fatalf("the level read changed %s from %+v to %+v, want running at revision 3 with its slot", backlogStopRoot, was, afterRead)
 			}
-			answer, err := rig.operatorGiveUps(t).Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+			answer, err := rig.operatorGiveUps(t, true).Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
 			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
 				t.Fatalf("the replay of the old Backlog answered %+v (%v), want it applied with no record left", answer, err)
 			}
@@ -219,64 +219,98 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	}
 }
 
-func (r *issueReconcileRig) release(t *testing.T) {
+func holdNativeTodoForReplay(t *testing.T, rig *backlogStopRig) record.IntakeFailure {
 	t.Helper()
-	position := heldPosition(r.w.admission, 1<<40)
-	position.Source = dispatchSourceOf(t, r.w.consumers)
-	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release", position, r.w.handlers...); err != nil {
-		t.Fatalf("release the hold: %v", err)
+	done := rig.storeGiveUp(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus)), 11)
+	rig.storeGiveUp(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo")), 12)
+	rig.leaveUnread(t)
+	listed, err := rig.client.ListIssues(t.Context(), "CAPTURE", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	if _, left, err := rig.w.reconcileListing(t.Context(), listed, nil, false, nil); err != nil || len(left) != 0 {
+		t.Fatalf("recover the current Dispatch listing: left %v, error %v", left, err)
+	}
+	if !rig.w.admission.HoldsIssue(backlogStopRoot) {
+		t.Fatalf("the recovery listing held no newer row for %s while its consumer was behind", backlogStopRoot)
+	}
+	return done
 }
 
-func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
+func releaseNativeReplayHold(t *testing.T, rig *backlogStopRig) {
 	t.Helper()
-	done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }), 12)
-	rig.leaveUnread(t)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	if !rig.w.admission.HoldsIssue(reconcileRunning) {
-		t.Fatalf("admission holds no row of %s after the give-up's read, so this case decides nothing", reconcileRunning)
+	_, target := rig.w.admission.HoldBarrier()
+	run, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- rig.w.consumers.Run(run, rig.w.handlers...) }()
+	defer func() {
+		cancel()
+		if err := testwait.Receive(t, "the Dispatch consumer to end", done); err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}()
+	var reached intake.DispatchConsumerPosition
+	testwait.Eventually(t, "the consumer to reach the held Dispatch listing", func() bool {
+		position, err := rig.w.consumers.DispatchPosition(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reached = position
+		return position.Reached(target)
+	})
+	if _, err := intake.ApplyFact(t.Context(), rig.w.pool, "dispatch", "native-replay-release", reached, rig.w.handlers...); err != nil {
+		t.Fatalf("release the held row with the consumer's position: %v", err)
 	}
-	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
-	return done
+	rig.settle(t)
+	settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
 }
 
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
-		done := heldDone(t, control)
-		if answer := control.replayOf(t, done, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
-			t.Fatalf("the control's replay of the done answered %+v, want it applied", answer)
+		control := newBacklogStopRig(t, true)
+		holdNativeTodoForReplay(t, control)
+		done := control.storeGiveUp(t, control.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus)), 13)
+		answer, err := control.operatorGiveUps(t, false).Replay(t.Context(), record.IntakeSelector{ID: done.ID}, "operator")
+		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+			t.Fatalf("the control's replay of current Done answered %+v (%v), want it applied", answer, err)
 		}
-		if got := viewOf(t, control.w.pool, reconcileRunning); got.Phase == phase.Implementing {
-			t.Fatalf("%s after the control's replay of the done = %+v, want it closed: the control cannot fail", reconcileRunning, got)
+		if got := backlogStopViewOf(t, control.w.pool, backlogStopRoot); got.Phase == phase.Implementing || got.DispatchStatus != record.DoneStatus {
+			t.Fatalf("%s after the control's replay of current Done = %+v, want it closed", backlogStopRoot, got)
 		}
 	})
 
-	rig := newIssueReconcileRig(t)
-	done := heldDone(t, rig)
-	answer := rig.replayOf(t, done, true)
-	if got := answer.Replayed[0]; got.Outcome != intake.ReplayFailed || answer.Remaining != 1 ||
-		!strings.Contains(got.Error, (&intake.ReplayHeldError{Issue: reconcileRunning}).Error()) {
-		t.Fatalf("the replay of the done during the hold answered %+v, want it failed on the hold of %s with the give-up left open", answer, reconcileRunning)
+	rig := newBacklogStopRig(t, true)
+	done := holdNativeTodoForReplay(t, rig)
+	operator := rig.operatorGiveUps(t, true)
+	selector := record.IntakeSelector{ID: done.ID}
+	answer, err := operator.Replay(t.Context(), selector, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayFailed ||
+		answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, (&intake.ReplayHeldError{Issue: backlogStopRoot}).Error()) {
+		t.Fatalf("the replay of Done during the hold answered %+v (%v), want it refused on the held row and left open", answer, err)
 	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
-		t.Fatalf("%s after the replay during the hold = %+v, want it at work as it stood", reconcileRunning, got)
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.Phase != phase.Implementing ||
+		got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
+		t.Fatalf("%s after the replay during the hold = %+v, want it at work as it stood", backlogStopRoot, got)
 	}
 
-	rig.release(t)
+	releaseNativeReplayHold(t, rig)
 	kept := func(what string) {
 		t.Helper()
-		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
-			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || !got.Slot {
-			t.Fatalf("%s after %s = %+v, want it at work with Dispatch's todo recorded at 3 and its status kept", reconcileRunning, what, got)
+		if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.Phase != phase.Implementing || got.Status != "in_progress" ||
+			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || !got.Slot || got.StoppedBy != "" {
+			t.Fatalf("%s after %s = %+v, want it at work with Dispatch's Todo recorded at revision 3", backlogStopRoot, what, got)
 		}
 	}
+	if rig.w.admission.HoldsIssue(backlogStopRoot) {
+		t.Fatalf("%s still has a held row after the consumer reached the listing", backlogStopRoot)
+	}
 	kept("the release")
-	rig.replay(t, done)
-	kept("the replay of the done after the release")
+	answer, err = operator.Replay(t.Context(), selector, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+		t.Fatalf("replay after the release answered %+v (%v), want it applied without replacing the newer row", answer, err)
+	}
+	kept("the replay of Done after the release")
 }
 
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {

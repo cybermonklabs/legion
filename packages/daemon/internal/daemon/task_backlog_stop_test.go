@@ -445,12 +445,13 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
 		StreamSeq: seq, StoredAt: now.Add(-3 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: eventID}
 	var given record.IntakeFailure
+	records := record.NewStore()
 	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := r.w.records.NoteFailure(ctx, tx, message, 21, "the handler failed", now.Add(-2*time.Hour))
+		failure, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", now.Add(-2*time.Hour))
 		if err != nil {
 			return err
 		}
-		given, _, err = r.w.records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the handler failed", now.Add(-time.Hour))
+		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the handler failed", now.Add(-time.Hour))
 		return err
 	}); err != nil || given.ID == 0 {
 		t.Fatalf("record the give-up of %s: id %d, error %v", eventID, given.ID, err)
@@ -458,13 +459,15 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 	return given
 }
 
-func (r *backlogStopRig) operatorGiveUps(t *testing.T) *intake.GiveUps {
+func (r *backlogStopRig) operatorGiveUps(t *testing.T, held bool) *intake.GiveUps {
 	t.Helper()
 	records := r.w.consumers.Records()
 	records.Spec.ReadDispatchEvent = r.client.IssueEvent
 	records.Spec.PrepareRepository = r.w.prepareRepository
 	r.w.taskIssues.configureIntake(&records.Spec)
-	records.Held = r.w.admission.HoldsIssue
+	if held {
+		records.Held = r.w.admission.HoldsIssue
+	}
 	giveUps, err := intake.NewGiveUps(records, r.w.handlers...)
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +480,7 @@ func checkNativeOperatorReplayAppliesCurrentBacklog(t *testing.T) {
 	rig := newBacklogStopRig(t, true)
 	backlog := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 	given := rig.storeGiveUp(t, backlog, 11)
-	operator := rig.operatorGiveUps(t)
+	operator := rig.operatorGiveUps(t, true)
 	selector := record.IntakeSelector{ID: given.ID}
 	answer, err := operator.Replay(t.Context(), selector, "operator")
 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
@@ -538,12 +541,12 @@ func TestANativeOperatorReplayKeepsAnUnsettledGiveUp(t *testing.T) {
 				wantError = "the issue worker could not queue"
 			}
 			selector := record.IntakeSelector{ID: given.ID}
-			answer, err := rig.operatorGiveUps(t).Replay(t.Context(), selector, "operator")
+			answer, err := rig.operatorGiveUps(t, true).Replay(t.Context(), selector, "operator")
 			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayFailed ||
 				answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, wantError) {
 				t.Fatalf("operator replay of %d = %+v, error %v, want a failure containing %q and one give-up left", given.ID, answer, err, wantError)
 			}
-			records, err := store.ReadOnly(t.Context(), rig.w.pool, "read the replay's give-up", rig.w.records.IntakeRecords)
+			records, err := store.ReadOnly(t.Context(), rig.w.pool, "read the replay's give-up", record.NewStore().IntakeRecords)
 			if err != nil || !slices.ContainsFunc(records, func(row record.IntakeFailure) bool {
 				return row.ID == given.ID && row.ClosedAt.IsZero() && row.ReplayClaimedAt.IsZero()
 			}) {
