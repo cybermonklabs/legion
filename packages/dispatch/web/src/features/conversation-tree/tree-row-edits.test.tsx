@@ -4,6 +4,7 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1136,9 +1137,16 @@ for (const { kind, row: id } of EDITS) {
       expect(unsentLines("bob"), "another person").toEqual([]);
       await tree.user.keyboard("{Escape}");
       await waitFor(() => expect(server.sent).toHaveLength(1));
-      const pressed = Date.now();
-      await act(async () => lineSavesAnswered(READER.id));
-      expect(Date.now() - pressed, "no answer").toBeGreaterThanOrEqual(LINE_SAVES_MS);
+      await onFakeClock(async () => {
+        let ended = false;
+        void lineSavesAnswered(READER.id)?.then(() => {
+          ended = true;
+        });
+        await tick(LINE_SAVES_MS - 100, 50);
+        expect(ended, "the wait ended before its two seconds").toBe(false);
+        await tick(200, 50);
+        expect(ended, "the wait went on after its two seconds").toBe(true);
+      });
       expect(unsentLines(READER.id), "still on its way").toEqual(asked);
       const answered = lineSavesAnswered(READER.id);
       await act(async () => held.reject(new SendStoppedError()));

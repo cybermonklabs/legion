@@ -541,9 +541,11 @@ for (const what of ["a new line", "an edit"] as const) {
       else rewrite(alice.view, key, "The words.");
       await waitFor(() => expect(sent).toHaveLength(before + 1));
       alice.view.unmount();
-      late.reject(new SendStoppedError());
-      state.answer = () => Promise.resolve({ id: "c1" });
-      await Bun.sleep(2_500);
+      await onFakeClock(async () => {
+        late.reject(new SendStoppedError());
+        state.answer = () => Promise.resolve({ id: "c1" });
+        await tick(2_500);
+      });
       expect(sent).toHaveLength(before + 1);
 
       const again = open("alice");
