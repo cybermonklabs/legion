@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -150,22 +151,61 @@ func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
 	return signed, nil
 }
 
+const dispatchCredentialFileLimit = 64 << 10
+
+var (
+	errDispatchFileNotRegular = errors.New("not a regular file")
+	errDispatchFileTooLarge   = fmt.Errorf("over %d bytes", dispatchCredentialFileLimit)
+)
+
+var dispatchFileErrnos = []struct {
+	errno syscall.Errno
+	name  string
+}{
+	{syscall.ENOENT, "ENOENT"}, {syscall.EACCES, "EACCES"}, {syscall.EPERM, "EPERM"}, {syscall.EISDIR, "EISDIR"},
+	{syscall.ENOTDIR, "ENOTDIR"}, {syscall.ELOOP, "ELOOP"}, {syscall.ENAMETOOLONG, "ENAMETOOLONG"},
+}
+
 func readDispatchCredentialFile(setting, path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := readDispatchFile(path)
 	if err == nil {
 		return strings.TrimFunc(string(data), dispatchSpace), nil
 	}
 	code := "an error"
-	for errno, name := range map[syscall.Errno]string{
-		syscall.ENOENT: "ENOENT", syscall.EACCES: "EACCES", syscall.EPERM: "EPERM", syscall.EISDIR: "EISDIR",
-		syscall.ENOTDIR: "ENOTDIR", syscall.ELOOP: "ELOOP", syscall.ENAMETOOLONG: "ENAMETOOLONG",
-	} {
-		if errors.Is(err, errno) {
-			code = name
-			break
+	switch {
+	case errors.Is(err, errDispatchFileNotRegular), errors.Is(err, errDispatchFileTooLarge):
+		code = err.Error()
+	default:
+		for _, known := range dispatchFileErrnos {
+			if errors.Is(err, known.errno) {
+				code = known.name
+				break
+			}
 		}
 	}
 	return "", fmt.Errorf("%s names a file which could not be read (%s)", setting, code)
+}
+
+func readDispatchFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case info.IsDir():
+		return nil, syscall.EISDIR
+	case !info.Mode().IsRegular():
+		return nil, errDispatchFileNotRegular
+	}
+	data, err := io.ReadAll(io.LimitReader(file, dispatchCredentialFileLimit+1))
+	if err == nil && len(data) > dispatchCredentialFileLimit {
+		return nil, errDispatchFileTooLarge
+	}
+	return data, err
 }
 
 func dispatchSpace(r rune) bool {
