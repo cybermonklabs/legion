@@ -1807,7 +1807,11 @@ for (const site of ["Review panel", "Thread"] as const) {
           "the owner read left the dialog open"
         ).toBeNull()
       );
-      expect(document.activeElement, `the owner read returned ${site}'s focus`).toBe(document.body);
+      await waitFor(() =>
+        expect(document.activeElement, `the owner read returned ${site}'s focus`).toBe(
+          document.body
+        )
+      );
     } finally {
       fixture.restore();
     }
