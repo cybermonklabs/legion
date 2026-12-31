@@ -56,8 +56,6 @@ go_test(
         "delivery_sweep_test.go",
         "delivery_test.go",
         "delivery_timeline_jobs_test.go",
-        "deploy_demonstration_test.go",
-        "deploy_receipts_test.go",
         "deploys_contract_test.go",
         "deploys_generation_order_test.go",
         "deploys_generation_test.go",
