@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,9 @@ func (r Reply) decides() bool {
 // variable: a package variable reads the file as the test binary loads, and a binary that runs where the file is not
 // then fails before it lists or runs any test.
 func Example(name string) Reply {
+	if !flag.Parsed() {
+		panic(fmt.Sprintf("the shared example %q is read before any test runs: read it in the test that needs it", name))
+	}
 	for _, example := range examples() {
 		if example.Codec == "send_answer" && example.Name == name {
 			answer, err := native.DecodeRoleSendAnswer(example.Body)
