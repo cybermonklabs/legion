@@ -2090,10 +2090,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 // addPrimaryDocumentAuthors delivers a person's comment, its edit or its delete, on an issue
 // with no route and no session claimant (takesPrimaryAuthors) to every session the issue's
 // primary document credits, each on its own topic: a session that writes an issue's spec
-// without a claim still hears the comments on it. A person's question in the issue's tree that names
-// nobody to answer it reaches those sessions on the same terms, and a person's change of the tree's
-// nodes reaches them whatever route or claimant the issue has (recipients.SpecCreditsBesideHolder).
-// Which thread the comment is in matters for one
+// without a claim still hears the comments on it. A person's question to the issue's agents
+// reaches them alike, and a change of the issue's requirements and checks whatever the issue's
+// routing (recipients.TellsSpecCredits). Which thread the comment is in matters for one
 // thing alone: a comment in an ask's thread, or a reply, reaches those sessions too, but not a
 // session that left the comment's thread (threadLeave), unless a mention of the comment decides
 // that session's copy, since leaving a thread stops what its replies owe the writers of the
@@ -2152,9 +2151,7 @@ func mentionOutcomesOf(event model.Event, look lookup) (mentionOutcomes, error) 
 func eventThread(event model.Event) string {
 	comment, _ := commentOf(event)
 	return recipients.EventThread(event.Type, recipients.Payload{
-		ID:      comment.ID,
-		AskID:   textOf(comment.AskID),
-		ReplyTo: textOf(comment.ReplyTo),
+		ID: comment.ID, AskID: textOf(comment.AskID), ReplyTo: textOf(comment.ReplyTo),
 	})
 }
 

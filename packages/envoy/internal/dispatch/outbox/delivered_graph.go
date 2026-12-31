@@ -355,8 +355,8 @@ func mentionReached(event model.Event) (deliveredMention, bool) {
 		return deliveredMention{}, false
 	}
 	reached := deliveredMention{
-		comment: receipt.CommentID, target: receipt.Target, attempt: receipt.Attempt,
-		session: strings.TrimSpace(textOf(receipt.SessionID)),
+		comment: receipt.CommentID, target: receipt.Target,
+		attempt: receipt.Attempt, session: strings.TrimSpace(textOf(receipt.SessionID)),
 	}
 	return reached, reached.comment != "" && reached.session != ""
 }

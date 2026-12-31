@@ -241,6 +241,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 
 	full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.CutHorizonRead(t, fake, f.Handler,
 		"/api/v1/agents/"+apitest.AnswersSession+"/answers", fmt.Sprintf("the full read while event %d is open", low)))
+	if full.Cursor != "" {
+		t.Fatalf("the full read while event %d is open carries cursor %q, want none: its list can hold what committed behind that event", low, full.Cursor)
+	}
 
 	changed := func(read displaymodel.SessionAnswersChanges) []model.SessionAnswerRef {
 		t.Helper()
@@ -268,15 +271,15 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, next.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
 	}
-	if full.Cursor != "" || full.Total != 2 {
-		t.Fatalf("the full read while event %d was open lists %d items with cursor %q, want both comments and no cursor", low, full.Total, full.Cursor)
+	if full.Total != 2 {
+		t.Fatalf("the full read while event %d was open lists %d items, want both comments", low, full.Total)
 	}
-	settled := f.List(t, apitest.AnswersSession, "")
-	if settled.Cursor == "" || settled.Total != 2 {
-		t.Fatalf("the full read once event %d has committed lists %d items with cursor %q, want both comments and a cursor", low, settled.Total, settled.Cursor)
+	full = f.List(t, apitest.AnswersSession, "")
+	if full.Cursor == "" || full.Total != 2 {
+		t.Fatalf("the full read once event %d has committed lists %d items with cursor %q, want both comments and a cursor", low, full.Total, full.Cursor)
 	}
-	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, settled.Cursor)); len(got) != 0 {
-		t.Fatalf("the after read from the full read's cursor answered %+v again, want nothing", got)
+	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the cursor of a full read once event %d has committed answered %+v, want nothing", low, got)
 	}
 }
 

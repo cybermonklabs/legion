@@ -6,6 +6,15 @@ body: |-
   events in bounded pages below the safe event horizon, and a transactional bridge copies older
   publishers' writes.
 
+  With either value of `DISPATCH_RECIPIENTS_AT_COMMIT`, an edit of a comment waits for a mention of
+  it that is still being sent, where the mentioned session left the thread or only wrote the
+  document of an issue that another session claims. The session gets the edit if that mention
+  fails, and nothing more if it arrives. On the release before, an edit read during such a mention
+  did not reach the session.
+
+  An after read of an agent's answers refuses a cursor after which the caller gained a project with
+  `409 ANSWERS_CURSOR_STALE`, and the full read that follows lists what the project held already.
+
   This release keeps legacy delivery columns synchronized for rolling builds and image rollback.
   State-only settlement is prepared behind a later release gate; it is not activated by this
   release. The store README records the required release spacing, rollback reconciliation and

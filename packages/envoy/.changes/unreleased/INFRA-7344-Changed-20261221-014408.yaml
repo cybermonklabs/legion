@@ -7,8 +7,8 @@ body: |-
   new table `event_recipients`, in its own transaction: the
   issue's route, the issue's session claimant, the authors of the issue's primary document and a
   document's credits, a thread's members, a thread root's and a replied message's author, the
-  session that a follow or a subscription change names, the session that wrote each node a
-  person's `node.changed` names, an ask's followers, an answer's parties,
+  authors of the requirements and checks that a person changed, the
+  session that a follow or a subscription change names, an ask's followers, an answer's parties,
   the previous claimant and, for a `controller.feed`, its project's controller role. A role is
   recorded as the role, and its holder is still resolved when the copy is delivered. A session's
   row also records whether the event reaches it because it follows the comment's thread, which the
@@ -20,11 +20,6 @@ body: |-
   longer changes who receives a marked event. An event written with the setting off, or by a server
   of the release before, has no mark: the outbox chooses its recipients as before, and records each one that a copy
   reached as a row.
-
-  With either value of the setting, an edit of a comment waits for a mention of it that is still
-  being sent, where the mentioned session left the thread or only wrote the document of an issue
-  that another session claims. The session gets the edit if that mention fails, and nothing more if
-  it arrives. On the release before, an edit read during such a mention did not reach the session.
 
   For a marked event, a route that does not parse, or a session longer than 1,905 bytes (the longest
   session id Envoy holds), gets no row and no copy and holds back none of the event's other copies.
@@ -68,13 +63,12 @@ body: |-
   the present that names no `max_chars` waits up to a second for the event log's horizon and, where
   the wait proves it, takes its list and its cursor from one snapshot; otherwise it answers its
   present list with no cursor. An after read names what changed in the session's 7-day list and
-  removes only what the list held at the earlier cursor. A cursor after which the caller gained a
-  project is refused with `409 ANSWERS_CURSOR_STALE`, and the full read that follows lists what the
-  project held already. The read's opaque cursors identify these membership rules. This build
-  refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server refuses this build's
-  cursor with `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the
-  full list and replaces its cached items and cursor. Alternating builds can require repeated full
-  reads. The agent host already requests full lists with `maxChars`.
+  removes only what the list held at the earlier cursor. Its opaque cursors identify these
+  membership rules. This build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an
+  older server refuses this build's cursor with `400 INVALID_QUERY`. After either
+  incompatible-cursor refusal, a consumer reads the full list and replaces its cached items and
+  cursor. Alternating builds can require repeated full reads. The agent host already requests full
+  lists with `maxChars`.
 
   A catch-up pass, at boot and every 5 seconds in each process whose roles include `api`, writes
   the rows of what a server before this release published, from a cursor kept in

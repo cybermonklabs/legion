@@ -169,7 +169,6 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	seedLargeSpec(t, database, "PP-2")
 	deepest := seedWideThread(t, database, "PP-1", spec)
 	seedCrowd(t, database, "PP-2")
-	settleStatistics(t, database)
 	person := model.Actor{Kind: "user", ID: "alice"}
 	writes := map[string]model.Event{
 		replyWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: model.CommentEventPayload{Comment: model.Comment{

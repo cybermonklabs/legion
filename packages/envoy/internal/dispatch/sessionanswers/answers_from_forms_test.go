@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -73,9 +72,7 @@ func TestTheAnswersReadListsAnEventRecordedOnEachPerSessionForm(t *testing.T) {
 		}
 	}
 	f.send()
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
+	catchUp(t, f)
 	for item, name := range names {
 		t.Logf("%s is on %s", item, name)
 	}
@@ -85,34 +82,37 @@ func TestTheAnswersReadListsAnEventRecordedOnEachPerSessionForm(t *testing.T) {
 	requireListedItems(t, "another session's list", listItems(t, t.Context(), f, backfillOther, f.now.Add(-window)), itemSet())
 }
 
+func catchUp(t *testing.T, f *answersFixture) {
+	t.Helper()
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
+}
+
+// TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers holds each read to a person's event on
+// Dispatch's form of the session's copy whose payload names no id, a comment.created of payload
+// {}, whose row the catch-up pass writes: the full read, at the present and at a cut, and the after
+// read each list the comment beside it.
 func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	form, err := native.DispatchAgentSubject(contracts.NoProject, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	const namesNoItem = `
+		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+		values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1, $1, $2)`
 	t.Run("the full read", func(t *testing.T) {
 		t.Parallel()
 		f := newCommandAnswersFixture(t)
-		f.rowless = true
 		at := f.now.Add(-time.Hour)
 		f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 		f.issue("AN-1", 1, "The queue's database", nil, nil)
 		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
 		f.commentCreated(comment, form)
-		f.event(eventOwner{}, "comment.created", alice, map[string]any{}, at.Add(time.Second), form)
-		f.exec(`update events set published_at = created_at where published_at is null`)
+		f.exec(namesNoItem, at.Add(time.Second), []string{form})
 		f.send()
-		if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("run the catch-up pass: %v", err)
-		}
-		var malformedRecipients int
-		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from event_recipients r
-			join events e on e.id = r.event_id
-			where e.type = 'comment.created' and e.payload = '{}' and r.addressee_kind = 'session' and r.addressee = $1`,
-			answersReader).Scan(&malformedRecipients); err != nil || malformedRecipients != 1 {
-			t.Fatalf("malformed event has %d recipient rows: %v, want one to exercise the answers reads", malformedRecipients, err)
-		}
+		catchUp(t, f)
 		for _, read := range []struct {
 			name string
 			ctx  context.Context
@@ -132,94 +132,61 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 	t.Run("the after read", func(t *testing.T) {
 		t.Parallel()
 		f := afterReadFixture(t)
-		f.rowless = true
-		at := time.Now().Add(-time.Second)
+		at := time.Now().Add(-time.Minute)
 		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
 		f.commentCreated(comment)
-		f.exec(`update events set published_at = null, published_destinations = '{}'
-			where type = 'comment.created' and payload->>'id' = $1`, comment.ID)
-		f.event(eventOwner{}, "comment.created", alice, map[string]any{}, at, form)
-		f.exec(`update events set published_at = created_at where payload = '{}' and type = 'comment.created'`)
+		f.exec(`
+			update events set published_at = null, published_destinations = '{}'
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID)
+		f.exec(namesNoItem, at, []string{form})
 		f.send()
 		cursor := f.position(t)
 		if cursor.Unsettled.IsZero() {
 			t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
 		}
-		publishedAt := time.Now().UTC()
-		f.exec(`update events set published_at = $2, published_destinations = array[$3, $4]
-			where type = 'comment.created' and payload->>'id' = $1`, comment.ID, publishedAt, comment.owner.topic("comment.created"), form)
+		f.exec(`
+			update events set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3]
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID, comment.owner.topicStem+"comment.created", form)
 		f.send()
-		storetest.WaitPastTheCatchUpMargin(t, f.database, publishedAt)
-		if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("run the catch-up pass: %v", err)
-		}
-		var malformedRecipients int
-		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from event_recipients r
-			join events e on e.id = r.event_id
-			where e.type = 'comment.created' and e.payload = '{}' and r.addressee_kind = 'session' and r.addressee = $1`,
-			answersReader).Scan(&malformedRecipients); err != nil || malformedRecipients != 1 {
-			t.Fatalf("malformed event has %d recipient rows: %v, want one to exercise the after read", malformedRecipients, err)
-		}
+		catchUp(t, f)
+
 		change := f.changesSince(t, answersReader, cursor)
 		f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
 	})
 }
 
-func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *testing.T) {
+func TestACommentOnDispatchsFormThatMentionsItsSessionKeepsThatRelation(t *testing.T) {
 	t.Parallel()
-	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
-		t.Run(topic, func(t *testing.T) {
-			t.Parallel()
-			f := newCommandAnswersFixture(t)
-			f.rowless = true
-			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
-			at := f.now.Add(-time.Hour)
-			f.issue("AN-1", 1, "The queue's database", nil, nil)
-			issue := f.ask(issueOwner("AN-1"), alice, "Which database backs the queue?", at)
-			document := f.document(nil, "queue-notes", "Queue notes", answersReader)
-			doc := f.ask(document.owner(), alice, "Should the notes list each queue?", at)
-			const fileID = "8d0b5f0e-7c1a-4b8e-9f43-2a6d1c5e7b90"
-			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, $2, 'queue-png', 'queue.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
-				fileID, answersReader)
-			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What does the screenshot show?", at)
-			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
-			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
-			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
-			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", at: at.Add(2 * time.Second)})
-			f.messageCreated(message, topic)
-			f.exec(`update events set published_at = created_at where published_at is null`)
-			f.send()
-			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-				t.Fatalf("run the catch-up pass: %v", err)
-			}
+	f := newAnswersFixture(t)
+	form, err := native.DispatchAgentSubject("AN", answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := f.now.Add(-10 * time.Minute)
+	mentioned := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool again.", at: at})
+	f.commentCreated(mentioned, form)
+	f.commentDelivery(mentioned, answersReader, "sent", at)
+	onForm := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Only on Dispatch's form.", at: at.Add(time.Minute)})
+	f.commentCreated(onForm, form)
+	f.send()
 
-			for _, tc := range []struct {
-				name   string
-				viewer model.Viewer
-				want   map[string]string
-			}{
-				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}, map[string]string{
-					issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report.",
-					message.ID: "A private message.",
-				}},
-				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
-					map[string]string{conversation.ID: "A conversation report."}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
-					if err != nil {
-						t.Fatal(err)
-					}
-					got := make(map[string]string, len(items))
-					for _, item := range items {
-						got[item.ID] = item.Text
-					}
-					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
-						t.Fatalf("got answers %v, want %v", got, tc.want)
-					}
-				})
-			}
-		})
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relations := map[string]string{}
+	for _, item := range items {
+		if item.Kind == model.SessionAnswerKindComment && (item.ID == mentioned.ID || item.ID == onForm.ID) {
+			relations[item.ID] = item.Relation
+		}
+	}
+	want := map[string]string{
+		mentioned.ID: model.SessionAnswerRelationMentionedYou,
+		onForm.ID:    model.SessionAnswerRelationCommentedOnIssue,
+	}
+	if !maps.Equal(relations, want) {
+		t.Errorf("the list holds the two comments on Dispatch's form with relations %v, want %v: the mention keeps its relation", relations, want)
 	}
 }

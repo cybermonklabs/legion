@@ -1249,6 +1249,50 @@ func (rig *writersRig) outboxFor(client *envoybustest.Client) outbox.Deps {
 	}
 }
 
+const crossedFirst, crossedSecond = "session-recip-a", "session-recip-b"
+
+func titledSession(session string) map[string]any {
+	return map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "Title of " + session}}
+}
+
+func (rig *writersRig) titledMessage(t *testing.T, issue, author, to string) string {
+	t.Helper()
+	response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+		"body": "Over to you.", "target": "session:" + to, "delivery": "btw", "actor": titledSession(author),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("%s's message to %s: status=%d body=%s", author, to, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, response).ID
+}
+
+func (rig *writersRig) startTitledReply(t *testing.T, messageID, session string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"attempt": 1, "body": "On it.", "actor": titledSession(session)})
+	if err != nil {
+		t.Fatalf("encode %s's reply: %v", session, err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/messages/"+messageID+"/reply", bytes.NewReader(data))
+	request.Header.Set("Authorization", "Bearer agent-token")
+	request.Header.Set("Content-Type", "application/json")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	return answered
+}
+
+func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	if answer.Code != http.StatusCreated {
+		t.Errorf("%s's reply beside the other's: status=%d body=%s, want 201", session, answer.Code, answer.Body.String())
+	}
+}
+
 func otherWriterRows() []answersWriterRow {
 	return []answersWriterRow{
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
@@ -1976,60 +2020,30 @@ func otherWriterRows() []answersWriterRow {
 			}
 			rig.checkListing(t, "the comment's commit, older than the message's intent", comment, true)
 		}},
-		{name: "two sessions answering each other's pending messages at once", run: func(t *testing.T) {
-			const first, second = "session-recip-a", "session-recip-b"
-			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: first}, {session: second}}})
+		{name: "two sessions answering each other's pending messages on two issues at once", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: crossedFirst}, {session: crossedSecond}}})
 			ctx := context.Background()
-			titled := func(session string) map[string]any {
-				return map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "Title of " + session}}
-			}
-			message := func(author, to string) string {
-				response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages", map[string]any{
-					"body": "Over to you.", "target": "session:" + to, "delivery": "btw", "actor": titled(author),
-				})
-				if response.Code != http.StatusCreated {
-					t.Fatalf("%s's message to %s: status=%d body=%s", author, to, response.Code, response.Body.String())
-				}
-				return apitest.DecodeBody[struct {
-					ID string `json:"id"`
-				}](t, response).ID
-			}
-			toFirst, toSecond := message(second, first), message(first, second)
+			toFirst := rig.titledMessage(t, rig.Issue, crossedSecond, crossedFirst)
+			toSecond := rig.titledMessage(t, rig.newIssue(t, "Answers across issues"), crossedFirst, crossedSecond)
 			rig.Check(t, "each session's message to the other")
-			reply := func(messageID, session string) <-chan *httptest.ResponseRecorder {
-				data, err := json.Marshal(map[string]any{"attempt": 1, "body": "On it.", "actor": titled(session)})
-				if err != nil {
-					t.Fatalf("encode %s's reply: %v", session, err)
-				}
-				request := httptest.NewRequest(http.MethodPost, "/api/v1/messages/"+messageID+"/reply", bytes.NewReader(data))
-				request.Header.Set("Authorization", "Bearer agent-token")
-				request.Header.Set("Content-Type", "application/json")
-				answered := make(chan *httptest.ResponseRecorder, 1)
-				go func() {
-					recorder := httptest.NewRecorder()
-					rig.Handler.ServeHTTP(recorder, request)
-					answered <- recorder
-				}()
-				return answered
-			}
 			waiting := func() int {
 				return rig.Count(t, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)
 			}
 			holder, err := rig.Database.Pool.Begin(ctx)
 			if err != nil {
-				t.Fatalf("begin the transaction that holds %s's title row: %v", first, err)
+				t.Fatalf("begin the transaction that holds %s's title row: %v", crossedFirst, err)
 			}
 			defer func() { _ = holder.Rollback(ctx) }()
 			var held string
-			if err := holder.QueryRow(ctx, `select session_id from session_titles where session_id = $1 for update`, first).Scan(&held); err != nil {
-				t.Fatalf("hold %s's title row: %v", first, err)
+			if err := holder.QueryRow(ctx, `select session_id from session_titles where session_id = $1 for update`, crossedFirst).Scan(&held); err != nil {
+				t.Fatalf("hold %s's title row: %v", crossedFirst, err)
 			}
-			firstReply := reply(toFirst, first)
+			firstReply := rig.startTitledReply(t, toFirst, crossedFirst)
 			testwait.Until(t, "the first reply's commit to wait on its replier's title row", func() (int, bool) {
 				waiters := waiting()
 				return waiters, waiters >= 1
 			})
-			secondReply := reply(toSecond, second)
+			secondReply := rig.startTitledReply(t, toSecond, crossedSecond)
 			var secondAnswer *httptest.ResponseRecorder
 			testwait.Until(t, "the second reply to commit, or to wait for its issue's turn behind the first", func() (int, bool) {
 				select {
@@ -2041,17 +2055,23 @@ func otherWriterRows() []answersWriterRow {
 				return waiters, waiters >= 2
 			})
 			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("let go of %s's title row: %v", first, err)
+				t.Fatalf("let go of %s's title row: %v", crossedFirst, err)
 			}
-			firstAnswer := testwait.Receive(t, "the first reply", firstReply)
+			requireReplied(t, crossedFirst, testwait.Receive(t, "the first reply", firstReply))
 			if secondAnswer == nil {
 				secondAnswer = testwait.Receive(t, "the second reply", secondReply)
 			}
-			for session, answer := range map[string]*httptest.ResponseRecorder{first: firstAnswer, second: secondAnswer} {
-				if answer.Code != http.StatusCreated {
-					t.Errorf("%s's reply beside the other's: status=%d body=%s, want 201", session, answer.Code, answer.Body.String())
-				}
-			}
+			requireReplied(t, crossedSecond, secondAnswer)
+			rig.Check(t, "both replies")
+		}},
+		{name: "two sessions answering each other's pending messages on one issue at once", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: crossedFirst}, {session: crossedSecond}}})
+			toFirst := rig.titledMessage(t, rig.Issue, crossedSecond, crossedFirst)
+			toSecond := rig.titledMessage(t, rig.Issue, crossedFirst, crossedSecond)
+			rig.Check(t, "each session's message to the other")
+			firstReply, secondReply := rig.startTitledReply(t, toFirst, crossedFirst), rig.startTitledReply(t, toSecond, crossedSecond)
+			requireReplied(t, crossedFirst, testwait.Receive(t, "the first reply", firstReply))
+			requireReplied(t, crossedSecond, testwait.Receive(t, "the second reply", secondReply))
 			rig.Check(t, "both replies")
 		}},
 		{name: "a role copy the listener kept, and the end of its keep", run: func(t *testing.T) {

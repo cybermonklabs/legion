@@ -59,16 +59,12 @@ type Event struct {
 	Payload              Payload
 }
 
-// Payload holds the fields of an event's payload that the arms read, each as the outbox's lookup
-// path reads it from the stored JSON: a field of another JSON type reads as absent.
+// Payload holds the fields of an event's payload that the arms read, each from the JSON that the
+// event's insert stores: a field of another JSON type reads as absent.
 type Payload struct {
-	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target, Under, AskedOf string
+	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target string
 	// AnchorArtifactID is anchor.artifact_id.
 	AnchorArtifactID string
-	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
-	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
-	// post that the write moved is none of them (model.ChangedNode.MovesPost).
-	NodeAuthors []string
 	// NamedTargets are the strings of named_targets, in their order.
 	NamedTargets []string
 	// PreviousClaimant is the session previous_claim.actor names, "" where a person or no one
@@ -77,7 +73,12 @@ type Payload struct {
 	Quiet            bool
 	Pending          bool
 	// Mentions is whether mentions names any mention.
-	Mentions bool
+	Mentions       bool
+	Under, AskedOf string
+	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
+	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
+	// post that the write moved is none of them (model.ChangedNode.MovesPost).
+	NodeAuthors []string
 }
 
 // DecodePayload decodes an event's Payload from the JSON its insert writes. A payload that is no
@@ -98,31 +99,30 @@ func DecodePayload(raw []byte) (Payload, error) {
 		SessionID:        stringOf(fields["session_id"]),
 		ArtifactID:       stringOf(fields["artifact_id"]),
 		Target:           stringOf(fields["target"]),
-		Under:            stringOf(fields["under"]),
-		AskedOf:          stringOf(fields["asked_of"]),
 		AnchorArtifactID: stringOf(objectOf(fields["anchor"])["artifact_id"]),
 		Quiet:            string(fields["quiet"]) == "true",
 		Pending:          string(fields["pending"]) == "true",
 		Mentions:         len(listOf(fields["mentions"])) > 0,
+		Under:            stringOf(fields["under"]),
+		AskedOf:          stringOf(fields["asked_of"]),
 	}
 	for _, target := range listOf(fields["named_targets"]) {
 		if value, ok := stringValue(target); ok {
 			payload.NamedTargets = append(payload.NamedTargets, value)
 		}
 	}
-	for _, changed := range listOf(fields["nodes"]) {
-		node := objectOf(changed)
-		if movesPost(node) {
-			continue
-		}
-		session := actingSession(objectOf(node["author"]))
-		if session != "" && !slices.Contains(payload.NodeAuthors, session) {
-			payload.NodeAuthors = append(payload.NodeAuthors, session)
-		}
-	}
 	actor := objectOf(objectOf(fields["previous_claim"])["actor"])
 	if stringOf(actor["kind"]) == "session" {
 		payload.PreviousClaimant = stringOf(actor["id"])
+	}
+	for _, listed := range listOf(fields["nodes"]) {
+		node := objectOf(listed)
+		if movesPost(node) {
+			continue
+		}
+		if author := actingSession(objectOf(node["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
+			payload.NodeAuthors = append(payload.NodeAuthors, author)
+		}
 	}
 	return payload, nil
 }
@@ -296,10 +296,11 @@ func (a *armBuilder) parsed(expr string) string {
 }
 
 // TellsClaimant reports whether event reaches the session that claims its issue, where a session
-// does: a person wrote it, it names an issue, and it is one of the answers, comments and messages
-// a claimant is told about, a question of the issue's tree that names nobody to answer it
-// (asksAgents), or a change of the tree's nodes that notifies. Whether a session claims the issue
-// is the claimant each reads (IssueSessionClaimantSQL).
+// does: a person wrote it, it names an issue, and it is one of the answers, comments and messages a
+// claimant is told about, a change of the issue's requirements and checks that notifies, or a
+// question to the issue's agents, which is one written under a node of the issue's conversation
+// tree that asks no person. Whether a session claims the issue is the claimant each reads
+// (IssueSessionClaimantSQL).
 func TellsClaimant(event Event) bool {
 	if event.IssueKey == nil || event.ActorKind != "user" {
 		return false
@@ -333,27 +334,23 @@ func (a *armBuilder) claimant() {
 	where owner.claimant <> ''`)
 }
 
-// TellsSpecCredits reports whether event reaches the sessions its issue's primary document
-// credits, where the issue's routing lets it (ReachesSpecCredits) or the type needs no such leave
-// (SpecCreditsBesideHolder): it notifies (only a person's event of these types does,
-// events.Broker.Notify), it names an issue, and it is a comment's create, edit or delete, a
-// question of the issue's tree that names nobody to answer it, or a change of the tree's nodes.
-func TellsSpecCredits(event Event) bool {
+// TellsSpecCredits reports whether event reaches the sessions its issue's primary document credits,
+// and whether it does so only where the issue's routing lets it (ReachesSpecCredits). Only an event
+// that names an issue and notifies does, which an agent's comment does not (events.Broker.Notify). A
+// comment's create, edit or delete and a question to the issue's agents (TellsClaimant) do where the
+// routing lets them, and a change of the issue's requirements and checks does whatever the routing is.
+func TellsSpecCredits(event Event) (tells, unrouted bool) {
 	if !event.Notify || event.IssueKey == nil {
-		return false
+		return false, false
 	}
 	switch event.Type {
-	case "comment.created", "comment.edited", "comment.deleted", nodeChanged:
-		return true
+	case "comment.created", "comment.edited", "comment.deleted":
+		return true, true
+	case nodeChanged:
+		return true, false
 	}
-	return asksAgents(event)
-}
-
-// SpecCreditsBesideHolder reports whether an event of eventType reaches the sessions an issue's
-// primary document credits even where the issue has a route or a session claimant: a node.changed
-// does, since it says what the issue's spec must now meet.
-func SpecCreditsBesideHolder(eventType string) bool {
-	return eventType == nodeChanged
+	asks := asksAgents(event)
+	return asks, asks
 }
 
 // The routing gate reads owner alone in a subquery, which Postgres runs once as a
@@ -361,16 +358,16 @@ func SpecCreditsBesideHolder(eventType string) bool {
 // as the outbox's takesPrimaryAuthors skips its lookup; beside the read in a join, the order of
 // the two would be the planner's.
 func (a *armBuilder) primaryCredits() {
-	if !TellsSpecCredits(a.event) {
+	tells, unrouted := TellsSpecCredits(a.event)
+	if !tells {
 		return
 	}
 	const credit = "credited.session_id"
-	const routing = "(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"
-	var gates []string
-	if !SpecCreditsBesideHolder(a.event.Type) {
-		gates = append(gates, routing)
+	var routing []string
+	if unrouted {
+		routing = []string{"(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"}
 	}
-	conditions := a.stays(a.notActor(gates, credit), credit)
+	conditions := a.stays(a.notActor(routing, credit), credit)
 	a.addCredits(3, "3", credit, a.undecided(credit),
 		numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
 			where(conditions))
@@ -398,7 +395,7 @@ func (a *armBuilder) authors() {
 	case "artifact.human_edited":
 		a.editedDocument()
 	case nodeChanged:
-		a.nodeAuthors()
+		a.changedNodeAuthors()
 	}
 }
 
@@ -511,14 +508,14 @@ func (a *armBuilder) editedDocument() {
 		where(a.notActor(nil, credit)))
 }
 
-func (a *armBuilder) nodeAuthors() {
+func (a *armBuilder) changedNodeAuthors() {
 	if len(a.event.Payload.NodeAuthors) == 0 {
 		return
 	}
-	const author = "wrote.session_id"
+	const author = "changed.session_id"
 	a.add(10, "4g", `
-	select 'author' as reason, 'session' as kind, `+author+` as addressee, wrote.rank
-	from unnest(`+a.bind(a.event.Payload.NodeAuthors)+`::text[]) with ordinality as wrote (session_id, rank)`+
+	select 'author' as reason, 'session' as kind, `+author+` as addressee, changed.rank
+	from unnest(`+a.bind(a.event.Payload.NodeAuthors)+`::text[]) with ordinality as changed (session_id, rank)`+
 		where(a.notActor(nil, author)))
 }
 
@@ -580,9 +577,9 @@ func (a *armBuilder) previousClaimant() {
 
 const controllerFeed = "controller.feed"
 
-const nodeChanged = "node.changed"
-
 const unsubscribeRequest = "subscription.remove_requested"
+
+const nodeChanged = "node.changed"
 
 func (a *armBuilder) controller() {
 	prefix, suffix, _ := strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
