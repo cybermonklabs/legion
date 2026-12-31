@@ -44,6 +44,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const INBOX = "/?assignee=everyone";
 const agent = { actor: { id: "e2e-foot", kind: "session" as const }, as: "agent" as const };
@@ -1231,82 +1232,92 @@ async function headOf(page: Page, card: Locator, width: number): Promise<number>
   return (await shareOf(headLine(card))).head;
 }
 
-// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254, an answered question's thread, and a dismissed thread on INFRA-10255 seeded, then each head read at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
-test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread, a comment thread, an answered question's thread and a dismissed thread in Done (INFRA-10255) with Move to Inbox, and for the first, third and fourth snoozed too", async ({
-  page,
-}, testInfo) => {
-  const items = await seedShares();
-  const shares: Record<string, number> = {};
-  for (const width of SHARE_WIDTHS) {
-    await page.setViewportSize({ height: 900, width });
-    for (const item of items) {
-      await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
-      const card = inboxPane(page).locator(item.card).first();
-      for (const list of ["shown", "hidden"] as const) {
-        const what = `${item.name} at ${width} px, the list ${list}`;
-        const head = headLine(card);
-        await expect(
-          head.getByRole("button", {
-            exact: true,
-            name: list === "shown" ? "Hide the list" : "Show the list",
-          }),
-          `${what}: the list button`
-        ).toBeVisible();
-        if (list === "hidden") {
-          await expect(
-            head.getByRole("button", { exact: true, name: "Next item" }),
-            `${what}: Next`
-          ).toBeVisible();
-        }
-        if (item.path !== undefined) {
-          await expect(
-            head.getByRole("button", { name: /^Move to Inbox/ }),
-            `${what}: Move to Inbox`
-          ).toBeVisible();
-        }
-        await twoFrames(page);
-        await expectOneLine(page, card, what);
-        const read = await shareOf(head);
-        shares[`${width} px, list ${list}, ${item.name}, head ${Math.round(read.head)} px`] =
-          read.share;
-        if (list === "shown") {
-          await head.getByRole("button", { exact: true, name: "Hide the list" }).click();
+for (const pointer of ["mouse", "finger"] as const) {
+  // SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254, an answered question's thread, and a dismissed thread on INFRA-10255 seeded, then each head read with one pointer at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
+  test(`from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread, a comment thread, an answered question's thread and a dismissed thread in Done (INFRA-10255) with Move to Inbox, and for the first, third and fourth snoozed too, with a ${pointer}`, async ({
+    browser,
+  }, testInfo) => {
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      const items = await seedShares();
+      const shares: Record<string, number> = {};
+      for (const width of SHARE_WIDTHS) {
+        await page.setViewportSize({ height: 900, width });
+        for (const item of items) {
+          await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
+          const card = inboxPane(page).locator(item.card).first();
+          for (const list of ["shown", "hidden"] as const) {
+            const what = `${item.name} at ${width} px, the list ${list}`;
+            const head = headLine(card);
+            await expect(
+              head.getByRole("button", {
+                exact: true,
+                name: list === "shown" ? "Hide the list" : "Show the list",
+              }),
+              `${what}: the list button`
+            ).toBeVisible();
+            if (list === "hidden") {
+              await expect(
+                head.getByRole("button", { exact: true, name: "Next item" }),
+                `${what}: Next`
+              ).toBeVisible();
+            }
+            if (item.path !== undefined) {
+              await expect(
+                head.getByRole("button", { name: /^Move to Inbox/ }),
+                `${what}: Move to Inbox`
+              ).toBeVisible();
+            }
+            await twoFrames(page);
+            await expectOneLine(page, card, what);
+            const read = await shareOf(head);
+            shares[`${width} px, list ${list}, ${item.name}, head ${Math.round(read.head)} px`] =
+              read.share;
+            if (list === "shown") {
+              await head.getByRole("button", { exact: true, name: "Hide the list" }).click();
+            }
+          }
         }
       }
-    }
-  }
-  const atTheEdges = async (shown: readonly ShareItem[], state: string) => {
-    for (const item of shown) {
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
-      const card = inboxPane(page).locator(item.card).first();
-      await expect(
-        headLine(card).getByRole("button", { exact: true, name: "Hide the list" }),
-        `${item.name}${state}: the list button`
-      ).toBeVisible();
-      for (const width of SHARE_EDGES) {
-        const what = `${item.name}${state}, head ${width} px, the list shown`;
-        expect(Math.round(await headOf(page, card, width)), `${what}: the head's width`).toBe(
-          width
-        );
-        await expectOneLine(page, card, what);
-        shares[`head ${width} px, list shown, ${item.name}${state}`] = (
-          await shareOf(headLine(card))
-        ).share;
+      const atTheEdges = async (shown: readonly ShareItem[], state: string) => {
+        for (const item of shown) {
+          await page.setViewportSize({ height: 900, width: 1440 });
+          await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
+          const card = inboxPane(page).locator(item.card).first();
+          await expect(
+            headLine(card).getByRole("button", { exact: true, name: "Hide the list" }),
+            `${item.name}${state}: the list button`
+          ).toBeVisible();
+          for (const width of SHARE_EDGES) {
+            const what = `${item.name}${state}, head ${width} px, the list shown`;
+            expect(Math.round(await headOf(page, card, width)), `${what}: the head's width`).toBe(
+              width
+            );
+            await expectOneLine(page, card, what);
+            shares[`head ${width} px, list shown, ${item.name}${state}`] = (
+              await shareOf(headLine(card))
+            ).share;
+          }
+        }
+      };
+      await atTheEdges(items, "");
+      const snoozable = items.filter((item) => item.ask !== undefined);
+      for (const { ask } of snoozable) {
+        if (ask !== undefined) await snoozeAsk(ask, "9999-12-31T00:00:00.000Z");
       }
+      await atTheEdges(snoozable, ", snoozed until cleared");
+      await recordNumbers(testInfo, shares, "title-share");
+      for (const [at, share] of Object.entries(shares)) {
+        expect
+          .soft(share, `${at}: the key and title's share of the head`)
+          .toBeGreaterThanOrEqual(0.3);
+      }
+    } finally {
+      await context.close();
     }
-  };
-  await atTheEdges(items, "");
-  const snoozable = items.filter((item) => item.ask !== undefined);
-  for (const { ask } of snoozable) {
-    if (ask !== undefined) await snoozeAsk(ask, "9999-12-31T00:00:00.000Z");
-  }
-  await atTheEdges(snoozable, ", snoozed until cleared");
-  await recordNumbers(testInfo, shares, "title-share");
-  for (const [at, share] of Object.entries(shares)) {
-    expect.soft(share, `${at}: the key and title's share of the head`).toBeGreaterThanOrEqual(0.3);
-  }
-});
+  });
+}
 
 // SLOW(>=2s): an approval, a question and a thread seeded, then walked with keys and buttons.
 test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the items, each item opens at its start with its line, box and buttons where the last one had them, a draft waits in its item, the arrows stay with a text field, and the focus stays in the pane with the list hidden", async ({

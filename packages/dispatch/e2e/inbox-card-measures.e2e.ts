@@ -389,15 +389,6 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
   thread: ["Priority", "Dismiss", "More"],
 };
 
-function drawnControls(kind: Kind, pointer: "finger" | "mouse", width: number): string[] {
-  if (width < 1024) return [...DRAWN_CONTROLS[kind]];
-  const inLine =
-    pointer === "finger"
-      ? DRAWN_CONTROLS[kind].filter((name) => name !== "Dismiss")
-      : DRAWN_CONTROLS[kind];
-  return [...inLine, "Hide"];
-}
-
 for (const pointer of ["mouse", "finger"] as const) {
   for (const size of STILL_WIDTHS) {
     // SLOW(>=2s): four items seeded, each opened at one width with one pointer.
@@ -428,12 +419,10 @@ for (const pointer of ["mouse", "finger"] as const) {
           for (const { height, name } of controls) {
             numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
           }
-          expect.soft(controls, `${at}: the head's controls`).toEqual(
-            drawnControls(kind, pointer, size.width).map((name) => ({
-              height: HEAD_CONTROL[pointer],
-              name,
-            }))
-          );
+          const drawn = [...DRAWN_CONTROLS[kind], ...(size.width < 1024 ? [] : ["Hide"])];
+          expect
+            .soft(controls, `${at}: the head's controls`)
+            .toEqual(drawn.map((name) => ({ height: HEAD_CONTROL[pointer], name })));
         }
       } finally {
         await context.close();
@@ -1696,8 +1685,8 @@ for (const pointer of ["mouse", "finger"] as const) {
   });
 }
 
-// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at three widths with a mouse and with a finger, and More opened where Dismiss can stand in it.
-test("beside Dismiss in the narrowest pane with a mouse and beside the More that holds Dismiss with a finger, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
+// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
+test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1724,12 +1713,7 @@ test("beside Dismiss in the narrowest pane with a mouse and beside the More that
             ? await openInThreadsTabFromInbox(page, question)
             : await openItem(page, asked, "/?assignee=everyone");
         const head = card.locator("[data-ask-card-head]");
-        const inMore = beside === "Dismiss" && pointer === "finger";
-        if (inMore) {
-          await expect(head.locator(control), `${at}: Dismiss off the line`).toBeHidden();
-        } else {
-          await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
-        }
+        await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
         const back = head.getByRole("button", { name: /^Un-snooze INFRA-\d+/u });
         await expect(back, `${at}: Un-snooze`).toBeVisible();
         await frames(page, 4);
@@ -1762,17 +1746,6 @@ test("beside Dismiss in the narrowest pane with a mouse and beside the More that
           await expect
             .soft(back, `${at}: Un-snooze's tooltip`)
             .toHaveAttribute("title", /^Un-snooze INFRA-\d+/u);
-        }
-        if (beside === "Dismiss") {
-          const more = head.locator("[data-ask-more]");
-          await more.click();
-          const item = head.locator("[data-ask-more-menu] [data-more-dismiss]");
-          if (inMore) {
-            await expect.soft(item, `${at}: Dismiss in More`).toBeVisible();
-          } else {
-            await expect.soft(item, `${at}: no Dismiss in More`).toBeHidden();
-          }
-          await more.click();
         }
       }
     } finally {
