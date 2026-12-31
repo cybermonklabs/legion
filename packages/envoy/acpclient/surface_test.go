@@ -444,7 +444,7 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 // Attach goes out under ACP's own name for it, which the SDK would refuse, and gives the whole answer.
 func TestAttachJoinsASession(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	c, a := connect(t, loads, nil, newRecorder())
 	type answer struct {
 		joined legionacp.AttachResult
 		err    error

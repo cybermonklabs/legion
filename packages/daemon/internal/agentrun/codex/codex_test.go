@@ -249,7 +249,8 @@ func TestAConversationIsReadWithoutASymlink(t *testing.T) {
 				}
 				want = path + " is a symlink"
 			}
-			found, err := program.Shows(conversation, sought)
+			places, err := program.Shows(conversation, sought)
+			found := len(places) > 0
 			if want == "" && (!found || err != nil) || want != "" && (found || err == nil || err.Error() != want) {
 				t.Errorf("shown %t (%v), want the error %q", found, err, want)
 			}

@@ -130,7 +130,7 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 			seen := t.TempDir()
 			command.Agent.Beside = [][]string{{"/bin/sh", "-c", ": >\"$1/runs\"; " + tc.script, "beside", seen}}
 			returned := make(chan time.Time, 1)
-			m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
 				if !untilFile(t, filepath.Join(seen, "runs")) {
 					return errors.New("the program beside the agent did not start")
 				}

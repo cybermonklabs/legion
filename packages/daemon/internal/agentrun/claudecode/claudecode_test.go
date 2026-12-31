@@ -704,7 +704,8 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 			done := make(chan answer, 1)
 			go func() {
 				var got answer
-				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				places, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				got.shown, got.shows = len(places) > 0, err
 				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
 				done <- got
 			}()
@@ -742,14 +743,14 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	for _, id := range []string{"", "notes", "../../notes"} {
 		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
-		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); shown || err == nil || err.Error() != want {
-			t.Errorf("Shows of the ID %q = %t, %v, want no prompt and the error %q", id, shown, err, want)
+		if places, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(places) > 0 || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, places, err, want)
 		}
 		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
 			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
 		}
 	}
-	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); !shown || err != nil {
-		t.Errorf("Shows of the conversation's own ID = %t, %v, want the prompt", shown, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(places) != 1 || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", places, err)
 	}
 }
