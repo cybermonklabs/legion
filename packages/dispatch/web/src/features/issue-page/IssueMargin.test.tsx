@@ -4027,7 +4027,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
   }
 });
 
-test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box", async () => {
+test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box, and reaches the open box again with a refused name in it", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
@@ -4071,6 +4071,15 @@ test("Add lists Repository on a row that inherits its repository and presses its
       text,
       "the menu's Repository left the inherited repository drawn beside the box"
     ).not.toBeInTheDocument();
+
+    await user.paste("acme");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
+    expect(box, "the box holds no refused name").toHaveAttribute("aria-invalid", "true");
+    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.repository }));
+    await waitFor(() =>
+      expect(box, "the menu's Repository put no focus in the box that was open").toHaveFocus()
+    );
+    expect(box, "the menu's Repository took the refused name out of the box").toHaveValue("acme");
   } finally {
     unmount();
     getReferences.mockRestore();

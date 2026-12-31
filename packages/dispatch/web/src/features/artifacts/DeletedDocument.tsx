@@ -56,11 +56,11 @@ export function DeletedDocument({
 }
 
 export function DeletedDocumentRoute({
-  missing,
+  children,
   owner,
   slug,
 }: {
-  readonly missing: ReactNode;
+  readonly children: ReactNode;
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
@@ -89,7 +89,7 @@ export function DeletedDocumentRoute({
     <>
       <RefreshFailed className="mb-4" reads={[read]} what="this document" />
       {artifact === undefined ? (
-        missing
+        children
       ) : artifact.deleted_at === undefined ? (
         <p className={textMutedOnCanvas}>Loading document…</p>
       ) : (

@@ -106,10 +106,10 @@ function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): st
 }
 
 export function IssueMarginCards({
-  conversation,
+  children,
   panelHost,
 }: {
-  conversation?: ReactNode;
+  children?: ReactNode;
   panelHost: RefCallback<HTMLElement>;
 }): ReactNode {
   const drawsPanel = useMarginDrawsSlot();
@@ -122,7 +122,7 @@ export function IssueMarginCards({
       >
         {}
         <div className="contents" {...authorText}>
-          {conversation}
+          {children}
         </div>
       </div>
     </NoTooltips>
@@ -341,10 +341,10 @@ export function IssueMarginPanel({
           {issue.assignee === null ? (
             none
           ) : (
-            <span className="inline-flex min-w-0 items-center gap-1.5" {...authorText}>
+            <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
               <span
                 aria-hidden="true"
-                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
+                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
                 data-initial={issue.assignee.charAt(0).toUpperCase()}
               />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
@@ -432,13 +432,9 @@ export function IssueMarginPanel({
         </Row>
         {}
         <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
-          <DueDateControl
-            disabled={isClosed}
-            dueDate={issue.due_date}
-            inRow
-            issueKey={issue.key}
-            sayFailure={sayDueDateFailure}
-          />
+          <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
+            {sayDueDateFailure}
+          </DueDateControl>
         </Row>
         <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
@@ -506,8 +502,9 @@ export function IssueMarginPanel({
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}
             resolvedRepo={issue.resolved_repo}
-            sayFailure={sayRepoFailure}
-          />
+          >
+            {sayRepoFailure}
+          </RepoControl>
         </Row>
         {}
         <Row
@@ -681,15 +678,7 @@ export function IssueMarginPanel({
           ) : null}
         </Row>
         {}
-        <Row
-          glyph={LINED_SQUARE}
-          label={
-            <>
-              {PROPERTY_LABELS.files} · <span {...authorText}>{artifacts.length}</span>
-            </>
-          }
-          wide
-        >
+        <Row count={artifacts.length} glyph={LINED_SQUARE} label={PROPERTY_LABELS.files} wide>
           {artifacts.length === 0 ? (
             none
           ) : (

@@ -28,9 +28,9 @@ import {
   api,
   createArtifactReviewRequest,
   NetworkError,
+  REQUEST_DEADLINE_MS,
   type WriteBounds,
   type WriteRequest,
-  REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
