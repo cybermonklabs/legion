@@ -109,6 +109,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
@@ -147,4 +148,4 @@ The daemon-state models are the one output of `gen:go` that needs Go; the Envoy 
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package and its Go package, `packages/envoy/internal/contracts`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package and the Go packages that its `paths` list.

@@ -108,9 +108,8 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	tail := apitest.SeedEvents(t, database, issue, 2, 0)
 	relay := (*api.ServerEventRelayForTest(rig.Served))
 	apitest.WaitUntil(t, "the two live events after the full replay to reach the relay", func() bool {
-		core.EventStreamRelayMuForTest(relay).Lock()
-		defer core.EventStreamRelayMuForTest(relay).Unlock()
-		return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= tail
+		state := relay.StateForTest()
+		return state.Running && state.Published >= tail
 	})
 	apitest.NotifyChannel(t, database, store.AccessChangedChannel, "")
 	testwait.Receive(t, "the access notice while the full replay is held", delivered)
@@ -143,10 +142,10 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 		t.Fatalf("initial event log head = %d, want %d", got, head)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	(*core.EventStreamRelayAroundReadForTest(relay)) = func() func() {
+	relay.AroundReadForTest(func() func() {
 		<-t.Context().Done()
 		return nil
-	}
+	})
 	_, _, published := testserver.SubscribeRelay(t, relay)
 	if published != head {
 		t.Fatalf("relay cursor = %d, want %d", published, head)
@@ -309,7 +308,7 @@ func TestARevocationEndsTheViewBeforeItsQueuedChildEvents(t *testing.T) {
 	for {
 		frame, event := testserver.NextEvent(t, client, "events")
 		if event.ID >= last {
-			if event.ID != last || event.Type != "seeded" {
+			if event.ID != last || event.Type != "decision.kept" {
 				t.Fatalf("last public marker = %s, want seeded event %d", frame.Event, last)
 			}
 			break

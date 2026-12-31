@@ -67,7 +67,8 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"check_state_serials.parent_verification_owed": {
 		literal: "'1'::xid8",
 	},
-	"check_states.head_sha": {literal: seedCommitSHA},
+	"check_states.head_sha":           {literal: seedCommitSHA},
+	"issue_role_holder_revisions.xid": {literal: "'1'::xid8"},
 	"comment_blocks": {
 		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
@@ -84,13 +85,14 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"component_depends": {
 		rows: []map[string]string{{"kind": "'build'"}, {}},
 	},
-	"design_gates.step": {literal: "'spec'"},
-	"going_runs.kind":   {literal: "'new_issue'"},
-	"going_runs.level":  {literal: "'fast'"},
-	"going_runs.line":   {literal: "'ask'"},
-	"going_runs.mode":   {literal: "'ask'"},
-	"going_runs.state":  {literal: "'queued'"},
-	"handoffs.phase":    {literal: "'implement'"},
+	"design_gates.step":         {literal: "'spec'"},
+	"doc_room_state.removed_at": {literal: "null"},
+	"going_runs.kind":           {literal: "'new_issue'"},
+	"going_runs.level":          {literal: "'fast'"},
+	"going_runs.line":           {literal: "'ask'"},
+	"going_runs.mode":           {literal: "'ask'"},
+	"going_runs.state":          {literal: "'queued'"},
+	"handoffs.phase":            {literal: "'implement'"},
 	"issue_links": {
 		rows: []map[string]string{
 			{"target_key": "(select max(key) from issues)"},
@@ -119,6 +121,9 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 		},
 	},
 	"message_deliveries.state": {literal: "'sent'"},
+	"near_copy_checks": {
+		rows: []map[string]string{{"outcome": "'passed'", "reason": "null", "spec": "null", "read_stage": "'connect'"}},
+	},
 	"outbox_role_copy_expiries": {
 		rows: []map[string]string{{"outcome": "'kept'"}, {}},
 	},

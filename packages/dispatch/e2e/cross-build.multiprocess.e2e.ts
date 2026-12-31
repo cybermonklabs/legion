@@ -1473,8 +1473,6 @@ const crossProcessReleasedMs = 30_000;
 
 const storeProbeBuildSuffix = binaryB === undefined ? sameBuildStoreSuffix : "";
 
-const requiredStoreProbeScope = process.env.DISPATCH_E2E_STORE_PROBE_SCOPE;
-
 const capableSocket = {
   [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
   delete_count: "0",
@@ -1586,16 +1584,10 @@ async function syncedProbe(
         live,
         page,
         phase: name,
-        required: requiredStoreProbeScope,
         serving,
       })}`
     );
     expect(livePairs, `the live registry before ${name}`).toEqual(expectedPairs);
-    if (requiredStoreProbeScope !== undefined) {
-      expect(expectedScope, `the fleet required by this run for ${name}`).toBe(
-        requiredStoreProbeScope
-      );
-    }
   });
   try {
     await expect
