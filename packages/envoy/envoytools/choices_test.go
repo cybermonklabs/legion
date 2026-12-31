@@ -275,7 +275,6 @@ func TestEachAlternativeDescribesOnlyWhatItGives(t *testing.T) {
 		choices      envoytools.Choices
 		tool, member string
 	}{
-		{envoytools.Choices{DeclineP1: true}, "envoy_subscribe", "`refused`"},
 		{envoytools.Choices{DeclineP10: true}, "envoy_unsubscribe", "own inbox"},
 		{envoytools.Choices{DeclineP3a: true}, "envoy_inbox", "agent:<session>"},
 		{envoytools.Choices{DeclineP3b: true}, "envoy_inbox", "`state`"},

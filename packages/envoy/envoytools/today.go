@@ -117,6 +117,14 @@ func messageText(tool string, a arguments, p problem.Problem) string {
 	}
 	parts := []string{p.Detail}
 	parts = append(parts, p.Problems...)
+	if p.InvocationID != "" {
+		parts = append(parts, "Invocation ID: "+p.InvocationID+".")
+	}
+	for _, step := range p.Steps {
+		if step.Applied != problem.AppliedYes {
+			parts = append(parts, fmt.Sprintf("Step %s: applied %s (key %s).", step.Step, step.Applied, step.Key))
+		}
+	}
 	if p.Hint != "" {
 		parts = append(parts, p.Hint)
 	}

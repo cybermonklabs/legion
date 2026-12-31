@@ -474,8 +474,8 @@ func TestABroadcastAsksTheListenerForItsSelectors(t *testing.T) {
 			url.Values{"machine": {envoyopstest.Machine}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
 		{"a named machine", map[string]any{"dry_run": true, "machine": "pod-3f"}, []string{sessionC, e},
 			url.Values{"machine": {"pod-3f"}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
-		{"every machine by dir and title with subagents and untitled sessions", map[string]any{"dry_run": true, "all_machines": true, "dir": "src/legion", "title": "lead", "subagents": true, "untitled": true},
-			[]string{f}, url.Values{"dir": {"src/legion"}, "title": {"lead"}, "exclude_ids": {sessionA}}},
+		{"every machine by dir and title with untitled sessions; subagents stay excluded (spec Design line 1784)", map[string]any{"dry_run": true, "all_machines": true, "dir": "src/legion", "title": "lead", "subagents": true, "untitled": true},
+			[]string{f}, url.Values{"dir": {"src/legion"}, "title": {"lead"}, "subagents": {"false"}, "exclude_ids": {sessionA}}},
 	} {
 		var sessions []listenerwire.SessionInfo
 		for _, id := range tc.ids {

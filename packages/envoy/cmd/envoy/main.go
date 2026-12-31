@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime/debug"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/spf13/cobra"
@@ -18,7 +20,7 @@ func newProgram(table []migrationRow) *clikit.Program {
 	root := &cobra.Command{Use: "envoy", Short: "Find Envoy sessions and exchange messages"}
 	program := &clikit.Program{
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: &settings,
-		Environment: environmentHelp, OutputHelp: outputHelp,
+		Environment: environmentHelp, OutputHelp: outputHelp, VersionJSON: versionJSON,
 	}
 	session := group(root, "session", "Find sessions and send direct messages")
 	topic := group(root, "topic", "Publish messages and manage topic subscriptions")
@@ -77,4 +79,28 @@ func group(parent *cobra.Command, name, summary string) *cobra.Command {
 	command := &cobra.Command{Use: name, Short: summary}
 	parent.AddCommand(command)
 	return command
+}
+
+type mcpVersions struct {
+	SDK              string   `json:"go_sdk"`
+	ProtocolVersions []string `json:"protocol_versions"`
+}
+
+type versionObject struct {
+	Name    string             `json:"name"`
+	Version string             `json:"version"`
+	Build   buildversion.Build `json:"build"`
+	MCP     mcpVersions        `json:"mcp"`
+}
+
+func versionJSON() any {
+	sdk := ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/modelcontextprotocol/go-sdk" {
+				sdk = dep.Version
+			}
+		}
+	}
+	return versionObject{Name: "envoy", Version: buildversion.String(), Build: buildversion.Current(), MCP: mcpVersions{SDK: sdk, ProtocolVersions: mcp.SupportedProtocolVersions()}}
 }

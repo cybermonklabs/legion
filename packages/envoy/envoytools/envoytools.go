@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/slackpost"
 )
 
@@ -60,9 +59,12 @@ type Tool struct {
 
 // Tools is the catalogue, in a fixed order, as the zero Choices gives it.
 func Tools() []Tool {
+	zero := shapeOf(Choices{})
 	out := make([]Tool, 0, len(catalogue))
 	for _, s := range catalogue {
-		out = append(out, s.tool(Choices{}))
+		if !zero.hidden[s.name] {
+			out = append(out, s.tool(zero))
+		}
 	}
 	return out
 }
@@ -82,8 +84,8 @@ type Options struct {
 // parts each, and R15, R18, R41 and R42's updated_at rule. The zero value is every yes. A field
 // set to true is that proposal's no, which keeps today's form where today has one, with the
 // tool's description in today's words:
-//   - DeclineP1: envoy_subscribe gives the listener's interest record of the session with
-//     warnings, one "refused TOPIC: REASON" line for each topic Envoy refused, and no refused.
+//   - DeclineP1: envoy_subscribe gives today's members, the listener's interest record of the
+//     session, with warnings and the same refused as the change.
 //   - DeclineP2: envoy_list gives the listener's interest record, with its topics merged with the
 //     topics the socket follows, and no refused or registrationError.
 //   - DeclineP3a: envoy_inbox gives the session ID alone in from for a message from a session.
@@ -154,30 +156,31 @@ func NewServer(options Options) (*mcp.Server, error) {
 		return server, nil
 	}
 	detection := ops.Detection()
-	c := &caller{ops: ops, config: options.Config, slack: options.Slack, choices: options.Choices, socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
+	c := &caller{ops: ops, config: options.Config, slack: options.Slack, shape: shapeOf(options.Choices), socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
 	served := map[string]bool{}
 	for _, s := range catalogue {
-		tool := s.tool(c.choices)
+		if c.shape.hidden[s.name] {
+			continue
+		}
+		tool := s.tool(c.shape)
 		served[tool.Name] = true
 		server.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Input}, c.handler(s))
 	}
-	if c.choices.DeclineP6a {
-		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-				call, ok := req.(*mcp.CallToolRequest)
-				if !ok || method != "tools/call" || call.Params == nil {
-					return next(ctx, method, req)
-				}
-				if string(bytes.TrimSpace(call.Params.Arguments)) == "null" {
-					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: zodText([]issue{{path: []any{"params", "arguments"}, code: invalidType, expected: "record", input: call.Params.Arguments}})}
-				}
-				if !served[call.Params.Name] {
-					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "Unsupported Envoy tool: " + call.Params.Name}
-				}
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			call, ok := req.(*mcp.CallToolRequest)
+			if !ok || method != "tools/call" || call.Params == nil {
 				return next(ctx, method, req)
 			}
-		})
-	}
+			if c.shape.render.null && string(bytes.TrimSpace(call.Params.Arguments)) == "null" {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: zodText([]issue{{path: []any{"params", "arguments"}, code: invalidType, expected: "record", input: call.Params.Arguments}})}
+			}
+			if !served[call.Params.Name] && c.shape.unknown != nil {
+				return nil, c.shape.unknown(call.Params.Name)
+			}
+			return next(ctx, method, req)
+		}
+	})
 	return server, nil
 }
 
@@ -201,34 +204,27 @@ type spec struct {
 	description   string
 	fields        []field
 	absentRefusal string
+	keyed         bool
 	check         func(arguments) []string
 	call          func(context.Context, *caller, arguments) (any, error)
-	wordings      []wording
 }
 
-type wording struct {
-	alternative   func(Choices) bool
-	change, today string
-}
-
-func (s spec) tool(choices Choices) Tool {
+func (s spec) tool(sh shape) Tool {
 	description := s.description
-	for _, w := range s.wordings {
-		if w.alternative(choices) {
-			description = strings.Replace(description, w.change, w.today, 1)
-		}
+	for _, w := range sh.wordings[s.name] {
+		description = strings.Replace(description, w.change, w.today, 1)
 	}
 	return Tool{Name: s.name, Command: slices.Clone(s.command), Local: s.local, Description: description, Input: schema(s.fields)}
 }
 
 type caller struct {
-	ops     *envoyops.Ops
-	config  envoyops.Config
-	slack   slackpost.Environment
-	choices Choices
-	socket  bool
-	named   bool
-	reason  string
+	ops    *envoyops.Ops
+	config envoyops.Config
+	slack  slackpost.Environment
+	shape  shape
+	socket bool
+	named  bool
+	reason string
 }
 
 func (c *caller) handler(s spec) mcp.ToolHandler {
@@ -237,18 +233,25 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
 		}
-		if c.choices.DeclineP6a && len(bytes.TrimSpace(raw)) == 0 {
-			return failure(zodText([]issue{{path: []any{}, code: invalidType, expected: "object"}})), nil
+		render := c.shape.render
+		if render.absent && len(bytes.TrimSpace(raw)) == 0 {
+			return failure(render.input(s.name, []issue{{path: []any{}, code: invalidType, expected: "object"}})), nil
 		}
 		args, issues := decode(s, raw)
-		if len(issues) == 0 && s.check != nil && !(c.choices.DeclineP6a && s.today) {
+		if len(issues) == 0 && s.check != nil && (render.ownChecks || !s.today) {
 			issues = checked(s.check(args))
 		}
-		if len(issues) > 0 {
-			if c.choices.DeclineP6a {
-				return failure(zodText(issues)), nil
+		if len(issues) == 0 && s.keyed && c.shape.keys != nil && args.has("idempotency_key") {
+			problems, err := c.shape.keys(ctx, c, args.text("idempotency_key"))
+			if err != nil {
+				return c.problemResult(s, args, envoyops.Problem(err)), nil
 			}
-			return failure(inputText(s.name, issues)), nil
+			for _, p := range problems {
+				issues = append(issues, issue{path: []any{"idempotency_key"}, code: custom, message: p})
+			}
+		}
+		if len(issues) > 0 {
+			return failure(render.input(s.name, issues)), nil
 		}
 		if s.local && !c.socket {
 			return c.problemResult(s, args, envoyops.Problem(&envoyops.Error{
@@ -271,10 +274,7 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 	}
 }
 
-const (
-	uncertainPublish    = "Check whether the message arrived before publishing again: a new publish uses a new key."
-	incompleteBroadcast = "Send it again with the same invocation_id and inputs: each recipient's key comes from it, and the listener does not deliver one key twice."
-)
+const uncertainPublish = "Check whether the message arrived before publishing again: a new publish uses a new key."
 
 func cancelled(p problem.Problem) problem.Problem {
 	return problem.Problem{Code: "CANCELLED", Detail: "The client cancelled the call before it finished.", Applied: p.Applied, IdempotencyKey: p.IdempotencyKey,
@@ -282,19 +282,7 @@ func cancelled(p problem.Problem) problem.Problem {
 }
 
 func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.CallToolResult {
-	if s.name == "envoy_broadcast" && p.Code == "BROADCAST_INCOMPLETE" && p.Applied == problem.AppliedUnknown {
-		p.Hint = incompleteBroadcast
-	}
-	if s.name == "envoy_publish" && p.Applied == problem.AppliedUnknown {
-		p.Hint = uncertainPublish
-		if c.choices.DeclineP6a {
-			p.Hint = ""
-		}
-	}
-	if c.choices.DeclineP6a {
-		return failure(messageText(s.name, a, p))
-	}
-	return problemResult(p)
+	return failure(c.shape.render.problem(s.name, a, p))
 }
 
 type problemError struct{ problem.Problem }
@@ -306,7 +294,7 @@ func success(value any) *mcp.CallToolResult {
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
-		return problemResult(problem.Problem{Code: "INVALID_ANSWER", Detail: "The result could not be encoded."})
+		return failure(problemText(problem.Problem{Code: "INVALID_ANSWER", Detail: "The result could not be encoded."}))
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(out.String(), "\n")}}}
 }
@@ -315,10 +303,10 @@ func failure(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, IsError: true}
 }
 
-func problemResult(p problem.Problem) *mcp.CallToolResult {
+func problemText(p problem.Problem) string {
 	var out bytes.Buffer
 	_ = problem.Write(&out, false, p)
-	return failure(strings.TrimSuffix(out.String(), "\n"))
+	return strings.TrimSuffix(out.String(), "\n")
 }
 
 func message(a arguments, key string) envoyops.Message {
@@ -332,15 +320,6 @@ var (
 	sendKey  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	grantKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
-
-func checkSend(a arguments) []string {
-	key := a.text("idempotency_key")
-	if a.has("idempotency_key") && !sendKey.MatchString(key) && !grantKey.MatchString(key) {
-		value, _ := json.Marshal(key)
-		return []string{"idempotency_key must be a key Envoy recognises as a repeat: a lower-case UUID, or 32 lower-case hexadecimal digits (the form of a Go harness reply grant's key); got " + string(value)}
-	}
-	return nil
-}
 
 func checkTopics(a arguments) []string {
 	if a.has("topics") && len(a.texts("topics")) == 0 {
@@ -394,11 +373,7 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	}
 	row := rowOf(result.Session, answer.Added...)
 	row.Topics = slices.DeleteFunc(row.Topics, refused)
-	out := subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}
-	if c.choices.DeclineP1 {
-		out.Refused = nil
-	}
-	return out, nil
+	return c.shape.subscribed(subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}), nil
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -409,11 +384,7 @@ func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := unsubscribed{Removed: list(result.Answer.Removed), Kept: list(result.Answer.Kept), RegistrationError: result.Answer.RegistrationError}
-	if c.choices.DeclineP10 {
-		out.Kept = []string{}
-	}
-	return out, nil
+	return unsubscribed{Removed: list(result.Answer.Removed), Kept: c.shape.kept(list(result.Answer.Kept)), RegistrationError: result.Answer.RegistrationError}, nil
 }
 
 func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
@@ -424,12 +395,10 @@ func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
 	out := listed{interestRow: rowOf(self.Socket), Interests: []agentsocket.Topic{}}
 	if self.Socket != nil {
 		out.Interests = list(self.Socket.Topics)
-		if !c.choices.DeclineP2 {
-			out.Refused = self.Socket.Refused
-			out.RegistrationError = self.Socket.RegistrationError
-		}
+		out.Refused = self.Socket.Refused
+		out.RegistrationError = self.Socket.RegistrationError
 	}
-	return out, nil
+	return c.shape.listed(out), nil
 }
 
 func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
@@ -439,15 +408,7 @@ func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
 	}
 	var out []any
 	for _, m := range answer.Messages {
-		from := m.From
-		if c.choices.DeclineP3a {
-			from = strings.TrimPrefix(from, "agent:")
-		}
-		if c.choices.DeclineP3b {
-			out = append(out, todaysDelivery{EventID: m.ID, At: m.At, From: from, Summary: m.Text})
-		} else {
-			out = append(out, delivery{EventID: m.ID, At: m.At, From: from, Summary: m.Text, Topic: m.Topic, State: m.State})
-		}
+		out = append(out, c.shape.item(delivery{EventID: m.ID, At: m.At, From: c.shape.from(m.From), Summary: m.Text, Topic: m.Topic, State: m.State}))
 	}
 	return list(out), nil
 }
@@ -471,13 +432,13 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 		return nil, err
 	}
 	if result.Value.EventID == "" {
-		return nil, noEventID(result.Status)
+		return nil, noEventID(result.Status, a.text("idempotency_key"))
 	}
 	return sentOf(result.Value, target), nil
 }
 
-func noEventID(status int) error {
-	return &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener's answer names no event_id", Status: status, Applied: listenerclient.AppliedAnswerLost}
+func noEventID(status int, key string) error {
+	return &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener's answer names no event_id", Status: status, Applied: listenerclient.AppliedAnswerLost, IdempotencyKey: key}
 }
 
 func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -489,7 +450,7 @@ func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
 			return keyTakenOf(result.Raw, "envoy_publish"), nil
 		case "KEPT":
 			if result.Value.EventID == "" {
-				return nil, noEventID(refusal.Status)
+				return nil, noEventID(refusal.Status, refusal.IdempotencyKey)
 			}
 			return publishedOf(result.Value, c.named), nil
 		}
@@ -498,7 +459,7 @@ func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
 		return nil, err
 	}
 	if result.Value.EventID == "" {
-		return nil, noEventID(result.Status)
+		return nil, noEventID(result.Status, "")
 	}
 	return publishedOf(result.Value, c.named), nil
 }
@@ -508,10 +469,7 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.choices.DeclineP4 {
-		return subscribed{interestRow: rowOf(result.Session), Warnings: result.Answer.Warnings}, nil
-	}
-	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
+	return c.shape.claimed(claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}), nil
 }
 
 func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -519,17 +477,10 @@ func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var holder roleHolder
-	if err := json.Unmarshal(lookup.Raw, &holder); err != nil {
+	if lookup.Holder == nil {
 		return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener returned an unreadable role answer", Applied: listenerclient.AppliedNo}
 	}
-	if holder.State == "" {
-		holder.State = listenerwire.SessionLive
-	}
-	if holder.HolderState == "" {
-		holder.HolderState = holder.State
-	}
-	return holder, nil
+	return roleHolderOf(*lookup.Holder), nil
 }
 
 func callWhoami(ctx context.Context, c *caller, _ arguments) (any, error) {
@@ -537,10 +488,7 @@ func callWhoami(ctx context.Context, c *caller, _ arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := whoami{SessionID: self.ReplyAddress}
-	if c.choices.DeclineP5 {
-		out.SessionID = self.Session
-	}
+	out := whoami{SessionID: c.shape.whoamiID(self)}
 	if self.Socket != nil {
 		out.MachineID, out.Dir = self.Socket.MachineID, self.Socket.Dir
 	}
@@ -578,7 +526,7 @@ func callSlackPost(ctx context.Context, c *caller, a arguments) (any, error) {
 func broadcastInput(a arguments) envoyops.BroadcastInput {
 	return envoyops.BroadcastInput{
 		Filter: envoyops.SessionFilter{
-			Machine: a.text("machine"), Dir: a.text("dir"), Title: a.text("title"), Subagents: a.flag("subagents"), Untitled: a.flag("untitled"),
+			Machine: a.text("machine"), Dir: a.text("dir"), Title: a.text("title"), Untitled: a.flag("untitled"),
 		},
 		AllMachines: a.flag("all_machines"), InvocationID: a.text("invocation_id"), Message: envoyops.Message{Text: a.text("message")},
 	}

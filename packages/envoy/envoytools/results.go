@@ -304,6 +304,22 @@ type roleHolder struct {
 	HandedBack       *bool   `json:"handed_back,omitempty"`
 }
 
+func roleHolderOf(h listenerwire.RoleHolder) roleHolder {
+	host := h.Host
+	out := roleHolder{Role: h.Role, Holder: h.Holder, Host: &host, State: string(listenerwire.SessionLive), HolderState: string(h.HolderState), ClientInstanceID: h.ClientInstanceID}
+	if h.LastSeen != nil {
+		out.LastSeen = *h.LastSeen
+	}
+	if out.HolderState == "" {
+		out.HolderState = out.State
+	}
+	if h.HandedBack {
+		handed := true
+		out.HandedBack = &handed
+	}
+	return out
+}
+
 type todaysDelivery struct {
 	EventID string `json:"event_id"`
 	At      string `json:"at"`

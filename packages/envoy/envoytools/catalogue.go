@@ -97,7 +97,6 @@ func filterFields() []field {
 		{name: "dir", kind: text, description: "Select sessions whose working directory contains this text."},
 		{name: "title", kind: text, description: "Select sessions whose title contains this text."},
 		{name: "untitled", kind: boolean, description: "Include untitled sessions."},
-		{name: "subagents", kind: boolean, description: "Include subagent sessions."},
 	}
 }
 
@@ -115,8 +114,6 @@ var catalogue = []spec{
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
 		check:  checkTopics,
 		call:   callSubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP1 },
-			"Envoy can refuse single topics; `refused` names each with Envoy's reason, and the other topics stay. ", ""}},
 	},
 	{
 		name: "envoy_unsubscribe", today: true, command: []string{"topic", "unfollow"}, local: true,
@@ -126,8 +123,6 @@ var catalogue = []spec{
 		absentRefusal: "arguments must be an object; {} removes every topic you can remove",
 		check:         checkUnsubscribe,
 		call:          callUnsubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP10 },
-			"`kept` lists what must stay: this session's own inbox and what belongs to its role.", "The result lists subscriptions held by another plugin as `kept`."}},
 	},
 	{
 		name: "envoy_list", today: true, command: []string{"topic", "list"}, local: true,
@@ -139,8 +134,6 @@ var catalogue = []spec{
 		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
 			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
 		call: callInbox,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP3a || c.DeclineP3b },
-			" `from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`.", ""}},
 	},
 	{
 		name: "envoy_send", today: true, command: []string{"session", "send"},
@@ -160,7 +153,7 @@ var catalogue = []spec{
 			messageFields()...),
 			field{name: "idempotency_key", kind: text, description: "Reuse the error's key only if it says it is safe. Retry with the same recipient and message " +
 				fmt.Sprintf("within %d hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.", duplicateWindowHours)}),
-		check: checkSend,
+		keyed: true,
 		call:  callSend,
 	},
 	{
@@ -188,8 +181,6 @@ var catalogue = []spec{
 			"A role that Legion gave this session at its start stays (`role_fixed`). `topics` are this session's subscriptions as read just before the claim." + localOnly,
 		fields: []field{{name: "role", kind: text, required: true}},
 		call:   callRoleSet,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP4 },
-			", which the result names in `released`;", ";"}},
 	},
 	{
 		name: "envoy_role_get", today: true, command: []string{"role", "view"},
@@ -203,8 +194,6 @@ var catalogue = []spec{
 		name: "envoy_whoami", today: true, command: []string{"session", "view"}, local: true,
 		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies." + localOnly,
 		call:        callWhoami,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP5 },
-			"Get this session's reply address, machine and directory.", "Get this session's address, machine and directory."}},
 	},
 	{
 		name: "envoy_sessions", today: true, command: []string{"session", "list"},
