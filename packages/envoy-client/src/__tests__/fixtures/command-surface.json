@@ -1072,7 +1072,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/legion/daemon",
+          "path": "/api/v2/projects/CORE/legion/daemon",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
