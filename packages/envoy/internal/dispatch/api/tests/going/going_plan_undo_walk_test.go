@@ -416,8 +416,8 @@ func TestEveryDeclaredUndoLeavesItsItemAsItWasOrNamesWhatItLeaves(t *testing.T) 
 			if !plan.Rows[0].Undoable {
 				t.Fatalf("the row of %s is not offered an Undo", tc.operation)
 			}
-			if !strings.HasSuffix(plan.Rows[0].Says, seed.says) {
-				t.Errorf("the row says %q before approval, want it to end %q", plan.Rows[0].Says, seed.says)
+			if also := plan.Rows[0].Also; also != seed.says {
+				t.Errorf("the row says %q and also %q before approval, want also %q", plan.Rows[0].Says, also, seed.says)
 			}
 			apitest.RequireCommandStatus(t, "approve "+tc.name, w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 			apitest.ApplyCommandRows(t, client, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), []int{0})

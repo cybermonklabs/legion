@@ -5,7 +5,6 @@ package going_test
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -91,8 +90,8 @@ func TestACloseRowSaysWhatElseItEndsAndItsUndoNamesWhatItLeavesEnded(t *testing.
 
 			path, _ := w.Propose(t, "close the ferry work", apitest.GoingClose(t, issue))
 			told := fmt.Sprintf("Also withdraws %d open questions and releases the claim.", asked)
-			if says := w.ReadPlan(t, path).Rows[0].Says; !strings.HasSuffix(says, told) {
-				t.Errorf("the close row says %q, want it to end %q", says, told)
+			if row := w.ReadPlan(t, path).Rows[0]; row.Also != told {
+				t.Errorf("the close row says %q and also %q, want also %q", row.Says, row.Also, told)
 			}
 			carryOutShown(t, w, path, 1)
 			if closed := readClosedIssueSides(t, w, issue); closed.status != "done" || closed.open != 0 || closed.claimed {

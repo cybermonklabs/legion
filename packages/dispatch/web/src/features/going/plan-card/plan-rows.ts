@@ -69,6 +69,7 @@ export interface ValueView {
 }
 
 export interface RowView {
+  readonly also: string | undefined;
   readonly body: RowBody | undefined;
   readonly changes: readonly ValueChange[];
   readonly chips: readonly ValueChange[];
@@ -535,6 +536,7 @@ function classView(
   const after = valuesOf(row.after);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
+    also: textOf(row.also),
     body: undefined,
     changes: [],
     chips: [],

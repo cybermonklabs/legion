@@ -83,7 +83,7 @@ func (b *PlanBackend) sayBeside(ctx context.Context, shown *goingplan.Observatio
 		}
 	}
 	if len(also) != 0 {
-		shown.Says = strings.TrimSuffix(shown.Says, ".") + ". Also " + strings.Join(also, " and ") + "."
+		shown.Also = "Also " + strings.Join(also, " and ") + "."
 	}
 	return nil
 }
@@ -172,7 +172,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		}
 	}
 	if also != "" {
-		shown.Says = strings.TrimSuffix(shown.Says, ".") + ". Also " + also + "."
+		shown.Also = "Also " + also + "."
 	}
 	return nil
 }
