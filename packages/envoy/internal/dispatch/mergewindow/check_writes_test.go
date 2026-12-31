@@ -163,7 +163,7 @@ func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
 		}
 	}
 	h.Pass()
-	requirePosts("the pass while #1's code owners are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for its code owners")
+	requirePosts("the pass while #1's code owners are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for changed files or CODEOWNERS data for it")
 	s = snapshot(pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks))
 	spendHourBut(t, h, 1)
 	h.Pass()
