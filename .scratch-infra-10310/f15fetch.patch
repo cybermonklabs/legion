@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/carry.go b/packages/daemon/cmd/migration-rollback-check/carry.go
+index f0f0412af00d..03dcd2bac51f 100644
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -648,6 +648,9 @@ func searchTree(ref string, names []string) (*treeSearch, error) {
+ // older clone also names it in extensions.partialClone; fetchMissing tries each in turn. With no
+ // file missing, or no promisor remote, it fetches nothing, and git cat-file reports what is missing.
+ func fetchMissing(ref string) error {
++	if ref != "" {
++		return nil
++	}
+ 	listing, err := git("rev-list", "--objects", "--no-walk", "--missing=print", ref)
+ 	if err != nil {
+ 		return err

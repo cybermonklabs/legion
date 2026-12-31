@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -191,7 +191,6 @@
+ 	walkSQL(stmt.ProtoReflect(), func(node protoreflect.ProtoMessage) {
+ 		switch item := node.(type) {
+ 		case *pgquery.RangeVar:
+-			add(item.GetRelname())
+ 		case *pgquery.CreateTrigStmt:
+ 			add(item.GetTrigname())
+ 		case *pgquery.IndexStmt:

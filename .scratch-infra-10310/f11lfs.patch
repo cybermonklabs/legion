@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -381,9 +381,6 @@
+ 		s.files++
+ 	} else {
+ 		s.members++
+-	}
+-	if bytes.HasPrefix(content, []byte(lfsPointer)) {
+-		s.unsee(label, "a Git LFS pointer, whose file is not in this repository")
+ 	}
+ 	s.match(label, content)
+ 	kind, opens := archiveKind(content)

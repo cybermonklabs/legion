@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -563,7 +563,6 @@
+ 			blobs = append(blobs, blob{mode: fields[0], id: fields[2], path: name})
+ 		case "commit":
+ 			s.files++
+-			s.unsee(name, "a submodule commit, whose files are not in this repository")
+ 		default:
+ 			s.files++
+ 			s.unsee(name, "a "+fields[1]+" entry")

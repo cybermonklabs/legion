@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/carry.go b/packages/daemon/cmd/migration-rollback-check/carry.go
+index f0f0412af00d..33bd8d67270d 100644
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -570,9 +570,6 @@ func searchTree(ref string, names []string) (*treeSearch, error) {
+ 			s.unsee(name, "a "+fields[1]+" entry")
+ 		}
+ 	}
+-	if len(blobs) == 0 {
+-		return nil, fmt.Errorf("the tree of %s lists no file", ref)
+-	}
+ 	if err := fetchMissing(ref); err != nil {
+ 		return nil, err
+ 	}

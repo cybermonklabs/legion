@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -246,7 +246,7 @@
+ 		}
+ 		parts = append(parts, part)
+ 	}
+-	return regexp.MustCompile(`(?i)(?:` + strings.Join(parts, "|") + `)`)
++	return regexp.MustCompile(`(?:` + strings.Join(parts, "|") + `)`)
+ }
+ 
+ func isWordByte(b byte) bool {

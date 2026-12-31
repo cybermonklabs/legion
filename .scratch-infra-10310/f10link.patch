@@ -1,0 +1,13 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -409,9 +409,7 @@
+ 	}
+ 	s.match(label, target)
+ 	resolved := path.Join(path.Dir(name), string(target))
+-	if path.IsAbs(string(target)) || resolved == ".." || strings.HasPrefix(resolved, "../") {
+-		s.unsee(label, fmt.Sprintf("a link to %s, outside the tree", target))
+-	}
++	_ = resolved
+ }
+ 
+ // archiveKind names the archive format that content starts with, and whether the search opens it.

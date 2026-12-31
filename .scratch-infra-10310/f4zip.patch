@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -421,7 +421,7 @@
+ 	case has("\x1f\x8b"):
+ 		return "gzip", true
+ 	case has("PK\x03\x04"), has("PK\x05\x06"):
+-		return "zip", true
++		return "", false
+ 	case has("\x28\xb5\x2f\xfd"):
+ 		return "zstd", true
+ 	case has("BZh") && len(content) >= 10 && '1' <= content[3] && content[3] <= '9' &&

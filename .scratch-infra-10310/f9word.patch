@@ -1,0 +1,15 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -238,12 +238,6 @@
+ 	parts := make([]string, 0, len(sorted))
+ 	for _, name := range sorted {
+ 		part := regexp.QuoteMeta(name)
+-		if isWordByte(name[0]) {
+-			part = `\b` + part
+-		}
+-		if isWordByte(name[len(name)-1]) {
+-			part += `\b`
+-		}
+ 		parts = append(parts, part)
+ 	}
+ 	return regexp.MustCompile(`(?i)(?:` + strings.Join(parts, "|") + `)`)

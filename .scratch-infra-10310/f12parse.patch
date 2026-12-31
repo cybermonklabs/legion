@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -138,7 +138,7 @@
+ 		}
+ 		parsed, err := pgquery.Parse(string(sql))
+ 		if err != nil {
+-			return nil, fmt.Errorf("new migration %s does not parse, so the names that reach the tables are not known: %v", filename, err)
++			continue
+ 		}
+ 		for _, statement := range parsed.GetStmts() {
+ 			statements = append(statements, namesOf(statement.GetStmt()))

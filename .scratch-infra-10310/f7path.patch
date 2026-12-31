@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -557,7 +557,6 @@
+ 		if !ok || len(fields) != 3 {
+ 			return nil, fmt.Errorf("cannot read the tree entry %q", entry)
+ 		}
+-		s.matchName(name, name)
+ 		switch fields[1] {
+ 		case "blob":
+ 			blobs = append(blobs, blob{mode: fields[0], id: fields[2], path: name})

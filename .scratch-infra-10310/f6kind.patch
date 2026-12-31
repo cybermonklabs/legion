@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/carry.go b/packages/daemon/cmd/migration-rollback-check/carry.go
+index 3a0b262b1193..f10cbf7a95c6 100644
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -98,7 +98,7 @@ func triggerTables(sql []byte, findings []string) ([]string, string) {
+ 		}
+ 		// statementFinding names a trigger by its name and table, not by its text.
+ 		finding := statementFinding(stmt, "")
+-		if created[relationKeyOf(trigger.GetRelation())] {
++		if true {
+ 			tables[finding] = strings.ToLower(trigger.GetRelation().GetRelname())
+ 		} else {
+ 			other[finding] = true

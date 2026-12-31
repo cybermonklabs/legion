@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -143,6 +143,7 @@
+ 		for _, statement := range parsed.GetStmts() {
+ 			statements = append(statements, namesOf(statement.GetStmt()))
+ 		}
++		break
+ 	}
+ 	found := map[string]bool{}
+ 	for _, table := range tables {

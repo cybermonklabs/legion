@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -391,7 +391,7 @@
+ 	case kind == "":
+ 	case !opens:
+ 		s.unsee(label, kind+" data, which the search does not unpack")
+-	case level >= carryLevels:
++	case level >= 100:
+ 		s.unsee(label, fmt.Sprintf("%s data inside %d archives, deeper than the search unpacks", kind, level))
+ 	default:
+ 		if err := s.open(label, kind, content, level+1); err != nil {
