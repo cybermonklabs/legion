@@ -410,8 +410,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 }
 
 // moveStarts is what a release and the boot after it gave one stopped claim: the start a retry held, the start row
-// that stood in the outbox as the daemon stopped, the starts read from the release to the boot, and the attempt its
-// task holds after the release beside the attempts it held before.
+// that stood in the outbox as the daemon stopped, and the starts read from the release to the boot.
 type moveStarts struct {
 	key, resume, arrived, taken string
 	earlier                     []string
