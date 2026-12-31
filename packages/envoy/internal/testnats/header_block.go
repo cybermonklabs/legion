@@ -16,9 +16,9 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed or, where seed is
-// empty, with no credential, a message whose header block is block byte for byte and whose payload
-// is data, on a connection of its own to uri
+// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed or, for an empty
+// seed, as the user that uri names, if any, a message whose
+// header block is block byte for byte and whose payload is data, on a connection of its own to uri
 // that speaks the client protocol itself, and closes the connection once the server has taken the
 // message: its PING after the HPUB is answered. nats.go writes a message's header block from its
 // Header map, which holds no empty line inside a block, so a test that needs a stored block with
@@ -49,8 +49,10 @@ func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []b
 		t.Fatalf("decode the server's INFO %q: %v", info, err)
 	}
 	options := map[string]any{
-		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true,
-		"name": t.Name() + " raw publish",
+		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true, "name": t.Name() + " raw publish",
+	}
+	if password, ok := parsed.User.Password(); ok {
+		options["user"], options["pass"] = parsed.User.Username(), password
 	}
 	if seed != "" {
 		user, err := nkeys.FromSeed([]byte(seed))
