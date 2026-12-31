@@ -335,13 +335,13 @@ export type ComboboxClearProps = Omit<BaseCombobox.Clear.Props, "className" | "c
   className?: string;
   children: string;
 };
-export function ComboboxClear({ className, ...props }: ComboboxClearProps) {
+export function ComboboxClear({ className, tabIndex = 0, ...props }: ComboboxClearProps) {
   return (
     <BaseCombobox.Clear
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
-      tabIndex={0}
+      tabIndex={tabIndex}
       className={`${buttonLook("ghost", false)} ${className ?? ""}`}
     />
   );

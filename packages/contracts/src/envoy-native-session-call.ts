@@ -1,10 +1,14 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import {
-  HEARTBEAT_REFUSAL_CODE_MAX_BYTES,
-  HEARTBEAT_REFUSAL_CODE_PATTERN,
-} from "./envoy-native-heartbeat";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
-import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
+import { isNativeSessionId } from "./envoy-native-subjects";
+import {
+  compareBytes,
+  isRandomId,
+  number,
+  objectText,
+  quoted,
+  textBytes,
+} from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -13,30 +17,59 @@ export const SESSION_CALL_REFUSALS = [
   "no_list",
   "list_too_large",
 ] as const;
+/** The most mailboxes that a session reads at once: its own and those of 64 replaced sessions. */
+export const SESSION_MAX_MAILBOXES = 65;
 /** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
 export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
-export const SESSION_WORD_MAX_BYTES = HEARTBEAT_REFUSAL_CODE_MAX_BYTES;
+export const SESSION_WORD_MAX_BYTES = 64;
 /** A refusal's code, a copy's kind and a gap's reason, also those of a later release. */
-export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
+export const SESSION_WORD_PATTERN = new RegExp(`^[a-z0-9_-]{1,${SESSION_WORD_MAX_BYTES}}$`);
 
 /**
- * Why a call has no result. `unavailable` has `retry_after_ms`, and `other_mailbox` the `mailbox_id` of
- * now. A code that is none of `SESSION_CALL_REFUSALS` comes from a later release, and a session treats
- * it as `bad_request`.
+ * Why a call has no result. `unavailable` has `retry_after_ms`, and `gaps_full` only where the record has
+ * no room for another gap. `other_mailbox` has the `mailbox_id` of now. A code that is none of
+ * `SESSION_CALL_REFUSALS` comes from a later release, and a session treats it as `bad_request`.
  */
 export interface SessionCallRefusal {
   readonly code: string;
   readonly retry_after_ms?: number;
   readonly mailbox_id?: string;
+  readonly gaps_full?: true;
 }
 
-/** The answer to the call that `request_id` names. */
+/** An answer to the call that `request_id` names. The library takes the first and drops later answers. */
 export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly result: Result }
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
+
+/** A gap that the host saved, named in a receipt by its session and id alone. */
+export interface SessionGapId {
+  readonly session: string;
+  readonly gap_id: string;
+}
+
+/**
+ * Mail that a session does not get here, in a page or in a list answer. `gap_id`, 32 lowercase hexadecimal
+ * digits, is its name alone, drawn anew whenever a gap is noted or two are joined. A host tells a page's gap
+ * only for a new id. A list's gap is told once for each list taken in with it, by number and `write`.
+ * `session` is whose mail it is, which can differ from the reader. `last_lost` is a mailbox number, absent
+ * where unknown or where `went_back` or `went_to` lost nothing. `since` is in milliseconds. `to` is
+ * `went_to`'s alone. `open_start` says the loss can begin before `since`; a gap that lost nothing has none.
+ * A kind of a later release is shown and confirmed like `lost`.
+ */
+export interface SessionMailPageGap {
+  readonly gap_id: string;
+  readonly kind: string;
+  readonly session: string;
+  readonly mailbox_id: string;
+  readonly last_lost?: bigint;
+  readonly since: number;
+  readonly to?: string;
+  readonly open_start?: true;
+}
 
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
 const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
@@ -79,11 +112,60 @@ export function storeId(reader: RecordReader, key: string): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 
+export function hexId(reader: RecordReader, key: string): string {
+  return reader.matching(key, isRandomId, "32 lowercase hexadecimal characters");
+}
+
+export function gapsFull(reader: RecordReader): { readonly gaps_full?: true } {
+  return reader.has("gaps_full") && reader.boolean("gaps_full") ? { gaps_full: true } : {};
+}
+
+export function readSessionMailPageGap(reader: RecordReader): SessionMailPageGap {
+  const gap_id = hexId(reader, "gap_id");
+  const kind = word(reader, "kind");
+  const lossless = kind === "went_back" || kind === "went_to";
+  return {
+    gap_id,
+    kind,
+    session: reader.session("session"),
+    mailbox_id: storeId(reader, "mailbox_id"),
+    ...(!lossless && reader.has("last_lost") ? { last_lost: count(reader, "last_lost") } : {}),
+    since: milliseconds(reader, "since"),
+    ...(kind === "went_to" ? { to: reader.session("to") } : {}),
+    ...(!lossless && reader.has("open_start") && reader.boolean("open_start")
+      ? { open_start: true }
+      : {}),
+  };
+}
+
+export function sessionMailPageGapText(gap: SessionMailPageGap): string {
+  const lossless = gap.kind === "went_back" || gap.kind === "went_to";
+  if (gap.to !== undefined && gap.kind !== "went_to") {
+    throw new Error(`to beside a gap of the kind ${gap.kind}`);
+  }
+  if (gap.last_lost !== undefined && lossless) {
+    throw new Error(`last_lost beside a gap of the kind ${gap.kind}`);
+  }
+  if (gap.open_start !== undefined && lossless) {
+    throw new Error(`open_start beside a gap of the kind ${gap.kind}`);
+  }
+  return objectText([
+    ["gap_id", quoted(gap.gap_id)],
+    ["kind", quoted(gap.kind)],
+    ["session", quoted(gap.session)],
+    ["mailbox_id", quoted(gap.mailbox_id)],
+    ...present("last_lost", gap.last_lost, number),
+    ["since", number(gap.since)],
+    ...present("to", gap.to, quoted),
+    ...present("open_start", gap.open_start, String),
+  ]);
+}
+
 function readRefusal(reader: RecordReader): SessionCallRefusal {
   const code = word(reader, "code");
   switch (code) {
     case "unavailable":
-      return { code, retry_after_ms: milliseconds(reader, "retry_after_ms") };
+      return { code, retry_after_ms: milliseconds(reader, "retry_after_ms"), ...gapsFull(reader) };
     case "other_mailbox":
       return { code, mailbox_id: storeId(reader, "mailbox_id") };
     default:
@@ -92,7 +174,7 @@ function readRefusal(reader: RecordReader): SessionCallRefusal {
 }
 
 function refusalText(refusal: SessionCallRefusal): string {
-  const { code, retry_after_ms: retry, mailbox_id: mailbox } = refusal;
+  const { code, retry_after_ms: retry, mailbox_id: mailbox, gaps_full: full } = refusal;
   if (!(SESSION_CALL_REFUSALS as readonly string[]).includes(code)) {
     throw new Error(
       `a refusal's code ${quoted(code)} is none of ${SESSION_CALL_REFUSALS.join(", ")}`
@@ -104,10 +186,14 @@ function refusalText(refusal: SessionCallRefusal): string {
   if (mailbox !== undefined && code !== "other_mailbox") {
     throw new Error(`mailbox_id beside the code ${code}`);
   }
+  if (full !== undefined && code !== "unavailable") {
+    throw new Error(`gaps_full beside the code ${code}`);
+  }
   return objectText([
     ["code", quoted(code)],
     ...present("retry_after_ms", retry, number),
     ...present("mailbox_id", mailbox, quoted),
+    ...present("gaps_full", full, String),
   ]);
 }
 
@@ -134,6 +220,20 @@ export function answerText<Result>(
       ? ["refusal", refusalText(answer.refusal)]
       : ["result", text(answer.result)],
   ]);
+}
+
+export function mailboxes<T>(
+  reader: RecordReader,
+  key: string,
+  read: (mailboxes: RecordReader, session: string) => T
+): ReadonlyMap<string, T> {
+  const members = reader.object(key);
+  return new Map(
+    members.names().map((session) => {
+      if (!isNativeSessionId(session)) members.fail("names no session id of the native path");
+      return [session, read(members, session)];
+    })
+  );
 }
 
 export function texts(reader: RecordReader, key: string): readonly string[] {

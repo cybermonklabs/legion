@@ -28,12 +28,14 @@ import (
 
 type scheme struct {
 	prefix     string
+	suffix     string
 	buildClass string
 	holdClass  string
 }
 
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
+	suffix:     templateSuffix,
 	buildClass: "envoy dispatch storetest template build",
 	holdClass:  "envoy dispatch storetest template hold",
 }
@@ -80,7 +82,7 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name, made, _, err := serverTemplate(c, openSet.scheme, digest, openSet.migrate, time.Time{}, false)
+	name, made, _, err := serverTemplate(c, openSet.scheme, digest, emptyTemplate, openSet.migrate, time.Time{}, false)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +146,7 @@ func loginKey(login string) string {
 }
 
 func (s scheme) templateName(digest, login string) string {
-	return s.prefix + digest[:16] + "_" + loginKey(login)
+	return s.prefix + digest[:16] + "_" + loginKey(login) + s.suffix
 }
 
 func (s scheme) buildPrefix(login string) string {
@@ -156,7 +158,7 @@ func (s scheme) namesTemplate(name, key string) bool {
 	if !ok {
 		return false
 	}
-	digest, ok = strings.CutSuffix(digest, "_"+key)
+	digest, ok = strings.CutSuffix(digest, "_"+key+s.suffix)
 	return ok && len(digest) == 16 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
@@ -207,7 +209,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 	return nil
 }
 
-func serverTemplate(c *templateConn, s scheme, digest string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
+func serverTemplate(c *templateConn, s scheme, digest, from string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ctx := context.Background()
@@ -245,7 +247,7 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 	if found {
 		return name, false, nil, nil
 	}
-	if made, err = c.buildUnderLock(s, name, login, migrate, end, bounded); err != nil {
+	if made, err = c.buildUnderLock(s, name, login, from, migrate, end, bounded); err != nil {
 		return "", false, nil, err
 	}
 	if !made {
@@ -262,7 +264,7 @@ func (c *templateConn) exists(name string) (bool, error) {
 	return found, nil
 }
 
-func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
+func (c *templateConn) buildUnderLock(s scheme, name, login, from string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
 	if err := c.waitForBuildLock(s, end, bounded); err != nil {
 		return false, err
 	}
@@ -286,7 +288,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 		return false, err
 	}
 	build := s.buildPrefix(login) + suffix
-	if _, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate)); err != nil {
+	if _, err := c.conn.Exec(ctx, cloneStatement(build, from)); err != nil {
 		return false, fmt.Errorf("create the template's build %s: %w", build, err)
 	}
 	if _, err := c.conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
@@ -496,11 +498,17 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	if err != nil {
 		return "", false, server.Host, err
 	}
-	migrate := openSet.migrate
+	from, migrate := emptyTemplate, openSet.migrate
 	if os.Getenv(bazelTemplateEnv) == "1" {
-		migrate = nil
+		snapshot := openSet.scheme
+		snapshot.suffix = ""
+		name, _, _, err = serverTemplate(c, snapshot, digest, emptyTemplate, nil, end, bounded)
+		if err != nil || !withoutOwableIndexes {
+			return name, false, server.Host, err
+		}
+		from, migrate = name, dropOwableIndexesIn
 	}
-	name, made, _, err = serverTemplate(c, openSet.scheme, digest, migrate, end, bounded)
+	name, made, _, err = serverTemplate(c, openSet.scheme, digest, from, migrate, end, bounded)
 	return name, made, server.Host, err
 }
 

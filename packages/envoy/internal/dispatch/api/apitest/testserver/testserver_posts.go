@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 type postsTestOptions struct {
 	AgentPublisher   core.AgentPublisher
 	NoAgentPublisher bool
+	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
 }
 
@@ -22,5 +24,5 @@ func postsTestInput(options postsTestOptions) api.PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = api.NewAgentPublishRecorder()
 	}
-	return api.PostsDepsInput{AgentPublisher: agentPublisher, RoleSender: options.RoleSender}
+	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender}
 }

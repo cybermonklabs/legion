@@ -1,0 +1,14 @@
+# nats-session-path-first-side-for-another-listeners-token: a token whose entry leaves the hub out counts as one that names whichever listener asks, so a listener keeps a path for a session that only another one may serve.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/no-reason/bound-to-another-listener/on-none
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -179,7 +179,7 @@
+ 	claims, err := session.Claims()
+ 	var malformed *oauthwire.ClaimsError
+ 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
+-	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
++	if unreadBinding || claims.Introspectors != nil && slices.Contains(claims.Introspectors, "nats:auth") && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
+ 		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: err != nil}
+ 		if unreadBinding {
+ 			refused.malformed = unreadBindingCause(malformed)

@@ -305,6 +305,11 @@ jobs:
           persist-credentials: false
       - name: Read main history for release planning
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+      - name: Read the contract entries' merge order
+        id: contract_order
+        run: |
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -316,15 +321,15 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
-          # linux/amd64 must be listed: its build job runs the smoke test.
-          infra_targets=$(jq -ce '.["envoy-infra"] | select(type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+/[a-z0-9]+$")) and length == (unique | length) and index("linux/amd64") != null)' .github/envoy-infra-targets.json)
-          plans=$(jq -cn --arg targets "$targets" --argjson infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: $infra}')
+          infra_targets=$(.github/scripts/release-push.sh infra-targets)
+          plans=$(jq -cn --arg targets "$targets" --arg infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: ($infra | split("\n"))}')
           record_plan() {
             local family=$1 result entry
             shift
@@ -350,6 +355,7 @@ jobs:
           plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_family claude_envoy claude-envoy-v packages/claude-envoy
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
+          plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.legion_notes == 'true'

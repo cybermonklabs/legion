@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -152,7 +153,7 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 		}
 		question := blockIDOfText(t, tree, "Question two.")
 		_, err = applyOperations(tree, []model.EditOp{
-			{Op: "retype", Block: question, Type: "callout", Attributes: map[string]any{"kind": "warning"}},
+			{Op: "retype", Block: question, Type: "callout", Attributes: map[string]json.RawMessage{"kind": json.RawMessage(`"warning"`)}},
 			{Op: "move", Block: lists[1], Before: "block:" + question},
 			{Op: "move", Block: lists[0], After: "block:" + detail},
 			{Op: "move", Block: question, Before: "Intro."},

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -10,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -151,8 +152,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": false},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -169,23 +170,34 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	if _, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	return check.InstallationID, nil
 }
 
-func sourceAccessError(err error) error {
-	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return core.Errorf(apicode.SourceAccess, "%s", err.Error())
+func (s *server) sourceAccessError(ctx context.Context, err error, repo, branch string) error {
+	words := architecture.AccessWords(err)
+	if words == "" {
+		return err
 	}
-	return err
+	s.logSourceAccess(ctx, err)
+	return core.Errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+}
+
+func (s *server) logSourceAccess(ctx context.Context, err error) {
+	s.Log().Warn("dispatch: GitHub refused a source's access check",
+		append([]any{"code", apicode.SourceAccess.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+}
+
+func sourceAccessMessage(words, repo, branch string) string {
+	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -230,8 +242,8 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": true},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source, Deleted: true},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -262,7 +274,8 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case source.Project == "":
 		s.WriteHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		core.WriteError(w, r, apicode.SourceAccess, err.Error())
+		s.logSourceAccess(r.Context(), err)
+		core.WriteError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
 	default:
 		core.WriteJSON(w, http.StatusOK, source)
 	}
