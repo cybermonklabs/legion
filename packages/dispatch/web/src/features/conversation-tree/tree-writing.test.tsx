@@ -1169,6 +1169,53 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
   });
 });
 
+test.each(["an earlier edit of it failed", "an edit of it lands meanwhile", "Tab moves it"])(
+  "Delete of the reader's own question says Deleting… while its write is out, also when %s",
+  async (when) => {
+    const id = `ask/${MY_QUESTION}`;
+    const failed = when === "an earlier edit of it failed";
+    const edit = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const store: Store = {
+      held: edit.promise,
+      holdDelete: going.promise,
+      nodes: nodesWithMyQuestion(),
+      ...(failed ? { refuseReword: new SendStoppedError() } : {}),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const words = () => row(id).querySelector("[data-tree-note]")?.textContent ?? "";
+      if (when !== "Tab moves it") {
+        act(() => row(id).focus());
+        await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("e");
+        const field = await waitFor(() =>
+          within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+        );
+        await user.type(field, " On a phone too?");
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(store.rewordTries).toBe(1));
+        if (failed) await waitFor(() => expect(words()).toContain("not saved"));
+      }
+      await pressMenu(row(id), "delete", user);
+      await waitFor(() => expect(store.retracted).toEqual([MY_QUESTION]));
+      if (when === "an edit of it lands meanwhile") {
+        await act(async () => edit.resolve());
+        await waitFor(() => expect(store.reworded).toHaveLength(1));
+      }
+      if (when === "Tab moves it") {
+        await waitFor(() => expect(document.activeElement).toBe(row(id)));
+        await user.keyboard("{Tab}");
+      }
+      await afterFrameAndTasks();
+      expect(words()).toBe(TREE_WORDS.deleting);
+      await act(async () => going.resolve());
+      await waitFor(() => expect(words()).not.toBe(TREE_WORDS.deleting));
+      expect(store.retracted).toEqual([MY_QUESTION]);
+    });
+  }
+);
+
 for (const outcome of ["lands", "is refused"] as const) {
   test(`Delete says that the row is deleted only once its write lands: it ${outcome}`, async () => {
     const nodes = sampleNodes();

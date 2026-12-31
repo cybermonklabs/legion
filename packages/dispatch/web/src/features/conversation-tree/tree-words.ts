@@ -88,6 +88,7 @@ export const TREE_WORDS = {
   waits: "waits for you",
   writeLabel: {
     accept: "Accept the proposal",
+    delete: "Delete the row",
     move: "Move the row",
     reject: "Reject the proposal",
     reopen: "Reopen the proposal",

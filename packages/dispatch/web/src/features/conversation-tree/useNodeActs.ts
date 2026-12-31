@@ -38,7 +38,7 @@ const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
   reopen: "settle",
 };
 
-export type ActKind = "accept" | "move" | "reject" | "reopen" | "undo";
+export type ActKind = "accept" | "delete" | "move" | "reject" | "reopen" | "undo";
 
 export interface NodePlace {
   readonly under: string;
@@ -46,7 +46,7 @@ export interface NodePlace {
 }
 
 export interface UndoStep {
-  readonly kind: Exclude<ActKind, "undo"> | "create" | "text";
+  readonly kind: Exclude<ActKind, "delete" | "undo"> | "create" | "text";
   readonly rows: readonly string[];
   readonly addresses: readonly string[];
   readonly text?: string;
@@ -355,21 +355,19 @@ export function useNodeActs({
       if (own === undefined) {
         if (row.address === undefined) return;
         send({
-          act: "reject",
+          act: "delete",
           landed: TREE_WORDS.reports.deleted,
           ops: [withRevision({ node: row.address, op: "delete" })],
           rows: [row.id],
           step: { addresses: [row.address], kind: "reject", rows: [row.id] },
         });
-        note([row.id], TREE_WORDS.deleting);
         return;
       }
       const step = stamp({ addresses: [], kind: "reject", rows: [row.id] });
-      hold([row.id], "reject");
-      note([row.id], TREE_WORDS.deleting);
+      hold([row.id], "delete");
       void own.again.then((again) =>
         mutate({
-          act: "reject",
+          act: "delete",
           ...(again === undefined ? {} : { landed: TREE_WORDS.reports.deleted }),
           ops: [],
           request: own.gone,
@@ -383,7 +381,7 @@ export function useNodeActs({
         })
       );
     },
-    [busy, hold, mutate, note, send, stamp, withRevision]
+    [busy, hold, mutate, send, stamp, withRevision]
   );
 
   const reject = useCallback(

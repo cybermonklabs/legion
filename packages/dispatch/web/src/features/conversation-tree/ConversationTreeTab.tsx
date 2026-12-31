@@ -1408,7 +1408,11 @@ function ReadersTree({
                             maySettle={maySettle}
                             mayWrite={mayWrite}
                             near={near}
-                            note={edit?.failed ?? acts.notes.get(item.id)}
+                            note={
+                              acts.pending.get(item.id)?.includes("delete") === true
+                                ? TREE_WORDS.deleting
+                                : (edit?.failed ?? acts.notes.get(item.id))
+                            }
                             parentNode={parentNode}
                             pending={
                               acts.pending.get(item.id) ??
