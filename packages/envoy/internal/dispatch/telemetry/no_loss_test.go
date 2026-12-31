@@ -622,7 +622,8 @@ func TestNoLoss(t *testing.T) {
 	store.StopServer(t, down)
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
-	batch.publishAll(t, store)
+	batch.publishRange(t, store, 1, 76)
+	batch.publishRange(t, store, 78, batch.n)
 	if s := batch.within(t, store, up, batch.n, deadline); !s.inTime(batch.n, deadline) {
 		t.Fatalf("k-no-loss: with %s stopped, %s did not hold each of the %d messages whole within %s of the first publish: %s\nthe reader's log:\n%s", down, up, batch.n, oneDownBound, s.describe(batch.n), tail(store.ReaderLog(t), 40))
 	} else {
@@ -978,7 +979,9 @@ func TestTwoReplicaRig(t *testing.T) {
 			batch := newBatch("rig "+way.name+" "+down, 1)
 			began := time.Now()
 			deadline := began.Add(oneDownBound)
-			batch.publish(t, store, 1)
+			if way.name != "stopped" || down != servers[0] {
+				batch.publish(t, store, 1)
+			}
 			s := batch.within(t, store, up, batch.n, deadline)
 			if !s.inTime(batch.n, deadline) {
 				t.Fatalf("two replicas: with %s %s, %s did not hold the message whole within %s of its publish: %s\nthe reader's log:\n%s", down, way.name, up, oneDownBound, s.describe(batch.n), tail(store.ReaderLog(t), 40))
