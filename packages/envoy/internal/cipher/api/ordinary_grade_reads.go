@@ -64,6 +64,7 @@ type OrdinaryGradeSources struct {
 	SharedLayoutRepository string
 	AllowsRead             func(ordinarygrade.InstallAdmission) bool
 	InstallationToken      func(ctx context.Context, installationID, repositoryID int64) (string, error)
+	RepositoryToken        func(ctx context.Context, installationID, repositoryID int64) (token, repository string, err error)
 	ReadRate               func(ctx context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error)
 	Transport              http.RoundTripper
 }

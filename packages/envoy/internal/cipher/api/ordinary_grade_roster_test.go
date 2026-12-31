@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -761,5 +763,106 @@ func TestOrdinaryGradeRosterTokenFailureDropsThatRepository(t *testing.T) {
 		if strings.HasPrefix(call, "/repos/example/grades/") {
 			t.Errorf("GitHub read %s for repository 42, whose token request failed", call)
 		}
+	}
+}
+
+// More than 1,000 current admissions take turns: the roster selects at most 1,000, first each
+// admission with no ticket, then the others by their newest ticket, oldest first, so an admission
+// past the first 1,000 by run UUID still gets its ticket in its turn. Here runs 1 to 1,000 hold
+// tickets of earlier rosters, run 1's the oldest, run 1,001 has none, and the budget allows two
+// tip reads: they go to run 1,001 and then run 1. The admissions and the earlier tickets are
+// written to the store directly, so the test stays fast.
+func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
+	const admissions = 1001
+	f := newRosterFixture(t, nil)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	batch := &pgx.Batch{}
+	for run := 1; run <= admissions; run++ {
+		claim := ordinaryGradeTestInstallClaim(at)
+		install := claim.Install
+		install.RunUUID = fmt.Sprintf("%032x", run)
+		install.Ref = fmt.Sprintf("refs/heads/sample-%d", run)
+		install.Push.EventID += int64(run)
+		batch.Queue(`insert into ordinary_grade_install_bindings (run_uuid, experiment_id, mlflow_experiment_id, repository, repository_id, ref)
+			values ($1, $2, $3, $4, $5, $6)`, install.RunUUID, install.ExperimentID, install.MLflowExperimentID, install.Repository,
+			install.RepositoryID, install.Ref)
+		batch.Queue(`insert into ordinary_grade_installs (run_uuid, operation_id, mode, repository_id, event_id, pushed_at, actor, install,
+			installation_id, protected_workflow, protected_workflow_ref, event_type) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			install.RunUUID, install.OperationKey(), string(install.Mode), install.RepositoryID, install.Push.EventID, install.Push.At(),
+			claim.Actor, install, claim.InstallationID, claim.ProtectedWorkflow, claim.ProtectedWorkflowRef, claim.EventType)
+	}
+	if err := f.st.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
+		t.Fatal(err)
+	}
+	last := fmt.Sprintf("%032x", admissions)
+	// The roster reads only an earlier ticket's expiry.
+	if _, err := f.st.Pool.Exec(t.Context(), `insert into ordinary_grade_observations (observation_id, admission_id, scope, envelope, expires_at)
+		select gen_random_uuid()::text, admission_id, '\x01'::bytea, '\x01'::bytea,
+			now() + interval '10 minutes' + row_number() over (order by run_uuid) * interval '1 millisecond'
+		from ordinary_grade_installs where run_uuid <> $1`, last); err != nil {
+		t.Fatal(err)
+	}
+	f.seedBudget(t, 5002)
+	head := ordinaryGradeTestInstallClaim(at).Install.Push.After
+	f.upstream = func(uri string) (int, string) {
+		branch, ok := strings.CutPrefix(uri, "/repos/example/grades/git/ref/heads/")
+		if !ok {
+			return http.StatusNotFound, ""
+		}
+		return http.StatusOK, fmt.Sprintf(`{"ref":"refs/heads/%s","object":{"type":"commit","sha":"%s"}}`, branch, head)
+	}
+	roster, _ := f.roster(t)
+	var runs []string
+	for _, row := range roster.Rows {
+		runs = append(runs, row.Install.RunUUID)
+		if row.ReadID == "" {
+			t.Errorf("listed run %s has no ticket", row.Install.RunUUID)
+		}
+	}
+	if want := []string{fmt.Sprintf("%032x", 1), last}; !slices.Equal(runs, want) {
+		t.Errorf("roster over %d admissions with two tip reads listed runs %v; want %v: run %s has no ticket yet, and run 1's is the oldest",
+			admissions, runs, want, last)
+	}
+	if roster.PendingEvidenceUnavailable || roster.OldestDeferred != nil {
+		t.Errorf("roster flag %t, oldest_deferred %+v; want neither: the budget deferred the rest", roster.PendingEvidenceUnavailable, roster.OldestDeferred)
+	}
+	calls := f.callsSince(0)
+	slices.Sort(calls)
+	if want := []string{"/repos/example/grades/git/ref/heads/sample-1", "/repos/example/grades/git/ref/heads/sample-1001"}; !slices.Equal(calls, want) {
+		t.Errorf("roster read %v; want the tips of runs 1 and %d", calls, admissions)
+	}
+}
+
+// The roster reads a repository by the name its admission stored only while GitHub, answering the
+// token request for the admission's repository ID, still names that repository so, compared without
+// regard to case, as an admission compares it. A repository renamed since its admission, whose old
+// name another repository can hold now, gets no row and sets pending_evidence_unavailable, and the
+// roster reads nothing under the old name. The other repository's row keeps its ticket.
+func TestOrdinaryGradeRosterRefusesARenamedRepository(t *testing.T) {
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
+			if repositoryID == 42 {
+				return transportToken, "example/renamed", nil
+			}
+			return transportToken, "Example/Second", nil
+		}
+	})
+	refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), 2)
+	upstream := f.upstream
+	f.upstream = func(uri string) (int, string) {
+		if uri == refs[0] {
+			// Another repository holds example/grades now, at a tip of its own.
+			return http.StatusOK, fmt.Sprintf(`{"ref":"refs/heads/sample-1","object":{"type":"commit","sha":"%s"}}`, strings.Repeat("9", 40))
+		}
+		return upstream(uri)
+	}
+	f.seedBudget(t, 6000)
+	roster, _ := f.roster(t)
+	if len(roster.Rows) != 1 || roster.Rows[0].Install.RepositoryID != 43 || roster.Rows[0].ReadID == "" || !roster.PendingEvidenceUnavailable {
+		t.Errorf("roster with repository 42 renamed = %d rows %+v, flag %t; want only repository 43's row, with a ticket, and the flag",
+			len(roster.Rows), roster.Rows, roster.PendingEvidenceUnavailable)
+	}
+	if calls := f.callsSince(0); !slices.Equal(calls, refs[1:]) {
+		t.Errorf("roster read %v; want only %v, nothing under the renamed repository's old name", calls, refs[1:])
 	}
 }
