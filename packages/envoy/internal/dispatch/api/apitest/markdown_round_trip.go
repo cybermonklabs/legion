@@ -97,3 +97,16 @@ func RoundTripOf(t *testing.T, handler http.Handler, kind, text string, newDocum
 	}
 	return DispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
 }
+
+// MarkdownRoundTrip sends the text to the /api/v2 round trip of its kind, "inline" or "file".
+func MarkdownRoundTrip(t *testing.T, handler http.Handler, kind, text string, newDocument bool) *httptest.ResponseRecorder {
+	t.Helper()
+	target, body := "/api/v2/markdown-round-trips", map[string]any{"markdown": text}
+	if kind == "file" {
+		target, body = "/api/v2/markdown-file-round-trips", map[string]any{"file": []byte(text)}
+	}
+	if newDocument {
+		body["new_document"] = true
+	}
+	return DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+}

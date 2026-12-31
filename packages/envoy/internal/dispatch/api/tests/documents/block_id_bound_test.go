@@ -381,7 +381,7 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	}
 	spec := "dispatch://" + issue.Key + "/spec"
 	for _, query := range []url.Values{{"from": {document}, "to": {spec}}, {"from": {spec}, "to": {document}}} {
-		if read := apitest.BlockLinksRequest(t, handler, query); read.Code != http.StatusOK {
+		if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/block-links?"+query.Encode(), nil, "alice"); read.Code != http.StatusOK {
 			t.Fatalf("block-links %.80v… naming the long-named document: status=%d body=%.400s, want 200", query, read.Code, read.Body.String())
 		}
 	}
@@ -423,7 +423,7 @@ func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 		return
 	}
 
-	blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	counted := false
 	for _, block := range blocks {
 		if block.ID == long {

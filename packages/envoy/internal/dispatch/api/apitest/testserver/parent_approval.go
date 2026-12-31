@@ -116,7 +116,7 @@ func (f parentApprovalFixture) Check(id, text string) string {
 
 func (f parentApprovalFixture) Verification(t *testing.T, issue, text string) apitest.UploadedArtifact {
 	t.Helper()
-	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+issue, "verification.md", text)
+	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v2/issues/"+issue, "verification.md", text)
 }
 
 func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {
@@ -136,7 +136,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 		review.ParentIssueKey == nil || *review.ParentIssueKey != f.Parent.Key {
 		t.Fatalf("review of %s = %+v, want v%d approved by the proven parent architect without an ask", artifactID, review, version)
 	}
-	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, version)
+	path := fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, version)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the reviewed version", read, http.StatusOK)
 	stored := apitest.DecodeBody[model.Version](t, read)
