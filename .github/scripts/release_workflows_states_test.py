@@ -47,14 +47,12 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
                     self.assert_infra_notes(run, "")
+                if name == "pi-dispatch-skipped":
+                    [worker] = run.ledger("worker-input")
+                    self.assertIn("PI_DISPATCH_VERSION=76.7.8", worker)
                 if options.get("superseded") and name != "all-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
-                    if name in ("pi-dispatch-skipped", "pi-dispatch-superseded"):
-                        self.assertEqual(run.job_results["worker_image"]["result"], "success")
-                        [worker] = run.ledger("worker-input")
-                        self.assertIn("PI_DISPATCH_VERSION=76.7.8", worker)
-                    else:
-                        self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
+                    self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
                 if options.get("deferred"):
                     summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
                     self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
@@ -129,7 +127,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("distribution-build", dict(failures=["dist_build"]), without_dist),
             ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
             ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
-            ("pi-dispatch-publish", dict(failures=["publish:pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("pi-dispatch-publish", dict(failures=["publish:pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, *rest)),
             ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
