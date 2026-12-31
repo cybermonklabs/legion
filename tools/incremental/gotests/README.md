@@ -207,6 +207,14 @@ All tests of a binary with C code of the project or of a module rest on the plac
 
 The path of the test binary, `os.Args[0]`, does not name the place: the binary is in the plug-in's own directory, and a test that prints the path shows another one than under `go test`.
 
+## A test that opens the terminal
+
+A test gets a pipe for its standard output and its standard error, as under `go test`, but it can open the terminal as `/dev/tty`.
+
+- Without a terminal, as in CI, such a test is kept like any other.
+- A test that opens a terminal for reading runs each time while one is there, because nobody knows what somebody types.
+- A test that opens it only for writing is kept while there is a terminal of the same size.
+
 ## What a test can see and no record shows
 
 Two more things in Go's runtime depend on the number of the machine's processors, and a test that looks for them is kept on a machine of another size:

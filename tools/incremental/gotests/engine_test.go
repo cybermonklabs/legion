@@ -68,7 +68,7 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	// In a session of its own the engine has no terminal, also where whoever runs this suite has one.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if h.terminal {
-		there, end := terminal(h.t)
+		there, end := terminal(h.t, h.rows)
 		cmd.Stdin, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = there, true, 0
 		if !h.quiet {
 			cmd.Stderr = there

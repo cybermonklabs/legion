@@ -5,15 +5,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
 )
 
-// terminal opens a new terminal. What is written to there is read all the time, and end closes both ends and gives all of it.
-func terminal(t *testing.T) (there *os.File, end func() string) {
+// terminal opens a new terminal with so many rows. What is written to there is read all the time, and end closes both ends and gives all
+// of it.
+func terminal(t *testing.T, rows uint16) (there *os.File, end func() string) {
 	t.Helper()
 	const unlock, number = 0x40045431, 0x80045430 // TIOCSPTLCK and TIOCGPTN
 	ours, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
@@ -29,6 +29,10 @@ func terminal(t *testing.T) (there *os.File, end func() string) {
 	there, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatalf("UNKNOWN: this machine gives no terminal: %v", err)
+	}
+	size := [4]uint16{rows, 80}
+	if _, _, gone := syscall.Syscall(syscall.SYS_IOCTL, ours.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size))); gone != 0 {
+		t.Fatalf("UNKNOWN: this terminal takes no size: %v", gone)
 	}
 	asks := exec.Command("sh", "-c", "test -t 2")
 	asks.Stderr = there
@@ -99,7 +103,8 @@ func TestAsks(t *testing.T) {
 }
 
 // A pipe hides no terminal from a test that opens it by its name. A Job has none to open. A person has one, also where the standard
-// error of the engine goes to a file. So what such a test did at the one place does not hold at the other.
+// error of the engine goes to a file. So what such a test did at the one place does not hold at the other, nor at one of another size.
+// And what somebody types is known to nobody, so a test that opens it for reading runs each time there.
 func TestATestThatOpensTheTerminalItselfHoldsOnlyWhereItIsTheSame(t *testing.T) {
 	const none, all, noErrors = "without a terminal", "at a terminal", "at a terminal, with the standard error in a file"
 	engine := program(t)
@@ -108,58 +113,64 @@ func TestATestThatOpensTheTerminalItselfHoldsOnlyWhereItIsTheSame(t *testing.T) 
 
 import (
 	"os"
+	"syscall"
 	"testing"
+	"unsafe"
 )
 
-func opens() bool {
-	there, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err == nil {
-		there.Close()
+func opens(how int) (size [4]uint16, is bool) {
+	there, err := os.OpenFile("/dev/tty", how, 0)
+	if err != nil {
+		return size, false
 	}
-	return err == nil
+	defer there.Close()
+	_, _, gone := syscall.Syscall(syscall.SYS_IOCTL, there.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size)))
+	return size, gone == 0
 }
 
 func TestHasNone(t *testing.T) {
-	if opens() {
+	if _, is := opens(os.O_WRONLY); is {
 		t.Error("there is a terminal")
 	}
 }
 
 func TestNeedsOne(t *testing.T) {
-	if !opens() {
+	if _, is := opens(os.O_WRONLY); !is {
 		t.Error("there is no terminal")
 	}
 }
+
+func TestIsNotLarge(t *testing.T) {
+	if size, _ := opens(os.O_WRONLY); size[0] > 40 {
+		t.Errorf("the terminal has %d rows", size[0])
+	}
+}
+
+func TestReads(t *testing.T) { opens(os.O_RDONLY) }
 
 func TestOther(t *testing.T) {}
 `}), t.TempDir()
 		h.accepts = []string{"host: terminal"}
 		for i, one := range []struct {
 			at     string
+			rows   uint16
 			forced bool
-			// Each test ends so, and one that passes may be kept.
-			fails, passes string
-			// kept has to be kept: else nothing shows that a record of it is there for the next step.
-			kept string
+			want   string
 		}{
-			{none, false, "TestNeedsOne", "TestHasNone", ""},
-			{none, false, "TestNeedsOne", "TestHasNone", "TestHasNone"},
-			{at, false, "TestHasNone", "TestNeedsOne", ""},
-			{at, false, "TestHasNone", "TestNeedsOne", "TestNeedsOne"},
-			{none, false, "TestNeedsOne", "TestHasNone", ""},
+			{none, 0, false, "failed TestNeedsOne, ran TestHasNone, ran TestIsNotLarge, ran TestOther, ran TestReads"},
+			{none, 0, false, "failed TestNeedsOne, kept TestHasNone, kept TestIsNotLarge, kept TestOther, kept TestReads"},
+			{at, 24, false, "failed TestHasNone, kept TestOther, ran TestIsNotLarge, ran TestNeedsOne, ran TestReads"},
+			{at, 24, false, "failed TestHasNone, kept TestIsNotLarge, kept TestNeedsOne, kept TestOther, ran TestReads"},
+			{at, 50, false, "failed TestHasNone, failed TestIsNotLarge, kept TestOther, ran TestNeedsOne, ran TestReads"},
+			{none, 0, false, "failed TestNeedsOne, kept TestOther, ran TestHasNone, ran TestIsNotLarge, ran TestReads"},
 			// Without any record the tests end so there: what the steps before want is what is true.
-			{at, true, "TestHasNone", "TestNeedsOne", ""},
-			{none, true, "TestNeedsOne", "TestHasNone", ""},
+			{at, 50, true, "failed TestHasNone, failed TestIsNotLarge, ran TestNeedsOne, ran TestOther, ran TestReads"},
+			{none, 0, true, "failed TestNeedsOne, ran TestHasNone, ran TestIsNotLarge, ran TestOther, ran TestReads"},
 		} {
-			h.terminal, h.quiet, h.forced = one.at != none, one.at == noErrors, one.forced
+			h.terminal, h.quiet, h.rows, h.forced = one.at != none, one.at == noErrors, one.rows, one.forced
 			lines, said, _ := h.try("run", engine, store)
-			got := endsOf(lines)
-			t.Logf("%s, step %d, %s: %q", at, i+1, one.at, got)
-			if !slices.Contains(got, "failed "+one.fails) || !slices.Contains(got, "ran "+one.passes) && !slices.Contains(got, "kept "+one.passes) {
-				t.Errorf("step %d, %s: the engine says %q, and there %s fails and %s passes\n%s", i+1, one.at, got, one.fails, one.passes, said)
-			}
-			if one.kept != "" && !slices.Contains(got, "kept "+one.kept) {
-				t.Errorf("step %d, %s: UNKNOWN: the engine says %q, and without a record of %s the next step shows nothing\n%s", i+1, one.at, got, one.kept, said)
+			if got := strings.Join(endsOf(lines), ", "); got != one.want {
+				t.Errorf("%s, step %d, %s, %d rows: the engine says\n%s, want\n%s\n%s", at, i+1, one.at, one.rows, got, one.want, said)
 			}
 		}
 	}
