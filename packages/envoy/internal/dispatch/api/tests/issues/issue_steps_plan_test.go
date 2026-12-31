@@ -22,8 +22,8 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	owner := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
-	defaults := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key
-	none := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A third run of steps"}, "alice").Key
+	defaults := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key
+	none := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A third run of steps"}, "alice").Key
 	daemon := apitest.DaemonSessionOf("LEG")
 
 	apitest.PutPlanRecordOK(t, handler, owner, uuid.NewString(), map[string]any{
@@ -150,7 +150,7 @@ func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.
 	if got, want := planned(changed, "reviewer"), []string{"1 implementer passed", "2 tester not started", "3 reviewer not started"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the planned steps after version 2 = %q, want %q: the reviewer's run at place 2 is no run of the tester", got, want)
 	}
-	control := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A plan whose tester was stopped"}, "alice").Key
+	control := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A plan whose tester was stopped"}, "alice").Key
 	if got, want := planned(control, "tester"), []string{"1 implementer passed", "2 tester stopped", "3 reviewer not started"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the planned steps of the control = %q, want %q: a run of the tester at place 2 is the tester's", got, want)
 	}

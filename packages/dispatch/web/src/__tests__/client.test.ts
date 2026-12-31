@@ -1229,7 +1229,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   }).toEqual({
     body: { blocks: [{ from: 0, id: "b1" }], body: "Revised comment" },
     ifMatch: '"7"',
-    key: null,
+    key: "write-1",
   });
   expect(stub.requests[1]?.body).toBeUndefined();
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
@@ -2064,7 +2064,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
   await api.getInbox();
-  await api.getAsksWaitingCount();
   await api.getProjectAsksWaitingCount("CORE");
   await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
@@ -2154,7 +2153,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
@@ -2553,7 +2551,7 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
-test("API client sends an unsubscribe and a token's revoke to v2 under their key, and every other DELETE without one", async () => {
+test("API client sends each DELETE to v2 under its key, and one to v1 without one", async () => {
   const stub = stubFetch(() => new Response(null, { status: 202 }));
   const api = createApiClient(stub.fetch);
 
@@ -2589,7 +2587,7 @@ test("API client sends an unsubscribe and a token's revoke to v2 under their key
       method: "DELETE",
       path: "/api/v1/asks/ask-1/followers/planner%2F1",
     },
-    { keepalive: true, key: null, method: "DELETE", path: "/api/v2/me/github-account" },
+    { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
       keepalive: true,
       key: "press-5",

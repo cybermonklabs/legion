@@ -335,6 +335,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -342,7 +343,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	s.AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err

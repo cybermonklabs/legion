@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -236,6 +237,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			tie(graphstore.KindComment, id, graphstore.TupleDeliveredTo, graphstore.KindSession, "ses_of_"+login)
 		}
 	}
+	facts.LetRowsDiffer(t, rig.Database.Pool)
 	if held, err := rig.Database.Pool.Exec(t.Context(), `
 		update graph_nodes set made_by = '{"kind":"user","id":"alice"}' where kind = 'comment' and id = $1`, ids[1]); err != nil || held.RowsAffected() != 1 {
 		t.Fatalf("name another maker on the node of comment %s: %v, %v", ids[1], held, err)
