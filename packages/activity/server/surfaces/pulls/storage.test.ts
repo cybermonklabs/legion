@@ -1,11 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
+import { openModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
-import { withSelection } from "../../selection";
 import { type StoreReader, StoreResponseError } from "../../sources/store";
-import { pullsCoverageSources, pullsDetailSchema, pullsListSchema } from "./contract";
-import { readPullHolds } from "./holds";
+import { pullsDetailSchema, pullsListSchema } from "./contract";
 import { routes } from "./index";
 import { migrations } from "./schema";
 import { decode, queries } from "./source";
@@ -949,16 +947,12 @@ describe("the surface step contract", () => {
     const id = `job:${future.job}`;
     const next = { ...saved.cut, to: future.received + 60_000 };
     let refused = false;
-    let model: ReadModel | undefined;
     const writer = pullsWriter(
       (state) => (sql, params) => {
         if (refused && sql === queries.changed) throw new StoreRefusal("241");
         return states(state)(sql, params);
       },
-      (deps) => {
-        model = deps.model;
-        return routes(deps);
-      }
+      routes
     );
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -1025,18 +1019,6 @@ describe("the surface step contract", () => {
           outcome: null,
         });
       }
-      if (!model) throw new Error("The fixture must register routes with a read model.");
-      const holds = withSelection(
-        model,
-        {
-          scope: { kind: "roots", roots: ["DEMO-1"] },
-          window: { from: iso(next.from), to: iso(next.to) },
-        },
-        (read) => readPullHolds(writer.db, read, { observedAt: core.observedAt })
-      );
-      expect(
-        holds.coverage.find(({ source }) => source === pullsCoverageSources.jobs)
-      ).toMatchObject({ through: iso(received.received) });
     } finally {
       errors.mockRestore();
       await writer.close();

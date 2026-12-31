@@ -11,7 +11,7 @@ export const pullSortLabels: Record<z.infer<typeof pullSortSchema>, string> = {
 };
 export const pullOrderSchema = z.enum(["asc", "desc"]);
 export const pullRepoSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/);
-export const pullDecisionSchema = z.enum(["approved", "changes_requested"]);
+const pullDecisionSchema = z.enum(["approved", "changes_requested"]);
 /** The latest review decision at the cutoff; `unknown` when the newest decision record is a dismissal. */
 export const pullDecisionStateSchema = z.enum([...pullDecisionSchema.options, "unknown"]);
 /** GitHub job conclusions that count as a failed job; cancellations and skips do not. */
@@ -108,7 +108,7 @@ export const pullEventSchema = z.strictObject({
  * refresh could not read again within its budget: their rows stay as last prepared, and the next
  * wait updates them first. `since` is the earliest change among them.
  */
-export const pullsBehindSchema = z.strictObject({
+const pullsBehindSchema = z.strictObject({
   count: z.int().positive(),
   since: timestampSchema,
 });
@@ -132,7 +132,6 @@ export const pullsDetailSchema = z.strictObject({
 });
 
 export type PullRow = z.infer<typeof pullRowSchema>;
-export type PullCounts = z.infer<typeof pullCountsSchema>;
 export type PullEvent = z.infer<typeof pullEventSchema>;
 export type PullSort = z.infer<typeof pullSortSchema>;
 export type PullsList = z.infer<typeof pullsListSchema>;

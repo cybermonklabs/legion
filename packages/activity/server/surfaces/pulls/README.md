@@ -86,38 +86,15 @@ The census's merged or closed record wins a tie.
 
 ## Coverage
 
-Each list, detail and holds read adds one coverage row per source, named in `pullsCoverageSources` (`contract.ts`).
+Each list and detail read adds one coverage row per source, named in `pullsCoverageSources` (`contract.ts`).
 The credit row runs through the census read.
-It is `complete` when every credited pull request that the read covers is loaded: the whole selection for a list or holds read, also when the list filters, and the one pull request for a detail.
+It is `complete` when every credited pull request that the read covers is loaded: the whole selection for a list read, also when the list filters, and the one pull request for a detail.
 While one is not loaded yet, the row is `partial`, and its detail says how many of them are not loaded and that their counts are unknown.
 Each other source's `through` is its newest receipt at or before the cutoff among the selection's records.
 The rule is the same at every cutoff.
 A source with no record in the selection at the cutoff is `unknown`.
 The attempts and jobs rows say that the store keeps only the newest status of each attempt and job, and that some attempts count for no pull request.
 These rows stay `partial`.
-
-## Holds
-
-`readPullHolds` (`holds.ts`) gives each open credited pull request in the selection the one record that holds it, and lists the pull requests merged since a checkpoint.
-It reads the state and the records visible at the cutoff.
-`open.unknown` counts the credited pull requests in the selection whose state at the cutoff is unknown.
-They are in neither list.
-A queue hold links to the pull request, because the store keeps no GitHub timeline event ID for a queue action.
-
-| Hold | Record |
-| --- | --- |
-| Check | A workflow attempt or job on the pull request's head SHA at the cutoff, with outcome `failure` or `timed_out`. |
-| Review | A change request whose review no dismissal names, by the same dismissal rule as the decision, and whose reviewer has no later approval. The later approval is the hold's own condition, so a pull request can read Approved from a newer reviewer's approval and still be held on an earlier reviewer's change request. |
-| Queue | The latest queue action is a dequeue for `MERGE_CONFLICT`, `CI_FAILURE`, `CI_TIMEOUT` or `INVALID_MERGE_COMMIT`, or an auto-merge disable for a reason other than `Pull request was closed`. |
-
-An unknown attempt or job has no outcome, so it never holds a pull request.
-When several records hold a pull request, the record with the latest native time holds it.
-A record with no native time uses its receipt time.
-The latest queue action is the one with the latest `updated_at`, then the latest receipt, because a dequeue has the same `updated_at` as the enqueue before it.
-The merge time is the census merge time at the generation's own cutoff.
-At an earlier cutoff, or with no census merge time, it is the `merged_at` that the merged GitHub pull state receipts at the cutoff record.
-The update time of a merged receipt is not the merge time: an edit after the merge sends `merged=true` with the edit's `updated_at`.
-Each holds continuation binds its generation, scope, window bounds, cutoff, `since` and list.
 
 ## Refresh
 
@@ -175,8 +152,6 @@ While a fill is not complete, they say from when the data is complete.
 An unknown version is not a row of its own: `unknown_from` on the row of its receipt marks it.
 The read path builds each link from the row (`unitUrl` in `units.ts`), so no row stores a URL.
 At the generation cutoff the refresh prepares each pull request's state, decision, newest receipts and first record of each kind (`pulls_pull`).
-It also prepares the hold of each open or draft pull request at that cutoff (`pulls_pull.hold_*`).
-The holds reader takes that hold for a pull request with no record received or superseded after the cutoff, and reads the records only of the others.
 The refresh also packs the pull request's cells into `pulls_pull.cells`.
 A cell holds, per 10 minutes of event time and 10 minutes of visibility time, the change of each count, the newest receipt of each source, the first and last visibility time, and the first and last event time.
 An unknown version is in a cell at its start and, when its native time is another time, also at its native time, visible there from the later of the two times.
@@ -197,9 +172,8 @@ The list sorts by its key with nulls last in both orders, then by repository and
 Each continuation binds its generation, scope, window selector, filters and cutoff.
 A different generation needs a new first page.
 
-## Browser check
+## Pages that show these records
 
-Run `bun web/src/surfaces/pulls/pulls-browser.ts [screenshot directory]` from `packages/activity` to check the Pulls page at 1280x800 and 390x844 in Chromium through `agent-browser`.
-It serves the real Pulls routes over the read model that the recorded refresh responses publish (`sql-fixture.ts`), and the page from Vite.
-For browser development, `bun web/src/surfaces/pulls/pulls-fixture.ts` serves the same routes and prints the URL.
-Run Vite beside it with `ACTIVITY_PORT=<that port>`.
+The Pull requests tab is removed.
+Each pull request now shows as one line in the Timeline inspector's issue and session detail, served by `/api/timeline/pull-lines` from these tables.
+The routes in this module stay: Overview and the pull request lines read its tables, and its tests check the receipts.

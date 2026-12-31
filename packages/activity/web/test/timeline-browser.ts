@@ -135,6 +135,7 @@ try {
   await text("Review browser evidence");
   await click("Inspect Review browser evidence");
   await text("fixture-host");
+  await text("Fail a fixture check");
   await click("Time split", "tab");
   await text("Stalled");
   await click("Events", "tab");
@@ -145,9 +146,11 @@ try {
     'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
   )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(detailRequests[0], ["roles", "fixture-generation", "24", false]);
-  // The first transcript page starts when the session panel opens, before the Events tab.
+  // The session's pull request lines and its first transcript page start when the session panel
+  // opens, before the Events tab.
   assert.deepEqual(detailRequests.slice(1), [
     ["sessions", "fixture-generation", "24", false],
+    ["pull-lines", "fixture-generation", "24", false],
     ["transcript", "fixture-generation", "24", false],
     ["markers", "fixture-generation", "24", false],
   ]);

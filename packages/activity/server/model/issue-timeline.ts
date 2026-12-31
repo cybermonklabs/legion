@@ -79,6 +79,32 @@ export function issueTimelineVisibility(
   };
 }
 
+/**
+ * SQL that is true when the issue whose key is the SQL expression `key` belongs to a project whose
+ * visibility proof is lost, by its saved issue record, its Overview work record (where the model has
+ * the Overview's tables) or a withdrawal's scope. Every page withholds such an issue.
+ */
+export function heldIssue(db: Database, key: string) {
+  const work = hasModelObject(db, "overview_work_key")
+    ? `OR h.project IN (SELECT project FROM overview_work_key WHERE issue_key = ${key})`
+    : "";
+  return `EXISTS (SELECT 1 FROM issue_timeline_project_holds h WHERE h.active = 1 AND (
+    h.project IN (SELECT project FROM issues WHERE issue_key = ${key})
+    ${work}
+    OR EXISTS (SELECT 1 FROM issue_timeline_withdrawal_scope s
+      WHERE s.issue_key = ${key} AND s.mark_id = '' AND s.project = h.project AND s.withdrawal = h.withdrawal)
+  ))`;
+}
+
+/**
+ * SQL that is true when the pull request credit row `alias` (a `pulls_credit` row) is withheld:
+ * its own project lost its visibility proof, or its issue is held (`heldIssue`).
+ */
+export function heldCredit(db: Database, alias: string) {
+  return `(EXISTS (SELECT 1 FROM issue_timeline_project_holds h
+    WHERE h.active = 1 AND h.project = ${alias}.project) OR ${heldIssue(db, `${alias}.issue_key`)})`;
+}
+
 export type WholeIssueScope = Extract<Scope, { kind: "all" | "project" }>;
 type SavedWholeIssueScope =
   | Extract<WholeIssueScope, { kind: "project" }>

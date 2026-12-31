@@ -584,6 +584,12 @@ const issueTree: Migration = {
   ALTER TABLE generation ADD COLUMN issue_tree_generation_id TEXT;`,
 };
 
+// The pull request lines of a session read its claims by session; its key starts with the issue.
+const issueClaimsBySession: Migration = {
+  id: "core.issue-claims-session.001",
+  sql: "CREATE INDEX issue_claims_session ON issue_claims (session_id, at);",
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -629,6 +635,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
     issueTree,
+    issueClaimsBySession,
     ...migrations,
   ];
   const ids = new Set<string>();

@@ -1,6 +1,9 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { migrate } from "../../model";
 import { pullsCoverageSources, pullsListSchema } from "./contract";
 import { routes } from "./index";
+import { migrations } from "./schema";
 import { replayStates } from "./sql-fixture";
 import { fillPullsPerRead, storageSequences, storageStates } from "./sql-fixture-scenarios";
 import { pullsWriter } from "./sql-fixture-store";
@@ -65,5 +68,31 @@ test("every credited pull request is listed while a fill has not loaded it, with
     expect(credit?.state).toBe("partial");
   } finally {
     await writer.close();
+  }
+});
+
+test("an upgraded read model drops the hold columns no reader reads and keeps each pull request row", () => {
+  const db = new Database(":memory:");
+  try {
+    migrate(
+      db,
+      migrations.filter(({ id }) => id !== "pulls.006")
+    );
+    const holdColumns = () =>
+      db
+        .query<{ name: string }, []>("SELECT name FROM pragma_table_info('pulls_pull')")
+        .all()
+        .map(({ name }) => name)
+        .filter((name) => name.startsWith("hold_"));
+    expect(holdColumns()).toHaveLength(9);
+    db.run(`INSERT INTO pulls_pull (repo, number, search, state, github_state, changed_at, loaded,
+      hold_kind) VALUES ('example/project', 7, '', 'open', 'open', 0, 1, 'check')`);
+    migrate(db, migrations);
+    expect(holdColumns()).toEqual([]);
+    expect(db.query("SELECT repo, number FROM pulls_pull").values()).toEqual([
+      ["example/project", 7],
+    ]);
+  } finally {
+    db.close();
   }
 });

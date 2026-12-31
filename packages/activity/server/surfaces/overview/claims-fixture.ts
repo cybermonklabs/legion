@@ -9,7 +9,6 @@ import { preparePulls } from "../pulls/schema";
 import { migrations as timelineMigrations } from "../timeline/storage";
 import { stampTargets } from "../timeline/target-work";
 import { checkinHistorySql, checkinWindowSql, windowKinds } from "./checkin/storage";
-import { deploysSurface } from "./deploys";
 import { migrations, refresh, routes } from "./index";
 import {
   workCommentChangesSql,
@@ -34,8 +33,6 @@ export const fixtureCut = {
 const { from, to, observedAt } = fixtureCut;
 /** The selection every fixture read uses unless a test names another. */
 export const fixtureQuery = { root: "DEMO-1", from: iso(to - day), to: iso(to) };
-/** The explicit checkpoint of the fixture's check-in reads. */
-export const fixtureSince = iso(to - 12 * hour);
 const repo = "example/overview";
 const reader = "reader@example.com";
 const created = from + hour;
@@ -274,49 +271,6 @@ function pullsStep(failing: () => boolean): RefreshStep {
   };
 }
 
-/**
- * The production state of the fixture's one merge: both programs of the repository run it. The
- * real step reads git and GitHub, which a claims fixture has neither of.
- */
-function deploysStep(): RefreshStep {
-  return {
-    surface: deploysSurface,
-    async prepare(cut) {
-      return (db, generation) => {
-        db.run(
-          "DELETE FROM overview_deploy_repo; DELETE FROM overview_deploy_program; DELETE FROM overview_deploy_merge; DELETE FROM overview_deploy_publication;"
-        );
-        db.run("INSERT INTO overview_deploy_repo VALUES (?,?,?,?,NULL)", [
-          repo,
-          2,
-          to - 30 * minute,
-          0,
-        ]);
-        const program = db.query("INSERT INTO overview_deploy_program VALUES (?,?,?,?,NULL)");
-        for (const [name, at] of [
-          ["blue", to - 30 * minute],
-          ["green", to - hour],
-        ] as const)
-          program.run(repo, name, "a".repeat(40), at);
-        db.run("INSERT INTO overview_deploy_merge VALUES (?,?,?,?,?,?,NULL)", [
-          repo,
-          11,
-          "b".repeat(40),
-          to - hour,
-          2,
-          2,
-        ]);
-        db.run("INSERT INTO overview_deploy_publication VALUES (?,?,?)", [
-          generation,
-          cut.observedAt ?? cut.to,
-          cut.from,
-        ]);
-        return undefined;
-      };
-    },
-  };
-}
-
 type Row = Record<string, SQLQueryBindings>;
 
 function changing(
@@ -371,7 +325,7 @@ export async function overviewFixture(
       urgent.includes(row.key) ? { ...row, priority: 0, resolvedPriority: 0 } : row
     )
   );
-  const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
+  const steps = [...refresh(store), pullsStep(() => failing.pulls)];
   const issueSources: Sources = {
     ...sources,
     async *issues(cut, signal) {

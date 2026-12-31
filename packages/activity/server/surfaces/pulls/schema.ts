@@ -10,7 +10,6 @@ import {
   knownAt,
   packCells,
   receiptSources,
-  unknownAt,
 } from "./counts";
 
 /** The name the core keeps the Pulls surface's preparation under. */
@@ -30,6 +29,7 @@ export const failedQueueAction = (q: string) => `((${q}.action = 'dequeued'
 
 const evidenceNames = evidence.map(([name]) => name);
 const receiptSourceNames = receiptSources.map(([name]) => name);
+/** The hold columns of `pulls_pull`: pulls.001 created them, and pulls.006 drops them unread. */
 const holdFields = [
   ["kind", "TEXT"],
   ["label", "TEXT"],
@@ -41,13 +41,12 @@ const holdFields = [
   ["run_id", "TEXT"],
   ["attempt", "INTEGER"],
 ] as const;
-const holdColumns = holdFields.map(([name]) => `hold_${name}`).join(", ");
 
 /**
  * `pulls_event` holds one row per kept receipt of a unit, clustered by pull request and event
  * time: `timeline` is the native time, or the receipt time when `undated` is 1. `pulls_pull`
- * holds each pull request's values at the generation cutoff, its hold then (`hold_*`, as
- * `holdsSql`) and its cells (`cellRowsSql`); `loaded` is 1 once the refresh has read its receipts.
+ * holds each pull request's values at the generation cutoff and its cells (`cellRowsSql`);
+ * `loaded` is 1 once the refresh has read its receipts.
  */
 export const migrations: readonly Migration[] = [
   {
@@ -141,6 +140,10 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE pulls_newest_cut ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: "pulls.006",
+    sql: holdFields.map(([name]) => `ALTER TABLE pulls_pull DROP COLUMN hold_${name};`).join("\n"),
+  },
 ];
 
 /** The number of history parts committed against the saved Pulls scope. */
@@ -229,82 +232,12 @@ export const statusSeenAtSql = `WITH ${pullsIn("found", "pulls")}
 export const decisionsAtSql = `WITH ${pullsIn("found", "pulls")}, ${decisionsAt("found", "decisions")}
   SELECT * FROM decisions`;
 
-/**
- * CTE `holds(repo, number, kind, label, outcome, at, received, event_kind, event_id, run_id,
- * attempt)`: for each pull request in CTE `<targets>(repo, number, head)`, the record visible at
- * cutoff `$observed` that holds it, of those that do the one with the latest native time, else
- * receipt time. `event_*`, `run_id` and `attempt` name the event row of a check or review hold.
- * - check: a failed or timed-out workflow attempt or job on the head SHA, of the newest attempt
- *   of its run visible at the cutoff. An unknown version has no outcome, so it holds nothing.
- * - review: a change request with no later approval by its reviewer and no dismissal.
- * - queue: the latest queue action, when it is a failed dequeue or a disabled auto-merge. It has
- *   no native time: a delivery's `updated_at` is the pull request's last update, not the time of
- *   the action.
- */
-export function holdsSql(targets: string) {
-  const at = (alias: string) => `CASE WHEN ${alias}.undated = 0 THEN ${alias}.timeline END`;
-  const laterApproval = (d: string) => `EXISTS (SELECT 1 FROM pulls_event x
-    INDEXED BY pulls_event_decision
-    WHERE x.repo = ${d}.repo AND x.number = ${d}.number AND x.kind = 'decision'
-      AND x.outcome = 'approved' AND x.label = ${d}.label AND x.timeline > ${d}.timeline
-      AND ${knownAt("x")})`;
-  return `hold_candidates AS (
-    SELECT t.repo, t.number, 'check' AS kind, e.label, e.outcome, ${at("e")} AS at, e.received,
-      e.kind AS event_kind, e.id AS event_id, e.run_id, e.attempt
-    FROM ${targets} t CROSS JOIN pulls_event e INDEXED BY pulls_event_failure
-      ON e.repo = t.repo AND e.number = t.number AND e.revision = t.head
-    WHERE e.kind IN ('attempt', 'job') AND e.outcome IN (${failed}) AND ${knownAt("e")}
-      AND NOT EXISTS (SELECT 1 FROM pulls_event n INDEXED BY pulls_event_attempt
-        WHERE n.repo = e.repo AND n.number = e.number AND n.run_id = e.run_id
-          AND n.attempt > e.attempt AND n.kind IN ('attempt', 'request')
-          AND (${knownAt("n")} OR ${unknownAt("n")}))
-    UNION ALL
-    SELECT t.repo, t.number, 'review', d.label, d.outcome, ${at("d")}, d.received, d.kind, d.id,
-      NULL, NULL
-    FROM ${targets} t CROSS JOIN pulls_event d INDEXED BY pulls_event_decision
-      ON d.repo = t.repo AND d.number = t.number
-    WHERE d.kind = 'decision' AND d.outcome = 'changes_requested' AND ${knownAt("d")}
-      AND NOT ${dismissedAt("d")} AND NOT ${laterApproval("d")}
-    UNION ALL
-    SELECT t.repo, t.number, 'queue', q.reason, q.action, NULL, q.received, NULL, NULL, NULL, NULL
-    FROM ${targets} t JOIN pulls_queue q ON q.repo = t.repo AND q.number = t.number
-      AND (q.received, q.id) = (SELECT l.received, l.id FROM pulls_queue l
-        WHERE l.repo = t.repo AND l.number = t.number AND l.received <= $observed
-        ORDER BY coalesce(l.native, l.received) DESC, l.received DESC, l.id DESC LIMIT 1)
-    WHERE ${failedQueueAction("q")}
-  ), holds AS MATERIALIZED (
-    SELECT * FROM (
-      SELECT *, row_number() OVER (PARTITION BY repo, number
-        ORDER BY coalesce(at, received) DESC, received DESC, kind, label, event_id) AS place
-      FROM hold_candidates
-    ) WHERE place = 1
-  )`;
-}
-
-/**
- * The hold columns of a `pulls_pull` row: no hold, or the hold at the generation cutoff that
- * `preparePulls` prepared, as a row of `holds` (`holdsSql`).
- */
-export type PreparedHold =
-  | { hold_kind: null }
-  | {
-      hold_kind: "check" | "review" | "queue";
-      hold_label: string;
-      hold_outcome: string;
-      hold_at: number | null;
-      hold_received: number;
-      hold_event_kind: "decision" | "attempt" | "job" | null;
-      hold_event_id: string | null;
-      hold_run_id: string | null;
-      hold_attempt: number | null;
-    };
-
 export type PreparedCut = { generation: string; captured: number; observedAt: number };
 
 /**
  * Write the prepared Pulls tables for a generation, after its credit, snapshot, event, queue and
- * load rows: the cut, and each pull request's values at the generation cutoff with its hold then
- * and its cells (for every credited pull request, or only for those given, in one pass over them).
+ * load rows: the cut, and each pull request's values at the generation cutoff with its cells (for
+ * every credited pull request, or only for those given, in one pass over them).
  * Call inside the publish transaction.
  */
 export function preparePulls(
@@ -362,13 +295,6 @@ export function preparePulls(
     LEFT JOIN statuses s ON s.repo = c.repo AND s.number = c.number
     LEFT JOIN actions q ON q.repo = c.repo AND q.number = c.number
     LEFT JOIN records r ON r.repo = c.repo AND r.number = c.number`;
-  const holdSql = `WITH ${all ? "" : `${targets}, `}open_pulls AS MATERIALIZED (
-      SELECT p.repo, p.number, p.github_head AS head
-      FROM ${all ? "pulls_pull p" : "targets t JOIN pulls_pull p ON p.repo = t.repo AND p.number = t.number"}
-      WHERE p.github_state IN ('open', 'draft')
-    ), ${holdsSql("open_pulls")}
-    UPDATE pulls_pull SET (${holdColumns}) = (${holdFields.map(([name]) => `h.${name}`).join(", ")})
-    FROM holds h WHERE pulls_pull.repo = h.repo AND pulls_pull.number = h.number`;
   db.run("DELETE FROM pulls_cut");
   db.query("INSERT INTO pulls_cut (generation, captured) VALUES (?, ?)").run(
     cut.generation,
@@ -393,7 +319,6 @@ export function preparePulls(
   if (all) {
     db.run("DELETE FROM pulls_pull");
     db.query(pullSql).run({ observed });
-    db.query(holdSql).run({ observed });
     storeCells(db.query(cellRowsSql()).values());
     return;
   }
@@ -403,6 +328,5 @@ export function preparePulls(
   for (const [repo, number] of set) removePull.run(repo, number);
   const bindings: Bindings = { pulls: JSON.stringify(set) };
   db.query(pullSql).run({ ...bindings, observed });
-  db.query(holdSql).run({ ...bindings, observed });
   storeCells(db.query<unknown[], Bindings>(cellRowsSql(events, targets)).values(bindings));
 }

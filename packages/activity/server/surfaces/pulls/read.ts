@@ -426,7 +426,7 @@ export function pullsCoverage(
 }
 
 /** The credited issue keys in the selection of each pull request, as JSON arrays. */
-export function issuesOf(db: Database, read: SelectionRead, pulls: readonly PullKey[]) {
+function issuesOf(db: Database, read: SelectionRead, pulls: readonly PullKey[]) {
   const { sql } = scopeFilter(read.receipt.scope, { issue: "c.issue_key", project: "c.project" });
   const query = db.query<{ issues: string }, Bindings>(`SELECT
     (SELECT json_group_array(c.issue_key ORDER BY c.issue_key)
@@ -444,7 +444,7 @@ export function issuesOf(db: Database, read: SelectionRead, pulls: readonly Pull
  * null when there are none. The cutoff does not select them: the rows of any cutoff are the kept
  * ones.
  */
-export function behindIn(db: Database, read: SelectionRead) {
+function behindIn(db: Database, read: SelectionRead) {
   const { sql } = scopeFilter(read.receipt.scope, { issue: "c.issue_key", project: "c.project" });
   const rows = db
     .query<PullKey & { changed_at: number }, Bindings>(

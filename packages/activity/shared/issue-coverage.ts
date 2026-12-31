@@ -7,7 +7,7 @@ import type { Receipt } from "./contract";
  */
 export const issueSnapshotsSource = "issue snapshots";
 
-export const unverifiedIssueSnapshotsReason =
+const unverifiedIssueSnapshotsReason =
   "Activity could not verify issue snapshots for this selection.";
 
 /**

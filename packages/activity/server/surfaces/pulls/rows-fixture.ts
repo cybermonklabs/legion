@@ -1,33 +1,20 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import type { Coverage, Selection } from "../../../shared/contract";
-import { createHandler, HttpError } from "../../http";
+import type { Coverage } from "../../../shared/contract";
+import { createHandler } from "../../http";
 import type { RefreshStep } from "../../model";
-import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { pullsListSchema } from "./contract";
-import { type PullHold, type PullHolds, readPullHolds } from "./holds";
 import { migrations, routes } from "./index";
 import { preparePulls } from "./schema";
 
 /** The repository of a row that names none. */
 export const fixtureRepo = "cybermonklabs/legion";
 /** The window of each publish; its end is the generation cutoff. */
-export const generationFrom = Date.parse("2026-12-22T21:03:51.187Z");
-export const generationTo = Date.parse("2026-12-23T21:03:51.187Z");
-/** The selection of a read that names none: root STARLING-7502 (in project STARLING, under STARLING-55), 24 hours. */
-export const fixtureSelection: Selection = {
-  scope: { kind: "roots", roots: ["STARLING-7502"] },
-  window: { hours: 24 },
-};
-
-/** A time on the window's last UTC day, 2026-12-23, given as `HH:MM:SS`. */
-export const at = (clock: string) => Date.parse(`2026-12-23T${clock}Z`);
-export const iso = (time: number) => new Date(time).toISOString();
-export const pullUrl = (number: number, repo = fixtureRepo) =>
-  `https://github.com/${repo}/pull/${number}`;
+const generationFrom = Date.parse("2026-12-22T21:03:51.187Z");
+const generationTo = Date.parse("2026-12-23T21:03:51.187Z");
 
 /** A credit of the census, to STARLING-7502 in project STARLING unless it names another. */
 export type CreditRow = {
@@ -93,30 +80,6 @@ export type PullsRows = {
   unloaded?: string[];
   prepareEach?: boolean;
 };
-
-/** A credit to STARLING-7502 of each pull request of the fixture's repository. */
-export const credited = (...numbers: number[]): CreditRow[] =>
-  numbers.map((number) => ({ number }));
-
-/** An open pull state receipt, received 5 s after its update (08:00 when it has none). */
-export const openState = (
-  number: number,
-  updated: number | null,
-  head: string | null = null
-): SnapshotRow => ({
-  number,
-  state: "open",
-  updated,
-  received: (updated ?? at("08:00:00")) + 5_000,
-  head,
-});
-
-/** The hold of an open pull request in `result`; it fails when the pull request is not open. */
-export function holdOf(result: PullHolds, number: number, repo = fixtureRepo): PullHold | null {
-  const row = result.open.rows.find((pull) => pull.repo === repo && pull.number === number);
-  assert(row, `${repo}#${number} is not an open pull request at this cutoff.`);
-  return row.hold;
-}
 
 const headers = { "Tailscale-User-Login": "tester@example.com" };
 
@@ -232,18 +195,12 @@ function writeRows(db: Database, rows: PullsRows, windowFrom: number) {
     );
 }
 
-type HoldsOptions = Partial<Parameters<typeof readPullHolds>[2]>;
-
-/** A read model the real core published from rows, with its routes and the holds reader. */
+/** A read model the real core published from rows, with its routes. */
 export interface PublishedRows {
   db: Database;
   generation: string;
   /** GET `/api/<path>`; the selection is root STARLING-7502 over 24 hours unless `params` names one. */
   get(path: string, params?: Record<string, string>): Promise<Response>;
-  /** `readPullHolds` at the generation cutoff unless `options` names another, in `selection`. */
-  holds(options?: HoldsOptions, selection?: Selection): PullHolds;
-  /** The coverage of the selection's own receipt, and `readPullHolds` in the same read. */
-  withBase(options?: HoldsOptions, selection?: Selection): [Coverage[], PullHolds];
   /** The coverage of the `/api/pulls` receipt with `params`. */
   pullsCoverage(params?: Record<string, string>): Promise<Coverage[]>;
   /** Publish a new generation from the same rows, or from `rows`; its ID. */
@@ -298,20 +255,10 @@ export async function publishRows<T>(
       });
       return handler(new Request(`http://localhost/api/${path}?${search}`, { headers }));
     };
-    const withBase = (
-      options: HoldsOptions = {},
-      selection = fixtureSelection
-    ): [Coverage[], PullHolds] =>
-      withSelection(writer, selection, (read) => [
-        read.receipt.coverage,
-        readPullHolds(writer.db, read, { observedAt: read.observedAt, ...options }),
-      ]);
     return await use({
       db: writer.db,
       generation,
       get,
-      holds: (options, selection) => withBase(options, selection)[1],
-      withBase,
       async pullsCoverage(params = {}) {
         const response = await get("pulls", params);
         const body: unknown = await response.json();
@@ -326,15 +273,4 @@ export async function publishRows<T>(
   } finally {
     writer.close();
   }
-}
-
-/** The status and code of the `HttpError` that `read` throws. */
-export function refusal(read: () => unknown): [number, string] {
-  try {
-    read();
-  } catch (error) {
-    if (error instanceof HttpError) return [error.status, error.code];
-    throw error;
-  }
-  throw new Error("The read was not refused.");
 }

@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 import { openModel, type ReadModel } from "../../../model";
-import { withSelection } from "../../../selection";
+import { type Bindings, withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
-import { checkinMigrations } from "../checkin";
-import { workSchema } from "./contract";
-import { readWork, workMigrations, workRefresh } from "./index";
-import { openPrerequisites } from "./read";
+import { checkinMigrations } from "../checkin/storage";
+import { issuesAtCut, openPrerequisites } from "./read";
 import {
   type Life,
   workCommentsSql,
@@ -13,6 +11,7 @@ import {
   workLivesSql,
   workSnapshotsSql,
 } from "./source";
+import { workMigrations, workRefresh } from "./storage";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:24.364Z");
@@ -123,6 +122,14 @@ async function modelWith(
   }
 }
 
+type IssueAtCut = {
+  key: string;
+  title: string | null;
+  status: string | null;
+  owner: string | null;
+  state: string;
+};
+
 function readAt(model: ReadModel, cut: number) {
   return withSelection(
     model,
@@ -130,7 +137,13 @@ function readAt(model: ReadModel, cut: number) {
       scope: { kind: "roots" as const, roots: ["TEST-1"] },
       window: { from: iso(from), to: iso(cut) },
     },
-    (read) => workSchema.parse(readWork(model.db, read))
+    (read) =>
+      model.db
+        .query<IssueAtCut, [Bindings]>(
+          `${issuesAtCut(read, true)}
+          SELECT issue_key AS key, title, status, owner, state FROM work ORDER BY issue_key`
+        )
+        .all({ ...read.bindings, observedAt })
   );
 }
 
@@ -159,22 +172,17 @@ test("an issue with only a life has the status, assignee and prerequisites of it
   using model = await modelWith([root], [quiet, prerequisite], ["TEST-1", "TEST-2", "TEST-3"]);
   const cut = at("18:00:00");
   const before = readAt(model, cut);
-  expect(before.counts).toEqual({
-    total: 3,
-    open: 3,
-    done: 0,
-    closedOther: 0,
-    unknown: 0,
-    blocked: 1,
-    unresolved: 0,
-  });
-  expect(before.issues.rows.find((row) => row.key === "TEST-2")).toMatchObject({
+  expect(before.map(({ key, state }) => [key, state])).toEqual([
+    ["TEST-1", "open"],
+    ["TEST-2", "open"],
+    ["TEST-3", "open"],
+  ]);
+  expect(before.find((row) => row.key === "TEST-2")).toEqual({
+    key: "TEST-2",
     title: "Life of TEST-2",
     status: "todo",
     owner: "first@example.com",
-    prerequisites: [
-      { key: "TEST-3", state: "open", recordedAt: iso(at("17:30:00")), eventId: "issue-life" },
-    ],
+    state: "open",
   });
   expect(Object.fromEntries(openPrerequisites(model.db, ["TEST-2"], cut, observedAt))).toEqual({
     "TEST-2": {
@@ -185,15 +193,11 @@ test("an issue with only a life has the status, assignee and prerequisites of it
       linkObservedAt: at("17:30:00"),
     },
   });
-  expect(before.history?.points.map(({ at, total }) => [at, total])).toEqual([
-    [iso(from), 2],
-    [iso(at("16:00:00")), 3],
-    [iso(at("17:00:00")), 3],
-    [iso(cut), 3],
+  expect(readAt(model, to).map(({ key, state }) => [key, state])).toEqual([
+    ["TEST-1", "open"],
+    ["TEST-2", "done"],
+    ["TEST-3", "open"],
   ]);
-  const after = readAt(model, to);
-  expect(after.counts).toMatchObject({ open: 2, done: 1, unknown: 0, blocked: 0 });
-  expect(after.issues.rows.map(({ key }) => key)).toEqual(["TEST-1", "TEST-3"]);
 });
 
 test("a life's rows have the source life, a receipt time equal to their event time and no ancestors", async () => {
@@ -231,13 +235,12 @@ test("an issue with stream records keeps only those and ignores its life", async
   );
   using model = await modelWith([root], [contrary, prerequisite], ["TEST-1", "TEST-3"]);
   const work = readAt(model, to);
-  expect(work.counts).toMatchObject({ open: 2, done: 0, unknown: 0, blocked: 0 });
-  expect(work.issues.rows.find((row) => row.key === "TEST-1")).toMatchObject({
-    title: "Record of TEST-1",
-    status: "todo",
-    owner,
-    prerequisites: [],
-  });
+  expect(work.map(({ key, state }) => [key, state])).toEqual([
+    ["TEST-1", "open"],
+    ["TEST-3", "open"],
+  ]);
+  expect(work[0]).toMatchObject({ title: "Record of TEST-1", status: "todo", owner });
+  expect(openPrerequisites(model.db, ["TEST-1"], to, observedAt).size).toBe(0);
   expect(
     model.db
       .query("SELECT count(*) FROM overview_work_snapshot WHERE issue_key = 'TEST-1'")
@@ -245,39 +248,32 @@ test("an issue with stream records keeps only those and ignores its life", async
   ).toEqual([[1]]);
 });
 
-test("open work counts and lists an issue with only a life as open, where without it the issue is unknown", async () => {
-  const counted = async (lives: Life[]) => {
+test("an issue with only a life is open at the cut, where without it the issue is unknown", async () => {
+  const atCut = async (lives: Life[]) => {
     using model = await modelWith([root], lives, ["TEST-1", "TEST-3"]);
-    const work = readAt(model, to);
-    return {
-      open: work.counts?.open,
-      unknown: work.counts?.unknown,
-      rows: work.issues.rows.map(({ key, status }) => [key, status]),
-    };
+    return readAt(model, to).map(({ key, status, state }) => [key, status, state]);
   };
-  expect(await counted([])).toEqual({ open: 1, unknown: 1, rows: [["TEST-1", "todo"]] });
-  expect(await counted([prerequisite])).toEqual({
-    open: 2,
-    unknown: 0,
-    rows: [
-      ["TEST-1", "todo"],
-      ["TEST-3", "todo"],
-    ],
-  });
+  expect(await atCut([])).toEqual([
+    ["TEST-1", "todo", "open"],
+    ["TEST-3", null, "unknown"],
+  ]);
+  expect(await atCut([prerequisite])).toEqual([
+    ["TEST-1", "todo", "open"],
+    ["TEST-3", "todo", "open"],
+  ]);
 });
 
 test("an issue filed in its life after the cut is not yet created, while one first recorded by a later update stays unknown", async () => {
   const updatedLater = snapshot("TEST-4", 2, at("17:00:00"), "todo");
   using model = await modelWith([root, updatedLater], [quiet], ["TEST-1", "TEST-2", "TEST-4"]);
-  const read = (cut: number) => {
-    const work = readAt(model, cut);
-    return {
-      total: work.counts?.total,
-      open: work.counts?.open,
-      unknown: work.counts?.unknown,
-      series: work.history?.points.map(({ total }) => total),
-    };
-  };
-  expect(read(at("15:30:00"))).toEqual({ total: 2, open: 1, unknown: 1, series: [2, 2] });
-  expect(read(at("16:30:00"))).toEqual({ total: 3, open: 2, unknown: 1, series: [2, 3, 3] });
+  const read = (cut: number) => readAt(model, cut).map(({ key, state }) => [key, state]);
+  expect(read(at("15:30:00"))).toEqual([
+    ["TEST-1", "open"],
+    ["TEST-4", "unknown"],
+  ]);
+  expect(read(at("16:30:00"))).toEqual([
+    ["TEST-1", "open"],
+    ["TEST-2", "open"],
+    ["TEST-4", "unknown"],
+  ]);
 });

@@ -3,7 +3,7 @@ import { type Receipt, sessionsBeingAddedSource } from "./contract";
 const issueMembershipSources = ["issue links", "memberships"];
 const experimentMembershipSource = "experiment membership";
 
-export const unverifiedSessionMembershipReason =
+const unverifiedSessionMembershipReason =
   "Activity could not verify which sessions belong to this selection.";
 
 export function sessionMembershipGaps(receipt: Receipt) {

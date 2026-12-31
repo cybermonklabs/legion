@@ -4,8 +4,7 @@ import { openModel } from "../../../model";
 import type { SurfacePreparation } from "../../../model/surface-steps";
 import type { Params, StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
-import { checkinMigrations } from "../checkin";
-import { workMigrations, workRefresh } from "./index";
+import { checkinMigrations } from "../checkin/storage";
 import {
   type Life,
   workCommentChangesSql,
@@ -15,6 +14,7 @@ import {
   workSnapshotChangesSql,
   workSnapshotsSql,
 } from "./source";
+import { workMigrations, workRefresh } from "./storage";
 
 const at = (time: string) => Date.parse(`2026-12-23T${time}Z`);
 

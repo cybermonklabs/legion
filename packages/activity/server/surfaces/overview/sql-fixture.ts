@@ -1,5 +1,8 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
 import { storeAnswer } from "../../sources/store.fixture";
@@ -113,11 +116,12 @@ const comment = (id: string, body: string, fields: Record<string, unknown> = {})
   author: { id: agent, kind: "session", proven: true },
   ...fields,
 });
-const ask = (id: string, state: string) => ({
+const ask = (id: string, state: string, fields: Record<string, unknown> = {}) => ({
   id,
   kind: "decision",
   question: "Which example ships first?",
   state,
+  ...fields,
 });
 const user = ["user", person] as const;
 const session = ["session", agent] as const;
@@ -191,7 +195,7 @@ const dispatch = {
     key: waiting,
     issued: at("22:00:00.000", "2026-12-22"),
     actor: session,
-    payload: ask(asks.open, "open"),
+    payload: ask(asks.open, "open", { asked_of: person }),
   },
   askReply: {
     id: 1007,
@@ -288,7 +292,7 @@ const dispatch = {
     key: waiting,
     issued: at("15:00:00.000"),
     actor: user,
-    payload: ask(asks.answered, "answered"),
+    payload: ask(asks.answered, "answered", { asked_of: null }),
   },
   answeredRecently: {
     id: 1017,
@@ -626,6 +630,37 @@ function readClickHouse(tq: string, sql: string) {
   return output.stdout.toString();
 }
 
+/** Runs a synthetic read on a local `clickhouse local`, which reads only the inline rows. */
+function readLocalClickHouse(binary: string, sql: string) {
+  const path = mkdtempSync(join(tmpdir(), "overview-sql-"));
+  try {
+    const output = Bun.spawnSync(
+      [
+        binary,
+        "local",
+        "--path",
+        path,
+        "--max_execution_time",
+        "30",
+        "--max_memory_usage",
+        "1500000000",
+        "--output-format",
+        "JSONEachRow",
+        "--query",
+        sql,
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 60_000 }
+    );
+    assert(
+      output.success,
+      `Local ClickHouse read failed (${output.exitCode}): ${output.stderr.toString()}`
+    );
+    return output.stdout.toString();
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+}
+
 export interface OverviewFixture {
   /** The read model the refresh published. */
   db: Database;
@@ -759,14 +794,24 @@ export function checkCheckin({ db, reads }: OverviewFixture) {
   );
   const read = (event: DispatchEvent, columns: string) =>
     db
-      .query(`SELECT seq, at, observed, ${columns} FROM checkin_dispatch WHERE seq = ?`)
+      .query<Record<string, unknown>, [number]>(
+        `SELECT seq, at, observed, ${columns} FROM checkin_dispatch WHERE seq = ?`
+      )
       .get(event.id);
-  assert.deepEqual(read(dispatch.askOpened, "object_id, state, ask_id"), {
+  assert.deepEqual(read(dispatch.askOpened, "object_id, state, ask_id, asked_of"), {
     ...row(dispatch.askOpened),
     object_id: asks.open,
     state: "open",
     ask_id: null,
+    asked_of: person,
   });
+  // An ask record that names nobody saves "", and one whose payload has no recipient field null.
+  assert.deepEqual(
+    [dispatch.answered, dispatch.answeredClosed, dispatch.askReply].map(
+      (event) => read(event, "asked_of")?.asked_of
+    ),
+    ["", null, null]
+  );
   assert.deepEqual(read(dispatch.askReply, "object_id, ask_id"), {
     ...row(dispatch.askReply),
     object_id: comments.inAsk,
@@ -1117,12 +1162,18 @@ export function checkNextCheckin({ next }: NextFixture) {
 }
 
 if (import.meta.main) {
-  const tq = Bun.which("tq");
+  // A local `clickhouse` binary records the same synthetic rows without the transcript store.
+  const local = process.env.CLICKHOUSE_LOCAL;
+  const tq = local ? null : Bun.which("tq");
   assert(
-    tq,
-    "Install tq and sign in to the transcript store, then run `bun server/surfaces/overview/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
+    local || tq,
+    "Set CLICKHOUSE_LOCAL to a clickhouse binary, or install tq and sign in to the transcript store, then run `bun server/surfaces/overview/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
   );
-  const recording = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params)));
+  const recording = recordSql((sql, params) =>
+    local
+      ? readLocalClickHouse(local, syntheticQuery(sql, params))
+      : readClickHouse(tq ?? "", syntheticQuery(sql, params))
+  );
   await runOverviewSqlFixture(recording.read, {
     first(fixture) {
       checkCheckin(fixture);

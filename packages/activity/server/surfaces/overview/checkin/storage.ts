@@ -29,15 +29,18 @@ const dispatchReceipt = z.object({
   commit: z.string(),
   nativeAt: z.string(),
   askId: z.string(),
+  /** 1 when an ask record's payload has `asked_of`; that value is "" when it names nobody. */
+  askedOfKnown: z.coerce.number().int().optional(),
+  askedOf: z.string().optional(),
 });
 
 /** The longest span of comment and document issue times one store read covers. */
 export const windowSliceMs = 86_400_000;
 /**
- * The most rows one statement of the check-in's write inserts: a `checkin_dispatch` row binds 18
+ * The most rows one statement of the check-in's write inserts: a `checkin_dispatch` row binds 19
  * values, and SQLite's default limit is 32,766 bound values per statement.
  */
-export const dispatchRowsPerStatement = Math.floor(32_766 / 18);
+export const dispatchRowsPerStatement = Math.floor(32_766 / 19);
 const historyKinds = `type IN ('issue.created','issue.updated','issue.closed','issue.claimed','issue.released',
   '${creditKind}','issue.deployed','deploy.recorded','ask.opened','ask.edited','ask.asked_of',
   'ask.answered','ask.handed_back','ask.resolved')`;
@@ -67,7 +70,9 @@ const dispatchColumns = `toString(event_id) AS id, issue_key AS issueKey, toStri
   JSONExtractString(payload, 'to') AS credit, JSONExtractString(payload, 'commit') AS commit,
   if(JSONExtractString(payload, 'deployed_at') != '', JSONExtractString(payload, 'deployed_at'),
     JSONExtractString(payload, 'completed_at')) AS nativeAt,
-  if(startsWith(type, 'comment.'), JSONExtractString(payload, 'ask_id'), '') AS askId`;
+  if(startsWith(type, 'comment.'), JSONExtractString(payload, 'ask_id'), '') AS askId,
+  toUInt8(startsWith(type, 'ask.') AND JSONHas(payload, 'asked_of')) AS askedOfKnown,
+  if(startsWith(type, 'ask.'), JSONExtractString(payload, 'asked_of'), '') AS askedOf`;
 const received = `written_at >= ${low} AND written_at < ${high} AND issue_key != ''`;
 export const checkinHistorySql = `SELECT ${dispatchColumns} FROM events.dispatch_events_public
   WHERE ${received} AND (${historyKinds})`;
@@ -113,6 +118,13 @@ export const checkinMigrations: readonly Migration[] = [
   {
     id: "overview.checkin.003",
     sql: "ALTER TABLE checkin_publication ADD COLUMN visible TEXT;",
+  },
+  {
+    // `asked_of` is null when the record was saved before Activity read ask recipients, "" when
+    // the ask names no recipient. `ask_recipients` is 1 once a refresh read every ask's recipient.
+    id: "overview.checkin.005",
+    sql: `ALTER TABLE checkin_dispatch ADD COLUMN asked_of TEXT;
+      ALTER TABLE checkin_publication ADD COLUMN ask_recipients INTEGER NOT NULL DEFAULT 0;`,
   },
 ];
 
@@ -191,6 +203,7 @@ function dispatchRow(raw: unknown) {
     requests.length ? JSON.stringify(requests) : null,
     Number(commentBody && summaryHeading.test(text)),
     row.askId || null,
+    row.askedOfKnown === 1 ? (row.askedOf ?? "") : null,
   ] as const;
 }
 
@@ -203,7 +216,9 @@ function dispatchRow(raw: unknown) {
  * since that preparation was read, so a failed refresh loses nothing, unless the projects whose
  * Dispatch rows the store shows are not those it showed to that read (`keepsRecordedVisibility`): a
  * visibility change writes no row, so it reads all again. `checkin_publication` keeps
- * the retained window's start, which the check-in's early-checkpoint claims read.
+ * the retained window's start, which the check-in's early-checkpoint claims read. A preparation
+ * saved before Activity read ask recipients (`ask_recipients` 0) makes the next refresh read the
+ * history kinds for all recorded time once, which fills `asked_of` on the kept rows.
  */
 export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
@@ -213,8 +228,8 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
         const observedAt = cut.observedAt ?? cut.to;
         const visible = core.visibleProjects?.() ?? null;
         const retained = db
-          .query<{ retained_from: number; visible: string | null }, []>(
-            "SELECT retained_from, visible FROM checkin_publication"
+          .query<{ retained_from: number; visible: string | null; ask_recipients: number }, []>(
+            "SELECT retained_from, visible, ask_recipients FROM checkin_publication"
           )
           .get();
         const since =
@@ -229,7 +244,7 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,
-          { lower, observedAt },
+          { lower: retained?.ask_recipients === 1 ? lower : 0, observedAt },
           dispatchRow,
           signal,
           30
@@ -255,12 +270,16 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
               `DELETE FROM checkin_dispatch WHERE at < ? AND kind IN (${windowKinds.map(() => "?").join(",")})`
             ).run(cut.from, ...windowKinds);
           }
-          const tuple = `(${Array(18).fill("?").join(",")})`;
+          const tuple = `(${Array(19).fill("?").join(",")})`;
           const insert = (count: number) =>
             `INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
-            object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id)
+            object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id,
+            asked_of)
           VALUES ${Array(count).fill(tuple).join(",")}
-          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`;
+          ON CONFLICT(seq) DO UPDATE SET observed = min(observed, excluded.observed),
+            asked_of = coalesce(asked_of, excluded.asked_of)
+          WHERE excluded.observed < checkin_dispatch.observed
+            OR (checkin_dispatch.asked_of IS NULL AND excluded.asked_of IS NOT NULL)`;
           const bySeq = dispatch.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
           const whole =
             bySeq.length >= dispatchRowsPerStatement
@@ -277,7 +296,8 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
           }
           db.run("DELETE FROM checkin_publication");
           db.run(
-            "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
+            `INSERT INTO checkin_publication (generation, observed, retained_from, visible, ask_recipients)
+              VALUES (?,?,?,?,1)`,
             [generation, observedAt, cut.from, recordVisibleProjects(visible)]
           );
           return undefined;

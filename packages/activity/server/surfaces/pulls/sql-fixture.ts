@@ -211,16 +211,6 @@ function fixtureRows(): StoreRows {
 
 const fixtureState = "fixture";
 
-/**
- * Records a pull request of the two-refresh fixture as behind in the published read model, as a
- * refresh does when it cannot read a changed pull request again within its budget.
- */
-export function markBehind(db: Database, number: number, changedAt: number) {
-  db.query(
-    "INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?) ON CONFLICT (repo, number) DO UPDATE SET changed_at = min(changed_at, excluded.changed_at)"
-  ).run(fixtureRepo, number, changedAt);
-}
-
 export interface PullsFixture {
   db: Database;
   generation: string;
