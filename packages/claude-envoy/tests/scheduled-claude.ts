@@ -1,6 +1,12 @@
 import { afterEach } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { type Binding, type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
+import { type HandledIdentity, joins } from "@legion/envoy-client/host/identity"
+import {
+  type Binding,
+  type DurableReceipt,
+  type HostRecord,
+  projectRecords,
+} from "@legion/envoy-client/host/records"
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows"
 import {
   type Choice,
@@ -17,6 +23,7 @@ import {
 import type { ChannelConnectionStatus, ChannelTopicSubscription } from "../src/channel-topics"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import type {
+  ChannelNotification,
   ChannelSession,
   ChannelSessionOptions,
   OpenHostRecords,
@@ -26,7 +33,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { FakeNats, optionsWithoutRecords, optionsWithRecords } from "./channel-session-harness"
+import {
+  FakeNats,
+  FakeNotifier,
+  optionsWithoutRecords,
+  optionsWithRecords,
+} from "./channel-session-harness"
 
 export interface ClaudeProduct {
   readonly startChannelSession: (options: ChannelSessionOptions) => Promise<ChannelSession>
@@ -41,7 +53,9 @@ interface RelayFrame {
   readonly storedAt?: string
 }
 
-type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid" | "notifier">>
+type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
+  readonly notifier?: FakeNotifier
+}
 
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
@@ -54,6 +68,7 @@ export interface ClaudeProcess {
     extra?: SessionExtra,
   ) => Promise<ChannelSession>
   readonly handOff: (stateDirectory: string, sessionID: string) => Promise<void>
+  readonly adopts: (sessionID: string) => Promise<void>
   readonly relay: (sessionID: string, frame: RelayFrame) => void
   readonly status: (type: ChannelConnectionStatus["type"]) => void
 }
@@ -74,32 +89,49 @@ function never<T>(): Promise<T> {
 
 const PID_MAX_LIMIT = 4_194_304
 
+interface SessionStore {
+  readonly saved: HostRecord[]
+  readonly cards: { readonly identity: HandledIdentity; readonly content: string }[]
+}
+
 const openRecords =
-  (saved: HostRecord[]): OpenHostRecords =>
+  ({ saved, cards }: SessionStore, shown: readonly string[]): OpenHostRecords =>
   async ({ binding }) => {
     const read = () => projectRecords(binding, saved)
     const view = read()
     if (view.kind !== "found") return view
-    const absent = async () => ({ kind: "absent" }) as const
+    const journal = { journalId: binding.journalId, incarnation: "memory" }
+    const receiptNow = (): DurableReceipt => ({
+      binding,
+      journal,
+      frontier: { kind: "entry", entryId: "entry", ordinal: saved.length },
+      fence: { kind: "local" },
+    })
     const append = async (_binding: Binding, batch: readonly HostRecord[]) => {
       saved.push(...batch)
-      return {
-        kind: "committed",
-        receipt: {
-          binding,
-          journal: { journalId: binding.journalId, incarnation: "memory" },
-          frontier: { kind: "entry", entryId: "entry", ordinal: saved.length },
-          fence: { kind: "local" },
-        },
-      } as const
+      return { kind: "committed", receipt: receiptNow() } as const
+    }
+    const findRow: DeliveryRecords["findRow"] = async (_binding, identity) => {
+      const ordinal = cards.findIndex(
+        (card) => joins(card.identity, identity) && shown.includes(card.content),
+      )
+      if (ordinal === -1) return { kind: "absent" }
+      const location = { kind: "entry", entryId: `card-${ordinal}`, ordinal } as const
+      return { kind: "found", value: { binding, journal, location } }
     }
     const records: DeliveryRecords = {
       capability: "confirmed",
       read: async () => read(),
-      findRow: absent,
-      findRepeat: absent,
-      confirmRow: absent,
-      prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      findRow,
+      findRepeat: findRow,
+      confirmRow: async (_binding, row) => ({
+        kind: "found",
+        value: { kind: "conversation", row, receipt: receiptNow(), confirmedAt: Date.now() },
+      }),
+      prepareCard: async (identity, content) => {
+        cards.push({ identity, content })
+        return { kind: "found", value: content }
+      },
       append,
       appendIf: async (own, batch, may) => {
         const found = read()
@@ -304,11 +336,12 @@ export function useScheduledClaude(): (
   })
   return (listener, { seed, product }) => {
     const scheduler = createScheduler({ seed, listener })
-    const stores = new Map<string, HostRecord[]>()
-    const storeOf = (sessionID: string): HostRecord[] => {
-      const saved = stores.get(sessionID) ?? []
-      stores.set(sessionID, saved)
-      return saved
+    const stores = new Map<string, SessionStore>()
+    const shown: string[] = []
+    const storeOf = (sessionID: string): SessionStore => {
+      const store = stores.get(sessionID) ?? { saved: [], cards: [] }
+      stores.set(sessionID, store)
+      return store
     }
     current = scheduler
     globalThis.process.kill = (pid: number, signal?: string | number) => {
@@ -332,28 +365,42 @@ export function useScheduledClaude(): (
         stopping: () => sessions.some((session) => session.stopping()),
       })
       const clientInstanceID = process.run(() => newClientInstanceID())
+      const adoptions = new Map<string, PromiseWithResolvers<void>>()
+      let identity: SessionIdentity | undefined
       return {
         process,
         pid,
         connection,
         client,
         start: async (stateDirectory, sessionID, extra = {}) => {
+          const notifier = extra.notifier ?? new FakeNotifier()
           const own = {
             client,
             connection,
             clientInstanceID,
             scheduleRetry: (run: () => void, delayMs: number) =>
               process.timer(run, delayMs, { source: "scheduleRetry" }).clear,
+            adopted: (_previous: string, next: string) => {
+              adoptions.get(next)?.resolve()
+              adoptions.delete(next)
+            },
             ...extra,
+            notifier: {
+              notification: async (notification: ChannelNotification) => {
+                await notifier.notification(notification)
+                shown.push(notification.content)
+              },
+            },
           }
-          const identity = product.identity(sessionID)
+          identity = product.identity(sessionID)
           const options =
             records === false
               ? optionsWithoutRecords(identity, stateDirectory, own)
               : optionsWithRecords(identity, stateDirectory, {
                   ...own,
                   hostRecords: {
-                    open: (opening) => openRecords(storeOf(opening.binding.sessionId))(opening),
+                    open: (opening) =>
+                      openRecords(storeOf(opening.binding.sessionId), shown)(opening),
                     file: (session) => `the records of ${session}`,
                   },
                 })
@@ -363,6 +410,12 @@ export function useScheduledClaude(): (
         },
         handOff: (stateDirectory, sessionID) =>
           writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), sessionID),
+        adopts: async (sessionID) => {
+          if (identity?.id === sessionID) return
+          const adoption = adoptions.get(sessionID) ?? Promise.withResolvers<void>()
+          adoptions.set(sessionID, adoption)
+          await adoption.promise
+        },
         relay: (sessionID, frame) => connection.scheduledRelay(sessionID, frame),
         status: (type) => connection.scheduledStatus(type),
       }
@@ -372,7 +425,7 @@ export function useScheduledClaude(): (
       start,
       kill: ({ process }) => scheduler.kill(process),
       saved: (sessionID) =>
-        savedFollows({ records: storeOf(sessionID).map((record) => ({ raw: "", record })) }),
+        savedFollows({ records: storeOf(sessionID).saved.map((record) => ({ raw: "", record })) }),
     }
   }
 }

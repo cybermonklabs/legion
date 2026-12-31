@@ -11,12 +11,31 @@ export type Invariant =
   | "mail-starts-after-follow"
   | "settles-what-was-sent"
   | "restart-follows-user"
-  | "acts-settle";
+  | "acts-settle"
+  | "steps-succeed"
+  | "drain-ends";
 
 export type ActOutcome = "followed" | "removed" | "owed" | "failed" | "pending";
 
+export type StepOutcome = "done" | "pending" | { readonly threw: string };
+
 export type ScheduleEntry =
-  | { readonly kind: "start" | "crash" | "stop"; readonly process: string }
+  | {
+      readonly kind: "start" | "visit" | "claim";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+    }
+  | {
+      readonly kind: "stop";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+      readonly saved: LedgerState | undefined;
+    }
+  | {
+      readonly kind: "crash";
+      readonly process: string;
+      readonly saved: LedgerState | undefined;
+    }
   | {
       readonly kind: "follow" | "unfollow";
       readonly process: string;
@@ -66,7 +85,7 @@ export interface Observation {
 
 export interface Finding {
   readonly invariant: Invariant;
-  readonly topic: string;
+  readonly topic: string | undefined;
   readonly read: string;
 }
 
@@ -74,7 +93,7 @@ export interface ExploreRun {
   readonly options: () => readonly string[];
   readonly play: (id: string) => Promise<void>;
   readonly observe: (drained: boolean) => Promise<Observation>;
-  readonly drain: () => Promise<void>;
+  readonly drain: () => Promise<boolean>;
   readonly close: () => Promise<void>;
 }
 
@@ -105,7 +124,9 @@ type Placed = (Act | Removal) & { readonly position: number; readonly owed: bool
 
 type Intent = { readonly intent: "followed" | "removed" | "pending"; readonly by: Placed };
 
-type Life = { readonly from: number; until: number };
+type Ending = Extract<ScheduleEntry, { readonly kind: "crash" | "stop" }>;
+
+type Life = { readonly from: number; until: number; end?: Ending };
 
 type Report = (finding: Finding) => void;
 
@@ -122,6 +143,37 @@ function holds(topics: readonly string[] | undefined, topic: string): boolean {
 
 function isAct(entry: ScheduleEntry): entry is Act | Removal {
   return entry.kind === "follow" || entry.kind === "unfollow" || entry.kind === "removal";
+}
+
+function isPending(entry: ScheduleEntry): boolean {
+  return "outcome" in entry && entry.outcome === "pending";
+}
+
+/** The acts and steps that have not ended, though no crash and no stop has cut them off. */
+export function unsettled(schedule: readonly ScheduleEntry[]): readonly ScheduleEntry[] {
+  return schedule.filter(
+    (entry) =>
+      isPending(entry) &&
+      !schedule.some(
+        ({ kind, process }) =>
+          process === entry.process &&
+          (kind === "crash" || (kind === "stop" && entry.kind !== "stop"))
+      )
+  );
+}
+
+/** Puts a step on the schedule as pending, and its end in the same place once the work has ended. */
+export async function recordStep(
+  schedule: ScheduleEntry[],
+  entryOf: (outcome: StepOutcome) => ScheduleEntry,
+  work: Promise<unknown>
+): Promise<void> {
+  const at = schedule.push(entryOf("pending")) - 1;
+  const outcome = await work.then(
+    (): StepOutcome => "done",
+    (error: unknown): StepOutcome => ({ threw: String(error) })
+  );
+  schedule[at] = entryOf(outcome);
 }
 
 export function removable(
@@ -193,7 +245,9 @@ function livesOf(schedule: readonly ScheduleEntry[]): Map<string, Life> {
     }
     if (entry.kind === "crash" || entry.kind === "stop") {
       const life = lives.get(entry.process);
-      if (life !== undefined && life.until === Number.POSITIVE_INFINITY) life.until = position;
+      if (life === undefined || (life.end !== undefined && !isPending(life.end))) return;
+      life.until = Math.min(life.until, position);
+      life.end = entry;
     }
   });
   return lives;
@@ -288,18 +342,28 @@ function lastApplied(
     );
 }
 
-function actsSettle(observation: Observation, report: Report): void {
-  if (!observation.drained) return;
-  const { acts, alive } = reading(observation);
-  for (const act of acts) {
-    if (act.kind === "removal" || act.outcome !== "pending" || !alive(act.process)) continue;
-    for (const topic of new Set(act.topics.map(topicIdentity))) {
+function actsSettle({ schedule, drained }: Observation, report: Report): void {
+  if (!drained) return;
+  for (const entry of unsettled(schedule)) {
+    const topics = isAct(entry) ? new Set(entry.topics.map(topicIdentity)) : [undefined];
+    for (const topic of topics) {
       report({
         invariant: "acts-settle",
         topic,
-        read: `${act.process}'s ${act.kind} has no answer although the schedule drained`,
+        read: `${entry.process}'s ${entry.kind} has not ended although the schedule drained`,
       });
     }
+  }
+}
+
+function stepsSucceed({ schedule }: Observation, report: Report): void {
+  for (const entry of schedule) {
+    if (!("outcome" in entry) || typeof entry.outcome === "string") continue;
+    report({
+      invariant: "steps-succeed",
+      topic: undefined,
+      read: `${entry.process}'s ${entry.kind} threw ${entry.outcome.threw}`,
+    });
   }
 }
 
@@ -383,7 +447,7 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
 
 function restartFollowsUser(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
-  const { schedule, hosts, durable } = observation;
+  const { schedule, hosts } = observation;
   const { acts, lives, alive, topics, undoneByOther } = reading(observation);
   schedule.forEach((entry, position) => {
     if (entry.kind !== "start" || lives.get(entry.process)?.from !== position) return;
@@ -394,8 +458,9 @@ function restartFollowsUser(observation: Observation, report: Report): void {
     const known = acts.filter((act) => act.position < position || act.process === entry.process);
     for (const topic of topics) {
       const intent = intentOf(known, topic, (pending) => {
-        if (alive(pending.process)) return "pending";
-        if (holds(durable.state?.topics, topic)) return "followed";
+        const end = lives.get(pending.process)?.end;
+        if (end === undefined || isPending(end)) return "pending";
+        if (holds(end.saved?.topics, topic)) return "followed";
         return pending.kind === "unfollow" ? "removed" : undefined;
       });
       if (intent === undefined || intent.intent === "pending") continue;
@@ -489,6 +554,7 @@ export function judge(observation: Observation): readonly Finding[] {
   };
   for (const check of [
     actsSettle,
+    stepsSucceed,
     mailStartsAfterFollow,
     settlesWhatWasSent,
     restartFollowsUser,
@@ -508,11 +574,12 @@ async function playRun(
 ): Promise<readonly Kept[]> {
   const sequence: string[] = [];
   const seen = new Map<string, Kept>();
+  const keep = (finding: Finding, drained: boolean): void => {
+    const key = `${finding.invariant}\u0000${finding.topic ?? finding.read}`;
+    if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained });
+  };
   const judged = async (drained: boolean) => {
-    for (const finding of judge(await run.observe(drained))) {
-      const key = `${finding.invariant}\u0000${finding.topic}`;
-      if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained });
-    }
+    for (const finding of judge(await run.observe(drained))) keep(finding, drained);
   };
   try {
     for (let depth = 0; depth < length; depth += 1) {
@@ -523,8 +590,18 @@ async function playRun(
       await run.play(id);
       if (depth >= judgedFrom) await judged(false);
     }
-    await run.drain();
+    const drainEnded = await run.drain();
     await judged(true);
+    if (!drainEnded) {
+      keep(
+        {
+          invariant: "drain-ends",
+          topic: undefined,
+          read: "the drain ran out of steps before its virtual time had passed",
+        },
+        true
+      );
+    }
   } finally {
     await run.close();
   }

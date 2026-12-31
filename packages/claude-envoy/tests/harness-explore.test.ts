@@ -5,9 +5,11 @@ import {
   explore,
   type MailView,
   playSteps,
+  recordStep,
   removable,
   type ScheduleEntry,
   topicIdentity,
+  unsettled,
 } from "@legion/envoy-client/test/harness-invariants"
 import {
   mockScheduledFileSystem,
@@ -21,12 +23,14 @@ import type { ChannelSession } from "../src/envoy-channel-server"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 import {
+  acted,
   type ClaudeProcess,
   type ClaudeProduct,
   choicesOf,
   dispatchRemoval,
   mail,
   started as startedSession,
+  takeFrame,
   takeHandoffPoll,
   useScheduledClaude,
 } from "./scheduled-claude"
@@ -49,9 +53,7 @@ const scheduledClaude = useScheduledClaude()
 
 const EXPLORE = { depth: 2, samples: 60, length: 6, seed: 0x15266 } as const
 
-const EXPLORE_GUARD_MS = 300_000
-
-const DRAIN_STEPS = 200
+const EXPLORE_GUARD_MS = 800_000
 
 const OUTAGE_STEPS = 50
 
@@ -113,7 +115,6 @@ function openRun(run: number): ExploreRun {
   const { scheduler, start, saved } = scheduledClaude(model, { seed: EXPLORE.seed, product })
   const schedule: ScheduleEntry[] = []
   const hosts = new Map<string, Host>()
-  const pending = new Map<string, Set<Promise<unknown>>>()
   const held = new Set<string>()
   const lost = new Set<string>()
   const reads = new Set<string>()
@@ -138,20 +139,13 @@ function openRun(run: number): ExploreRun {
       ({ claude }) => claude.process.alive() && !stopping.has(claude.process.name),
     )
 
-  const inject = async ({ claude }: Host, what: string, work: () => Promise<unknown>) => {
-    const { name, run: within } = claude.process
-    const own = pending.get(name) ?? new Set<Promise<unknown>>()
-    pending.set(name, own)
+  const inject = async (
+    { claude: { process } }: Pick<Host, "claude">,
+    what: string,
+    work: () => Promise<unknown>,
+  ): Promise<void> => {
     steps += 1
-    await scheduler.inject(`${name}:${what}#${steps}`, () => {
-      const running = within(work)
-      const settled: Promise<unknown> = running.then(
-        () => own.delete(settled),
-        () => own.delete(settled),
-      )
-      own.add(settled)
-      return running
-    })
+    await scheduler.inject(`${process.name}:${what}#${steps}`, () => process.run(work))
   }
 
   const takeFrame = async ({ claude }: Host): Promise<void> => {
@@ -174,12 +168,16 @@ function openRun(run: number): ExploreRun {
     const name = `p${started}`
     const claude = start(name, { offset: started * 1_000 })
     const notifier = new FakeNotifier()
-    schedule.push({ kind: "start", process: name })
-    const session = await startedSession(scheduler, claude, stateDirectory, sessionID, {
-      notifier,
-      ...(handoff ? { handoffPid: claude.pid } : {}),
-    })
-    hosts.set(name, { claude, session, notifier, handoff })
+    const openSession = async () => {
+      const session = await claude.start(stateDirectory, sessionID, {
+        notifier,
+        ...(handoff ? { handoffPid: claude.pid } : {}),
+      })
+      hosts.set(name, { claude, session, notifier, handoff })
+    }
+    await inject({ claude }, "start", () =>
+      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), openSession()),
+    )
   }
 
   const act = async (
@@ -263,8 +261,21 @@ function openRun(run: number): ExploreRun {
   }
 
   const visit = async (host: Host): Promise<void> => {
-    for (const next of [`${sessionID}_away`, sessionID]) {
-      await inject(host, `handoff:${next}`, () => host.claude.handOff(stateDirectory, next))
+    const { process, handOff, adopts } = host.claude
+    const thereAndBack = async () => {
+      for (const next of [`${sessionID}_away`, sessionID]) {
+        await handOff(stateDirectory, next)
+        await adopts(next)
+      }
+    }
+    await inject(host, "visit", () =>
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "visit", process: process.name, outcome }),
+        thereAndBack(),
+      ),
+    )
+    for (let poll = 0; poll < 2; poll += 1) {
       await scheduler.advance(HANDOFF_POLL_MS)
       await takeHandoffPoll(scheduler, host.claude)
     }
@@ -272,9 +283,14 @@ function openRun(run: number): ExploreRun {
 
   const stop = async (host: Host): Promise<void> => {
     const { name } = host.claude.process
-    schedule.push({ kind: "stop", process: name })
     stopping.add(name)
-    await inject(host, "stop", () => host.session.shutdown())
+    await inject(host, "stop", () =>
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "stop", process: name, outcome, saved: saved(sessionID).state }),
+        host.session.shutdown(),
+      ),
+    )
   }
 
   const acts = ({ claude, handoff }: Host): string[] => {
@@ -300,10 +316,6 @@ function openRun(run: number): ExploreRun {
     ]
   }
 
-  const busy = (): boolean =>
-    scheduler.choices().some(({ kind }) => kind === "call" || kind === "frame") ||
-    live().some(({ claude }) => (pending.get(claude.process.name)?.size ?? 0) > 0)
-
   return {
     options: () => [
       ...live().flatMap(acts),
@@ -317,8 +329,10 @@ function openRun(run: number): ExploreRun {
       if (id === "start" || id === "start:handoff") return await startProcess(id !== "start")
       const [name = "", verb, topic, mode] = id.split(":")
       if (SCHEDULER_CHOICE.test(id)) {
-        if (name === "kill" && verb !== undefined) schedule.push({ kind: "crash", process: verb })
         await scheduler.take(id)
+        if (name === "kill" && verb !== undefined) {
+          schedule.push({ kind: "crash", process: verb, saved: saved(sessionID).state })
+        }
         return
       }
       const host = hosts.get(name)
@@ -342,7 +356,9 @@ function openRun(run: number): ExploreRun {
       )
     },
     observe: async (drained) => {
-      const quiet = !busy()
+      const quiet =
+        unsettled(schedule).length === 0 &&
+        !scheduler.choices().some(({ kind }) => kind === "call" || kind === "frame")
       showCards()
       const { state, position } = saved(sessionID)
       return {
@@ -359,30 +375,10 @@ function openRun(run: number): ExploreRun {
         durable: { state, consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
-        drained: drained && quiet,
+        drained,
       }
     },
-    drain: async () => {
-      let advanced = 0
-      for (let step = 0; step < DRAIN_STEPS; step += 1) {
-        const choices = scheduler.choices()
-        const next =
-          choices.filter(({ kind, id }) => kind === "call" && id.endsWith(":release")).at(-1) ??
-          choices.find(
-            ({ kind, what }) =>
-              kind === "frame" || (kind === "timer" && !what.startsWith("watchFile ")),
-          )
-        if (next !== undefined) {
-          await scheduler.take(next.id)
-          continue
-        }
-        const advance = choices.find(({ kind }) => kind === "advance")
-        if (advance === undefined || advanced >= DRAIN_MS) return
-        const by = Math.max(Number(advance.id.slice("advance:".length)), HANDOFF_POLL_MS)
-        advanced += by
-        await scheduler.advance(by)
-      }
-    },
+    drain: () => scheduler.drain(DRAIN_MS),
     close: async () => scheduler.uninstall(),
   }
 }
@@ -420,6 +416,34 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     let runs = 0
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps)
     expect(runs).toBe(ALPHABET.length)
+  })
+
+  test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
+    const run = await opening(1)
+    for (const step of ["p1:stop", "start:handoff", "p2:mail"]) await run.play(step)
+    const { log, mail: shown } = await run.observe(false)
+    const ended = await run.drain()
+    const beats = (await run.observe(true)).log
+      .slice(log.length)
+      .filter(({ process, op }) => process === "p2" && op === "subscribe")
+    expect({ shown: shown.cards.length, ended, beats: beats.length }).toEqual({
+      shown: 1,
+      ended: true,
+      beats: 2,
+    })
+  })
+
+  test("a message that a process has shown is answered at the relay, since the store finds its row", async () => {
+    const { scheduler, start } = scheduledClaude(createListenerModel(), { seed: 71, product })
+    const claude = start("p1")
+    const sessionID = "ses_claude_shown_row"
+    const session = await startedSession(scheduler, claude, scratchState(), sessionID)
+    await acted(scheduler, claude, "follow", () => session.follow([TEAM]))
+    await scheduler.inject("p1:mail", () =>
+      mail(claude, sessionID, "shown-row", 1, claude.process.now(), TEAM),
+    )
+    await takeFrame(scheduler, claude)
+    expect(claude.connection.repliesOn("_INBOX.shown-row")).toContain("done")
   })
 
   test.skipIf(process.env["HARNESS_EXPLORE_PRODUCT"] !== "1")(

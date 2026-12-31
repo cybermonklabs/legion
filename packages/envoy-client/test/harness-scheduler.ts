@@ -79,6 +79,11 @@ export interface Scheduler {
     pending: PromiseLike<T>,
     accept: (choice: Choice) => boolean
   ) => Promise<T>;
+  /**
+   * Releases each held call, newest first, and takes each frame, write and timer that is due until
+   * `ms` of virtual time have passed. False says that a limit of steps ended it before that.
+   */
+  readonly drain: (ms: number) => Promise<boolean>;
   readonly advance: (ms: number) => Promise<Taken>;
   readonly lag: (process: ScheduledProcess, offset: number) => Promise<Taken>;
   readonly kill: (process: ScheduledProcess) => void;
@@ -94,6 +99,8 @@ const VIRTUAL_MONOTONIC_START = 1_000_000;
 const BUILT_IN = ["call", "frame", "write", "timer", "advance", "lag", "kill"];
 
 const TIMED_OUT = "The operation timed out.";
+
+const MOST_DRAIN_STEPS = 10_000;
 
 type Outcome<T> = { readonly value: T } | { readonly error: unknown };
 
@@ -844,6 +851,20 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
         }
         await take(next.id);
       }
+    },
+    drain: async (ms) => {
+      const end = elapsed + wholeMilliseconds(ms, "a drain lasts");
+      for (let step = 0; step < MOST_DRAIN_STEPS; step += 1) {
+        const choices = scheduler.choices();
+        const next =
+          choices.filter(({ kind, id }) => kind === "call" && id.endsWith(":release")).at(-1) ??
+          choices.find(({ kind }) => kind === "frame" || kind === "write" || kind === "timer") ??
+          choices.find(({ kind }) => kind === "advance" && elapsed < end);
+        if (next === undefined) return true;
+        if (next.kind !== "advance") await take(next.id);
+        else await scheduler.advance(Math.min(Number(next.id.split(":")[1]), end - elapsed));
+      }
+      return false;
     },
     advance: (ms) => take(`advance:${wholeMilliseconds(ms, "virtual time moves forward")}`),
     lag: (process, offset) => {

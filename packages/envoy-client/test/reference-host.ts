@@ -1,8 +1,16 @@
-import type { ActOutcome, ExploreRun, MailView, ScheduleEntry } from "./harness-invariants";
+import type { LedgerState } from "../src/delivery-ledger";
+import {
+  type ActOutcome,
+  type ExploreRun,
+  type MailView,
+  recordStep,
+  type ScheduleEntry,
+  unsettled,
+} from "./harness-invariants";
 import { createScheduler, type ScheduledProcess } from "./harness-scheduler";
 import { createListenerModel } from "./listener-model";
 
-export type ReferenceFault = "parallel" | "debt-cleared" | "expansion-redone";
+export type ReferenceFault = "parallel" | "debt-cleared" | "expansion-redone" | "never-ending";
 
 export const REFERENCE_TEAM = "notifications.team.reference";
 
@@ -26,8 +34,6 @@ const STALE_BY_MS = 15;
 
 const LAG_MS = 1_500;
 
-const DRAIN_STEPS = 200;
-
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
 
 type Act = Mutable<Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>>;
@@ -39,7 +45,6 @@ type Departing = { calls: number };
 interface Host {
   readonly process: ScheduledProcess;
   readonly followed: Map<string, number>;
-  readonly pending: Set<Promise<unknown>>;
   queue: Promise<unknown>;
 }
 
@@ -86,7 +91,7 @@ export async function openReference(
         });
         return response.ok;
       } catch {
-        return false;
+        return fault === "never-ending" ? await Promise.withResolvers<boolean>().promise : false;
       }
     };
     if (fault === "parallel") return leave();
@@ -137,16 +142,21 @@ export async function openReference(
     return complete(host, owed, departing, failing);
   };
 
+  const saved = (): LedgerState => ({
+    topics: [...follows.keys()],
+    unfollowed: [...debt.keys()],
+  });
+
   const live = (): [string, Host][] => [...hosts].filter(([, host]) => host.process.alive());
 
   const inject = async (host: Host, what: string, work: () => Promise<unknown>): Promise<void> => {
     steps += 1;
-    await scheduler.inject(`${host.process.name}:${what}#${steps}`, () => {
-      const working = host.process.run(work);
-      host.pending.add(working);
-      void working.then(() => host.pending.delete(working));
-      return working;
-    });
+    await scheduler.inject(`${host.process.name}:${what}#${steps}`, () => host.process.run(work));
+  };
+
+  const register = async (host: Host): Promise<void> => {
+    if (host.followed.size > 0) await send(host, "subscribe", [...host.followed.keys()]);
+    if (debt.size > 0) await complete(host, new Map(debt));
   };
 
   const startHost = async (): Promise<void> => {
@@ -156,15 +166,12 @@ export async function openReference(
     const host: Host = {
       process,
       followed: new Map([...follows.keys()].map((topic) => [topic, process.now()])),
-      pending: new Set(),
       queue: Promise.resolve(),
     };
     hosts.set(name, host);
-    schedule.push({ kind: "start", process: name });
-    await inject(host, "start", async () => {
-      if (host.followed.size > 0) await send(host, "subscribe", [...host.followed.keys()]);
-      if (debt.size > 0) await complete(host, new Map(debt));
-    });
+    await inject(host, "start", () =>
+      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), register(host))
+    );
   };
 
   const act = async (
@@ -240,8 +247,10 @@ export async function openReference(
       const host = hosts.get(name);
       if (id === "start") return await startHost();
       if (host === undefined) {
-        if (name === "kill" && verb !== undefined) schedule.push({ kind: "crash", process: verb });
         await scheduler.take(id);
+        if (name === "kill" && verb !== undefined) {
+          schedule.push({ kind: "crash", process: verb, saved: saved() });
+        }
         return;
       }
       await scheduler.advance(ACT_GAP_MS);
@@ -257,7 +266,7 @@ export async function openReference(
     observe: async (drained) => {
       await scheduler.settle();
       const quiet =
-        live().every(([, host]) => host.pending.size === 0) &&
+        unsettled(schedule).length === 0 &&
         scheduler.choices().every(({ kind }) => kind !== "call");
       return {
         session,
@@ -267,22 +276,13 @@ export async function openReference(
         hosts: quiet
           ? live().map(([process, host]) => ({ process, followed: [...host.followed.keys()] }))
           : [],
-        durable: { state: { topics: [...follows.keys()], unfollowed: [...debt.keys()] } },
+        durable: { state: saved() },
         mail: { frames: [...mail.frames], cards: [...mail.cards] },
         quiet,
-        drained: drained && quiet,
+        drained,
       };
     },
-    drain: async () => {
-      for (let step = 0; step < DRAIN_STEPS; step += 1) {
-        const release = scheduler
-          .choices()
-          .filter(({ kind, id }) => kind === "call" && id.endsWith(":release"))
-          .at(-1);
-        if (release === undefined) return;
-        await scheduler.take(release.id);
-      }
-    },
+    drain: () => scheduler.drain(0),
     close: async () => scheduler.uninstall(),
   };
   for (const step of ["start", "p1:follow:team", "p1:follow:issue"]) await opened.play(step);

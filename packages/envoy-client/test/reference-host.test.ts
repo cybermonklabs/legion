@@ -37,6 +37,13 @@ const ROWS: readonly {
     invariant: "followed-survives",
     topic: REFERENCE_BASE,
   },
+  {
+    fault: "never-ending",
+    row: "an unfollow whose call the listener cuts off gets an answer",
+    steps: ["p1:unfollow:team:hold", "call:p1:2:drop"],
+    invariant: "acts-settle",
+    topic: REFERENCE_TEAM,
+  },
 ];
 
 async function failingRows(fault: ReferenceFault | undefined): Promise<Record<string, unknown>> {

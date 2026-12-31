@@ -7,8 +7,10 @@ import {
   type HostView,
   type MailView,
   playSteps,
+  recordStep,
   removable,
   type ScheduleEntry,
+  unsettled,
 } from "@legion/envoy-client/test/harness-invariants";
 import {
   mockScheduledFileSystem,
@@ -39,8 +41,6 @@ useListenerRetryDelay(0);
 const EXPLORE = { depth: 2, samples: 120, length: 6, seed: 0x15266 } as const;
 
 const EXPLORE_GUARD_MS = 800_000;
-
-const DRAIN_STEPS = 200;
 
 const OUTAGE_STEPS = 50;
 
@@ -102,7 +102,6 @@ function openRun(run: number): ExploreRun {
   const entries: unknown[] = [];
   const schedule: ScheduleEntry[] = [];
   const hosts = new Map<string, PiHost>();
-  const pending = new Map<string, Set<Promise<unknown>>>();
   const held = new Set<string>();
   const lost = new Set<string>();
   const reads = new Set<string>();
@@ -126,20 +125,14 @@ function openRun(run: number): ExploreRun {
     [...hosts.values()].filter((host) => host.process.alive() && !stopping.has(host.process.name));
 
   const inject = async ({ process }: PiHost, what: string, work: () => Promise<unknown>) => {
-    const { name } = process;
-    const own = pending.get(name) ?? new Set<Promise<unknown>>();
-    pending.set(name, own);
     steps += 1;
-    await scheduler.inject(`${name}:${what}#${steps}`, () => {
-      const running = work();
-      const settled: Promise<unknown> = running.then(
-        () => own.delete(settled),
-        () => own.delete(settled)
-      );
-      own.add(settled);
-      return running;
-    });
+    await scheduler.inject(`${process.name}:${what}#${steps}`, work);
   };
+
+  const step = (host: PiHost, kind: "start" | "visit" | "claim", work: () => Promise<unknown>) =>
+    inject(host, kind, () =>
+      recordStep(schedule, (outcome) => ({ kind, process: host.process.name, outcome }), work())
+    );
 
   const takeAnyFrame = async (host: PiHost): Promise<void> => {
     const frame = scheduler
@@ -164,8 +157,7 @@ function openRun(run: number): ExploreRun {
     const process = processes.start(name, { offset: started * 1_000 });
     const host = await processes.boot(process, { sessionID, entries, controller });
     hosts.set(name, host);
-    schedule.push({ kind: "start", process: name });
-    await inject(host, "session_start", () => host.handle("session_start"));
+    await step(host, "start", () => host.handle("session_start"));
   };
 
   const act = async (
@@ -254,9 +246,14 @@ function openRun(run: number): ExploreRun {
 
   const stop = async (host: PiHost): Promise<void> => {
     const { name } = host.process;
-    schedule.push({ kind: "stop", process: name });
     stopping.add(name);
-    await inject(host, "stop", host.shutdown);
+    await inject(host, "stop", () =>
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "stop", process: name, outcome, saved: savedIn(entries).state }),
+        host.shutdown()
+      )
+    );
   };
 
   const acts = ({ process: { name, offset } }: PiHost): string[] => [
@@ -280,10 +277,6 @@ function openRun(run: number): ExploreRun {
     `lag:${name}:${offset() - LAG_MS}`,
   ];
 
-  const busy = (): boolean =>
-    scheduler.choices().some(({ kind }) => kind === "call" || kind === "frame") ||
-    live().some((host) => (pending.get(host.process.name)?.size ?? 0) > 0);
-
   return {
     options: () => [
       ...live().flatMap(acts),
@@ -297,15 +290,17 @@ function openRun(run: number): ExploreRun {
       if (id === "start" || id === "start:controller") return await startProcess(id !== "start");
       const [name = "", verb, topic, mode] = id.split(":");
       if (SCHEDULER_CHOICE.test(id)) {
-        if (name === "kill" && verb !== undefined) schedule.push({ kind: "crash", process: verb });
         await scheduler.take(id);
+        if (name === "kill" && verb !== undefined) {
+          schedule.push({ kind: "crash", process: verb, saved: savedIn(entries).state });
+        }
         return;
       }
       const host = hosts.get(name);
       if (host === undefined) throw new Error(`${id} names no process of this run`);
       if (verb === "dispatch-removal") return await removal(host, topic === "stale");
       if (verb === "mail") return await delivery(host, topic === "old");
-      if (verb === "visit") return await inject(host, "visit", () => visit(host));
+      if (verb === "visit") return await step(host, "visit", () => visit(host));
       if (verb === "reconnect") {
         return await inject(host, "reconnect", async () => host.process.nats.reconnect());
       }
@@ -314,7 +309,7 @@ function openRun(run: number): ExploreRun {
         return;
       }
       if (verb === "claim") {
-        return await inject(host, "claim", () => host.tool("envoy_role_set", { role: ROLE }));
+        return await step(host, "claim", () => host.tool("envoy_role_set", { role: ROLE }));
       }
       if (verb === "stop") return await stop(host);
       await act(
@@ -325,7 +320,9 @@ function openRun(run: number): ExploreRun {
       );
     },
     observe: async (drained) => {
-      const quiet = !busy();
+      const quiet =
+        unsettled(schedule).length === 0 &&
+        !scheduler.choices().some(({ kind }) => kind === "call" || kind === "frame");
       showCards();
       const views: HostView[] = [];
       for (const host of quiet ? live() : []) {
@@ -343,26 +340,10 @@ function openRun(run: number): ExploreRun {
         durable: { state, consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
-        drained: drained && quiet,
+        drained,
       };
     },
-    drain: async () => {
-      let advanced = 0;
-      for (let step = 0; step < DRAIN_STEPS; step += 1) {
-        const choices = scheduler.choices();
-        const next =
-          choices.filter(({ kind, id }) => kind === "call" && id.endsWith(":release")).at(-1) ??
-          choices.find(({ kind }) => kind === "frame" || kind === "timer");
-        if (next !== undefined) {
-          await scheduler.take(next.id);
-          continue;
-        }
-        const advance = choices.find(({ kind }) => kind === "advance");
-        if (advance === undefined || advanced >= DRAIN_MS) return;
-        advanced += Number(advance.id.slice("advance:".length));
-        await scheduler.take(advance.id);
-      }
-    },
+    drain: () => scheduler.drain(DRAIN_MS),
     close: async () => {
       scheduler.uninstall();
       restore();
@@ -404,6 +385,25 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     let runs = 0;
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps);
     expect(runs).toBe(ALPHABET.length);
+  });
+
+  test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
+    const run = await opening(1);
+    try {
+      await run.play("p1:mail");
+      const { log, mail: shown } = await run.observe(false);
+      const ended = await run.drain();
+      const beats = (await run.observe(true)).log
+        .slice(log.length)
+        .filter(({ op }) => op === "subscribe");
+      expect({ shown: shown.cards.length, ended, beats: beats.length }).toEqual({
+        shown: 1,
+        ended: true,
+        beats: 2,
+      });
+    } finally {
+      await run.close();
+    }
   });
 
   test.skipIf(process.env.HARNESS_EXPLORE_PRODUCT !== "1")(

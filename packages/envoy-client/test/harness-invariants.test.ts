@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { LedgerState } from "../src/delivery-ledger";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
 import {
   type ActOutcome,
@@ -8,6 +9,7 @@ import {
   type Observation,
   removable,
   type ScheduleEntry,
+  type StepOutcome,
 } from "./harness-invariants";
 import type { Arrival } from "./listener-model";
 
@@ -49,12 +51,19 @@ function call(
   };
 }
 
-function start(process: string): ScheduleEntry {
-  return { kind: "start", process };
+function start(process: string, outcome: StepOutcome = "done"): ScheduleEntry {
+  return { kind: "start", process, outcome };
 }
 
-function crash(process: string): ScheduleEntry {
-  return { kind: "crash", process };
+function crash(process: string, saved?: LedgerState): ScheduleEntry {
+  return { kind: "crash", process, saved };
+}
+
+function stop(
+  process: string,
+  options: { readonly outcome?: StepOutcome; readonly saved?: LedgerState } = {}
+): ScheduleEntry {
+  return { kind: "stop", process, outcome: options.outcome ?? "done", saved: options.saved };
 }
 
 function act(
@@ -213,13 +222,13 @@ describe("a topic followed after the last accepted removal stays followed across
   });
 
   test("it is not judged while no process of the session runs, after a stop or a crash with no restart", () => {
-    const ended = (kind: "stop" | "crash") =>
+    const after = (ended: ScheduleEntry) =>
       found({
-        schedule: [start("p1"), act("follow", "p1", 1, [T]), { kind, process: "p1" }],
+        schedule: [start("p1"), act("follow", "p1", 1, [T]), ended],
         log: [call(0, "p1", "subscribe", [])],
         row: { topics: [AGENT] },
       });
-    expect({ stopped: ended("stop"), crashed: ended("crash") }).toEqual({
+    expect({ stopped: after(stop("p1")), crashed: after(crash("p1")) }).toEqual({
       stopped: [],
       crashed: [],
     });
@@ -254,23 +263,36 @@ describe("what a Dispatch removal may end", () => {
 });
 
 describe("an act a crash or a hang leaves pending is judged", () => {
-  test("a restart after a crash inside an unfollow whose debt was saved must not follow the topic", () => {
-    expect(
+  test("a restart after a crash or a stop inside an unfollow is judged by what was saved at that end, whatever the restarted process saved", () => {
+    const following = (resaved: LedgerState, ...ended: readonly ScheduleEntry[]) =>
       found({
         schedule: [
           start("p1"),
           act("follow", "p1", 0, [T]),
           act("unfollow", "p1", 1, [T], { outcome: "pending" }),
-          crash("p1"),
+          ...ended,
           start("p2"),
         ],
         log: [call(0, "p1", "subscribe", [T]), call(1, "p2", "subscribe", [T])],
         row: { topics: [AGENT, T] },
         hosts: [{ process: "p2", followed: [T] }],
-        durable: { state: { topics: [], unfollowed: [T] } },
+        durable: { state: resaved },
         drained: false,
-      })
-    ).toEqual([["restart-follows-user", T]]);
+      });
+    const debtSaved = { topics: [], unfollowed: [T] };
+    const followSaved = { topics: [T], unfollowed: [] };
+    const cutOffStop = stop("p1", { outcome: "pending", saved: followSaved });
+    expect({
+      debtSavedAtTheCrash: following(followSaved, crash("p1", debtSaved)),
+      debtSavedAtTheStop: following(followSaved, stop("p1", { saved: debtSaved })),
+      debtSavedAtACrashInTheStop: following(followSaved, cutOffStop, crash("p1", debtSaved)),
+      followSavedAtTheCrash: following(debtSaved, crash("p1", followSaved)),
+    }).toEqual({
+      debtSavedAtTheCrash: [["restart-follows-user", T]],
+      debtSavedAtTheStop: [["restart-follows-user", T]],
+      debtSavedAtACrashInTheStop: [["restart-follows-user", T]],
+      followSavedAtTheCrash: [],
+    });
   });
 
   test("an act of a live process still pending once the schedule has drained is a violation", () => {
@@ -279,8 +301,54 @@ describe("an act a crash or a hang leaves pending is judged", () => {
         schedule: [start("p1"), act("unfollow", "p1", 1, [T], { outcome: "pending" })],
         log: [call(0, "p1", "subscribe", [T])],
         row: { topics: [AGENT, T] },
+        quiet: false,
       })
     ).toEqual([["acts-settle", T]]);
+  });
+});
+
+describe("a start, a visit and a stop come to a good end", () => {
+  const reads = (schedule: readonly ScheduleEntry[], drained = true) =>
+    judge(observed({ schedule, quiet: false, drained })).map(({ invariant, read }) => [
+      invariant,
+      read,
+    ]);
+  const visit = (outcome: StepOutcome): ScheduleEntry => ({
+    kind: "visit",
+    process: "p1",
+    outcome,
+  });
+
+  test("one still pending once the schedule has drained is a violation, unless its process ended first", () => {
+    const pending = "has not ended although the schedule drained";
+    expect({
+      start: reads([start("p1", "pending")]),
+      visit: reads([start("p1"), visit("pending")]),
+      stop: reads([start("p1"), stop("p1", { outcome: "pending" })]),
+      notDrained: reads([start("p1", "pending")], false),
+      visitCutOffByAStop: reads([start("p1"), visit("pending"), stop("p1")]),
+      stopCutOffByACrash: reads([start("p1"), stop("p1", { outcome: "pending" }), crash("p1")]),
+    }).toEqual({
+      start: [["acts-settle", `p1's start ${pending}`]],
+      visit: [["acts-settle", `p1's visit ${pending}`]],
+      stop: [["acts-settle", `p1's stop ${pending}`]],
+      notDrained: [],
+      visitCutOffByAStop: [],
+      stopCutOffByACrash: [],
+    });
+  });
+
+  test("one that threw is a violation that says what was thrown", () => {
+    const threw = { threw: "Error: no store" };
+    expect({
+      start: reads([start("p1", threw)]),
+      visit: reads([start("p1"), visit(threw)]),
+      stop: reads([start("p1"), stop("p1", { outcome: threw })]),
+    }).toEqual({
+      start: [["steps-succeed", "p1's start threw Error: no store"]],
+      visit: [["steps-succeed", "p1's visit threw Error: no store"]],
+      stop: [["steps-succeed", "p1's stop threw Error: no store"]],
+    });
   });
 });
 
@@ -530,7 +598,7 @@ describe("after each restart the followed set matches the user's last action per
 });
 
 describe("the explorer", () => {
-  const toy = (): ExploreRun => {
+  const toy = (drainEnds = true): ExploreRun => {
     const schedule: ScheduleEntry[] = [start("p1")];
     const log: Arrival[] = [];
     let unfollowed: string[] = [];
@@ -550,7 +618,7 @@ describe("the explorer", () => {
           durable: { state: { topics: [], unfollowed } },
           drained,
         }),
-      drain: async () => undefined,
+      drain: async () => drainEnds,
       close: async () => undefined,
     };
   };
@@ -585,6 +653,21 @@ describe("the explorer", () => {
       played: 4,
       found: ["settles-what-was-sent"],
     });
+  });
+
+  test("a drain that did not come to its end is a finding of its schedule", async () => {
+    const { found: kept } = await explore({
+      depth: 1,
+      samples: 0,
+      length: 0,
+      seed: 1,
+      open: async () => toy(false),
+    });
+    expect(kept["drain-ends"]?.map(({ sequence }) => sequence)).toEqual([
+      ["answer"],
+      ["owe"],
+      ["nothing"],
+    ]);
   });
 
   test("draws the same sampled sequences from the same seed, and keeps the five shortest in order", async () => {

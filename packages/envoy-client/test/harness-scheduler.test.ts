@@ -163,6 +163,28 @@ describe("the harness scheduler", () => {
     }
   });
 
+  test("a drain ends once its virtual time has passed, with a rare timer behind a frequent one taken each time it was due, and says so when a limit of steps ended it first", async () => {
+    const drained = async (everyMs: number) => {
+      const scheduler = createScheduler({ seed: 7 });
+      try {
+        const start = scheduler.now();
+        const process = scheduler.start("p");
+        const beats: number[] = [];
+        process.run(() => {
+          setInterval(() => undefined, everyMs);
+          setInterval(() => beats.push(Date.now() - start), 60_000);
+        });
+        const ended = await scheduler.drain(120_001);
+        return { ended, beats, passed: scheduler.now() - start };
+      } finally {
+        scheduler.uninstall();
+      }
+    };
+
+    expect(await drained(250)).toEqual({ ended: true, beats: [60_000, 120_000], passed: 120_001 });
+    expect(await drained(1)).toMatchObject({ ended: false, beats: [] });
+  });
+
   test("settle returns while a process's listener call is held, and only after the process's chains of microtasks, immediates and file reads have run to their ends", async () => {
     const listener = createListenerModel();
     const scheduler = createScheduler({ seed: 1, listener });
