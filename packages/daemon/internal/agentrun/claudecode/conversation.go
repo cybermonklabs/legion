@@ -112,8 +112,8 @@ func (r row) seen() bool {
 }
 
 // loads counts the blocks of the row that a load of the conversation sends: all but the content of a PDF. A load also
-// leaves out some texts. When one can be such a text, nobody can tell where each of several messages in the row
-// begins, and loads gives 0.
+// leaves out some texts. In a row of one message they count, as in Size: it has the lines to the end of its row. When
+// several messages share a row with such a text, nobody can tell where each of them begins, and loads gives 0.
 func (r row) loads() int {
 	count := 0
 	for _, block := range r.content() {

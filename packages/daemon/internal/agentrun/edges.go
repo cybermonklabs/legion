@@ -281,8 +281,8 @@ const StoppedNote = "The stop ended your background "
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
 // Message the one that the program gives it when it sends the conversation again. A program can write several
-// messages into one row. Blocks is how many blocks of the row the program then sends, or 0 when nobody can tell
-// which of them are whose, and After the IDs of the messages that follow this one in it, in their order. Read says
+// messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
+// blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
 // that a request to the model came after it, so the model had it.
 type Shown struct {
 	ID      string
