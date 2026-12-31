@@ -21,9 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
-		Handler:  (&server{Server: s}).getMergeBotGroups,
-		Query:    mergeBotDayQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
-		Refusals: mergeBotGroupDayRefusals,
+		Handler:     (&server{Server: s}).getMergeBotGroups,
+		Query:       mergeBotDayQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
+		Refusals:    mergeBotGroupDayRefusals,
+		RefusalForm: core.RefusalProblem,
 	}
 })

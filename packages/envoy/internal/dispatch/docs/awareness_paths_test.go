@@ -931,6 +931,7 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 
 			host.setConnected(false)
 			requireQuery(true, "at the next outage")
+			requireNone("after the next outage's query")
 			now.AwaitArmedAt(t, "the next outage's first renewal", now.Now().Add(15*time.Second))
 			stop()
 			testwait.Receive(t, "the watch of the bus to end", stopped)

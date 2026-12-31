@@ -23,5 +23,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.MergeBotReadinessQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.MergeBotReadinessBeforeRetention, Code: apicode.MergeBotDayNotKept},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
