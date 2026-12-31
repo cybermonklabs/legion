@@ -764,8 +764,14 @@ func (r *contractProofRow) fails(assertion, format string, args ...any) {
 
 func (r *contractProofRow) within(assertion, what string, condition func() bool) {
 	r.t.Helper()
+	r.withinText(assertion, func() string { return what }, condition)
+}
+
+// withinText is within with a text read when the bound runs out, so the text can name what the last poll found.
+func (r *contractProofRow) withinText(assertion string, what func() string, condition func() bool) {
+	r.t.Helper()
 	if !testwait.Holds(contractProofWithin, idleRigPoll, condition) {
-		r.fails(assertion, "timed out after %s waiting for %s", contractProofWithin, what)
+		r.fails(assertion, "timed out after %s waiting for %s", contractProofWithin, what())
 	}
 }
 
@@ -831,11 +837,7 @@ func (r *contractProofRow) ready() contractProofBefore {
 	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
 	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
 	// waits are the row's own, each bounded by contractProofWithin.
-	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) {
-		if !testwait.Holds(contractProofWithin, idleRigPoll, done) {
-			r.fails("reported", "timed out after %s waiting for %s", contractProofWithin, what())
-		}
-	})
+	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) { r.withinText("reported", what, done) })
 	held := r.settle(r.token)
 	if held.PluginContract != r.contract || held.Session == "" {
 		r.fails("registered-current", "%s records contract %d in session %q, want this daemon's %d in a session of its own, before its relaunch",

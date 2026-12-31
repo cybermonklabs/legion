@@ -3,7 +3,8 @@
 package daemon
 
 // The idle rig's model of the report a task worker sends from its launch, which the live proofs in
-// silent_worker_stopped_live_test.go and relaunch_plugin_contract_live_test.go send before each row.
+// silent_worker_stopped_live_test.go and relaunch_plugin_contract_live_test.go send before each row. It builds only
+// with those proofs: golangci lints this package with no build tags, where nothing else calls these helpers.
 
 import (
 	"context"
@@ -169,10 +170,14 @@ func (r *idleWakeRig) reportTask(t *testing.T, client *daemon, issue idleRigIssu
 		case c.Pending == nil:
 			unmet = "the claim holds no delivery"
 		case !holdsLaunchDelivery():
-			unmet = "the claim's delivery " + c.Pending.ID + " is not a task launch's"
-		case !claimHeldIn(c, supervise.StateIdle, client.stored(token)):
-			unmet = fmt.Sprintf("the claim is %s, in turn %t, and stored %s", c.State, c.InTurn, client.stored(token)())
+			unmet = "the claim holds delivery " + c.Pending.ID + ", and the store holds no task launch's delivery for the claim"
+		case !claimHeldIn(c, supervise.StateIdle, nil):
+			unmet = fmt.Sprintf("the daemon serves the claim as %s, in turn %t", c.State, c.InTurn)
 		default:
+			if stored := client.stored(token)(); stored != supervise.StateIdle {
+				unmet = fmt.Sprintf("the store holds the claim %s, not %s", stored, supervise.StateIdle)
+				break
+			}
 			if unmet = r.tasks.reportRefusal(issue.key, issue.role); unmet == "" {
 				return true
 			}

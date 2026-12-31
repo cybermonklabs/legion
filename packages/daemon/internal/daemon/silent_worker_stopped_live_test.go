@@ -490,11 +490,7 @@ func (r *silentProofRow) begin() {
 	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
 	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
 	// waits are the row's own, each bounded by silentProofWithin.
-	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) {
-		if !testwait.Holds(silentProofWithin, idleRigPoll, done) {
-			r.fatal("the report", "timed out after %s waiting for %s", silentProofWithin, what())
-		}
-	})
+	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) { r.withinText("the report", what, done) })
 	held := r.settle("before the row")
 	r.arrivals = r.control.script(r.issue.key, r.role, true)
 	processes := r.control.processesOf(r.issue.key, r.role)
@@ -569,8 +565,14 @@ func (r *silentProofRow) fatal(checkpoint, format string, args ...any) {
 
 func (r *silentProofRow) within(checkpoint, what string, condition func() bool) {
 	r.t.Helper()
+	r.withinText(checkpoint, func() string { return what }, condition)
+}
+
+// withinText is within with a text read when the bound runs out, so the text can name what the last poll found.
+func (r *silentProofRow) withinText(checkpoint string, what func() string, condition func() bool) {
+	r.t.Helper()
 	if !testwait.Holds(silentProofWithin, idleRigPoll, condition) {
-		r.fatal(checkpoint, "timed out after %s waiting for %s", silentProofWithin, what)
+		r.fatal(checkpoint, "timed out after %s waiting for %s", silentProofWithin, what())
 	}
 }
 
