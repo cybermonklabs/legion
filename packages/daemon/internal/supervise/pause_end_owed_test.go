@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -285,6 +287,82 @@ func TestAPauseTimerWhoseDecisionFailsBeforeItsFenceStillTriesTheOwedWriteAtTheN
 	owed.want(t, pause, true)
 	if lines := h.logs.lines("supervise: dropped a stale event"); len(lines) != 0 {
 		t.Fatalf("the probes dropped events as stale: %v", lines)
+	}
+}
+
+func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAfterAProbeThatFailsBeforeItsFence(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	owed := &owedLaunches{}
+	var standsFaults, stands atomic.Int32
+	standsFaults.Store(1)
+	start := &cutAtTheStart{entered: make(chan struct{}, 1), cut: func() {}}
+	h, flag := pauseHarness(t, queuedClaim(), owed.deps, func(d *Deps) {
+		d.PauseStands = func(ctx context.Context, p int64) error {
+			stands.Add(1)
+			if standsFaults.Add(-1) >= 0 {
+				return brokenConnection()
+			}
+			return owed.stands(ctx, p)
+		}
+		start.Runtime = d.Runtime.(*fake.Runtime)
+		d.Runtime = start
+	})
+	launched := make(chan error, 1)
+	go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
+	testwait.Receive(t, "the launch reaching the runtime", start.entered)
+	flag.set(pause)
+	answered := make(chan error, 1)
+	go func() { answered <- h.m.Handle(h.ctx, pauseEnd(h.token, pause)) }()
+	testwait.Receive(t, "the cut-short launch's answer", launched)
+	endErr := testwait.Receive(t, "the end's answer", answered)
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	h.m.mu.Lock()
+	pending := h.m.cutShortEnd != nil
+	h.m.mu.Unlock()
+	if c, stored := h.claim(), h.store.load(h.token); endErr == nil || stands.Load() != 1 || c.State != StateLaunching || stored.State != StateLaunching ||
+		!pending || !h.armed(TimerPause) {
+		t.Fatalf("the premise: the end answered %v after %d read(s) of the pause and left the claim %s, stored %s, with its end's retry held %t and a pause timer armed %t; want the read failed, the claim launching in memory and in the store, and the retry held and armed",
+			endErr, stands.Load(), c.State, stored.State, pending, h.armed(TimerPause))
+	}
+	flag.set(0)
+
+	done := Delivery{ID: "outbox:1", Task: "Implement LEGION-209.", ConfirmedAt: time.Now(), Ran: true}
+	h.store.mu.Lock()
+	h.store.deliveries[h.token] = done
+	h.store.failures["RetireDelivery"] = brokenConnection()
+	h.store.mu.Unlock()
+	h.m.mu.Lock()
+	h.m.claim.Pending = &done
+	h.m.mu.Unlock()
+	failedDecisions := len(h.records.of(timerLine))
+
+	h.advance(h.deps.Timeouts.Probe)
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	if got := len(h.records.of(timerLine)) - failedDecisions; got != 1 || len(h.records.of(owedAfterTheResumeLine)) != 0 {
+		t.Fatalf("the premise: the first probe made %d failed timer decision(s) and owed %d launch(es); want one failed decision and none owed: the probe's decision fails its write of the finished task before its fence\nlog:\n%s",
+			got, len(h.records.of(owedAfterTheResumeLine)), h.logs.String())
+	}
+	h.store.mu.Lock()
+	delete(h.store.failures, "RetireDelivery")
+	h.store.mu.Unlock()
+
+	for range 3 {
+		h.advance(h.deps.Timeouts.Probe)
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	}
+	owed.mu.Lock()
+	recorded := slices.Clone(owed.pauses)
+	owed.mu.Unlock()
+	if c, stored := h.claim(), h.store.load(h.token); c.State != StateQueued || stored.State != StateQueued || len(recorded) != 1 || recorded[0] != pause {
+		t.Fatalf("three probes after the database came back left the claim %s, stored %s, with the launches owed %v; want it queued in memory and in the store and pause %d owing its launch once: the probe after the failed decision ends the start again\nlog:\n%s",
+			c.State, stored.State, recorded, pause, h.logs.String())
+	}
+	if got := len(h.records.of(owedAfterTheResumeLine)); got != 1 {
+		t.Fatalf("lines %q = %d, want one\nlog:\n%s", owedAfterTheResumeLine, got, h.logs.String())
+	}
+	if h.armed(TimerPause) {
+		t.Fatalf("a pause timer is still armed after the end landed; want none left\nlog:\n%s", h.logs.String())
 	}
 }
 
