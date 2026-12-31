@@ -659,13 +659,17 @@ func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 			}
 			answers := answer(s, edges...)
 			best := time.Duration(1<<63 - 1)
+			var e mergewindow.Evaluation
 			for range 3 {
 				start := time.Now()
-				mergewindow.Evaluate(s, answers)
+				e = mergewindow.Evaluate(s, answers)
 				best = min(best, time.Since(start))
 				if best < row.limit || best > 2*row.limit {
 					break
 				}
+			}
+			if len(e.Heads) != row.count {
+				t.Fatalf("judged %d heads, want %d", len(e.Heads), row.count)
 			}
 			t.Logf("%d pull requests: Evaluate took %s (limit %s)", row.count, best, row.limit)
 			if best >= row.limit {

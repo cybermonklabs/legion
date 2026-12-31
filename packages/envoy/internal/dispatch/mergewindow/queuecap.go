@@ -464,39 +464,135 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 	}
 }
 
+// capOrder is the order in which candidates take places under the queue cap. Each step takes, from
+// the candidates with no subject of a candidate still left below them (eligible; all those left
+// where none is), the ready ones where any is, the one that no other such candidate outranks, the
+// earliest ready first, and then drops every candidate at its head.
+//
+// The replay calls it for each outcome it tries, so it keeps, for each candidate, the number of
+// candidates still left that hold a subject below it and the number of eligible candidates of its
+// readiness that outrank it, and updates them as candidates leave or become eligible: about n²
+// steps for n candidates, where a scan of every pair at each step took about n³.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
-	left := slices.Clone(candidates)
-	order := make([]capCandidate, 0, len(left))
-	var scratch []capCandidate
-	for len(left) > 0 {
-		eligible := scratch[:0]
-		for _, c := range left {
-			if !slices.ContainsFunc(left, func(o capCandidate) bool {
-				return slices.ContainsFunc(o.subjects, func(i int) bool { return slices.Contains(c.below, i) })
-			}) {
-				eligible = append(eligible, c)
+	n := len(candidates)
+	order := make([]capCandidate, 0, n)
+	bySubject := map[int][]int{}
+	byHead := map[int][]int{}
+	for k, c := range candidates {
+		for _, i := range c.subjects {
+			bySubject[i] = append(bySubject[i], k)
+		}
+		byHead[c.head] = append(byHead[c.head], k)
+	}
+	// blocks[o] is each candidate that o holds a subject below; blockers[k] counts those of k left.
+	blocks, blockers := make([][]int, n), make([]int, n)
+	stamp := make([]int, n)
+	for k, c := range candidates {
+		for _, i := range c.below {
+			for _, o := range bySubject[i] {
+				if stamp[o] != k+1 {
+					stamp[o] = k + 1
+					blocks[o] = append(blocks[o], k)
+					blockers[k]++
+				}
 			}
 		}
-		scratch = eligible
-		if len(eligible) == 0 {
-			eligible = left
+	}
+	// outranks[o] is each candidate of o's readiness that o outranks; above[k] counts those of k
+	// that are eligible.
+	outranks, above := make([][]int, n), make([]int, n)
+	for o, oc := range candidates {
+		for k, c := range candidates {
+			if c.ready == oc.ready && w.ranksAbove(oc.sources, c.sources, CompareRank) {
+				outranks[o] = append(outranks[o], k)
+			}
 		}
-		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
+	}
+	left := make([]bool, n)
+	eligible := make([]bool, n)
+	leftCount, eligibleCount := n, 0
+	enter := func(k int) {
+		eligible[k] = true
+		eligibleCount++
+		for _, j := range outranks[k] {
+			above[j]++
+		}
+	}
+	for k := range candidates {
+		left[k] = true
+	}
+	for k := range candidates {
+		if blockers[k] == 0 {
+			enter(k)
+		}
+	}
+	for leftCount > 0 {
 		next := -1
-		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool {
-				return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank)
-			}) {
+		if eligibleCount == 0 {
+			next = w.capNextOfAll(candidates, left)
+		} else {
+			ready := false
+			for k := range candidates {
+				ready = ready || eligible[k] && candidates[k].ready
+			}
+			for k, c := range candidates {
+				if !eligible[k] || c.ready != ready || above[k] > 0 {
+					continue
+				}
+				if next < 0 || readyBefore(c, candidates[next]) {
+					next = k
+				}
+			}
+		}
+		order = append(order, candidates[next])
+		for _, k := range byHead[candidates[next].head] {
+			if !left[k] {
 				continue
 			}
-			if next < 0 || readyBefore(c, eligible[next]) {
-				next = k
+			left[k] = false
+			leftCount--
+			if eligible[k] {
+				eligible[k] = false
+				eligibleCount--
+				for _, j := range outranks[k] {
+					above[j]--
+				}
+			}
+			for _, j := range blocks[k] {
+				blockers[j]--
+				if blockers[j] == 0 && left[j] {
+					enter(j)
+				}
 			}
 		}
-		order = append(order, eligible[next])
-		left = slices.DeleteFunc(left, func(c capCandidate) bool { return c.head == eligible[next].head })
 	}
 	return order
+}
+
+// capNextOfAll is capOrder's step where no candidate left is eligible: of every candidate left, the
+// ready ones where any is, the one that no other such candidate outranks, the earliest ready first.
+func (w *window) capNextOfAll(candidates []capCandidate, left []bool) int {
+	ready := false
+	for k, c := range candidates {
+		ready = ready || left[k] && c.ready
+	}
+	next := -1
+	for k, c := range candidates {
+		if !left[k] || c.ready != ready {
+			continue
+		}
+		outranked := false
+		for o, oc := range candidates {
+			if left[o] && oc.ready == ready && w.ranksAbove(oc.sources, c.sources, CompareRank) {
+				outranked = true
+				break
+			}
+		}
+		if !outranked && (next < 0 || readyBefore(c, candidates[next])) {
+			next = k
+		}
+	}
+	return next
 }
 
 func readyBefore(a, b capCandidate) bool {
