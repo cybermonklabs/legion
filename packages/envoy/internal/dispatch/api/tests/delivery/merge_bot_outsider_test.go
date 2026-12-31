@@ -213,6 +213,7 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		{titled, hubConflictPull, mergebot.LeftConflict, "docs/plum_conflict.md"},
 		{unnamed, hubRankedPull, mergebot.LeftFailedAlone, "//shared:kudu_test"},
 		{visible, hubRankedPull, mergebot.LeftCancelledThrice, "the plum_cancelled job"},
+		{visible, hubConflictPull, mergebot.LeftFailedAlone, "//shared:plum_alone_test"},
 		{visible, hubLeftPull, mergebot.LeftNotReady, "#907101 waits: VAULT-1 holds the jerboa check"},
 	} {
 		apitest.SeedExec(t, database, "a departure of the whole batch", `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
@@ -303,7 +304,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		"staging": append([]string{"dispatch://VAULT-1/comment/comment-narwhal", "dispatch://HUB-1/comment/comment-plum", `"target":"//shared:numbat_test"`, `"retried":["//shared:numbat_test"]`, "the numbat job", "narwhal",
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			`"target":"//shared:dugong_test"`, `"retried":["//shared:dugong_test"]`, "the dugong job",
-			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job"}, slices.Concat(leftWords(true), leftWords(false))...),
+			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job", "//shared:plum_alone_test"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"shadow":      append([]string{"VAULT-1", `"test":"//vault:narwhal_test"`, `"tests":["//vault:narwhal_test"]`, `"test":"//hub:plum_test"`, `"tests":["//hub:plum_test"]`, "automation/merge-bot/VAULT-1-fix", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 		"tree-checks": {outsiderPullHead(vaultRankedPull)},
