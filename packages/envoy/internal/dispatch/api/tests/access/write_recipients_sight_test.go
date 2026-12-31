@@ -329,13 +329,14 @@ func TestAWriteNamesNoRecipientByTheProjectThatItsTokenNamesAlone(t *testing.T) 
 		return http.MethodPut, fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", session, asked.ID), nil, http.StatusOK
 	}
 	for _, row := range []struct {
-		person       string
-		write        func(session string) (method, path string, body any, status int)
-		known, names bool
+		person string
+		write  func(session string) (method, path string, body any, status int)
+		known  bool
+		named  []string
 	}{
-		{apitest.SightControl, message, true, true},
-		{apitest.SightOutsider, message, true, false},
-		{apitest.SightRestricted, report, false, false},
+		{apitest.SightControl, message, true, []string{agentOfHidden, agentOfSeen}},
+		{apitest.SightOutsider, message, true, []string{agentOfSeen}},
+		{apitest.SightRestricted, report, false, nil},
 	} {
 		caller := testserver.NewBrokerCaller(t)
 		token := "a-token-of-" + row.person + "-for-the-private-project"
@@ -346,10 +347,14 @@ func TestAWriteNamesNoRecipientByTheProjectThatItsTokenNamesAlone(t *testing.T) 
 		request := caller.Presenting(t, method, path, token, body)
 		request.Header.Set("Prefer", core.RecipientPreference)
 		recipients := recipientsAnswered(t, w.Rig.Serve(request), status)
-		got := asJSON(t, recipients)
-		if recipients.Known != row.known || !strings.Contains(got, agentOfSeen) || strings.Contains(got, agentOfHidden) != row.names {
-			t.Errorf("%s %s by an agent of %s, whose token names the private project: %s, want known %t and %s named %v",
-				method, path, row.person, got, row.known, agentOfHidden, row.names)
+		named := make([]string, 0, len(recipients.Items))
+		for _, item := range recipients.Items {
+			named = append(named, item.ID)
+		}
+		slices.Sort(named)
+		if recipients.Known != row.known || !slices.Equal(named, row.named) {
+			t.Errorf("%s %s by an agent of %s, whose token names the private project: %s, want known %t and %q named",
+				method, path, row.person, asJSON(t, recipients), row.known, row.named)
 		}
 	}
 }
