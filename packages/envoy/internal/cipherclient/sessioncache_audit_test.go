@@ -157,6 +157,9 @@ func TestSessionCacheAuditReclaimsInterruptedAndDeadEntries(t *testing.T) {
 	if err := os.Chtimes(temporary, stale, stale); err != nil {
 		t.Fatal("age the interrupted write")
 	}
+	if err := os.Chtimes(filepath.Join(filepath.Dir(path), ".sweep.lock"), stale, stale); err != nil && !os.IsNotExist(err) {
+		t.Fatal("make the next reclamation pass due")
+	}
 	cfg.Session = "another-session"
 	cacheAuditRequest(t, cfg)
 	for _, name := range []string{path, temporary} {

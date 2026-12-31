@@ -12,8 +12,8 @@ func lockSessionCache(ctx context.Context, _ sessionCacheLookup, _ bool) (*locke
 	return nil, ctx.Err()
 }
 
-func openSessionCacheFile(_ *os.Root, _ string, _ int, _ sessionCacheLookup) *os.File {
-	return nil
+func openSessionCacheFile(_ *os.Root, _ string, _ int, _ sessionCacheLookup) (*os.File, error) {
+	return nil, os.ErrNotExist
 }
 
 func (*lockedSessionCache) reclaim(time.Time) {}
