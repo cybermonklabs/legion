@@ -154,6 +154,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
