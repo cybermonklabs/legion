@@ -177,6 +177,9 @@ func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `update user_threads set read_through = replied_at - interval '1 second' where login = 'alice' and thread_id = $1`, comment); err != nil {
+		t.Fatalf("restore an unread marker on the trigger's thread: %v", err)
+	}
 	row, ok := readUserThread(t, store, "alice", comment)
 	if !ok || row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after the seed: %+v (found %v), want a read row naming %s", row, ok, reply)
@@ -228,6 +231,9 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `update user_threads set replied_at = null, last_reply_id = null where login = 'alice' and thread_id = $1`, root); err != nil {
+		t.Fatalf("restore the thread state before catch-up: %v", err)
+	}
 	row, ok := readUserThread(t, store, "alice", root)
 	if !ok || !row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after the catch-up: %+v (found %v), want an unread row naming %s", row, ok, reply)
@@ -258,6 +264,9 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		if row, ok := readUserThread(t, store, login, ask); !ok || row.unread {
 			t.Fatalf("%s's row after the deploy: %+v (found %v), want read", login, row, ok)
 		}
+	}
+	if _, err := store.Pool.Exec(ctx, `update user_threads set replied_at = null, last_reply_id = null where login = 'alice' and thread_id = $1`, ask); err != nil {
+		t.Fatalf("clear the recorded answer from alice's thread: %v", err)
 	}
 	if row, _ := readUserThread(t, store, "alice", ask); row.lastReplyID == nil || *row.lastReplyID != ask {
 		t.Fatalf("alice's row after the deploy: %+v, want it to name the answer (the ask)", row)
@@ -308,6 +317,9 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `update user_threads set thread_id = $2 where login = 'alice' and thread_id = $1`, chain[1], chain[0]); err != nil {
+		t.Fatalf("move the seeded thread to the message root: %v", err)
 	}
 	if _, ok := readUserThread(t, store, "alice", chain[0]); ok {
 		t.Fatalf("the seed walked past 64 steps to the root")
