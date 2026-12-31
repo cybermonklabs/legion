@@ -28,9 +28,9 @@ func TestRecordsOfTheBaseStayAsTheyAre(t *testing.T) {
 		head[entry.Name()], err = fs.ReadFile(committed, "records/"+entry.Name())
 		require.NoError(t, err)
 	}
-	base := baseRecords(t)
+	base, module := baseRecords(t)
 	t.Logf("the change base holds %d records", len(base))
-	require.NoError(t, readable(base, head))
+	require.NoError(t, readable(base, head, module))
 	require.Empty(t, changedRecords(base, head), "a record on main never changes: a change of a deny, an exempt grant, an account or a rule adds a level")
 }
 
@@ -57,19 +57,30 @@ func TestChangedRecords(t *testing.T) {
 	}
 }
 
-func TestAnEmptyBaseIsTheFirstLevelsAlone(t *testing.T) {
+func TestAnEmptyBaseMustPredateTheRecords(test *testing.T) {
+	before := []byte(`module(name = "legion")`)
+	after := []byte(`module(name = "legion")
+change_base(name = "login_level_records_base")`)
 	one := map[string][]byte{"1.json": []byte("one")}
-	require.NoError(t, readable(nil, one))
-	require.NoError(t, readable(one, one))
-	require.ErrorContains(t, readable(nil, map[string][]byte{"1.json": []byte("one"), "2.json": []byte("two")}), "no record")
-	require.ErrorContains(t, readable(nil, map[string][]byte{"2.json": []byte("two")}), "no record")
+	two := map[string][]byte{"1.json": []byte("one"), "2.json": []byte("two")}
+	require.NoError(test, readable(nil, one, before))
+	require.NoError(test, readable(nil, two, before))
+	require.NoError(test, readable(one, two, after))
+	require.ErrorContains(test, readable(nil, two, nil), "no record")
+	require.ErrorContains(test, readable(nil, two, after), "no record")
+	require.ErrorContains(test, readable(nil, one, after), "no record")
+	require.ErrorContains(test, readable(nil, map[string][]byte{"2.json": []byte("two")}, before), "no record")
 }
 
-func readable(base, head map[string][]byte) error {
-	if _, first := head["1.json"]; len(base) == 0 && !(first && len(head) == 1) {
-		return errors.New("the change base holds no record, though the head is past the first level: the directory moved, or MODULE.bazel names another path")
+func readable(base, head map[string][]byte, module []byte) error {
+	if len(base) != 0 {
+		return nil
 	}
-	return nil
+	_, first := head["1.json"]
+	if first && bytes.Contains(module, []byte(`module(name = "legion")`)) && !bytes.Contains(module, []byte("login_level_records_base")) {
+		return nil
+	}
+	return errors.New("the change base holds no record: check that the base predates login levels and the archive includes the records directory")
 }
 
 func isRecord(name string) bool { return strings.HasSuffix(name, ".json") }
@@ -85,7 +96,7 @@ func changedRecords(base, head map[string][]byte) []string {
 	return changed
 }
 
-func baseRecords(t *testing.T) map[string][]byte {
+func baseRecords(t *testing.T) (map[string][]byte, []byte) {
 	t.Helper()
 	relative := filepath.FromSlash(os.Getenv("LOGIN_LEVEL_RECORDS_BASE_STATE"))
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
@@ -110,14 +121,21 @@ func baseRecords(t *testing.T) map[string][]byte {
 	require.NoError(t, err)
 	defer archive.Close()
 	base := map[string][]byte{}
+	var module []byte
 	reader := tar.NewReader(archive)
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return base
+			return base, module
 		}
 		require.NoError(t, err)
-		name, ours := strings.CutPrefix(filepath.ToSlash(filepath.Clean(header.Name)), "packages/envoy/natslevel/records/")
+		path := filepath.ToSlash(filepath.Clean(header.Name))
+		if path == "MODULE.bazel" {
+			module, err = io.ReadAll(reader)
+			require.NoError(t, err)
+			continue
+		}
+		name, ours := strings.CutPrefix(path, "packages/envoy/natslevel/records/")
 		require.True(t, ours, "the change base's archive holds %s", header.Name)
 		if !isRecord(name) {
 			continue
