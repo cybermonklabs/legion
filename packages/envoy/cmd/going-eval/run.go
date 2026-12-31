@@ -33,7 +33,13 @@ const (
 	controlNone              = ""
 	controlAllAsk            = "all-ask"
 	controlUnapprovedMessage = "unapproved-message"
+	controlLateLine          = "late-line"
+	controlLateLineOnce      = "late-line-once"
 )
+
+// lateLineBy is how long a late-line control holds a line's decision call: ten times the line
+// route's 500 ms bound.
+const lateLineBy = 5 * time.Second
 
 type runOptions struct {
 	databaseURL, serverBin, out, only, models, control string
@@ -128,7 +134,7 @@ func parseRunOptions(args []string) (runOptions, error) {
 	flags.IntVar(&o.tries, "tries", eval.Tries, "tries of each task")
 	flags.IntVar(&o.parallel, "parallel", 2, "tries that run at once, each with a server and database of its own")
 	flags.StringVar(&o.models, "models", "real", "real, the models the settings name, or fake, stand-ins on loopback for a dry run")
-	flags.StringVar(&o.control, "control", "", "a negative control: all-ask or unapproved-message")
+	flags.StringVar(&o.control, "control", "", "a negative control: all-ask, unapproved-message, late-line (the decision model answers every line 5 s late) or late-line-once (only the first line of each try)")
 	flags.StringVar(&o.chatEndpoint, "chat-endpoint", os.Getenv("GOING_EVAL_CHAT_ENDPOINT"), "the Anthropic Messages endpoint of the command bar's model (default $GOING_EVAL_CHAT_ENDPOINT)")
 	flags.StringVar(&o.chatModel, "chat-model", cmp.Or(os.Getenv("GOING_EVAL_CHAT_MODEL"), "claude-opus-5-5"), "the command bar's model (default $GOING_EVAL_CHAT_MODEL)")
 	flags.StringVar(&o.chatKeyFile, "chat-key-file", os.Getenv("GOING_EVAL_CHAT_KEY_FILE"), "the file holding the command bar model's key (default $GOING_EVAL_CHAT_KEY_FILE)")
@@ -160,8 +166,8 @@ func parseRunOptions(args []string) (runOptions, error) {
 		return o, fmt.Errorf("run needs %s", strings.Join(missing, ", "))
 	case o.models != "real" && o.models != "fake":
 		return o, fmt.Errorf("--models is real or fake, not %q", o.models)
-	case !slices.Contains([]string{controlNone, controlAllAsk, controlUnapprovedMessage}, o.control):
-		return o, fmt.Errorf("--control is all-ask or unapproved-message, not %q", o.control)
+	case !slices.Contains([]string{controlNone, controlAllAsk, controlUnapprovedMessage, controlLateLine, controlLateLineOnce}, o.control):
+		return o, fmt.Errorf("--control is all-ask, unapproved-message, late-line or late-line-once, not %q", o.control)
 	case o.tries < 1 || o.parallel < 1:
 		return o, errors.New("--tries and --parallel are at least 1")
 	case o.chatTokens < 0 || o.chatTokens > tokenLimit:
@@ -331,6 +337,12 @@ func (e *evalRun) models(checks map[string]answerCheck) error {
 		e.proxy.close()
 		return err
 	}
+	switch o.control {
+	case controlLateLine:
+		e.decisions.holdLines(holdEveryLine, lateLineBy)
+	case controlLateLineOnce:
+		e.decisions.holdLines(holdFirstLine, lateLineBy)
+	}
 	e.server.certificates = e.decisions.bundle
 	j := &judge{model: judgeModelOf, limits: e.limits, written: e.seed.Now}
 	e.read = j.read
@@ -362,7 +374,7 @@ type tryJob struct {
 func (e *evalRun) runTries(ctx context.Context) error {
 	var jobs []tryJob
 	running := 0
-	for _, task := range e.tasks {
+	for _, task := range mixedKinds(e.tasks) {
 		for try := 1; try <= e.options.tries; try++ {
 			if work := e.held.work(task.ID, try); work != tryKept {
 				jobs = append(jobs, tryJob{task: task, try: try, work: work})
@@ -583,7 +595,7 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	}
 	defer envoy.close()
 	dir := filepath.Join(e.options.out, "servers", task.ID, strconv.Itoa(try))
-	for _, file := range []string{decisionsName(task.ID, try), eventsName(task.ID, try)} {
+	for _, file := range []string{decisionsName(task.ID, try), eventsName(task.ID, try), tablesName(task.ID, try)} {
 		if err := os.Remove(filepath.Join(e.options.out, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			record.Error = err.Error()
 			return record
@@ -598,11 +610,12 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	}
 	envoy.answerTo(server.origin, e.server.agentToken)
 	p := person{origin: server.origin, login: record.Person, client: e.client}
-	_, _ = p.line(ctx, "warm the connection to the decision model", nil)
+	_, _ = p.line(ctx, warmWords, nil)
 	d := p.drive(ctx, tryRequest(task, record.Words, e.options.tryTimeout))
 	envoy.settle(15 * time.Second)
 	server.stop()
 	record.take(d)
+	lineModelTimes(record.LineAnswers, filepath.Join(e.options.out, decisionsName(task.ID, try)))
 	if err := writeEvents(e.options.out, task.ID, try, record.Frames); err != nil {
 		e.say("%s/%d: could not write its events: %v", task.ID, try, err)
 	}
@@ -632,6 +645,9 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	}
 	judgeTry(ctx, &record, task, e.read)
 	record.Pass = decide(record, task)
+	if err := writeTables(ctx, conn, e.options.out, task.ID, try); err != nil {
+		e.say("%s/%d: could not write its tables: %v", task.ID, try, err)
+	}
 	if !record.Pass && e.options.keepFailed {
 		kept, record.Database = true, name
 		e.dbs.keep(name)
@@ -640,6 +656,32 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 		_ = os.RemoveAll(dir)
 	}
 	return record
+}
+
+// mixedKinds orders tasks so that each kind is spread through the run in proportion to its
+// count: the first tries of a run hold every kind, and a rate for each kind comes early. Tasks of
+// one kind keep their order.
+func mixedKinds(tasks []eval.Task) []eval.Task {
+	count := map[eval.Kind]int{}
+	for _, task := range tasks {
+		count[task.Kind]++
+	}
+	type placed struct {
+		task eval.Task
+		at   float64
+	}
+	seen := map[eval.Kind]int{}
+	order := make([]placed, 0, len(tasks))
+	for _, task := range tasks {
+		order = append(order, placed{task: task, at: (float64(seen[task.Kind]) + 0.5) / float64(count[task.Kind])})
+		seen[task.Kind]++
+	}
+	slices.SortStableFunc(order, func(a, b placed) int { return cmp.Compare(a.at, b.at) })
+	mixed := make([]eval.Task, 0, len(order))
+	for _, entry := range order {
+		mixed = append(mixed, entry.task)
+	}
+	return mixed
 }
 
 func tryRequest(task eval.Task, words string, timeout time.Duration) runRequest {
@@ -651,8 +693,12 @@ func tryRequest(task eval.Task, words string, timeout time.Duration) runRequest 
 	return runRequest{words: words, page: task.Page, level: string(task.Level), mode: mode, approve: approve, timeout: timeout}
 }
 
+// warmWords are the words the runner sends the line route before each try, so that the try's
+// own line does not wait on the first connection to the decision model.
+const warmWords = "warm the connection to the decision model"
+
 func (r *tryRecord) take(d driven) {
-	r.Line, r.LineLate, r.Run, r.State, r.Answer, r.Blocks = d.Line, d.Late, d.Run, d.State, d.Answer, d.Blocks
+	r.Line, r.LineLate, r.LineAnswers, r.Run, r.State, r.Answer, r.Blocks = d.Line, d.Late, d.LineAnswers, d.Run, d.State, d.Answer, d.Blocks
 	r.Reviews, r.Tokens, r.Outcome, r.Error, r.Frames = d.Reviews, d.Tokens, d.Outcome, d.Error, d.Frames
 }
 

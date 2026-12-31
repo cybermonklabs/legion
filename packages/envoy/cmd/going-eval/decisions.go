@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // decisionRecorder stands between each try's server and the decision model. It sends each call
@@ -31,7 +34,55 @@ type decisionRecorder struct {
 	out      string
 	bundle   string
 	mu       sync.Mutex
+	hold     lineHold
+	holdFor  time.Duration
+	lines    map[string]int
 }
+
+// lineHold says which line calls of a try a late-line control holds back.
+type lineHold int
+
+const (
+	holdNoLine lineHold = iota
+	holdEveryLine
+	holdFirstLine
+)
+
+// holdLines makes the recorder hold each decision call that asks for a try's line, every one or
+// only the try's first, for the given time before it sends it on: a decision model that is late.
+func (d *decisionRecorder) holdLines(hold lineHold, by time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hold, d.holdFor, d.lines = hold, by, map[string]int{}
+}
+
+// holdOf is how long the recorder holds this call of a try back, or 0: under a late-line control,
+// a call that asks the line question of words other than the runner's warming words.
+func (d *decisionRecorder) holdOf(task string, try int, body []byte) time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.hold == holdNoLine {
+		return 0
+	}
+	var call struct {
+		State struct {
+			Request string `json:"request"`
+		} `json:"state"`
+		Questions map[string]json.RawMessage `json:"questions"`
+	}
+	if json.Unmarshal(body, &call) != nil || call.Questions[lineQuestion] == nil || call.State.Request == warmWords {
+		return 0
+	}
+	key := task + "/" + strconv.Itoa(try)
+	d.lines[key]++
+	if d.hold == holdEveryLine || d.lines[key] == 1 {
+		return d.holdFor
+	}
+	return 0
+}
+
+// lineQuestion is the id of the decision question that chooses the line.
+const lineQuestion = "wants"
 
 var recordedTask = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -41,6 +92,10 @@ func decisionsName(task string, try int) string {
 
 func eventsName(task string, try int) string {
 	return filepath.Join("tries", task, strconv.Itoa(try)+".events.jsonl")
+}
+
+func tablesName(task string, try int) string {
+	return filepath.Join("tries", task, strconv.Itoa(try)+".tables.jsonl")
 }
 
 // startDecisionRecorder serves https on loopback in front of upstream. trusted is the bundle of
@@ -112,6 +167,14 @@ func (d *decisionRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
+	if held := d.holdOf(parts[0], try, body); held > 0 {
+		select {
+		case <-time.After(held):
+		case <-r.Context().Done():
+			d.write(parts[0], try, started, http.StatusGatewayTimeout, body, nil, fmt.Errorf("held %s by the late-line control; the server stopped waiting", held))
+			return
+		}
+	}
 	target := *d.upstream
 	target.Path = strings.TrimSuffix(d.upstream.Path, "/") + "/" + parts[2]
 	target.RawQuery = r.URL.RawQuery
@@ -195,4 +258,59 @@ func writeEvents(out, task string, try int, frames []runFrame) error {
 		lines.Write(append(encoded, '\n'))
 	}
 	return os.WriteFile(path, lines.Bytes(), 0o600)
+}
+
+// writeTables writes every going table of a try's database beside the try's record, one JSON line
+// a table with all its rows, so that what the run planned, read and landed outlives the database.
+func writeTables(ctx context.Context, conn *pgx.Conn, out, task string, try int) error {
+	rows, err := conn.Query(ctx, `select table_name::text from information_schema.tables
+		where table_schema = current_schema() and table_name like 'going\_%' order by table_name`)
+	if err != nil {
+		return err
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var lines bytes.Buffer
+	for _, table := range tables {
+		var held string
+		if err := conn.QueryRow(ctx, `select coalesce(json_agg(t), '[]')::text from `+pgx.Identifier{table}.Sanitize()+` t`).Scan(&held); err != nil {
+			return fmt.Errorf("read %s: %w", table, err)
+		}
+		encoded, err := json.Marshal(map[string]any{"table": table, "rows": json.RawMessage(held)})
+		if err != nil {
+			return err
+		}
+		lines.Write(append(encoded, '\n'))
+	}
+	path := filepath.Join(out, tablesName(task, try))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, lines.Bytes(), 0o600)
+}
+
+// lineModelTimes sets on each answer of the line route how long each decision call took that the
+// route made while the person waited on it, read from the try's recorded decision calls.
+func lineModelTimes(answers []lineAnswer, path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, raw := range bytes.Split(data, []byte("\n")) {
+		var call struct {
+			At time.Time `json:"at"`
+			MS int64     `json:"ms"`
+		}
+		if json.Unmarshal(raw, &call) != nil || call.At.IsZero() {
+			continue
+		}
+		for i := range answers {
+			end := answers[i].At.Add(time.Duration(answers[i].RouteMS) * time.Millisecond)
+			if !call.At.Before(answers[i].At) && !call.At.After(end) {
+				answers[i].ModelMS = append(answers[i].ModelMS, call.MS)
+			}
+		}
+	}
 }
