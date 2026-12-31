@@ -22,6 +22,7 @@ use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
 use crate::world::Call;
 use libc::*;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -86,6 +87,8 @@ pub struct Owned {
     /// Which span said last who may do what at a path, with the stamp from before.
     rights: HashMap<Vec<u8>, (usize, Stamp)>,
     taken: HashMap<Vec<u8>, Doer>,
+    /// The stamp of each of them from before. The kernel can have refused to take it away.
+    went: HashMap<Vec<u8>, Stamp>,
     /// Each place that the work changed, also by the number of a file, and for its rights ([`rights_of`]).
     changed: HashSet<Vec<u8>>,
     /// A clock of its own, which goes on at each listing and at each name that comes or goes.
@@ -244,18 +247,38 @@ impl Owned {
     /// Whose the answer to a question of this kind about a place is. `is_own` says whether what another span did counts for
     /// `target` too.
     pub fn owner(&self, place: &Place, kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Owner {
-        if self.changed.is_empty() {
+        self.owner_and_back(place, kind, target, is_own).0
+    }
+
+    /// The same, with whether something is there again though the span took away what was there ([`Owned::is_back`]).
+    pub fn owner_and_back(
+        &self,
+        place: &Place,
+        kind: u8,
+        target: usize,
+        is_own: &dyn Fn(usize) -> bool,
+    ) -> (Owner, bool) {
+        let is_back = Cell::new(false);
+        let owner = if self.changed.is_empty() {
             Owner::Outside
-        } else if self.is_own(&place.name, kind, target, is_own) {
+        } else if self.is_own(&place.name, kind, target, is_own, &is_back) {
             Owner::Own
-        } else if place.by.iter().any(|at| self.is_own(at, LINK, target, is_own)) {
+        } else if place.by.iter().any(|at| self.is_own(at, LINK, target, is_own, &Cell::new(false))) {
             Owner::Via
         } else {
             Owner::Outside
-        }
+        };
+        (owner, is_back.get())
     }
 
-    fn is_own(&self, name: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> bool {
+    fn is_own(
+        &self,
+        name: &[u8],
+        kind: u8,
+        target: usize,
+        is_own: &dyn Fn(usize) -> bool,
+        is_back: &Cell<bool>,
+    ) -> bool {
         // Who wrote says what is in a file, whoever made it.
         if kind == FILE {
             let are_own = |all: &Vec<Doer>| all.iter().all(|by| is_own(by.span));
@@ -283,8 +306,10 @@ impl Owned {
                 if !counts(by) {
                     return false;
                 }
-                if is_exact && answer::stat(at, false).is_err() {
-                    return true;
+                match answer::stat(at, false) {
+                    Ok(there) if self.is_another(at, &there) => is_back.set(true),
+                    Err(_) if is_exact => return true,
+                    _ => {}
                 }
             }
             if let Some(made) = self.made_at(at) {
@@ -435,8 +460,27 @@ impl Owned {
         self.rights.insert(name.to_vec(), (by, was));
     }
 
-    /// What is at a path is about to go.
-    pub fn take(&mut self, name: &[u8], by: Doer) {
+    /// Whether something is where the work took away what was there, at this place or above it, though nobody of the work made it.
+    pub fn is_back(&self, name: &[u8]) -> bool {
+        let is_taken = |at: &&[u8]| self.taken.contains_key(*at);
+        !self.taken.is_empty()
+            && ups(name)
+                .find(is_taken)
+                .is_some_and(|at| answer::stat(at, false).is_ok_and(|there| self.is_another(at, &there)))
+    }
+
+    /// Whether what is at a place from which the work took something away is not that very thing.
+    fn is_another(&self, taken: &[u8], there: &stat64) -> bool {
+        self.went.get(taken) != Some(&answer::stamp(there))
+    }
+
+    /// What is at a path is about to go. It has this stamp now.
+    pub fn takes(&mut self, name: &[u8], by: Doer, was: Stamp) {
+        self.take(name, by);
+        self.went.insert(name.to_vec(), was);
+    }
+
+    fn take(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
         self.mix(name, by);
@@ -470,6 +514,7 @@ impl Owned {
         let (since, turn, call) = (mem::file_tick(), self.clock, Doings::call());
         let is_refused = matches!(answer::may(split(name).0, "write"), Got::Found(how) if how != "yes");
         let was_taken = self.taken.remove(name).is_some();
+        self.went.remove(name);
         // What a run makes, takes away and makes again was not there before it either.
         let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
         self.made.insert(name.to_vec(), Made { by, new, moved: None, since, turn, is_refused, call });
@@ -492,11 +537,13 @@ impl Owned {
     /// What is at `from`, a directory if `is_dir`, is about to be at `to`.
     pub fn rename(&mut self, from: &[u8], to: &[u8], by: Doer, new: bool, is_link: bool, is_dir: bool) {
         let is_mixed = self.mixed.contains(from);
-        let moved = answer::stat(from, false).ok().map(|there| (there.st_dev, there.st_ino));
+        let was = answer::stat(from, false).ok().map(|there| answer::stamp(&there));
+        let moved = was.map(|was| (was.dev, was.ino));
         if is_dir {
             self.carry(from, to);
         }
         self.take(from, by);
+        was.and_then(|was| self.went.insert(from.to_vec(), was));
         self.make(to, by, new, is_link);
         self.races.note(from, by.span, BELOW);
         self.races.note(to, by.span, BELOW);
@@ -531,11 +578,14 @@ impl Owned {
             .collect();
         let taken: Vec<_> =
             self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
+        let went: Vec<_> =
+            self.went.iter().filter(|(path, _)| is_below(path)).map(|(path, was)| (new(path), *was)).collect();
         self.links.extend(links);
         self.mixed.extend(mixed);
         self.made.extend(made);
         self.written.extend(written);
         self.taken.extend(taken);
+        self.went.extend(went);
     }
 }
 
