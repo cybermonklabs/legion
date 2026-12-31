@@ -1315,13 +1315,13 @@ async function walk(
             )
             .toBe(true);
         });
-        problems.push(...(await refusedBeside(page, reads)));
         if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          await unlessEnded(reads, () => visit.after?.(page));
+          problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await unlessEnded(reads, () => visit.after?.(page));
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1340,7 +1340,10 @@ async function walk(
       await page.evaluate(async (paths) => {
         for (const path of paths) await fetch(path, { cache: "no-store" });
       }, files);
-      console.log(`fetched from ${assetsFrom}, since no visit loaded them: ${files.join(", ")}`);
+      console.log(
+        `${files.length} files that no visit loaded, fetched from ${assetsFrom}: ` +
+          (files.join(", ") || "none")
+      );
     }
   } finally {
     await context.close();
