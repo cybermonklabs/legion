@@ -16,13 +16,13 @@ import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import {
-  type ConversationNode,
-  type ConversationPage,
-  conversationTreeKey,
-  type NodeOperation,
-  type NodeOperationResult,
-  type NodeOperationsAnswer,
+import { conversationTreeKey } from "./conversation-tree-key";
+import type {
+  ConversationNode,
+  ConversationPage,
+  NodeOperation,
+  NodeOperationResult,
+  NodeOperationsAnswer,
 } from "./conversation-wire";
 import {
   AGENT,
