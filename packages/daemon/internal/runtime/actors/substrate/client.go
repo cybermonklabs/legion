@@ -12,7 +12,8 @@ import (
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
 
-// Ref names one actor. UID is empty only before the actor exists; every lifecycle call needs it.
+// Ref names one actor. UID is empty before the actor exists, or for a read by name alone; every
+// lifecycle call needs it.
 type Ref struct{ Atespace, Name, UID string }
 
 // State is an actor's lifecycle state. Its values are those of ateapi.ActorState, so a state that
@@ -31,7 +32,7 @@ const (
 )
 
 func (s State) String() string {
-	if name, ok := ateapi.ActorState_name[int32(s)]; ok {
+	if name, ok := ateapi.ActorState_name[int32(s)]; ok && State(int32(s)) == s {
 		return strings.TrimPrefix(name, "ACTOR_STATE_")
 	}
 	return "State(" + strconv.Itoa(int(s)) + ")"
@@ -41,9 +42,10 @@ func (s State) String() string {
 //
 // Version is the actor's metadata version: it changes on every change to the actor, and
 // UpdateActor takes it as its precondition. Template is the name of the actor's template, in the
-// actor's atespace. ActivationUID names the actor's current activation, and is empty unless the
-// actor runs. Volumes are the names of the ExternalVolumes that back the template's external
-// volumes; Agent Substrate names them when the actor first resumes.
+// actor's atespace. ActivationUID names the actor's current activation: it is set while the actor
+// runs, and empty once the actor is SUSPENDED or CRASHED. Volumes are the names of the
+// ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
+// actor's first resume, also one that finds no worker.
 type Actor struct {
 	Ref
 	Version       string
@@ -112,10 +114,11 @@ type FormEntry struct{ Key, Value string }
 // ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
 //
 // CreateActor creates a suspended actor from a template in the same atespace; a second create of
-// the name is ErrExists. When its connection has no retry policy, as a DialControl connection has
-// none (see New), the client never sends again a call that the server may have acted on. After an
-// answer that does not say whether the actor was made, such as UNAVAILABLE or DEADLINE_EXCEEDED,
-// the caller may create again, and must then read ErrExists as an actor that may be its own.
+// the name from a template that exists is ErrExists. When its connection has no retry policy, as a
+// DialControl connection has none (see New), the client never sends again a call that the server
+// may have acted on. After an answer that does not say whether the actor was made, such as
+// UNAVAILABLE or DEADLINE_EXCEEDED, the caller may create again, and must then read ErrExists as an
+// actor that may be its own.
 //
 // CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
 // create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132

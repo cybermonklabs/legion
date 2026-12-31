@@ -223,6 +223,12 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		}, []string{"RevertActor"}},
 		{"UpdateActor", func() error { _, err := r.c.UpdateActor(ctx, ref, version, next); return err }, []string{"UpdateActor"}},
 		{"DeleteActor", func() error { return r.c.DeleteActor(ctx, ref) }, []string{"DeleteActor"}},
+		{"SuspendActor", func() error {
+			if _, err := r.c.SuspendActor(ctx, ref); !errors.Is(err, ErrGone) {
+				return fmt.Errorf("SuspendActor of the deleted actor = %v, want ErrGone after the client reads the actor again", err)
+			}
+			return nil
+		}, []string{"SuspendActor", "GetActor"}},
 	}
 	called := map[string]bool{}
 	for _, step := range steps {
