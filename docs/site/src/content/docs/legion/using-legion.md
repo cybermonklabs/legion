@@ -41,7 +41,7 @@ holds four of them. An issue keeps its slot through a wait on you or on a review
 agents stay live beside it.
 A started issue that waits on another issue gives its slot back, and nothing of its work stops.
 An open child does not stop its parent either: the parent's tasks that need the child wait for it, and its other tasks run.
-Only a parent whose plan names no role stops its phase and waits in `awaiting_children` until no child under it is open.
+Only a parent whose plan names no role, or whose workflow route Dispatch does not serve, stops its phase and waits in `awaiting_children` until no child under it is open.
 In `accepting`, `retro` and
 `merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
 that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
@@ -68,7 +68,7 @@ Do not label a child issue under a parent of its own project: it runs under its 
 is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
 only with its own `legion` label, in its own project.
 A parent's tasks that need a child wait for that child, and its other tasks run while the child is open ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
-Under a plan that names no role, the children do the work first: the issue starts no phase of its own while Dispatch shows an open child under it.
+Under a plan that names no role, or when Dispatch does not serve the issue's workflow route, the children do the work first: the issue starts no phase of its own while Dispatch shows an open child under it.
 A child filed under such an issue while it works stops its phase.
 The issue waits, shown `in_progress`, and goes on by itself once its children are done.
 
