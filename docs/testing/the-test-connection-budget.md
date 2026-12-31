@@ -64,6 +64,7 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
 
 - `Shared` is 2: the decisions step holds one connection for its session lock while its statements take another, one at a time, and the lock watch of the index retirement reads on a second connection while its statement runs on the first.
   In a process whose roles leave out `worker`, the background index builds do the same; a worker process gives them a pool of their own (`store.IndexBuildConnections`), which no budget scales.
+
 - `Leases` is 4: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the three intakes can hold three connections while all three wait for a fourth.
 
 Every other pool's minimum is 1, because no caller waits for a second connection of the pool while it holds one: its callers take turns, which can make one late but stops none.

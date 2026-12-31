@@ -3,16 +3,19 @@
 package envoy
 
 import (
-	"time"
+	"net/http"
 
 	"github.com/sjawhar/envoy/clock"
 )
 
 type clientTestHooks struct{}
 
-func (clientTestHooks) transportTimeout(window time.Duration, c clock.Clock, deadline clock.Deadline) time.Duration {
-	if c != clock.Real() || !deadline.IsZero() {
-		return 0
+func (clientTestHooks) afterTimeouts(transport *http.Transport, c clock.Clock, deadline clock.Deadline) {
+	if c == clock.Real() && deadline.IsZero() {
+		return
 	}
-	return window
+	defaults := http.DefaultTransport.(*http.Transport)
+	transport.DialContext = defaults.DialContext
+	transport.TLSHandshakeTimeout = defaults.TLSHandshakeTimeout
+	transport.ResponseHeaderTimeout = defaults.ResponseHeaderTimeout
 }

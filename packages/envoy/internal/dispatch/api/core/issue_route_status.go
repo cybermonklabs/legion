@@ -288,10 +288,9 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
-	return s.Deps.TestHooks.queueRouteRoster(s, b)
-}
-
-func (s *Server) queueStoredRouteRoster(b *pgx.Batch) *queuedRouteRoster {
+	if s.Deps.TestHooks.skipsStoredRoster() {
+		return &queuedRouteRoster{}
+	}
 	built, known := s.Rosters.storedBasis()
 	read := &queuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
 	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
@@ -316,10 +315,9 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *Server, awaitStora
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
-	return s.Deps.TestHooks.finishRouteRoster(ctx, s, read, awaitStorage)
-}
-
-func (s *Server) finishStoredRouteRoster(ctx context.Context, read *queuedRouteRoster, awaitStorage bool) (RouteRoster, error) {
+	if s.Deps.TestHooks.skipsStoredRoster() {
+		return s.ListRouteRoster(ctx), nil
+	}
 	if awaitStorage || read.left > 0 {
 		return s.finishRouteRoster(ctx, s.storedRouteRoster, read.roster, read.left, read.now, read.sent)
 	}

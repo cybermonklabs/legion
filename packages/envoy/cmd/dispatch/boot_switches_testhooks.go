@@ -43,11 +43,13 @@ func (s bootTestSettings) afterPoolOpen(pool *store.Pool) {
 		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 }
 
-func (s bootTestSettings) migrateWaitContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+const migrateWaitOnceLimit = 24 * time.Hour
+
+func (s bootTestSettings) migrateWaitLimit(timeout time.Duration) time.Duration {
 	if s.MigrateWaitOnce {
-		return context.WithCancel(ctx)
+		return migrateWaitOnceLimit
 	}
-	return context.WithTimeout(ctx, timeout)
+	return timeout
 }
 
 func (s bootTestSettings) afterMigrateWaitPass(stop context.CancelFunc) {
@@ -60,27 +62,23 @@ func (s bootTestSettings) forcesSearchIndexBackground() bool { return s.SearchIn
 
 func (s bootTestSettings) skipsOwedIndexBuild() bool { return s.IndexBuildJobOff }
 
-func (s bootTestSettings) runDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {
+func (s bootTestSettings) beforeDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {
 	if s.ReconcileAtStart {
-		reconcile.FirstPassAtStart().Run(ctx, leases)
-		return
+		reconcile.RunFirstPass(ctx, leases)
 	}
-	reconcile.Run(ctx, leases)
 }
 
-func (s bootTestSettings) firstCIReconcileTick() duty.FirstTick {
+func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick {
 	if s.CIReconcileAtStart {
 		return duty.TickAtStart
 	}
-	return duty.TickAfterInterval
+	return tick
 }
 
-func (s bootTestSettings) runArchitectureImport(ctx context.Context, importer *architecture.Importer, leases duty.Leases, interval time.Duration) {
+func (s bootTestSettings) beforeArchitectureImport(ctx context.Context, importer *architecture.Importer, leases duty.Leases, interval time.Duration) {
 	if s.ArchitectureImportAtStart || interval > 0 {
-		architecture.RunFromStart(ctx, importer, leases, interval)
-		return
+		architecture.RunFirstPass(ctx, importer, leases, interval)
 	}
-	architecture.Run(ctx, importer, leases, interval)
 }
 
 func (s bootTestSettings) mergeBotIntervals() mergebot.Intervals {

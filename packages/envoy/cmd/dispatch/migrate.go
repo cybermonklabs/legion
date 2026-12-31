@@ -161,7 +161,7 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	ctx, cancel := boot.migrateWaitContext(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, boot.migrateWaitLimit(timeout))
 	defer cancel()
 	var database *store.Store
 	defer func() {

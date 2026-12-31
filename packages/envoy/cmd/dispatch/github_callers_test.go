@@ -416,7 +416,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
-			loop.reader.Pass(githubrate.WithCaller(t.Context(), mergeStateCaller))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := sentTo("/graphql")
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				loop.Run(ctx)
+			}()
+			testwait.Eventually(t, "the merge-state loop to read the record's pull request", func() bool { return sentTo("/graphql") > asked })
+			settle(t)
+			cancel()
+			testwait.Receive(t, "the merge-state loop to stop", ended)
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())

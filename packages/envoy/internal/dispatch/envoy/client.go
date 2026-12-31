@@ -510,15 +510,15 @@ func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
-	dialer := c.listenerDialer()
-	transport.DialContext = dialer.DialContext
-	transport.TLSHandshakeTimeout = dialer.Timeout
-	transport.ResponseHeaderTimeout = dialer.Timeout
+	transport.DialContext = c.listenerDialer().DialContext
+	transport.TLSHandshakeTimeout = c.window
+	transport.ResponseHeaderTimeout = c.window
+	c.testHooks.afterTimeouts(transport, c.clock, c.callDeadline)
 	return transport
 }
 
 func (c *Client) listenerDialer() *net.Dialer {
-	return &net.Dialer{Timeout: c.testHooks.transportTimeout(c.window, c.clock, c.callDeadline), KeepAlive: defaultDialKeepAlive}
+	return &net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}
 }
 
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {

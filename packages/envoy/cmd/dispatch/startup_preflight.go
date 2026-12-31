@@ -22,7 +22,7 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	log := &switchedLines{direct: build.holds.diagnostics()}
+	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
 	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
@@ -98,7 +98,6 @@ func prepareStartup(build buildOptions) *startupState {
 		signals:         signals,
 		stopSignals:     stopSignals,
 		grace:           build.grace,
-		marks:           build.marks,
 		holds:           build.holds,
 		ctx:             ctx,
 		cancelWork:      cancelWork,

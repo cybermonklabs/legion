@@ -9,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -44,19 +42,7 @@ type TestHooks struct {
 	ListenerRosterUncached bool
 }
 
-func (h TestHooks) queueRouteRoster(s *Server, b *pgx.Batch) *queuedRouteRoster {
-	if h.ListenerRosterUncached {
-		return &queuedRouteRoster{}
-	}
-	return s.queueStoredRouteRoster(b)
-}
-
-func (h TestHooks) finishRouteRoster(ctx context.Context, s *Server, read *queuedRouteRoster, awaitStorage bool) (RouteRoster, error) {
-	if h.ListenerRosterUncached {
-		return s.ListRouteRoster(ctx), nil
-	}
-	return s.finishStoredRouteRoster(ctx, read, awaitStorage)
-}
+func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
 type ServerHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`

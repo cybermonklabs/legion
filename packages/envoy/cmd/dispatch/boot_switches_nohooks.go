@@ -20,9 +20,7 @@ func (bootTestSettings) poolOptions() []store.OpenOption { return nil }
 
 func (bootTestSettings) afterPoolOpen(*store.Pool) {}
 
-func (bootTestSettings) migrateWaitContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, timeout)
-}
+func (bootTestSettings) migrateWaitLimit(timeout time.Duration) time.Duration { return timeout }
 
 func (bootTestSettings) afterMigrateWaitPass(context.CancelFunc) {}
 
@@ -30,14 +28,11 @@ func (bootTestSettings) forcesSearchIndexBackground() bool { return false }
 
 func (bootTestSettings) skipsOwedIndexBuild() bool { return false }
 
-func (bootTestSettings) runDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {
-	reconcile.Run(ctx, leases)
-}
+func (bootTestSettings) beforeDeliveryReconcile(context.Context, *delivery.Reconcile, duty.Leases) {}
 
-func (bootTestSettings) firstCIReconcileTick() duty.FirstTick { return duty.TickAfterInterval }
+func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick { return tick }
 
-func (bootTestSettings) runArchitectureImport(ctx context.Context, importer *architecture.Importer, leases duty.Leases, interval time.Duration) {
-	architecture.Run(ctx, importer, leases, interval)
+func (bootTestSettings) beforeArchitectureImport(context.Context, *architecture.Importer, duty.Leases, time.Duration) {
 }
 
 func (bootTestSettings) mergeBotIntervals() mergebot.Intervals { return mergebot.Intervals{} }

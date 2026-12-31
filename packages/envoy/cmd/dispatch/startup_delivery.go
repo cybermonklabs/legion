@@ -54,7 +54,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if repair != nil {
 			reconcile.WithCIRepair(repair)
 		}
-		runner.startJob(jobDeliveryReconcile, func() { boot.runDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile]) })
+		runner.startJob(jobDeliveryReconcile, func() {
+			boot.beforeDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile])
+			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
+		})
 	}
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)

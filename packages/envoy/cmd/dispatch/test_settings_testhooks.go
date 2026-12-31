@@ -26,6 +26,7 @@ var (
 )
 
 type testHolds struct {
+	marks        []eventline.Option
 	lines        bool
 	serveFailure bool
 	stop         bool
@@ -37,7 +38,7 @@ func (build *buildOptions) readTestSettings() error {
 		if err != nil || every <= 0 {
 			return fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
 		}
-		build.marks = append(build.marks, eventline.MarkEvery(every))
+		build.holds.marks = append(build.holds.marks, eventline.MarkEvery(every))
 	}
 	var err error
 	if build.holds.lines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
@@ -64,18 +65,22 @@ func buildSwitch(name, value string) (bool, error) {
 	return value == "on", nil
 }
 
-func (h testHolds) diagnostics() *os.File {
+func (h testHolds) diagnostics(out *os.File) *os.File {
 	if h.lines {
 		return os.Stdout
 	}
-	return os.Stderr
+	return out
 }
 
-func (h testHolds) startLines(marks []eventline.Option) {
+func (h testHolds) eventMarks() []eventline.Option { return h.marks }
+
+func (h testHolds) beforeEventLines() {
 	if h.lines {
 		holdStandardError()
 	}
-	startLines(marks)
+}
+
+func (h testHolds) afterEventLines() {
 	if h.lines {
 		os.Stderr = os.Stdout
 	}

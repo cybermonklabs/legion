@@ -8,20 +8,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// PassAtStart is a Reconcile whose Run runs one pass as it starts, before its jittered ticks.
-type PassAtStart struct{ *Reconcile }
+// RunFirstPass runs one leased pass at once, for an end-to-end test that must see a pass inside its
+// window (DISPATCH_TEST_RECONCILE_AT_START). The pass takes the lease for the period its start falls
+// in, as any tick's does: a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch.
+// The first jittered tick of a Run after it comes within one tick interval of the start, so it can
+// land in that bucket and find it served.
+func (r *Reconcile) RunFirstPass(ctx context.Context, leases duty.Leases) {
+	if r.HasApp() {
+		r.leasedPass(ctx, leases, r.clock.Now())
+	}
+}
 
-// FirstPassAtStart is for an end-to-end test that must see a pass inside its window
-// (DISPATCH_TEST_RECONCILE_AT_START). The pass takes the lease for the period its start falls in,
-// as any tick's does: a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The
-// first jittered tick comes within one tick interval of the start, so it can land in that bucket
-// and find it served.
+// PassAtStart is a built Reconcile whose Run runs one pass as it starts, before its jittered ticks.
+type PassAtStart struct{ reconcile *Reconcile }
+
+// FirstPassAtStart ends the Reconcile's building: its answer has only Run.
 func (r *Reconcile) FirstPassAtStart() PassAtStart { return PassAtStart{r} }
 
-// Run runs the first pass and then the Reconcile's own Run.
+// Run is the Reconcile's RunFirstPass and then its Run.
 func (p PassAtStart) Run(ctx context.Context, leases duty.Leases) {
-	if p.HasApp() {
-		p.leasedPass(ctx, leases, p.clock.Now())
-	}
-	p.Reconcile.Run(ctx, leases)
+	p.reconcile.RunFirstPass(ctx, leases)
+	p.reconcile.Run(ctx, leases)
 }

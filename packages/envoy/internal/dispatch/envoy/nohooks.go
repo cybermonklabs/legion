@@ -3,13 +3,11 @@
 package envoy
 
 import (
-	"time"
+	"net/http"
 
 	"github.com/sjawhar/envoy/clock"
 )
 
 type clientTestHooks struct{}
 
-func (clientTestHooks) transportTimeout(window time.Duration, _ clock.Clock, _ clock.Deadline) time.Duration {
-	return window
-}
+func (clientTestHooks) afterTimeouts(*http.Transport, clock.Clock, clock.Deadline) {}

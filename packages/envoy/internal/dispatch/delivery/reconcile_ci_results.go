@@ -33,16 +33,15 @@ func (r *Reconcile) passTimeout() time.Duration {
 	return r.tickInterval()
 }
 
-type passStart time.Time
-
-func (s passStart) Now() time.Time { return time.Time(s) }
-
 func (r *Reconcile) ciResultsUntil(start time.Time) time.Time {
-	span, bounded := r.PassDeadline.Within(passStart(start), r.passTimeout()/CIResultsShare)
+	if r.PassDeadline.IsZero() {
+		return start.Add(r.passTimeout() / CIResultsShare)
+	}
+	span, bounded := r.PassDeadline.Within(r.clock, 0)
 	if !bounded {
 		return time.Time{}
 	}
-	return start.Add(span)
+	return r.clock.Now().Add(span)
 }
 
 func (r *Reconcile) repairCIResults(ctx context.Context, start time.Time) {

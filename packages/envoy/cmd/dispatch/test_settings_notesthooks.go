@@ -14,9 +14,13 @@ type testHolds struct{}
 
 func (*buildOptions) readTestSettings() error { return nil }
 
-func (testHolds) diagnostics() *os.File { return os.Stderr }
+func (testHolds) diagnostics(out *os.File) *os.File { return out }
 
-func (testHolds) startLines(marks []eventline.Option) { startLines(marks) }
+func (testHolds) eventMarks() []eventline.Option { return nil }
+
+func (testHolds) beforeEventLines() {}
+
+func (testHolds) afterEventLines() {}
 
 func (testHolds) failServeOnSignal(net.Listener) {}
 

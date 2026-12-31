@@ -36,7 +36,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			stop()
 		}
 	}()
-	firstTick := s.boot.firstCIReconcileTick()
+	firstTick := s.boot.firstCIReconcileTick(duty.TickAfterInterval)
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
