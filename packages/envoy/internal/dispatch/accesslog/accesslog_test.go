@@ -1082,6 +1082,15 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 				t.Errorf("%s, %s, is charged under the keys %v, want its own id", name, id, slices.Collect(maps.Keys(callers)))
 			}
 		}
+		shares := NewShares(metrics.New(), clocktest.New(testMinute))
+		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
+		refused.RemoteAddr = id
+		Refused(httptest.NewRecorder(), refused, func(_ http.ResponseWriter, r *http.Request) {
+			TimingOf(r.Context()).AddDatabase(time.Second, 1)
+		}, shares)
+		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
+			t.Errorf("a refused request from %s is charged under the keys %v, want its own address", id, slices.Collect(maps.Keys(callers)))
+		}
 	}
 }
 
@@ -1122,7 +1131,7 @@ func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
 }
 
 func acrossTheCut(t *testing.T) string {
-	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text
+	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text + " tail"
 }
 
 func TestTheLineNamesThePagesBuild(t *testing.T) {

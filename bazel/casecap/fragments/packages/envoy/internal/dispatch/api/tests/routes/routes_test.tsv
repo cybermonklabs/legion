@@ -83,7 +83,6 @@
 ["TestAV1AnswerLinksTheV2RouteThatAnswersForIt"]	300
 ["TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore"]	300
 ["TestAV1ReadAnswersAsItDidBefore"]	300
-["TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand"]	300
 ["TestAV2AcceptanceWriteWaitsForAnOpenChildOfAnotherProject"]	300
 ["TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing"]	300
 ["TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing"]	300
@@ -294,7 +293,6 @@
 ["TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes"]	300
 ["TestV2DeclaredAuthority"]	300
 ["TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute"]	300
-["TestV2EventPagesAnswerACutAsTheIssueRoute"]	300
 ["TestV2EventPagesEqualTheIssueEventsRoute"]	300
 ["TestV2EventPagesNeedACredential"]	300
 ["TestV2EventPagesRefuseOverTheirCaps"]	300

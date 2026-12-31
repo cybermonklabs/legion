@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -266,6 +267,99 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 		}
 		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
 			t.Errorf("public relationships missing: %s", raw)
+		}
+	}
+}
+
+func TestPublicTaskWakeSubscriptionConcealsThePrivateActor(t *testing.T) {
+	t.Parallel()
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	source := rig.Issue(t, apitest.BrokerTestProject, "Public source for a private team", nil)
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const kind = "workflow.task.changed"
+	private := apitest.PrivateTestProject
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: &private, Proven: true,
+		Act: &model.ActorAct{Session: "legion-daemon:" + private, SessionProven: true}}
+	event, err := rig.Deps.Events.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source, Actor: actor, Payload: report.TaskChanged{Task: "default/work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, subject := range []string{contracts.LegacyDispatchIssueSubject(source, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, source, kind)} {
+		at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+		if at < 0 || items[at].Source != "dispatch" {
+			t.Fatalf("the outbox handed no task wake from dispatch on %s: %+v", subject, items)
+		}
+		raw := items[at].Payload
+		var seen struct {
+			ID       int64             `json:"id"`
+			Type     string            `json:"type"`
+			IssueKey string            `json:"issue_key"`
+			Project  string            `json:"project"`
+			Actor    model.Actor       `json:"actor"`
+			Payload  map[string]string `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &seen); err != nil || seen.ID != event.ID || seen.Type != kind || seen.IssueKey != source || seen.Project != apitest.BrokerTestProject || seen.Payload["task"] != "default/work" {
+			t.Fatalf("the copy on %s lost the exact visible source wake: %s, %v", subject, raw, err)
+		}
+		if seen.Actor.Kind != actor.Kind || seen.Actor.ID != actor.ID || !seen.Actor.Proven || seen.Actor.Project == nil || *seen.Actor.Project != private ||
+			seen.Actor.Act == nil || seen.Actor.Act.Session != actor.Act.Session || !seen.Actor.Act.SessionProven {
+			t.Errorf("the copy on %s lost the original actor, which the listener conceals from a limited subscriber: %s", subject, raw)
+		}
+	}
+}
+
+func TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+	apitest.RequireTaken(t, "close the parent and its child with a reason", rig.AsPerson(t, http.MethodPut, "/api/v2/issues/"+parent+"/state",
+		map[string]any{"state": "done", "reason": reason, "include_children": true}), http.StatusOK)
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, kind := range []string{"issue.closed", "issue.updated"} {
+		for _, subject := range []string{contracts.LegacyDispatchIssueSubject(child, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, child, kind)} {
+			at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+			if at < 0 || items[at].Source != "dispatch" {
+				t.Fatalf("the outbox handed no %s of the child from dispatch on %s: %+v", kind, subject, items)
+			}
+			var event struct {
+				Type    string
+				Payload model.IssueEventPayload
+			}
+			if err := json.Unmarshal([]byte(items[at].Payload), &event); err != nil {
+				t.Fatalf("decode the child's event on %s: %v", subject, err)
+			}
+			payload := event.Payload
+			if event.Type != kind || payload.Key != child || payload.Status != "done" {
+				t.Errorf("the copy on %s does not carry the child's own move: %s", subject, items[at].Payload)
+			}
+			if payload.Reason == nil || *payload.Reason != reason || payload.Cause == nil ||
+				*payload.Cause != (model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: parent}) {
+				t.Errorf("the copy on %s lost the reason or its issue, which the listener conceals from a limited subscriber: %s", subject, items[at].Payload)
+			}
 		}
 	}
 }
@@ -917,5 +1011,76 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 				}
 			}
 		})
+	}
+}
+
+type askUnderAPrivateIssue struct{ Seen, Hidden, Child string }
+
+func asksUnderAPrivateIssue(t *testing.T, asked func(f *testserver.SightFixture, login, ask string)) (*testserver.SightFixture, map[string]askUnderAPrivateIssue) {
+	t.Helper()
+	asks := map[string]askUnderAPrivateIssue{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		apitest.RequireTaken(t, "give HIDDEN's issue P1", f.Rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+f.Hidden.Issue, map[string]any{"priority": 1}), http.StatusOK)
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			made := askUnderAPrivateIssue{Child: apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key}
+			for issue, ask := range map[string]*string{made.Child: &made.Seen, f.Hidden.Issue: &made.Hidden} {
+				created := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+				apitest.RequireTaken(t, "ask "+login, created, http.StatusCreated)
+				*ask = apitest.DecodeBody[model.Ask](t, created).ID
+				if asked != nil {
+					asked(f, login, *ask)
+				}
+			}
+			asks[login] = made
+		}
+	})
+	return f, asks
+}
+
+func TestAskReadsNameNoPrivateIssueThatAPriorityComesFrom(t *testing.T) {
+	t.Parallel()
+	f, asks := asksUnderAPrivateIssue(t, nil)
+	type row struct {
+		ID               string  `json:"id"`
+		Priority         *int    `json:"priority"`
+		ResolvedPriority *int    `json:"resolved_priority"`
+		PriorityFrom     *string `json:"priority_from"`
+	}
+	type rows struct {
+		Items []row
+		Asks  []row `json:"open_asks"`
+	}
+	list := func(t *testing.T, response *httptest.ResponseRecorder) []row {
+		read := apitest.DecodeBody[rows](t, response)
+		return append(read.Items, read.Asks...)
+	}
+	for login, made := range asks {
+		for target, read := range map[string]func(*testing.T, *httptest.ResponseRecorder) []row{
+			"/api/v2/asks?project=" + apitest.SightSeen:           list,
+			"/api/v2/issues/" + made.Child + "/asks":              list,
+			"/api/v2/issues/" + made.Child + "/ask-threads":       list,
+			"/api/v2/issues/" + made.Child + "?include=open_asks": list,
+			"/api/v2/asks/" + made.Seen: func(t *testing.T, response *httptest.ResponseRecorder) []row {
+				return []row{apitest.DecodeBody[row](t, response)}
+			},
+		} {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+			apitest.RequireTaken(t, "GET "+target+" as "+login, response, http.StatusOK)
+			found := read(t, response)
+			at := slices.IndexFunc(found, func(r row) bool { return r.ID == made.Seen })
+			if at < 0 {
+				t.Errorf("GET %s as %s holds no ask %s: %s", target, login, made.Seen, response.Body)
+				continue
+			}
+			ask := found[at]
+			if ask.Priority != nil || ask.ResolvedPriority == nil || *ask.ResolvedPriority != 1 {
+				t.Errorf("GET %s as %s: the ask has priority %v and resolved_priority %v, want none and 1: %s", target, login, ask.Priority, ask.ResolvedPriority, response.Body)
+			}
+			if named := ask.PriorityFrom != nil; named != (login == apitest.SightControl) || named && *ask.PriorityFrom != f.Hidden.Issue {
+				t.Errorf("GET %s as %s: priority_from is %v, want HIDDEN's issue for %s alone: %s", target, login, ask.PriorityFrom, apitest.SightControl, response.Body)
+			}
+		}
 	}
 }

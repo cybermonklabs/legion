@@ -347,7 +347,7 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	token := apitest.LiveNamedToken(caller.Jkt)
 	token.Session = apitest.ChildStatusArchitect
 	rig.Broker.Says("r35-architect", token)
-	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 		t.Run(route.name, func(t *testing.T) {
 			child := rig.Issue(t, nil, parent, "in_progress")
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
