@@ -249,11 +249,7 @@ func TestASessionUseIsMissedAtATimeoutAndNotWhenItsClientLeft(t *testing.T) {
 			`)
 			canceled := &canceledStatements{}
 			config := rig.Deps.Store.Pool.Config()
-			if config.ConnConfig.Tracer == nil {
-				config.ConnConfig.Tracer = canceled
-			} else {
-				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, canceled)
-			}
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, canceled)
 			_, handler, _ := testserver.OneConnectionServerOn(t, rig.Deps, config)
 			write := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 				map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
@@ -264,6 +260,9 @@ func TestASessionUseIsMissedAtATimeoutAndNotWhenItsClientLeft(t *testing.T) {
 			})
 			if row.left {
 				testwait.Until(t, "the write of the session's use to run", func() (int64, bool) {
+					if early, err := request.AnsweredEarly(); early {
+						t.Fatalf("the request answered %d before its client left: %v", response.Code, err)
+					}
 					sleeping := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep'`)
 					return sleeping, sleeping == 1
 				})
