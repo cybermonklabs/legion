@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,6 +303,25 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
+
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("no Bazel output directory for the row-insert CPU profile")
+	}
+	profile, err := os.Create(filepath.Join(output, "row-insert-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		profile.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := profile.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	const insertsPerHost, storedPerHost = 1200, 1000
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
@@ -316,6 +337,8 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	parses := rowInsertParses{}
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
+		hostStarted := time.Now()
+		var fixtureTime, writeTime, oracleTime time.Duration
 		stored := 0
 		for range insertsPerHost {
 			inserts++
@@ -344,11 +367,15 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				op.After = quote
 			}
 			document := host.write(rowInsertTable(delimiters, bodyRows))
+			phaseStarted := time.Now()
 			tree, err := parses.fresh(document)
+			fixtureTime += time.Since(phaseStarted)
 			if err != nil {
 				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
 			}
+			phaseStarted = time.Now()
 			out, err := applyAlone(tree, op)
+			writeTime += time.Since(phaseStarted)
 			var invalid *ErrInvalidOp
 			switch {
 			case errors.As(err, &invalid) && invalid.Field == "markdown" && strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()):
@@ -370,7 +397,9 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 			if got := len(onlyTable(t, out).Children); got != bodyRows+2 {
 				t.Fatalf("seed %d: the row %q inserted %s %q into %q left the table %d rows, want %d: it wrote no row", seed, op.Markdown, side, quote, document, got, bodyRows+2)
 			}
+			phaseStarted = time.Now()
 			found, err := readsBackAsWritten(out)
+			oracleTime += time.Since(phaseStarted)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -384,6 +413,9 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 		if stored < storedPerHost {
 			t.Fatalf("seed %d: %d of %d inserts into a table in %s were stored, want at least %d", seed, stored, insertsPerHost, host.name, storedPerHost)
 		}
+		t.Logf("row profile %s: %d stored, fixture %s, write %s, read-back %s, total %s",
+			host.name, stored, fixtureTime.Round(time.Millisecond), writeTime.Round(time.Millisecond),
+			oracleTime.Round(time.Millisecond), time.Since(hostStarted).Round(time.Millisecond))
 		storedAll += stored
 	}
 	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
