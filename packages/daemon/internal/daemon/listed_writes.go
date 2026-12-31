@@ -67,9 +67,10 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 }
 
 type todoProof struct {
-	move    int64
-	refused bool
-	replay  []intake.IssueHint
+	move          int64
+	refused       bool
+	replay        []intake.IssueHint
+	orderedReplay bool
 }
 
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replayStatus bool) (*intake.StatusChange, todoProof, error) {
@@ -118,7 +119,7 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	if replayStatus {
 		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq)
 		if err != nil || len(replay) > 0 {
-			return nil, todoProof{replay: replay}, err
+			return nil, todoProof{replay: replay, orderedReplay: true}, err
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
@@ -320,16 +321,21 @@ func (w *workflowRuntime) untakenEvents(ctx context.Context, events []intake.Iss
 }
 
 type listedReplay struct {
-	events []intake.IssueHint
-	listed intake.IssueHint
+	events  []intake.IssueHint
+	listed  intake.IssueHint
+	ordered bool
 }
 
-func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint, ordered bool) {
 	if w.taskIssues == nil {
 		return
 	}
 	w.log.Info("workflow: a listing leaves the issue's history to the issue worker, which applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	if ordered {
+		w.taskIssues.startListedStatusReplay(ctx, listedReplay{events: events, listed: listed, ordered: true})
+		return
+	}
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
 

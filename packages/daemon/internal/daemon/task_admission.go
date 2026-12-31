@@ -60,6 +60,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	for _, summary := range listed {
+		if w.taskIssues != nil && w.taskIssues.holdListingDuringStatusReplay(summary.Key) {
+			keys[summary.Key] = struct{}{}
+			continue
+		}
 		issue := records[summary.Key]
 		if summary.Status == record.DoneStatus {
 			if err := w.applyCommittedTaskFold(ctx, issue, summary.LastSeq); err != nil {
@@ -173,7 +177,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if recorded != nil && listingReadmits(*recorded, fact) {
 			change, todo, err := w.listingProof(ctx, recorded, fact, w.taskIssues != nil)
 			if err == nil && len(todo.replay) > 0 {
-				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, todo.orderedReplay)
 				continue
 			}
 			if err != nil || todo.move == 0 {
@@ -198,7 +202,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			if len(todo.replay) > 0 {
-				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, false)
 				continue
 			}
 			fact.TodoMoveSeq = todo.move
@@ -212,7 +216,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			if len(passed) > 0 {
-				w.replayListedEvents(ctx, passed, hint)
+				w.replayListedEvents(ctx, passed, hint, false)
 				continue
 			}
 		}
