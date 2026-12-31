@@ -487,6 +487,43 @@ func TestARelaySocketOpenedWithAnEarlierTokenKeepsTheEventsOfAProjectTheSessionG
 	}
 }
 
+// TestARelaySocketKeepsTheEventOfAProjectThatAClaimAddedBesideARefusedOne: a session's relay socket was
+// opened with a token of INFRA. A role claim with INFRA and PRIV lands, and between its refresh of the
+// session's entry and its record of the projects another claim of the session refreshes the entry and is
+// refused. The entry names both projects, so the socket gives an event of PRIV back and closes, and the
+// session gets the event over the socket it opens with its new token.
+func TestARelaySocketKeepsTheEventOfAProjectThatAClaimAddedBesideARefusedOne(t *testing.T) {
+	t.Parallel()
+	c := newSocketCase(t)
+	earlier, wider := c.token("INFRA"), c.token("INFRA", "PRIV")
+	var refused *httptest.ResponseRecorder
+	arm := c.runAt(t, afterEntryWrite, func() {
+		refused = c.rig.call(t, http.MethodPost, wider, "/v1/roles/set", `{"session_id":"`+accessSession+`","role":"INFRA.access-second","if_claim_revision":7}`)
+	})
+	rig := c.serveSockets(t)
+	c.register(t, http.StatusOK, wider, c.topics("INFRA", "PRIV")...)
+	requireStatus(t, c.claim(t, earlier), http.StatusOK, "the claim that leaves the session INFRA alone")
+	c.requireStoredProjects(t, "INFRA")
+	socket := rig.openWith(t, accessSession, earlier)
+	socket.subscribeOwn(accessSession)
+	takeSocketEvents(t, socket, c.record(t, "INFRA", true))
+
+	arm()
+	requireStatus(t, c.claim(t, wider), http.StatusOK, "the claim that lands")
+	if refused == nil {
+		t.Fatal("no other claim refreshed the entry before the first one recorded its projects")
+	}
+	requireStatus(t, refused, http.StatusConflict, "the claim of a role at a revision it does not have")
+	c.requireStoredProjects(t, "INFRA", "PRIV")
+	event := c.record(t, "PRIV", true)
+	if code, reason := socket.closeCode(listenerWaitBound(t)); code != relaySocketCloseExpired || reason != relaySocketReasonExpired {
+		t.Fatalf("the socket of the earlier token closed with %d %q, want %d %q", code, reason, relaySocketCloseExpired, relaySocketReasonExpired)
+	}
+	reopened := rig.openWith(t, accessSession, wider)
+	reopened.subscribeOwn(accessSession)
+	takeSocketEvents(t, reopened, event)
+}
+
 // TestARelaySocketWhoseNewestTokenLostAProjectStaysOpen: a session's entry names INFRA and PRIV, and
 // the newest token it can get names INFRA alone. The socket opened with that token gives an event of
 // PRIV back and stays open, since another token would close the next socket too. Once the session has

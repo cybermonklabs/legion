@@ -82,7 +82,11 @@ type SessionEntry struct {
 	// claim that records its credential moves it on by one, so a registration judged before that claim
 	// can tell that it landed (EntryCredential); on an entry that nothing narrows the mark stays long
 	// past.
-	NarrowedUntil int64            `json:"narrowed_until,omitempty"`
+	NarrowedUntil int64 `json:"narrowed_until,omitempty"`
+	// ClaimedAt is the UpdatedAt that the refresh of a role claim stamped, of the claim that last
+	// recorded its projects on the entry. A claim that refreshed the entry before that one records
+	// nothing (ClaimCredentialWithin). It is 0 until a claim records its projects there.
+	ClaimedAt     int64            `json:"claimed_at,omitempty"`
 	RepositoryGap string           `json:"repository_gap,omitempty"`
 	ToldResumeGap *ToldResumePoint `json:"told_resume_gap,omitempty"`
 	ConfirmsGap   bool             `json:"confirms_gap,omitempty"`
@@ -1196,7 +1200,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		case found && stored.SessionID == "":
 			entry = stored
 			entry.SelfSubscribed, entry.Port, entry.unknown = selfSubscribed, 0, nil
-			entry.BrokerToken, entry.CredentialAt = false, 0
+			entry.BrokerToken, entry.CredentialAt, entry.ClaimedAt = false, 0, 0
 			entry.SetTokenProjects(TokenProjects{})
 		}
 		if !keepMachine || entry.MachineID == "" {
@@ -1206,7 +1210,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		recorded := own && entry.CredentialRecorded()
 		entry.UpdatedAt = r.now().UnixMilli()
 		if own {
-			entry.UpdatedAt = max(entry.UpdatedAt, stored.UpdatedAt+1)
+			entry.UpdatedAt = max(entry.UpdatedAt, stored.UpdatedAt+1, stored.ClaimedAt+1)
 		}
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
@@ -1291,25 +1295,28 @@ func claimRegistrationOf(entry SessionEntry) ClaimRegistration {
 	return ClaimRegistration{AdmissionToken: entry.AdmissionToken, UpdatedAt: entry.UpdatedAt, MachineID: entry.MachineID}
 }
 
-func (c ClaimRegistration) Holds(entry SessionEntry) bool {
-	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
+func (c ClaimRegistration) recordedOn(entry SessionEntry) bool {
+	return entry.AdmissionToken == c.AdmissionToken && entry.ClaimedAt == c.UpdatedAt
 }
 
 // ClaimCredentialWithin records the credential of a role claim that landed on sessionID's entry:
 // projects, those its token names, and whether that is a broker token. A broker token that names no
 // project leaves the entry's credential as one nothing recorded, as NarrowTokenProjectsWithin does, so
 // only a service's claim records a session as one of no project, which every token is shown. It
-// writes only while the entry carries registration, the one the claim's refresh left, and reports
-// whether the entry then holds the claim's credential: a newer registration keeps its own. It writes
-// also where the entry holds that credential already, and moves NarrowedUntil on: the refresh, which
-// a refused claim makes too, moves only the entry's times.
+// writes only while the entry is that of registration, the one the claim's refresh left, and no claim
+// that refreshed it later has recorded its own credential there (ClaimedAt), and reports whether the
+// entry then holds the claim's credential. A later refresh alone takes nothing from it, since the
+// claim that made it may be refused. It writes also where the entry holds that credential already,
+// and moves NarrowedUntil on: the refresh, which a refused claim makes too, moves only the entry's
+// times.
 func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects TokenProjects, brokerToken bool) (bool, error) {
 	missing := errors.New("the bucket holds no entry of the session")
 	holds := false
 	_, err := r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", missing, func(entry *SessionEntry) bool {
-		if holds = registration.Holds(*entry); !holds {
+		if holds = entry.AdmissionToken == registration.AdmissionToken && entry.ClaimedAt <= registration.UpdatedAt; !holds {
 			return false
 		}
+		entry.ClaimedAt = registration.UpdatedAt
 		entry.BrokerToken, entry.CredentialAt = brokerToken, entry.UpdatedAt
 		entry.SetTokenProjects(projects)
 		if brokerToken && len(projects.Named) == 0 {

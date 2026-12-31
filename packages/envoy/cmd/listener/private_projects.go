@@ -36,10 +36,11 @@ import (
 // The row's revision cannot fence the removal against a registration that lands meanwhile, since
 // that one leaves the row unwritten where it holds the topics already. So the topics that the removal
 // took out of the row, and no others, are stored again where the entry, read after the removal, is a
-// newer registration's (keepNewerTopics): a topic that the session unsubscribed from before the removal
-// stays out. And a
-// registration reads the row again after it wrote its entry (listenerDeps.rowKeeps). Each side
-// writes before it reads what the other wrote, so one of them sees the other.
+// newer registration's (keepNewerTopics), and only while the row stands as the removal wrote it: a
+// topic that the session unsubscribed from stays out. And a registration reads the row again after it
+// wrote its entry (listenerDeps.rowKeeps). Each side writes before it reads what the other wrote, so
+// one of them sees the other. Where another writer of the row comes between the removal and the
+// restoring, the topic stays out until the session's next heartbeat, which asks for all its topics.
 //
 // A role claim's revision can: a newer registration renews the claims of the session after it wrote
 // its entry, and a newer role claim writes the role's. So only a claim that still stands as it did
@@ -129,7 +130,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removed, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			removed, revision, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 			if err != nil {
 				return unavailable("remove the stored topics of a private project", err)
 			}
@@ -137,7 +138,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 				logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 					slog.String("session_id", sessionID), slog.Any("topics", removed))
 			}
-			if err := keepNewerTopics(ctx, d, hold, held, removed); err != nil {
+			if err := keepNewerTopics(ctx, d, hold, held, removed, revision); err != nil {
 				return unavailable("keep the topics of a newer registration", err)
 			}
 		}
@@ -207,22 +208,23 @@ func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held 
 	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 
-func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removed []string) error {
+func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removed []string, revision uint64) error {
 	for {
 		kept, err := newerTopics(ctx, d, hold, held, removed)
 		if len(kept) == 0 {
 			return err
 		}
-		if _, upsertErr := d.registry.UpsertWithin(ctx, store.Interest{SessionID: hold.sessionID}, kept,
-			sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil || upsertErr != nil {
-			return errors.Join(err, upsertErr)
+		restored, restoreErr := d.registry.RestoreTopics(ctx, hold.sessionID, kept, revision,
+			sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err != nil || restoreErr != nil || !restored {
+			return errors.Join(err, restoreErr)
 		}
 		still, err := newerTopics(ctx, d, hold, held, kept)
 		removed = slices.DeleteFunc(slices.Clone(kept), func(topic string) bool { return slices.Contains(still, topic) })
 		if err != nil || len(removed) == 0 {
 			return err
 		}
-		if removed, err = d.registry.RemoveTopics(ctx, hold.sessionID, removed, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
+		if removed, revision, err = d.registry.RemoveTopics(ctx, hold.sessionID, removed, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
 			return err
 		}
 	}

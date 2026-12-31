@@ -83,8 +83,11 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if !renewed.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
 	}
+	if renewed.ClaimedAt != renewed.UpdatedAt {
+		t.Errorf("the claim left claimed_at %d beside UpdatedAt %d on %s's record, want its own refresh's time", renewed.ClaimedAt, renewed.UpdatedAt, claimant)
+	}
 	got := renewed
-	got.UpdatedAt, got.CredentialAt = 0, 0
+	got.UpdatedAt, got.CredentialAt, got.ClaimedAt = 0, 0, 0
 	want := session.SessionEntry{
 		SessionID:         claimant,
 		MachineID:         "shared-listener",

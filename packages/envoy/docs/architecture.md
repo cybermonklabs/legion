@@ -3126,7 +3126,7 @@ the message's age, and the forward's headers carry the same time (`Envoy-Keep-Si
 it, not from the copy's own store time (`keptCopyStart`), so a message moved from holder to holder
 ends, with its dead letter, one window after its publish.
 
-A copy on the lane of a private project's role is forwarded only to a holder whose session entry names that project (`keptRoleWithheld`).
+A copy on the lane of a private project's role is forwarded only to a holder whose session entry names that project as one that Dispatch did not refuse it (`keptRoleWithheld`).
 The walk reads that entry from the leader of the entries' bucket before each such copy, because this listener's own copy of it can still name a project that the holder has given up.
 For any other holder the walk, a handover's or the sweep's, stops at the first copy inside its keep, as a walk with no live holder does: the cursor stays before that copy, the later copies of the lane wait behind it in their stored order, and a copy whose keep ended is still dropped.
 The project is the role's own, so every copy of such a lane waits for the same reason, and no copy on the lane of a public project's role, or of a role of no project, waits for this rule.
@@ -3896,7 +3896,8 @@ registration can take, by the listener's clock, since one that fails in between 
 without a principal. And an edge admission says until its registration ends that the entry
 may be missing (`edgeAdmissions.admitUnstored`). A role claim counts as newer only once it has
 landed: it then moves the entry's `narrowed_until` on, also where it names the projects that the
-entry had (`session.SessionRegistry.ClaimCredentialWithin`), and counts as the edge admission's next
+entry had (`session.SessionRegistry.ClaimCredentialWithin`), records there which claim it is
+(`claimed_at`), so that an earlier claim that ends later leaves its projects, and counts as the edge admission's next
 turn, or, where a registration of the session is under way there, once that has ended
 (`edgeAdmissions.admitClaimedMeanwhile`). One that is refused does neither. A claim through a listener of a release that
 does not know `narrowed_until` does not move it on, and is then still seen where it names other
@@ -3908,7 +3909,8 @@ nobody wrote since the judgement read it
 had, where the entry, read after the release, is a newer one that names the role's project
 (`releaseJudgedRoles`, `cmd/listener/private_projects.go`). One that lands while a refusal removes a
 topic keeps the topic: the refusal
-stores it again where the entry, read after the removal, is a newer one that names its project
+stores it again where the entry, read after the removal, is a newer one that names its project, but only
+while the row stands as the removal left it, so a topic that the session unsubscribed from stays out
 (`keepNewerTopics`, `cmd/listener/private_projects.go`). The refusal reads the entry once more after
 it gave a role or a topic back, and takes it again where the entry no longer names the project:
 another refused registration can have narrowed the entry in between, and found nothing to take. A registration

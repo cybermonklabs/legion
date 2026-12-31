@@ -1054,6 +1054,7 @@ go_test(
         "issuer_health_test.go",
         "jetstream_twins_test.go",
         "keep_copy_unread_test.go",
+        "kept_private_role_live_test.go",
         "kept_reports_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",

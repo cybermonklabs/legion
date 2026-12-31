@@ -128,7 +128,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				case "scope rewrite":
 					claim := ClaimRegistration{AdmissionToken: "admission-holder", UpdatedAt: 1000}
 					holds := func(context.Context) (SessionEntry, bool, error) {
-						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, true, nil
 					}
 					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 						t.Fatal(err)

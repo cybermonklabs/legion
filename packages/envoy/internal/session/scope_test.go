@@ -757,7 +757,7 @@ func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
 				}
 			}
 			registers()
-			entry := SessionEntry{AdmissionToken: admissionToken, Projects: projects.Named, UpdatedAt: 7, CredentialAt: 7}
+			entry := SessionEntry{AdmissionToken: admissionToken, Projects: projects.Named, UpdatedAt: 7, CredentialAt: 7, ClaimedAt: 7}
 			if row.claim != nil {
 				claim := ClaimRegistration{AdmissionToken: admissionToken, UpdatedAt: 7}
 				live := func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }
@@ -1129,7 +1129,7 @@ func TestAClaimRecordsNoScopeOnAClearedRecord(t *testing.T) {
 				t.Fatalf("admit another person's registration: %v", err)
 			}
 			live := func(context.Context) (SessionEntry, bool, error) {
-				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, entryStands, nil
+				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, entryStands, nil
 			}
 			if err := known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, live, nil); err != nil {
 				t.Fatalf("record the claim's scope: %v", err)
@@ -1184,7 +1184,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	clock.Advance(time.Second)
 	claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 1000}
 	holds := func(context.Context) (SessionEntry, bool, error) {
-		return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+		return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, true, nil
 	}
 	if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 		t.Fatalf("record the broker claim's scope: %v", err)
@@ -1227,7 +1227,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 	const principal, sessionID = "person:ada@example.com", "ses_claim_scope"
 	claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 1000}
 	entryOf := func(admission string) SessionEntry {
-		return SessionEntry{AdmissionToken: admission, UpdatedAt: claim.UpdatedAt}
+		return SessionEntry{AdmissionToken: admission, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}
 	}
 	live := func(entry SessionEntry, found bool) func(context.Context) (SessionEntry, bool, error) {
 		return func(context.Context) (SessionEntry, bool, error) { return entry, found, nil }
@@ -1242,15 +1242,12 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			t.Errorf("write registration B's record: %v", err)
 		}
 	}
-	stopped := func(t *testing.T, known *KnownSessions, admission string) {
+	stopped := func(t *testing.T, known *KnownSessions) {
 		t.Helper()
 		if err := register(t, known, scoped(sessionID, principal, []string{"PUB"})); err != nil {
 			t.Fatalf("record the registration: %v", err)
 		}
-		if admission == "" {
-			return
-		}
-		stopping := SessionEntry{AdmissionToken: admission, Projects: []string{"PUB"}, BrokerToken: true}
+		stopping := SessionEntry{AdmissionToken: claim.AdmissionToken, Projects: []string{"PUB"}, BrokerToken: true}
 		if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(stopping, true), nil); err != nil {
 			t.Fatalf("copy the stopping registration's scope: %v", err)
 		}
@@ -1301,15 +1298,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			}
 		}, []string{"INFRA"}, false},
 		{"a clean stop of the claim's registration before the claim wrote on its entry", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, claim.AdmissionToken)
-			return live(SessionEntry{}, false)
-		}, []string{"PUB"}, false},
-		{"control: a clean stop of a newer registration", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, "admission-b")
-			return live(SessionEntry{}, false)
-		}, []string{"PUB"}, false},
-		{"control: a clean stop that recorded no registration", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
-			stopped(t, known, "")
+			stopped(t, known)
 			return live(SessionEntry{}, false)
 		}, []string{"PUB"}, false},
 		{"control: a claim whose registration was replaced before it began", func(t *testing.T, known *KnownSessions) func(context.Context) (SessionEntry, bool, error) {
@@ -1531,7 +1520,7 @@ func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
 				replace()
 			}
 			live := func(context.Context) (SessionEntry, bool, error) {
-				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, true, nil
 			}
 			if err := known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, live, nil); err != nil {
 				t.Fatal(err)

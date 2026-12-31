@@ -2926,7 +2926,8 @@ func plannedOut(sessionID, topic string, plan store.InterestPlan) bool {
 // unsubscribe, a role claim or another registration of the same session does; three attempts
 // cover a burst of those and still end, rather than letting one session's registration spin
 // against a writer that keeps winning. Past them the registration is answered the
-// bus-unavailable 503 and the plugin's next heartbeat registers again, with nothing stored.
+// bus-unavailable 503 and the plugin's next heartbeat registers again. The session's entry is
+// stored by then where a pass found the row without a topic only after it had written the entry.
 const registrationPlanAttempts = 3
 
 type registeredSession struct {
@@ -3251,12 +3252,19 @@ func (d *listenerDeps) registerPass(
 		registered.repairSettled = repair.err == nil && repair.confirmed && repair.revision == registered.rowRevision
 		cancel()
 	}
-	return registered, registered.repairSettled || d.rowKeeps(locked, row), nil, nil
+	kept, err := d.rowKeeps(locked, row)
+	return registered, kept, nil, err
 }
 
-func (d *listenerDeps) rowKeeps(ctx context.Context, row store.Interest) bool {
+func (d *listenerDeps) rowKeeps(ctx context.Context, row store.Interest) (bool, error) {
 	stored, _, err := d.registry.FromLeader(ctx, row.SessionID)
-	return err == nil && !slices.ContainsFunc(row.Topics, func(topic string) bool { return !slices.Contains(stored.Topics, topic) })
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read %s's interest record after its entry was written: %w", row.SessionID, err)
+	}
+	return !slices.ContainsFunc(row.Topics, func(topic string) bool { return !slices.Contains(stored.Topics, topic) }), nil
 }
 
 const outageReadShare = 4

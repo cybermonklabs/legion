@@ -255,7 +255,7 @@ func TestARelaunchSentenceThatTheDaemonsRestartLeftUnretiredReportsTheIdleClaim(
 
 // TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce: the turn of a delivery and its
 // prompt's result have both come, and the store refuses the delivery's retirement or does not answer
-// it. Once the store writes again, the claim is reported idle once.
+// it. The claim is not reported idle before the store writes again, and once after that.
 func TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce(t *testing.T) {
 	t.Parallel()
 	for _, held := range []struct {
@@ -295,6 +295,9 @@ func TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce(t *testing.T) {
 					h.store.fail("RetireDelivery", failure.err)
 					if err := h.handleQuiet(ends[1]); !errors.Is(err, failure.err) {
 						t.Fatalf("the end whose retirement the store did not write returned %v, want %v", err, failure.err)
+					}
+					if early, _ := reports.take(); len(early) != 0 {
+						t.Fatalf("the end reported the durable states %v before the delivery's retirement was written, want none: the wake that a report starts reads the row, which still holds the delivery", early)
 					}
 					h.store.fail("RetireDelivery", nil)
 

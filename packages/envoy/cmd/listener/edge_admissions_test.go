@@ -86,6 +86,10 @@ func TestAnOlderEntryNeitherReplacesNorNarrowsAnAdmission(t *testing.T) {
 	requireNames("after a claim that landed on the entry before it was narrowed", "INFRA")
 	beforeTheClaim := admissions.held(sessionID)
 	admissions.admitClaim(sessionID, []string{"INFRA", "PRIV"}, 11, true)
+	if admissions.narrow(sessionID, beforeTheClaim, []string{"INFRA"}, 10) {
+		t.Fatal("a narrowing of the entry before the one that a claim left reports that it narrowed the claim's admission")
+	}
+	requireNames("after a narrowing of the entry before the one that a claim left", "INFRA", "PRIV")
 	if !admissions.narrow(sessionID, beforeTheClaim, []string{"INFRA"}, 12) {
 		t.Fatal("a narrowing of the entry that a claim left reports that the claim's admission replaced it")
 	}

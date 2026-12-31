@@ -996,7 +996,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || m.waitsForProviderError(id) || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}
 	}
@@ -1630,7 +1630,7 @@ func (m *Machine) settle(ctx context.Context) error {
 }
 
 func (m *Machine) reportEnd() {
-	if !m.endUnreported || m.claim.State != StateIdle || m.resultPending() {
+	if !m.endUnreported || m.claim.State != StateIdle || m.resultPending() || m.owedWrite != nil && m.owedWrite.retire != "" {
 		return
 	}
 	wakes := m.endWakes || m.agentRun()
