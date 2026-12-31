@@ -1403,6 +1403,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+		if move > 0 {
+			applyCtx = workflow.WithStopWalkMembership(applyCtx, hint.Issue, walked)
+		}
 		// The walk passes through each descendant Dispatch shows closed, and the stop leaves it as it
 		// stands, whatever this daemon's record of it still reads before it reads the close (R36).
 		applyCtx = workflow.WithStopWalkClosed(applyCtx, hint.Issue, closedBelow)

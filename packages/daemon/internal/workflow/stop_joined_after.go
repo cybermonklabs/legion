@@ -53,6 +53,30 @@ func stopJoinedKeys(ctx context.Context, named string) map[string]bool {
 	return keys
 }
 
+type stopWalkMembershipKey struct{}
+
+type stopWalkMembership struct {
+	issue string
+	keys  map[string]bool
+}
+
+// WithStopWalkMembership carries the descendants found by the stop walk at a
+// known move. A walk with no descendants still supplies a membership set.
+func WithStopWalkMembership(ctx context.Context, issue string, keys []string) context.Context {
+	members := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		members[key] = true
+	}
+	return context.WithValue(ctx, stopWalkMembershipKey{}, stopWalkMembership{issue: issue, keys: members})
+}
+
+func stopWalkMembers(ctx context.Context, named string) map[string]bool {
+	if walk, ok := ctx.Value(stopWalkMembershipKey{}).(stopWalkMembership); ok && walk.issue == named {
+		return walk.keys
+	}
+	return nil
+}
+
 type stopWalkClosedKey struct{}
 
 type stopWalkClosed struct {
