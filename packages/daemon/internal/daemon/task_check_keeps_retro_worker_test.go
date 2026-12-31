@@ -230,7 +230,7 @@ func TestNothingStartsTheRetroWorkersTaskAgain(t *testing.T) {
 			}
 			if retired, other := reports.asks(); len(retired) != 0 || len(other) != 0 {
 				t.Errorf("%s: the daemon asked Dispatch to retire launches %v of the task, the first step of a start again, "+
-					"and made the other run report writes %q; want none", why, retired, other)
+					"and made the other run report calls %q; want none", why, retired, other)
 			}
 			if closes := rig.client.closes(checkerTask.key); closes != 0 {
 				t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want none", why, closes, checkerTask.key)
@@ -273,33 +273,33 @@ func (c *checkerRig) readyRelaunch(key string) {
 	}
 }
 
-// retireCountingClient is the rig's client with the run report writes (dispatch.RunReports). It records each
-// launch the daemon asks it to retire and refuses the ask, and records and refuses each other run report write.
+// retireCountingClient is the rig's client with the run report calls (dispatch.RunReports). It records each
+// launch the daemon asks it to retire and refuses the ask, and records and refuses each other run report call.
 type retireCountingClient struct {
 	*checkerReleaseClient
-	asked   sync.Mutex
-	retired []uint64
-	other   []string
+	reportsMu sync.Mutex
+	retired   []uint64
+	other     []string
 }
 
 func (c *retireCountingClient) asks() ([]uint64, []string) {
-	c.asked.Lock()
-	defer c.asked.Unlock()
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
 	return append([]uint64(nil), c.retired...), append([]string(nil), c.other...)
 }
 
-func (c *retireCountingClient) refuse(write string) error {
-	c.asked.Lock()
-	defer c.asked.Unlock()
-	c.other = append(c.other, write)
-	return &dispatch.Error{Status: 409}
+func (c *retireCountingClient) refuse(call string) error {
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
+	c.other = append(c.other, call)
+	return &dispatch.Error{Status: 409, Message: "the rig refuses the run report call " + call}
 }
 
 func (c *retireCountingClient) RetireReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {
-	c.asked.Lock()
-	defer c.asked.Unlock()
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
 	c.retired = append(c.retired, number)
-	return report.Retirement{}, &dispatch.Error{Status: 409}
+	return report.Retirement{}, &dispatch.Error{Status: 409, Message: fmt.Sprintf("the rig refuses to retire launch %d", number)}
 }
 
 func (c *retireCountingClient) BindReportLaunch(context.Context, string, string, uint64, report.Binding) error {
@@ -334,7 +334,8 @@ var _ dispatch.RunReports = (*retireCountingClient)(nil)
 
 // TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask: while an open retro after the close keeps the
 // task, a stop of the issue (a person's stop, or the removal of the done root's legion label: R36), Dispatch's
-// cancel of the task and a release already under way still release it, each named in the release line.
+// cancel of the task and a release already under way still release it, each with its reason in the release
+// line. A label removal leaves no stop record on a closed issue, so its line gives the done issue's reason.
 func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
