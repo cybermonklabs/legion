@@ -472,3 +472,49 @@ func TestAMoveAndATreeEndBetweenTheHomeReadsDeleteNoSandbox(t *testing.T) {
 		})
 	}
 }
+
+// A person moves the root of a tree back to todo after the tree's end began (the cleanup is reserved, or the tree
+// is closed for the orphan sweep): the root waits for its slot to open the tree again. The tree's cleanup and the
+// orphan sweep keep the tree's Sandboxes for it, each with its pod: the Sandbox of a child whose home is that tree
+// again, and the root's own Sandbox.
+func TestATreesEndKeepsTheSandboxesOfARootThatWaitsForItsSlot(t *testing.T) {
+	t.Parallel()
+	for _, end := range treeEnds {
+		t.Run(end+" keeps the child's Sandbox", func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			s, p := g.movedChild()
+			g.homeOf(labelledChild, testTree)
+			g.store.close(testTree)
+			g.store.rootWaits(testTree, true)
+			if err := g.endTree(end, testTree); err != nil {
+				t.Fatal(err)
+			}
+			g.requireTheChildsPod(s, p, testTree)
+		})
+		t.Run(end+" keeps the root's own Sandbox", func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			g.homeOf(testTree, testTree)
+			name := g.spawn(workerSpec(t)).Sandbox.Name
+			s, p := g.sandbox(name).UID, g.pod(name).UID
+			g.store.close(testTree)
+			g.store.rootWaits(testTree, true)
+			var err error
+			if end == "cleanup" {
+				err = g.r.CleanupTree(g.ctx, testTree)
+			} else {
+				err = g.sweepStored(name)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := g.sandbox(name); got == nil || got.UID != s || got.mode() != modeRunning || got.Labels[labelTree] != labelValue(testTree) {
+				t.Fatalf("the root's Sandbox after the %s of its tree while the root waits for its slot = %+v, want %s still running in tree %s", end, got, s, testTree)
+			}
+			if pod := g.pod(name); pod == nil || pod.UID != p {
+				t.Fatalf("the root's pod = %+v, want %s, which holds the root's unpushed work", pod, p)
+			}
+		})
+	}
+}
