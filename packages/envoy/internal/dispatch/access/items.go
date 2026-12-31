@@ -89,13 +89,35 @@ func MessagePartiesSQL(idExpr string) string {
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
 }
 
+// ConversationPartiesSQL names those whom a reader of an answer in a direct conversation has to be allowed to see, where the agent
+// that the conversation is addressed to wrote the answer: the parties that MessagePartiesSQL names for that answer. rootIDExpr is
+// the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
+func ConversationPartiesSQL(rootIDExpr string) string {
+	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
+				or not (select exists (select 1 from public.projects where visibility = 'private'))
+			then root_node.parties
+			else root_node.parties || array(
+				select distinct stands.party from messages began
+				cross join lateral (values ('session:' || ` + writingSession("began.author") + `),
+					(case when began.target like 'session:_%' then began.target end),
+					(case when began.target like 'session:_%' then 'reader:' || began.target end)) stands(party)
+				where began.id = ` + store.CastableUUID("root_node.id") + ` and stands.party <> all(root_node.parties)
+				order by stands.party) end
+		from graph_nodes root_node
+		where root_node.kind = 'message' and root_node.id = ` + rootIDExpr + `)::text[]`
+}
+
 func writingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
 // DirectMessageClause passes the direct message idExpr by its parties (MessagePartiesSQL).
 func DirectMessageClause(idExpr, viewerParam string) string {
-	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + MessagePartiesSQL(idExpr) + ` as parties offset 0) stated)`
+	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
+}
+
+func partiesClause(parties, viewerParam string) string {
+	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
 }
 
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
@@ -108,6 +130,15 @@ func DirectPostPartiesSQL(idExpr string) string {
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
 		else `+DirectMessageClause(alias+`.id::text`, viewerParam)+` end)`)
+}
+
+// ConversationClause passes a direct conversation, the row of its first message at alias, when the viewer may read an answer in it
+// from the agent that it is addressed to (ConversationPartiesSQL). A list or a count of conversations asks it, and not MessageClause
+// of the first message, which an agent reads that wrote to one whose answers it may not read. For the message of an issue it is
+// MessageClause.
+func ConversationClause(alias, viewerParam string) string {
+	return clause("ConversationClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else `+partiesClause(ConversationPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
