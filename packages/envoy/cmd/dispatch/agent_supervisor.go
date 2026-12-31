@@ -23,7 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -31,8 +33,6 @@ const (
 	agentRunSlots       = 4
 	agentParallelism    = 4
 	agentNice           = 10
-	agentMemoryLimit    = 3 << 30
-	agentMemoryCeiling  = 4 << 30
 	agentMemoryPeriod   = 50 * time.Millisecond
 	agentFirstRestart   = time.Second
 	agentLongestRestart = 30 * time.Second
@@ -57,7 +57,7 @@ type agentListener interface {
 	AgentExited(ctx context.Context, stopping bool) (bool, error)
 }
 
-var _ agentListener = (*api.AgentListener)(nil)
+var _ agentListener = (*core.AgentListener)(nil)
 
 type agentBounds struct {
 	slots          int
@@ -74,19 +74,23 @@ type agentBounds struct {
 	killWindow     time.Duration
 }
 
-var agentDefaultBounds = agentBounds{
-	slots:          agentRunSlots,
-	parallelism:    agentParallelism,
-	memoryLimit:    agentMemoryLimit,
-	ceiling:        agentMemoryCeiling,
-	readPeriod:     agentMemoryPeriod,
-	firstRestart:   agentFirstRestart,
-	longestRestart: agentLongestRestart,
-	healthyLife:    agentHealthyLife,
-	renewalLimit:   agentRenewalLimit,
-	exitGrace:      agentExitGrace,
-	stopGrace:      agentStopGrace,
-	killWindow:     agentKillWindow,
+var agentDefaultBounds = agentBoundsFor(memorybudget.SplitOf(0))
+
+func agentBoundsFor(memory memorybudget.Split) agentBounds {
+	return agentBounds{
+		slots:          agentRunSlots,
+		parallelism:    agentParallelism,
+		memoryLimit:    memory.AgentLimit,
+		ceiling:        memory.AgentCeiling,
+		readPeriod:     agentMemoryPeriod,
+		firstRestart:   agentFirstRestart,
+		longestRestart: agentLongestRestart,
+		healthyLife:    agentHealthyLife,
+		renewalLimit:   agentRenewalLimit,
+		exitGrace:      agentExitGrace,
+		stopGrace:      agentStopGrace,
+		killWindow:     agentKillWindow,
+	}
 }
 
 type agentSupervisor struct {
@@ -131,7 +135,7 @@ func (state *startupState) startAgent() {
 		slog.Error("dispatch: listen for the agent", "error", err)
 		return
 	}
-	supervisor := newAgentSupervisor(listener, executable, agentModelSettings(state.env), agentDefaultBounds, clock.Real(), slog.Default())
+	supervisor := newAgentSupervisor(listener, executable, agentModelSettings(state.env), agentBoundsFor(state.memory), clock.Real(), slog.Default())
 	registerAgentMetrics(state.met, supervisor)
 	state.agent = supervisor
 	go supervisor.run(state.ctx)
@@ -239,6 +243,7 @@ func (s *agentSupervisor) start() (*agentChild, error) {
 	}
 	child.pid, child.started = cmd.Process.Pid, time.Now()
 	s.childStarted.Store(child.started.Unix())
+	s.log.Info("dispatch: the agent process started", "pid", child.pid)
 	child.renice()
 	if _, err := io.WriteString(stdin, agentwire.StartLine(s.listener.Secret())); err != nil {
 		s.log.Warn("dispatch: give the agent its secret", "error", err, "pid", child.pid)
@@ -449,6 +454,8 @@ func registerAgentMetrics(met *metrics.Registry, s *agentSupervisor) {
 		health(func(h agentwire.Health) int64 { return clampedInt64(h.TotalBytes) }))
 	met.NewOptionalGaugeFunc("envoy_dispatch_agent_memory_limit_bytes", "The agent process's Go memory limit in bytes, as its last renewal said. No sample while no agent runs.",
 		health(func(h agentwire.Health) int64 { return clampedInt64(h.MemoryLimitBytes) }))
+	met.NewGaugeFunc("envoy_dispatch_agent_memory_ceiling_bytes", "The agent process's memory ceiling in bytes: the server kills the agent above it, before the kernel acts on the container.",
+		func() int64 { return s.bounds.ceiling })
 	met.NewOptionalGaugeFunc("envoy_dispatch_agent_runs_working", "Runs that the agent works on now, as its last renewal said. No sample while no agent runs.",
 		health(func(h agentwire.Health) int64 { return int64(h.Working) }))
 	met.NewOptionalGaugeFunc("envoy_dispatch_agent_stuck_goroutines", "Goroutines of the agent that its watchdog found stuck, as its last renewal said. No sample while no agent runs.",

@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -54,6 +55,7 @@ go_test(
         "record_test.go",
         "rewrite_test.go",
         "rules_test.go",
+        "schema_test.go",
         "session_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",

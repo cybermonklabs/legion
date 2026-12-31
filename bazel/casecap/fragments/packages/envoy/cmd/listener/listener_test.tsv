@@ -119,7 +119,6 @@
 ["TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane"]	270
 ["TestAHeartbeatWhoseKnownRecordLacksItsScopeTakesTheFullPath"]	270
 ["TestAHeartbeatWithAMovedResumePointIsUnchanged"]	270
-["TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide"]	270
 ["TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce"]	270
 ["TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim"]	270
 ["TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead"]	270
@@ -475,7 +474,6 @@
 ["TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove"]	270
 ["TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter"]	270
 ["TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess"]	270
-["TestATakeoverFaultNamesNoHolderTheCallerMayNotSee"]	270
 ["TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind"]	270
 ["TestATakeoverNarrowsTheFormerHoldersFilterAtOnce"]	270
 ["TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning"]	270

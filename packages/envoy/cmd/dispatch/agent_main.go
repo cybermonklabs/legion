@@ -66,7 +66,7 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 
 func agentModels(env settingValues) (*changeplan.Writer, *going.Answerer, bool) {
 	problems := settingProblems{logger: slog.Default(), firstOnly: true}
-	writing := resolveWritingSettings(env, env.get("DISPATCH_TEST_HOOKS") == "1", &problems)
+	writing := resolveWritingSettings(env, &problems)
 	if err := problems.first(); err != nil {
 		slog.Error("dispatch: the agent's model settings", "error", err)
 		return nil, nil, false

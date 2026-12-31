@@ -107,7 +107,7 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, used Used
 func FinishPlanReview(ctx context.Context, tx pgx.Tx, id string, rejected bool) error {
 	end := End{State: "done"}
 	if rejected {
-		end = End{State: "stopped", Reason: "PLAN_REJECTED"}
+		end = End{State: "stopped", Reason: planRejected}
 	}
 	_, err := endRun(ctx, tx, id, end)
 	return err

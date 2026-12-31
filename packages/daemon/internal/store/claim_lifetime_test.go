@@ -15,8 +15,6 @@ import (
 
 func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	recordSlotsReadingHolder(t, st, at(0))
 	for _, row := range []struct {
 		name        string
 		change      string
@@ -29,6 +27,8 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 		{"an earlier writer ended the claim's session", "state = 'queued'", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			st := migratedStore(t)
+			recordSlotsReadingHolder(t, st, at(0))
 			read, _ := putSlotsReadingClaim(t, st, claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 				c.Locator = tmuxClaim(c.Token).Locator
 				c.ProcessEnded = supervise.EndedProcess{At: at(2), Generation: c.Generation,

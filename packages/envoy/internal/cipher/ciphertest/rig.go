@@ -189,6 +189,7 @@ type providerConfig struct {
 	actorPilot     *exchange.ActorPilot
 	paneAccounts   []string
 	paneEntries    []string
+	jobAccounts    string
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -567,6 +568,10 @@ func Caller(t *testing.T, name string) api.Account {
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
 // exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
+func WithJobAccounts(entries string) ProviderOption {
+	return func(c *providerConfig) { c.jobAccounts = entries }
+}
+
 const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
 	" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
 	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
@@ -667,8 +672,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0) {
-		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster or WithPaneRegistrar beside a registry NewRig built: that registry holds none of them")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "") {
+		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar or WithJobAccounts beside a registry NewRig built: that registry holds none of them")
 	}
 	identities := config.identities
 	if identities == nil {
@@ -682,7 +687,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes).Registry
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
+			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {

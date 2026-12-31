@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -44,6 +46,7 @@ import (
 type startupState struct {
 	env         settingValues
 	boot        bootConfig
+	memory      memorybudget.Split
 	envoyConfig *config.EnvoyConfig
 	serverURL   string
 	dataDir     string
@@ -73,10 +76,12 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	natsClient       *bus.Client
+	replyPath        *bus.ReplyPath
+	outboxLaneWindow int
+	presence         *streamPresence
+	agentStream      agentstream.Source
+	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -98,7 +103,7 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
-	specForm               api.SpecForm
+	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers

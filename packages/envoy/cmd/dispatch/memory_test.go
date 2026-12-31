@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -157,25 +158,26 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	for index := range artifactIDs {
 		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
-	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", documentReadBudgetForTest*memorybudget.Divisor)}
 	reader := memory.start(t)
 	memory.env = nil
-	var listening []string
+	var address string
+	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		listening = pprofListening.FindStringSubmatch(reader.output.String())
+		address, listening = pprofListeningAddress(reader.output.String())
 		select {
 		case <-reader.exited:
 			return true
 		default:
-			return listening != nil
+			return listening
 		}
 	})
-	if listening == nil {
+	if !listening {
 		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
 	}
 	cache := func() docs.ReadCacheFigures {
 		t.Helper()
-		response, err := http.Get("http://" + listening[1] + "/debug/vars")
+		response, err := http.Get("http://" + address + "/debug/vars")
 		if err != nil {
 			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
 		}
@@ -206,7 +208,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
 		if held.Budget != documentReadBudgetForTest {
-			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
+			t.Fatalf("the server's cache budget is %d MiB, want the %d MiB its Go memory limit of %d MiB gives (memorybudget.Divisor)", held.Budget>>20, documentReadBudgetForTest>>20, (documentReadBudgetForTest*memorybudget.Divisor)>>20)
 		}
 		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
@@ -469,10 +471,9 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 		name, method, path string
 		body               map[string]any
 		refuses            bool
-		rollWindow         bool
 	}{
-		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "", map[string]any{"options": []map[string]string{{"label": "A", "description": prose}}}, true, false},
-		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false, true},
+		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "", map[string]any{"options": []map[string]string{{"label": "A", "description": prose}}}, true},
+		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
@@ -482,9 +483,6 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 				t.Fatalf("encode the write: %v", err)
 			}
 			server := memory.start(t)
-			if route.rollWindow {
-				registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-			}
 			issue := server.createIssue(t, "Ask growth by "+route.name, spec.String())
 			refused := false
 			for index, askID := range server.blockAsks(t, issue.Key, asks) {
@@ -573,7 +571,7 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	requireMemoryLinux(t)
 	run := memorySnapshotRunKey(t)
 	writes := memorySnapshotFromSeed(t, "writes "+run, writeReturnedAnswers)
-	coldPeaks(t, "returned answers", run, writes, true)
+	coldPeaks(t, "returned answers", run, writes)
 }
 
 func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
@@ -595,8 +593,6 @@ func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 		t.Fatalf("encode the answer past the bound: %v", err)
 	}
 	server := memory.start(t)
-	other := registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-	defer other.stop()
 	issue := server.createIssue(t, "Returned answers", spec.String())
 	askIDs := server.blockAsks(t, issue.Key, asks)
 	refusal := server.send(t, http.MethodPost, "/api/v1/asks/"+askIDs[0]+"/answer", "application/json", bytes.NewReader(tooLong), http.Header{"X-Dispatch-User": {"alice"}})
@@ -721,7 +717,7 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 				}
 				return issue
 			})
-			coldPeaks(t, shape.name, run, writes, false)
+			coldPeaks(t, shape.name, run, writes)
 		})
 	}
 }
@@ -893,7 +889,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 					return err
 				},
 			}
-			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
+			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, fullMargin)
 
 			alone, full := noMargin.peak, fullMargin.peak
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)

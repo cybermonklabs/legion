@@ -58,6 +58,7 @@ SHARED_FILES = {
     '.github/workflows/main-cache.yaml',
     CI_TOOLS,
     '.github/scripts/ci-build-and-test.sh',
+    '.github/scripts/ci-disk-floor.py',
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',

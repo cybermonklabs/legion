@@ -29,6 +29,7 @@ go_test(
         "ending_test.go",
         "grant_test.go",
         "main_test.go",
+        "memory_test.go",
         "question_test.go",
         "renew_test.go",
         "sources_test.go",
