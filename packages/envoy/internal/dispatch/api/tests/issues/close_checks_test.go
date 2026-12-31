@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,12 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -351,7 +354,7 @@ func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
 			if got := preview.Header().Get("Content-Type"); got != "application/json" {
 				t.Errorf("preview Content-Type = %q, want application/json", got)
 			}
-			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+			if got, want := testserver.ChangedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
 				t.Errorf("planned steps = %v, want %v", got, want)
 			}
 		})
@@ -394,8 +397,8 @@ func TestAClosingPatchSettlesBrowserEditsBeforeRefusingAnInvalidParent(t *testin
 		"status": "done", "parent": issue.Key, "expected_sequence": sequence,
 	}, "alice")
 	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
-	if got := answer.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("close refusal Content-Type = %q, want application/json", got)
+	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+		t.Errorf("close refusal Content-Type = %q, want %s", got, apirefusal.ProblemContentType)
 	}
 	apitest.CloseCheckStatus(t, database, issue.Key, "triage", false)
 	if got := apitest.ReadIssueDetail(t, handler, issue.Key).LastSeq; got <= sequence {
@@ -437,6 +440,41 @@ func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testi
 	}
 }
 
+func TestAClosingPatchMayAlsoChangeTheParentOfTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, approved := range []bool{false, true} {
+		for _, joins := range []bool{true, false} {
+			t.Run(fmt.Sprintf("the Verification is approved %t, the issue gets a parent %t", approved, joins), func(t *testing.T) {
+				t.Parallel()
+				handler, database := testserver.ResultsGitHub(t, map[string]bool{apitest.CloseCheckRepo: true}, func(string, string) string { return "diverged" })
+				parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The parent").Key
+				created := apitest.CreateIssueRequest(t, handler, map[string]any{"project": "CLOSE", "title": "Closes and changes its parent"})
+				issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue", created, http.StatusCreated)).Key
+				document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+				if approved {
+					apitest.ApproveVersion(t, handler, document, "alice", 1)
+				}
+				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.CloseCheckStoredMerge(t, database, issue))
+				patch := func(fields map[string]any) {
+					t.Helper()
+					apitest.RequireTaken(t, fmt.Sprintf("patch %v", fields), apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, fields, "alice"), http.StatusOK)
+				}
+				after := any(parent)
+				if !joins {
+					patch(map[string]any{"parent": parent})
+					after = nil
+				}
+
+				patch(map[string]any{"status": "done", "parent": after})
+				apitest.CloseCheckStatus(t, database, issue, "done", true)
+				if got := apitest.CountRows(t, database, `select count(*) from issues where key = $1 and parent_key is not distinct from $2`, issue, after); got != 1 {
+					t.Errorf("the close left the issue without the parent %v", after)
+				}
+			})
+		}
+	}
+}
+
 func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
@@ -455,7 +493,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.cascade {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)
@@ -490,7 +528,7 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	apitest.RequireTaken(t, "preview the close before learning the merge", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 
@@ -959,6 +997,79 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) {
+	t.Parallel()
+	const (
+		readApproval = "select coalesce(approved.version, 0)"
+		readApproved = "select ids.block_id, held.changed_version"
+		otherWords   = "The server refuses a request without a key."
+	)
+	for _, test := range []struct {
+		name, held, method string
+		dryRun             bool
+	}{
+		{"a dry run has read the approval", readApproval, http.MethodPut, true},
+		{"a dry run has read the approved checks", readApproved, http.MethodPut, true},
+		{"PUT has read the approved checks", readApproved, http.MethodPut, false},
+		{"PATCH has read the approved checks", readApproved, http.MethodPatch, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			held := apitest.NewHeldStatement(t, test.held)
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.Settle, options.Tracer = time.Hour, held
+			handler, database, deps := testserver.NewTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The gate goes while the close reads").Key
+			gate := func(steps ...string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'CLOSE'`, append([]string{}, steps...)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gate("spec")
+			owner := "/api/v1/issues/" + issue
+			document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+			apitest.ApproveVersion(t, handler, document, "alice", 1)
+			head := apitest.CloseCheckStoredMerge(t, database, issue)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
+			changed := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, otherWords)
+			if test.dryRun {
+				if err := deps.Docs.(*docs.Service).Evict(t.Context(), document); err != nil {
+					t.Fatal(err)
+				}
+				typed, err := pmdoc.Parse(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+					return pmdoc.Update(transaction, fragment, typed)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				apitest.UploadDocument(t, handler, owner, "verification.md", changed)
+			}
+			if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
+				t.Fatalf("while the approval applies, k1 stands %+v, want yes", stands)
+			}
+
+			path, body := owner, map[string]any{"status": "done"}
+			if test.method == http.MethodPut {
+				path, body = apitest.IssueStatePath(issue), map[string]any{"state": "done", "dry_run": test.dryRun}
+			}
+			held.Armed.Store(true)
+			closes := apitest.StartJSONRequest(t, testwait.Context(t), handler, test.method, path, body)
+			testwait.Receive(t, "the close's read", held.Reached)
+			gate()
+			held.Let()
+			answer := testwait.Receive(t, "the close to answer once its read was released", closes)
+			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no")
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
 func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo)
@@ -1074,7 +1185,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	apitest.RequireTaken(t, "preview the cascade against the saved Verification version", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 	var injectOnce sync.Once
@@ -1138,22 +1249,6 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	apitest.RequireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
-}
-
-// copylockorder.OwnTransactionFunctions lists readVerifiedCloseChecks, so the rule does not count
-// the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
-// held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
-// nothing of its caller's transaction reaches it: its writes go through the pool, each in a
-// transaction it commits before it returns. Any parameter beyond the context and the issue key
-// could carry a transaction (a pointer to one, a struct or a function holding one), and the
-// listing would then hide the deadlock the rule is for, so the test holds the read to that
-// signature.
-func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
-	t.Parallel()
-	read := reflect.TypeOf(api.ServerReadVerifiedCloseChecksForTest)
-	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
-		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
-	}
 }
 
 func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {

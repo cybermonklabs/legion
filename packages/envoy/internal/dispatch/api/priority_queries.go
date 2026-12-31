@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -29,6 +30,10 @@ const priorityClosedWindow = "7 days"
 const priorityNoneWritten = "No priority is live now, so the list is empty. Write one, then say which work advances it."
 
 var priorityProjectFilter = priorityProjectFilterOn("i")
+
+// noPriorityProject is the key of no project. A caller who sees none of the projects asked for is
+// read with it, since the filter takes an empty list as every project.
+const noPriorityProject = ""
 
 func priorityProjectFilterOn(issue string) string {
 	return `(cardinality($2::text[]) = 0 or ` + issue + `.project_key = any($2::text[]))`
@@ -89,8 +94,8 @@ var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts
 		) m
 		left join (
 			select a.issue_key, count(*) as total
-			from asks a
-			where a.state = 'open'
+			from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
+			where a.row_open
 			group by a.issue_key
 		) open_asks on open_asks.issue_key = m.issue_key
 		group by p.id, m.status
@@ -225,7 +230,25 @@ var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
 	select (select count(*) from unplaced),
 	       (select count(distinct key) from backlog_origins)`
 
+func seenPriorityProjects(ctx context.Context, asked []string) []string {
+	if !core.ViewerHidesRows(ctx) {
+		return asked
+	}
+	viewer, _ := core.ViewerFrom(ctx)
+	seen := viewer.Sees
+	if len(asked) > 0 {
+		seen = slices.DeleteFunc(slices.Clone(asked), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+	}
+	if len(seen) == 0 {
+		return []string{noPriorityProject}
+	}
+	return seen
+}
+
+// readPriorities counts and lists the work of the projects that the caller of ctx sees, and of the
+// named ones alone where projects names any.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
+	projects = seenPriorityProjects(ctx, projects)
 	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err

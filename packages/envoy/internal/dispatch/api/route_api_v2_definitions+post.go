@@ -47,8 +47,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"then reads agent.state none. The definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
-			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
-			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
+			"test model.",
 		Handler:     (&server{Server: s}).createDefinition,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
@@ -60,5 +60,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, core.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

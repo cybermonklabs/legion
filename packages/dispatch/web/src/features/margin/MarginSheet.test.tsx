@@ -58,7 +58,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         },
         composer: undefined,
         items: {
-          actionFailure: undefined,
+          actionFailures: new Map(),
           answeredAsksPending: false,
           arriving: false,
           commentsPending: false,
@@ -105,7 +105,6 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           closedByReader: () => false,
           closeThread: () => {},
           expanded: false,
-          reach: () => {},
           replySending: false,
           thread: undefined,
           toggle: () => {},
@@ -167,7 +166,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             turnedAway: false,
           },
           items: {
-            actionFailure: undefined,
+            actionFailures: new Map(),
             answeredAsksPending: false,
             arriving: false,
             commentsError: false,
@@ -221,7 +220,6 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             closedByReader: () => false,
             closeThread: () => {},
             expanded: true,
-            reach: () => {},
             replySending: false,
             thread: undefined,
             toggle: () => {},
@@ -312,7 +310,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             },
             composer: undefined,
             items: {
-              actionFailure: undefined,
+              actionFailures: new Map(),
               answeredAsksPending: false,
               arriving: false,
               commentsError: false,
@@ -367,7 +365,6 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
                 closed = true;
               },
               expanded: true,
-              reach: () => {},
               replySending: false,
               thread: {
                 anchor: root.anchor,
@@ -473,7 +470,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             },
             composer: undefined,
             items: {
-              actionFailure: undefined,
+              actionFailures: new Map(),
               answeredAsksPending: false,
               arriving: false,
               commentsError: false,
@@ -536,7 +533,6 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               closedByReader: () => false,
               closeThread: () => {},
               expanded: true,
-              reach: () => {},
               replySending: false,
               thread: undefined,
               toggle: () => {},
@@ -639,7 +635,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                 },
                 composer: undefined,
                 items: {
-                  actionFailure: undefined,
+                  actionFailures: new Map(),
                   answeredAsksPending: false,
                   arriving: false,
                   commentsError: false,
@@ -692,7 +688,6 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   closedByReader: () => false,
                   closeThread: () => {},
                   expanded: true,
-                  reach: () => {},
                   replySending: false,
                   thread: undefined,
                   toggle: () => {},

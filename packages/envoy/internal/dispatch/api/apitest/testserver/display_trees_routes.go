@@ -15,12 +15,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
@@ -83,11 +84,14 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				continue
 			}
 			readings++
+			// Each answer is decoded once and read at every path: a decode per path cost the
+			// walk about a tenth of its CPU (INFRA-9347).
+			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
 			if name == apitest.WorkflowStoredTextRead {
 				requireWorkflowTreeVariant(t, bare, carried, paths)
 			}
 			for _, path := range paths {
-				texts := readStoredTexts(t, carried, path)
+				texts := readStoredTexts(t, carriedAnswer, path)
 				if len(texts) > 0 {
 					held[path.At()] = true
 				}
@@ -95,7 +99,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				for _, text := range texts {
 					text.Check(t, name+" ("+variant.Name+")", path)
 				}
-				for _, bareText := range readStoredTexts(t, bare, path) {
+				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
 					if bareText.Tree != nil || len(bareText.Trees) != 0 {
 						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
 							name, variant.Name, path.TreeMember(), path.At(), bareText.Tree, bareText.Trees)
@@ -127,11 +131,11 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 		var varies bool
 		for _, line := range response.Header().Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
-				varies = varies || strings.EqualFold(strings.TrimSpace(field), core.DisplayTreesHeaderForTest)
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), texttrees.Header)
 			}
 		}
 		if !varies {
-			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), core.DisplayTreesHeaderForTest)
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), texttrees.Header)
 		}
 	}
 	plain := apitest.DecodeBody[map[string]any](t, bare)
@@ -173,7 +177,7 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
 	}
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if route.Method != http.MethodGet {
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("stored-text-%d", apitest.StoredTextReadings.Add(1)))
@@ -185,7 +189,7 @@ var pieceFields = map[reflect.Type]apitest.PieceField{
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
-		return core.ItemBodyBlockForTest(core.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node")))
+		return refs.ItemBodyBlock(refs.ReplyBlockOwner(apitest.MemberString(holder, "node")))
 	}},
 }
 
@@ -194,12 +198,19 @@ func isPiece(path apitest.StoredTextPath, holder map[string]any) bool {
 	return held && rule.Field == path.Entry.Field && rule.Of(holder)
 }
 
-func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+// decodedAnswer decodes an answer's body once, for readStoredTexts to read at each path. Nothing
+// that reads it writes to it.
+func decodedAnswer(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", apitest.CutBody(response.Body.String()), err)
 	}
+	return answer
+}
+
+func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+	t.Helper()
 	var places []apitest.StoredTextPlace
 	tree := func(holder map[string]any, member string) json.RawMessage {
 		raw, held := holder[member]

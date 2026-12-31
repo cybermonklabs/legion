@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -45,33 +46,32 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	unconfiguredToken := apitest.MintPersonalToken(t, unconfigured, "alice", apitest.ActingTokenName, nil).Token
 	code := map[string]any{"code": "ABCD-1234"}
 	for _, route := range []struct {
-		method, path     string
-		body             any
-		notesActingAgent bool
-		withoutBroker    string
+		method, path  string
+		body          any
+		withoutBroker string
 	}{
-		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
-		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
-		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
-		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/signins", nil, false, ""},
-		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
-		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
-		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
-		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
-		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, true, ""},
-		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
-		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
-		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
-		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
-		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
-		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
-		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/signins", nil, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, ""},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			logged := apitest.CaptureLog(t)
@@ -103,10 +103,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 			if len(lines) != 2 {
 				t.Fatalf("access log = %q, want one line per request", lines)
 			}
-			want := []string{"caller_kind=token", "caller=alice"}
-			if route.notesActingAgent {
-				want = []string{"caller_kind=session", "caller=" + apitest.ActingSession, "credential=token:alice"}
-			}
+			want := []string{"caller_kind=session", "caller=" + apitest.ActingSession, "credential=token:alice"}
 			for _, line := range lines {
 				apitest.Carries(t, line, want...)
 			}
@@ -176,9 +173,20 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	}
 }
 
-func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
+func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	t.Parallel()
-	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it at https://secrets.example.com/approve/rec1","approve_url":"https://secrets.example.com/approve/rec1"}`
+	const brokerWords = "decide it at https://secrets.example.com/approve/rec1"
+	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"` + brokerWords + `","approve_url":"https://secrets.example.com/approve/rec1"}`
+	type answer struct {
+		Code       string `json:"code"`
+		Error      string `json:"error"`
+		ApproveURL string `json:"approve_url"`
+	}
+	want := answer{
+		Code:       "DECIDE_ON_BROKER_PAGE",
+		Error:      "a secret request is decided only on the secrets broker's own page, not through Dispatch",
+		ApproveURL: "https://secrets.example.com/approve/rec1",
+	}
 	for _, action := range []string{"approve", "deny"} {
 		t.Run(action, func(t *testing.T) {
 			rig := apitest.NewFakeBrokerRig(t)
@@ -191,8 +199,11 @@ func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", response.Code, response.Body.String())
 			}
-			if response.Body.String() != refusal {
-				t.Fatalf("body = %s, want the broker's error body verbatim", response.Body.String())
+			if got := apitest.DecodeBody[answer](t, response); got != want {
+				t.Fatalf("body = %s, want %+v", response.Body.String(), want)
+			}
+			if strings.Contains(response.Body.String(), brokerWords) {
+				t.Fatalf("body = %s, holds the broker's words", response.Body.String())
 			}
 		})
 	}
@@ -214,9 +225,12 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
-			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
-				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
-					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
+			var answered map[string]any
+			_ = json.Unmarshal(response.Body.Bytes(), &answered)
+			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]}
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || !maps.Equal(answered, want) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and %v",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, want)
 			}
 		})
 	}

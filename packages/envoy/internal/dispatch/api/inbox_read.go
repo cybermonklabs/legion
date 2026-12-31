@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -39,7 +40,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -381,7 +382,7 @@ func (s *server) markInboxReadUnder(
 //
 // Six writers write a node only because a run asked them to name what they changed: an issue's
 // own field write made for a run (writeIssue, the write core the PATCH and each step of a status
-// change run), an edit of an ask's or a comment's words made for one (editAsk, editComment), and
+// change run), an edit of an ask's or a comment's words made for one (asks.Reword, editComment), and
 // an edit or a delete of an issue message or a delete of a comment made for one (editMessage,
 // deleteMessage, deleteComment). Each takes its owner's lock first - for writeIssue the issue's
 // owner lock, which it takes itself before it reads the issue (lockPatchOwners, or
@@ -432,8 +433,8 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			events = append(events, core.ProjectOwner(project).Event(
-				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+			events = append(events, model.UserThreadStateUpdated.New(
+				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}
@@ -564,7 +565,7 @@ func readInboxAgentRows(
 
 func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
-	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
+	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
 	documents := make([]store.Owner, 0, len(read.documents))
 	for _, document := range read.documents {

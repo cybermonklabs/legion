@@ -5,15 +5,12 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_open_asks = dispatchToolEntry{
-	next: &tool_dispatch_answers,
-	tool: DispatchTool{
-		Name:        "dispatch_open_asks",
-		Description: "List open asks by whose turn it is. Each group lists higher priority first, then older asks first. Check this list before reporting that you need a person's reply. Without --project, it lists only this session's own asks.",
-		Arguments: []ToolField{
-			{Name: "project", Kind: ToolFieldString, Description: "List all open asks on this project's issues and documents, regardless of author."},
-			{Name: "as_of", Kind: ToolFieldString, Description: "Read at a past RFC 3339 time, such as 2026-11-10T12:00:00Z. List the asks open at that time and measure their age from that time. The first line, \"Left out at <time>:\", lists what the read omitted or Dispatch could not supply. A credential restricted to one historical time always reads at that time, even without --as-of."},
-		},
-		Example: json.RawMessage("{}"),
+var _ = declareTool(5500, DispatchTool{
+	Name:        "dispatch_open_asks",
+	Description: "List open asks by whose turn it is. Each group lists higher priority first, then older asks first. Check this list before reporting that you need a person's reply. Without --project, it lists only this session's own asks.",
+	Arguments: []ToolField{
+		{Name: "project", Kind: ToolFieldString, Description: "List all open asks on this project's issues and documents, regardless of author."},
+		{Name: "as_of", Kind: ToolFieldString, Description: "Read at a past RFC 3339 time, such as 2026-11-10T12:00:00Z. List the asks open at that time and measure their age from that time. The first line, \"Left out at <time>:\", lists what the read omitted or Dispatch could not supply. A credential restricted to one historical time always reads at that time, even without --as-of."},
 	},
-}
+	Example: json.RawMessage("{}"),
+})

@@ -145,7 +145,7 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
 func validBlockContentRule(rule BlockContentRule) bool {
@@ -492,24 +492,22 @@ func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().writesDefault(typ.Name, attr)
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
-		if _, present := attrs[attr.Name]; present {
+		if _, present := attrs[attr.Name]; present || !m.writesDefault(typ.Name, attr) {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
-			if attrs == nil {
-				attrs = make(BlockValues, len(typ.Attributes))
-			}
-			attrs[attr.Name] = value
+		if attrs == nil {
+			attrs = make(BlockValues, len(typ.Attributes))
 		}
+		attrs[attr.Name] = cloneSchemaValue(attr.Default)
 	}
 	return attrs
 }

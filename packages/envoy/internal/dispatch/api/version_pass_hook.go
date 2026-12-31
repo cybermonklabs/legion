@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -9,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type versionPassHookAnswer struct {
@@ -24,12 +26,12 @@ type versionPassHookAnswer struct {
 func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 
 func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
-	ctx := poolguard.WithTransactionTracking(r.Context())
+	ctx := r.Context()
 	pool := s.Deps.Store.Pool
 	var answer versionPassHookAnswer
 	var failed []string
 	for {
-		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.Log())
+		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, store.ExecLockWait, versions.DefaultPassLimits, s.Log())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -40,9 +42,9 @@ func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 		answer.Skipped += report.Skipped
 		answer.Failed += report.Failed
 		failed = append(failed, report.FailedArtifacts...)
-		var swept bool
-		if err := pool.QueryRow(ctx, `select finished_at is not null from artifact_version_pass_sweep`).Scan(&swept); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("read whether the version pass's sweep has finished: %w", err))
+		swept, err := versions.SweepFinished(ctx, pool)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if report.OwedLeft == 0 && swept {

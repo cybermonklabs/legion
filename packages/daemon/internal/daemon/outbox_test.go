@@ -151,6 +151,10 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
+	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
+	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
+	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -159,9 +163,12 @@ func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispat
 func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+func (d *outboxDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if d.issueRead != nil {
 		d.issueRead()
+	}
+	if d.issueRow != nil && d.getErr == nil {
+		return d.issueRow(ctx, key)
 	}
 	return d.issue, d.getErr
 }
@@ -170,11 +177,14 @@ func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Is
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
+func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	if d.statusApplied {
 		d.issue.Status = status
 		d.issue.LastSeq++
+	}
+	if d.statusWritten != nil && d.statusErr == nil {
+		return d.statusWritten(issue, status)
 	}
 	return dispatch.Issue{}, d.statusErr
 }
@@ -4311,6 +4321,12 @@ func (p *outboxPublisher) record(published outboxPublish) error {
 	return p.err
 }
 
+func (p *outboxPublisher) answers(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.err = err
+}
+
 func (p *outboxPublisher) publishes() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -4394,6 +4410,10 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), request.StateDir), relay.Line
 	return a.provision(ctx, request)
+}
+
+func (outboxActs) ProvisionTask(context.Context, string, workspace.Workspace, runtime.TaskWorktree, sync.Locker, reviewOrigin, paneuser.Lines) (string, error) {
+	return "", errors.New("the outbox fixture has no task workspace")
 }
 
 func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {

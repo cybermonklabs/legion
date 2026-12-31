@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -60,18 +62,18 @@ func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
 type workflowAskRead struct {
 	workflowstore.WorkflowAsk
 	QuestionTree displaymodel.DisplayTree            `json:"question_tree,omitempty"`
-	Options      []core.AskOptionRead                `json:"options" nullable:"false"`
+	Options      []displaymodel.AskOptionRead        `json:"options" nullable:"false"`
 	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
 	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
 }
 
-func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *core.DisplayTreeReader) {
+func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *texttrees.Reader) {
 	a.WorkflowAsk = ask
-	a.Options = core.AskOptionReads(ask.Options)
-	core.RegisterAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
-		return core.AskWordingTreeField(&a.QuestionTree, a.Options, text)
+	a.Options = texttrees.AskOptions(ask.Options)
+	texttrees.RegisterAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
+		return texttrees.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
-	a.Answer = core.NewAskAnswerWithTree(ask.Answer, reader)
+	a.Answer = texttrees.NewAskAnswer(ask.Answer, reader)
 	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
@@ -103,7 +105,7 @@ type workflowWaitRead struct {
 	Resolution *displaymodel.AskResolutionWithTree `json:"resolution"`
 }
 
-func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *core.DisplayTreeReader) workflowPeopleRead {
+func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttrees.Reader) workflowPeopleRead {
 	read := workflowPeopleRead{
 		WorkflowPeople: people,
 		Approvals:      make([]workflowApprovalRead, len(people.Approvals)),
@@ -124,7 +126,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *core.Dis
 	for index, wait := range people.Waits {
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
-			Answer:       core.NewAskAnswerWithTree(wait.Answer, reader),
+			Answer:       texttrees.NewAskAnswer(wait.Answer, reader),
 			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
@@ -140,13 +142,15 @@ func readWorkflowPeopleFor(ctx context.Context, q core.Queryer, issue string, ca
 	}
 	var person string
 	if caller.Credential.IsPerson() {
-		person = core.DirectPersonLogin(caller)
+		person = threads.DirectLogin(caller)
 	}
 	session := core.WorkflowPeopleSession(caller)
 	var issueRoleRoute string
 	var architect bool
 	if session != "" {
+		stop := core.AuthTimeOf(ctx).Span()
 		role, err := core.ReadIssueActorRole(ctx, q, issue, caller)
+		stop()
 		if err != nil {
 			return workflowstore.WorkflowPeople{}, err
 		}
@@ -278,7 +282,7 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	}
 	ask, err := readWorkflowAsk(ctx, tx, writer.issue, input.AskID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = core.AskNotFoundV2(input.AskID)
+		err = askroutes.NoAsk(input.AskID)
 	}
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
@@ -289,11 +293,8 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.State == "resolved" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.AskNotOpen, "the ask was closed before the declaration")
 	}
-	payload := map[string]any{"wait_id": writer.id, "ask_id": input.AskID, "ask_revision": input.AskRevision}
-	if deadline != nil {
-		payload["deadline"] = deadline
-	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(writer.issue).Event("workflow.wait.declared", writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor,
+		model.WorkflowWaitDeclaredEventPayload{WaitID: writer.id, AskID: input.AskID, AskRevision: input.AskRevision, Deadline: deadline}))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
@@ -342,17 +343,17 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
-	payload := map[string]any{"wait_id": writer.id, "disposition": input.Disposition}
+	payload := model.WorkflowWaitAcknowledgedEventPayload{WaitID: writer.id, Disposition: input.Disposition}
 	if input.DeadlineEvent > 0 {
 		if held.Declared == nil || held.Declared.ID != input.DeadlineEvent || held.Deadline == nil || held.Answered != nil || s.Clock().Now().Before(*held.Deadline) {
 			return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration does not match a due deadline for this wait")
 		}
-		payload["deadline_event_id"] = input.DeadlineEvent
+		payload.DeadlineEventID = input.DeadlineEvent
 	} else {
 		if held.Answered == nil || held.Answered.ID != input.AnswerEvent {
 			return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the answer event does not match the event owed by this wait")
 		}
-		payload["answer_event_id"] = input.AnswerEvent
+		payload.AnswerEventID = input.AnswerEvent
 	}
 	if held.AcknowledgedEventID != nil {
 		if held.Disposition == input.Disposition {
@@ -363,7 +364,7 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if !held.Current && input.Disposition != "superseded" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration is no longer current")
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(writer.issue).Event("workflow.wait.acknowledged", writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
