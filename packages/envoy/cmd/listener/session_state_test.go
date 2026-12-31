@@ -499,3 +499,68 @@ func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) 
 		}
 	}
 }
+
+type round3ListClock struct {
+	clock.Timeouts
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (c *round3ListClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.once.Do(func() {
+		close(c.entered)
+		<-c.release
+	})
+	return c.Timeouts.WithTimeout(ctx, d)
+}
+
+func TestRound3SessionListSnapshotSurvivesRegistrationAndDeparture(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for _, id := range []string{"ses_leaving", "ses_staying"} {
+		register(t, d, id, session.SessionEntry{MachineID: "box"})
+	}
+	awaitSessionCopy(t, d, "ses_leaving", "ses_staying")
+	resume, release := newRelease(t)
+	pause := &round3ListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/sessions", sessionsHandler(pause, d.registry, d.sessions, nil, nil))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	defer release()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type readResult struct {
+		response *http.Response
+		err      error
+	}
+	answered := make(chan readResult, 1)
+	go func() {
+		response, err := server.Client().Do(request)
+		answered <- readResult{response, err}
+	}()
+	testwait.Receive(t, "the list request to reach the visibility timeout after reading the session copy", pause.entered)
+	if err := d.sessions.Delete(testwait.Context(t), "ses_leaving"); err != nil {
+		t.Fatal(err)
+	}
+	register(t, d, "ses_new", session.SessionEntry{MachineID: "box"})
+	awaitSessionCopy(t, d, "ses_new", "ses_staying")
+	release()
+	before := testwait.Receive(t, "the original list request to answer", answered)
+	if before.err != nil {
+		t.Fatal(before.err)
+	}
+	check := func(response *http.Response, want []string) {
+		t.Helper()
+		page := sessionPageOf(t, response, "/v1/sessions")
+		if !slices.Equal(page.ids, want) || page.total != noTotal || page.next != "" {
+			t.Fatalf("rows=%v, total=%d, Link=%q; want %v and neither header", page.ids, page.total, page.next, want)
+		}
+		t.Logf("rows=%v, no Envoy-Total or Link", page.ids)
+	}
+	check(before.response, []string{"ses_leaving", "ses_staying"})
+	check(getSessions(t, server, "/v1/sessions"), []string{"ses_new", "ses_staying"})
+}
