@@ -671,6 +671,12 @@ func (b *liveDispatch) serveRunReport(issue string, w http.ResponseWriter, req *
 	answer := json.NewEncoder(w)
 	missing := func() { answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no matching report or launch") }
 	switch {
+	case req.Method == http.MethodPut && route == "reports" && b.taskWork[issue] != nil && b.taskWork[issue].attempt(run) != nil:
+		// Dispatch checks a task attempt's launch on this route, records its task decision and appends the report's
+		// events (envoy api/workflow_reports.go:983-1169 acceptRunReport), which submitRunReport does not model: the
+		// board stands a task's report only through reportTask.
+		b.t.Errorf("Dispatch request = report of the task attempt %s of %s, which this board stands only through reportTask", run, issue)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case req.Method == http.MethodPut && route == "reports":
 		b.submitRunReport(issue, run, runPath, w, req)
 	case req.Method == http.MethodGet && (route == "report" || strings.HasPrefix(route, "reports/")):
