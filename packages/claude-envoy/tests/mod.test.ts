@@ -958,7 +958,7 @@ test("a person's row stored after its turn started is pointed at when that turn'
     },
     async (e) => ({ text: e.answer }),
   )
-  await until("the pointer submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the pointer submit to be in flight", () => holdNextPrompt === undefined)
 
   const writing = message(words, undefined, "person")
   await turnStart(engine, { text: "go", turnId: "turn-pointer" }, async (e) => ({
@@ -973,7 +973,7 @@ test("a person's row stored after its turn started is pointed at when that turn'
     async (e) => ({ text: e.answer }),
   )
 
-  await until("the prompt at the person's unread row", () => submits.length === sent + 2)
+  await waitUntil("the prompt at the person's unread row", () => submits.length === sent + 2)
   expect(promptLike(submits[sent + 1]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "person", messageId: MESSAGE, text: words }])),
   )
