@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -402,7 +403,10 @@ func (s *Server) RunRelatedCheck(
 	keyword := make(chan relatedStage, 1)
 	s.GoReadWorker(func() {
 		var stage relatedStage
-		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+		drainStarted := time.Now()
+		stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx)
+		accesslog.TimingOf(keywordCtx).AddIssueSearch(accesslog.IssueRelatedDrain, time.Since(drainStarted))
+		if stage.err != nil {
 			pick.chose(relatedTerms{}, stage.err)
 		} else {
 			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.Text, input.Title, exclusion, excluded, input.Trees, pick)
@@ -449,7 +453,9 @@ func (s *Server) RunRelatedCheck(
 		}
 		meaning = make(chan relatedStage, 1)
 		s.GoReadWorker(func() {
+			meaningStarted := time.Now()
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.embedding, viewer, pick, excluded, input.Trees)
+			accesslog.TimingOf(meaningRead).AddIssueSearch(accesslog.IssueRelatedMeaning, time.Since(meaningStarted))
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -740,7 +746,10 @@ func (s *Server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
+	timing := accesslog.TimingOf(ctx)
+	termsStarted := time.Now()
 	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, viewer, dropUnheldTerms)
+	timing.AddIssueSearch(accesslog.IssueRelatedTerms, time.Since(termsStarted))
 	pick.chose(picked, err)
 	switch {
 	case err != nil:
@@ -748,6 +757,8 @@ func (s *Server) relatedKeywordSearch(
 	case len(picked.Terms) == 0:
 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
 	}
+	candidatesStarted := time.Now()
+	defer func() { timing.AddIssueSearch(accesslog.IssueRelatedCandidates, time.Since(candidatesStarted)) }()
 	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
 	pick.found(matches, err)
 	if err != nil {

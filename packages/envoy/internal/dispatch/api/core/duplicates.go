@@ -358,8 +358,12 @@ func (s *Server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	if err := s.DrainSearchItemsBeforeSearch(ctx); err != nil {
-		return nil, err
+	timing := accesslog.TimingOf(ctx)
+	drainStarted := time.Now()
+	drainErr := s.DrainSearchItemsBeforeSearch(ctx)
+	timing.AddIssueSearch(accesslog.IssueNearDrain, time.Since(drainStarted))
+	if drainErr != nil {
+		return nil, drainErr
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -382,10 +386,14 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = NearCopyStageTerms
+	termsStarted := time.Now()
 	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, viewer, priceUnheldTerms)
+	timing.AddIssueSearch(accesslog.IssueNearTerms, time.Since(termsStarted))
 	if err != nil {
 		return nil, err
 	}
+	candidatesStarted := time.Now()
+	defer func() { timing.AddIssueSearch(accesslog.IssueNearCandidates, time.Since(candidatesStarted)) }()
 	stage = NearCopyStageKeys
 	keyLexemes, err := duplicateKeyLexemes(ctx, tx, project)
 	if err != nil {

@@ -282,6 +282,7 @@ type Timing struct {
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
+	issueSearch [issueSearchPhaseCount]atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -293,6 +294,37 @@ func TimingOf(ctx context.Context) *Timing {
 		return nil
 	}
 	return &rec.timing
+}
+
+// IssueSearchPhase names an observed part of either search an issue create makes.
+type IssueSearchPhase int
+
+const (
+	IssueNearDrain IssueSearchPhase = iota
+	IssueNearTerms
+	IssueNearCandidates
+	IssueRelatedDrain
+	IssueRelatedTerms
+	IssueRelatedCandidates
+	IssueRelatedMeaning
+	issueSearchPhaseCount
+)
+
+var issueSearchFields = [issueSearchPhaseCount]string{
+	IssueNearDrain:         "issue_search_near_drain_us",
+	IssueNearTerms:         "issue_search_near_terms_us",
+	IssueNearCandidates:    "issue_search_near_candidates_us",
+	IssueRelatedDrain:      "issue_search_related_drain_us",
+	IssueRelatedTerms:      "issue_search_related_terms_us",
+	IssueRelatedCandidates: "issue_search_related_candidates_us",
+	IssueRelatedMeaning:    "issue_search_related_meaning_us",
+}
+
+// AddIssueSearch records elapsed wall time for one request-local search phase.
+func (t *Timing) AddIssueSearch(phase IssueSearchPhase, elapsed time.Duration) {
+	if t != nil {
+		t.issueSearch[phase].Add(int64(elapsed))
+	}
 }
 
 // AddDatabase adds one send to the database: spent, from its send to its end, and statements, how
@@ -1962,6 +1994,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "", "")
 	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS, fieldRelatedEmbedMS)
+	if r.Method == http.MethodPost && (rec.route == "/api/v1/issues" || rec.route == "/api/v2/issues") {
+		for phase, name := range issueSearchFields {
+			if elapsed := time.Duration(rec.timing.issueSearch[phase].Load()); elapsed > 0 {
+				attrs = append(attrs, slog.Int64(name, elapsed.Microseconds()))
+			}
+		}
+	}
 	if ciHeadsSet {
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
