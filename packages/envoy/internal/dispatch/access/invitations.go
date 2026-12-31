@@ -17,13 +17,19 @@ func (e *InvitationReadError) Error() string { return e.Err.Error() }
 func (e *InvitationReadError) Unwrap() error { return e.Err }
 
 // A new listing must not revive a link from an earlier invitation. Keep its refusal distinct
-// from an unknown token, including for a ceremony that started before the withdrawal.
+// from an unknown token, including for a ceremony that started before the withdrawal. It takes
+// the rows it withdraws as a lock wait (store.ExecLockWait): an enrollment holds its link's row
+// from its settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits past
+// the role's default statement_timeout.
 func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 	if err := store.LockPasskeyLinks(ctx, tx, email); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true
-		where email = $1 and used_at is null and not withdrawn and not `+PersonDirectlyListedSQL("$1"), email); err != nil {
+	unlisted := `email = $1 and used_at is null and not withdrawn and not ` + PersonDirectlyListedSQL("$1")
+	if err := store.ExecLockWait(ctx, tx, `select 1 from passkey_links where `+unlisted+` for update`, email); err != nil {
+		return fmt.Errorf("lock unused enrollment links: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true where `+unlisted, email); err != nil {
 		return fmt.Errorf("withdraw unused enrollment links: %w", err)
 	}
 	return nil

@@ -144,11 +144,17 @@ func LockPasskeyLinks(ctx context.Context, tx pgx.Tx, login string) error {
 
 // MakeLinkTx replaces every unused link of email and returns the new link's database-clock
 // timestamps. tokenHash is the SHA-256 of 32 random bytes; the token itself is never stored.
-// The caller must recheck the invitation before committing the transaction.
+// The caller must recheck the invitation before committing the transaction. It takes the unused
+// links' rows as a lock wait (ExecLockWait) before it ends them: an enrollment holds its link's row
+// from its settlement (LockPasskeyLink) through the person's sessions' lock, which waits past the
+// role's default statement_timeout.
 func MakeLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email, madeBy string) (madeAt, expiresAt time.Time, err error) {
 	login := fold.Login(email)
 	if err := LockPasskeyLinks(ctx, tx, login); err != nil {
 		return time.Time{}, time.Time{}, err
+	}
+	if err := ExecLockWait(ctx, tx, `select 1 from passkey_links where email = $1 and used_at is null for update`, login); err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("lock the person's earlier links: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `delete from passkey_links where email = $1 and used_at is null`, login); err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("end the person's earlier links: %w", err)
