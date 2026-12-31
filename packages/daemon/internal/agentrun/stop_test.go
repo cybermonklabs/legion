@@ -573,6 +573,10 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 			after: func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
 			ends:  []launcherwire.EndReason{stopped, stopped},
 		},
+		"Claude Code takes the stopped message and asks the model nothing": {
+			after: func(message said) []map[string]any { return append(message.begins()[:3], claudeRests) },
+			ends:  []launcherwire.EndReason{stopped, stopped},
+		},
 		"the stopped message ends with an error of the model": {
 			after: func(message said) []map[string]any { return append(message.begins(), message.fails(3), claudeRests) },
 			ends:  []launcherwire.EndReason{stopped, stopped},

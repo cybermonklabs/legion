@@ -143,7 +143,8 @@ func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
 			return turn.Reply("OK")
 		}
 		r.launch()
-		r.turn("m1", "Do it.").next()
+		r.turn("m1", "Do it.")
+		pass(time.Millisecond)
 		stopped := r.running()
 		r.stopTurn(stopped)
 		<-program.reached

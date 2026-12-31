@@ -98,6 +98,9 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.settled {
+			t.result.Reason = launcherwire.EndReasonStopped
+		}
 	}
 	t.ending = t.result
 }
