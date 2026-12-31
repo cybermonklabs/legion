@@ -38,6 +38,21 @@ func barRunReply(t *testing.T, as http.Handler, run string) string {
 	return apitest.DecodeBody[struct{ Reply string }](t, res).Reply
 }
 
+func requireRunWithheld(t *testing.T, what string, read func(path string) *httptest.ResponseRecorder) {
+	t.Helper()
+	for _, path := range []string{"", "/events"} {
+		if res := read(path); res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), apicode.GoingRunNotFound.Name()) {
+			t.Errorf("%s reads GET %s of the run: %d %s, want 404 %s", what, path, res.Code, res.Body, apicode.GoingRunNotFound.Name())
+		}
+	}
+}
+
+func readRunAs(t *testing.T, as http.Handler, run string) func(path string) *httptest.ResponseRecorder {
+	return func(path string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, as, http.MethodGet, apitest.CommandBarRuns+"/"+run+path, nil, "")
+	}
+}
+
 func barRunEnds(t *testing.T, as http.Handler, run string) string {
 	t.Helper()
 	return testwait.Until(t, "the run to end", func() (string, bool) {
@@ -190,12 +205,7 @@ func TestATokenHearsOnlyARunWhoseSourcesTheTokenReads(t *testing.T) {
 		t.Fatalf("alice's browser hears:\n%s\nwant the answer", browser)
 	}
 	for name, run := range map[string]string{"an answer from VAULT": vault, "an answer that follows one from VAULT": after} {
-		if limited := barRunSays(t, token, run); strings.Contains(limited, apitest.HarbourCode) || strings.Contains(limited, "VAULT") || !strings.Contains(limited, core.GoingWordsHiddenForTest) {
-			t.Errorf("a token for %s alone hears %s:\n%s", apitest.CommandWitnessProject, name, limited)
-		}
-		if reply := barRunReply(t, token, run); reply != core.GoingWordsHiddenForTest {
-			t.Errorf("a token for %s alone reads %s as %q", apitest.CommandWitnessProject, name, reply)
-		}
+		requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone, of "+name, readRunAs(t, token, run))
 	}
 	if limited := barRunSays(t, token, ferry); !strings.Contains(limited, "on its way") || strings.Contains(limited, core.GoingWordsHiddenForTest) {
 		t.Errorf("a token for %s alone hears an answer from %s as:\n%s\nwant it whole", apitest.CommandWitnessProject, apitest.CommandWitnessProject, limited)
@@ -273,17 +283,12 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 			`update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text)) where run_id = $1::uuid and name = 'end'`, id, reason)
 		paths[run.name] = path
 	}
-	check := func(reader string, handler http.Handler, token string, sees bool) {
+	check := func(reader string, handler http.Handler, sees bool) {
 		t.Helper()
 		for name, path := range paths {
-			var res *httptest.ResponseRecorder
-			if token == "" {
-				res = apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
-			} else {
-				res = apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token)
-			}
+			res := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
 			apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-			run, told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res), replayEvents(t, handler, path, token, "")
+			run, told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res), replayEvents(t, handler, path, "")
 			named := nowhere
 			if name == "names a hidden issue" {
 				named = private
@@ -305,10 +310,14 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 			}
 		}
 	}
-	check("control: alice", w.Alice, "", true)
-	check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, false)
+	check("control: alice", w.Alice, true)
+	for name, path := range paths {
+		requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone, of the run that "+name, func(suffix string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, w.Handler, http.MethodGet, path+suffix, nil, token)
+		})
+	}
 	w.LeaveVault(t, private)
-	check("alice, who lost VAULT,", w.Alice, "", false)
+	check("alice, who lost VAULT,", w.Alice, false)
 }
 
 func plainEvents(t *testing.T, told []string) []string {

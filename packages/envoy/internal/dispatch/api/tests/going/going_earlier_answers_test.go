@@ -120,7 +120,7 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	}
 }
 
-func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
+func TestATokenFollowsUpNoRunThatItMayNotRead(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
@@ -129,8 +129,15 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 	c := w.Converse(t, w.Alice)
 	c.Ask(t, "harbour code east gate", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	c.RequireEarlierAnswer(t, "from alice's browser", true)
-	c.As = w.TokenFor(t, apitest.CommandWitnessProject)
-	c.RequireEarlierAnswer(t, "through a token for "+apitest.CommandWitnessProject+" alone", false)
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+	res := apitest.DispatchRequest(t, w.TokenFor(t, apitest.CommandWitnessProject), http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: c.Last}, "")
+	if res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), "GOING_RUN_NOT_FOUND") || strings.Contains(res.Body.String(), apitest.HarbourCode) {
+		t.Errorf("a token for %s alone follows up alice's run: %d %s, want 404 GOING_RUN_NOT_FOUND", apitest.CommandWitnessProject, res.Code, res.Body)
+	}
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began for a token that may not read the run it follows", after-before)
+	}
 }
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {

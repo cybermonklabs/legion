@@ -93,7 +93,7 @@ func TestEachReadShowsWhenItStartsAndAgainWhenItEnds(t *testing.T) {
 		State string `json:"state"`
 	}
 	var calls []call
-	for _, event := range replayEvents(t, w.Bob, apitest.CommandBarRuns+"/"+id, "", "") {
+	for _, event := range replayEvents(t, w.Bob, apitest.CommandBarRuns+"/"+id, "") {
 		if strings.Contains(event, vault) {
 			t.Errorf("bob, who may not see %s, is shown %q", vault, event)
 		}

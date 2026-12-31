@@ -74,16 +74,16 @@ func TestATokenHearsNoRunWithoutSourcesThatNamesAProjectItDoesNotRead(t *testing
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	c := w.Converse(t, w.Alice)
+	c := w.Converse(t, w.TokenFor(t, apitest.CommandWitnessProject))
 	c.Ask(t, "what is the harbour code", "VAULT-1 says the harbour code is "+apitest.HarbourCode+".", &apitest.ScriptedDecisions{})
 	if _, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, c.Last); err != nil {
 		t.Fatal(err)
 	}
 	if says := barRunSays(t, w.Alice, c.Last); !strings.Contains(says, apitest.HarbourCode) {
-		t.Fatalf("alice reads VAULT, and her run says:\n%s\nwant its answer", says)
+		t.Fatalf("alice reads VAULT at her sign-in, and her token's run says:\n%s\nwant its answer", says)
 	}
-	if says := barRunSays(t, w.TokenFor(t, apitest.CommandWitnessProject), c.Last); strings.Contains(says, apitest.HarbourCode) {
-		t.Errorf("a token of %s alone hears a run that names VAULT-1:\n%s", apitest.CommandWitnessProject, says)
+	if says := barRunSays(t, c.As, c.Last); strings.Contains(says, apitest.HarbourCode) {
+		t.Errorf("the token of %s alone that asked the run hears it name VAULT-1:\n%s", apitest.CommandWitnessProject, says)
 	}
 }
 

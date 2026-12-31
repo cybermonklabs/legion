@@ -70,9 +70,9 @@ func TestARowEventNamesNoIssueThatAReaderOfTheRunMayNotSee(t *testing.T) {
 	}
 	token := w.FerryToken(t)
 	apitest.RequireCommandStatus(t, "control: the token cannot read "+private, apitest.AgentRequest(t, w.Handler, http.MethodGet, "/api/v2/issues/"+private, nil, token), http.StatusNotFound)
-	if events := apitest.AgentRequest(t, w.Handler, http.MethodGet, path+"/events", nil, token); events.Code != http.StatusOK || strings.Contains(events.Body.String(), private) {
-		t.Errorf("a token for %s alone reads the events with %d, and they name %s:\n%s", apitest.CommandWitnessProject, events.Code, private, events.Body)
-	}
+	requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone", func(suffix string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, w.Handler, http.MethodGet, path+suffix, nil, token)
+	})
 	w.LeaveVault(t, private)
 	if events := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, ""); strings.Contains(events.Body.String(), private) {
 		t.Errorf("after alice lost VAULT the events still name %s:\n%s", private, events.Body)
@@ -128,13 +128,9 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 				if got := read(name, apitest.DispatchRequest(t, w.Alice, http.MethodGet, paths[name], nil, "")); got != reply {
 					t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
 				}
-				want := tc.hidden
-				if name == "the issue it was asked of" || tc.madeFrom == nil && name == "a project" {
-					want = reply
-				}
-				if got := read(name, apitest.AgentRequest(t, w.Handler, http.MethodGet, paths[name], nil, token)); got != want {
-					t.Errorf("%s: a token for %s alone reads the reply %q, want %q", name, apitest.CommandWitnessProject, got, want)
-				}
+				requireRunWithheld(t, name+": a token for "+apitest.CommandWitnessProject+" alone", func(suffix string) *httptest.ResponseRecorder {
+					return apitest.AgentRequest(t, w.Handler, http.MethodGet, paths[name]+suffix, nil, token)
+				})
 			}
 			w.LeaveVault(t, private)
 			for name, reply := range replies {

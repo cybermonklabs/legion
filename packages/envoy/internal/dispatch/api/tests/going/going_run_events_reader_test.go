@@ -39,12 +39,9 @@ func replyFrame(t *testing.T, words string) goingrun.Frame {
 	return goingrun.Frame{Name: "reply", Data: apitest.CommandJSON(t, map[string]string{"text": words})}
 }
 
-func replayEvents(t *testing.T, handler http.Handler, path, token, cursor string) []string {
+func replayEvents(t *testing.T, handler http.Handler, path, cursor string) []string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path+"/events", nil)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
 	req.Header.Set("Last-Event-ID", cursor)
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
@@ -64,22 +61,20 @@ func TestAReplayOfARunNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 		calledFrame(t, "Read the sub-issues of "+issue), replyFrame(t, "I found nothing to change on "+private+". What should be different?"))
 	w.Stop(t, path)
 
-	whole := replayEvents(t, w.Alice, path, "", "")
+	whole := replayEvents(t, w.Alice, path, "")
 	if len(whole) != 6 || !strings.HasPrefix(whole[5], "end ") {
 		t.Fatalf("control: alice reads the events %q, want the five that were stored and the end", whole)
 	}
 	seen := []string{whole[0], whole[2], whole[3], whole[5]}
-	check := func(reader string, handler http.Handler, token string) {
-		t.Helper()
-		for cursor, want := range map[string][]string{"": seen, "1": seen[1:], "2": seen[1:], "4": seen[3:]} {
-			if told := replayEvents(t, handler, path, token, cursor); !slices.Equal(told, want) {
-				t.Errorf("%s replays after event %q\n%q\nwant\n%q", reader, cursor, told, want)
-			}
+	requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone", func(suffix string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, w.Handler, http.MethodGet, path+suffix, nil, token)
+	})
+	w.LeaveVault(t, private)
+	for cursor, want := range map[string][]string{"": seen, "1": seen[1:], "2": seen[1:], "4": seen[3:]} {
+		if told := replayEvents(t, w.Alice, path, cursor); !slices.Equal(told, want) {
+			t.Errorf("alice, who lost VAULT, replays after event %q\n%q\nwant\n%q", cursor, told, want)
 		}
 	}
-	check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token)
-	w.LeaveVault(t, private)
-	check("alice, who lost VAULT,", w.Alice, "")
 }
 
 func TestAnOpenStreamNamesNoIssueOfAProjectThatItsReaderLost(t *testing.T) {
@@ -169,7 +164,7 @@ func TestAReplayJudgesABatchOfEventsInTheSameStatementsHoweverManyItHolds(t *tes
 		w.Tell(t, path, frames...)
 		w.Stop(t, path)
 		before := sent()
-		if told := replayEvents(t, w.Alice, path, "", ""); len(told) != events+1 {
+		if told := replayEvents(t, w.Alice, path, ""); len(told) != events+1 {
 			t.Fatalf("control: the replay tells %d events, want %d", len(told), events+1)
 		}
 		return sent() - before
@@ -201,34 +196,32 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 		w.Stop(t, path)
 		paths[reply] = path
 	}
-	check := func(reader string, handler http.Handler, token string, released func(string) bool) {
+	check := func(reader string, handler http.Handler, released func(string) bool) {
 		t.Helper()
 		for reply, path := range paths {
 			want := ""
 			if released(reply) {
 				want = reply
 			}
-			var res *httptest.ResponseRecorder
-			if token == "" {
-				res = apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
-			} else {
-				res = apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token)
-			}
+			res := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
 			apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
 			if got := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res).Reply; got != want {
 				t.Errorf("%s reads the reply %q, want %q", reader, got, want)
 			}
-			told := replayEvents(t, handler, path, token, "")
+			told := replayEvents(t, handler, path, "")
 			if got := slices.ContainsFunc(told, func(event string) bool { return strings.HasPrefix(event, "reply ") }); got != released(reply) {
 				t.Errorf("%s replays %q for the reply %q, want the reply in it: %t", reader, told, reply, released(reply))
 			}
 		}
 	}
-	check("control: alice", w.Alice, "", func(string) bool { return true })
-	unfoundOrProject := func(reply string) bool { return reply == unfound || reply == project }
-	check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, unfoundOrProject)
+	check("control: alice", w.Alice, func(string) bool { return true })
+	for _, path := range paths {
+		requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone", func(suffix string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, w.Handler, http.MethodGet, path+suffix, nil, token)
+		})
+	}
 	w.LeaveVault(t, private)
-	check("alice, who lost VAULT,", w.Alice, "", unfoundOrProject)
+	check("alice, who lost VAULT,", w.Alice, func(reply string) bool { return reply == unfound || reply == project })
 }
 
 func TestAnUndoThatDispatchRefusedTellsNoEvent(t *testing.T) {
@@ -278,21 +271,16 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	}
 	end(claim.Run.ID, claim.Run.LeaseToken, open)
 
-	check := func(reader string, handler http.Handler, token, reason string) {
+	check := func(reader string, handler http.Handler, reason string) {
 		t.Helper()
-		var res *httptest.ResponseRecorder
-		if token == "" {
-			res = apitest.DispatchRequest(t, handler, http.MethodGet, paths[reason], nil, "")
-		} else {
-			res = apitest.AgentRequest(t, handler, http.MethodGet, paths[reason], nil, token)
-		}
+		res := apitest.DispatchRequest(t, handler, http.MethodGet, paths[reason], nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
 		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords || strings.Contains(res.Body.String(), reason) {
 			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason %q", reader, reason, res.Body, unknownEndWords)
 		}
 		want := map[string]any{"state": "failed", "offers": []any{}, "reason": unknownEndWords}
-		events := replayEvents(t, handler, paths[reason], token, "")
+		events := replayEvents(t, handler, paths[reason], "")
 		var last map[string]any
 		if data, ok := strings.CutPrefix(events[len(events)-1], "end "); !ok || json.Unmarshal([]byte(data), &last) != nil ||
 			!goingplan.SameValue(apitest.CommandJSON(t, last), apitest.CommandJSON(t, want)) {
@@ -300,12 +288,14 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 		}
 	}
 	for _, reason := range []string{hidden, open} {
-		check("alice", w.Alice, "", reason)
-		check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, reason)
+		check("alice", w.Alice, reason)
+		requireRunWithheld(t, "a token for "+apitest.CommandWitnessProject+" alone", func(suffix string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, w.Handler, http.MethodGet, paths[reason]+suffix, nil, token)
+		})
 	}
 	w.LeaveVault(t, private)
 	for _, reason := range []string{hidden, open} {
-		check("alice, who lost VAULT,", w.Alice, "", reason)
+		check("alice, who lost VAULT,", w.Alice, reason)
 	}
 }
 
@@ -393,8 +383,9 @@ func TestThePlanInTheReadOfARunHoldsNoWordsThatNameAHiddenIssueOrProject(t *test
 		}
 	}
 	check("control: alice", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""), summary, refusal)
-	check("a token for "+apitest.CommandWitnessProject+" alone", apitest.AgentRequest(t, w.Handler, http.MethodGet, path+"/plan", nil, token),
-		"Changes to issues", "Dispatch refused this change.")
+	if res := apitest.AgentRequest(t, w.Handler, http.MethodGet, path+"/plan", nil, token); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
+		t.Errorf("a token for %s alone reads the plan: %d %s, want 404", apitest.CommandWitnessProject, res.Code, res.Body)
+	}
 	w.LeaveVault(t, private)
 	check("alice, who lost VAULT,", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""),
 		"Changes to issues", "Dispatch refused this change.")
@@ -535,7 +526,7 @@ func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
 		apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
 		body := res.Body.String()
 		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
-		events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+		events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 		if run.State != "failed" || run.StopReason == nil || *run.StopReason != row.want || !strings.Contains(events, "end ") {
 			t.Errorf("after an end with the reason %q the run reads %s and replays %q, want it failed with the reason %q",
 				row.reason, body, events, row.want)
@@ -562,7 +553,7 @@ func TestTheEndOfARunTakesNoReasonThatNamesAProjectInTheWorkersWords(t *testing.
 	apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
 	body := res.Body.String()
 	run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
-	events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+	events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 	if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords {
 		t.Errorf("the run reads %s, want it failed with the reason %q", body, unknownEndWords)
 	}
@@ -596,7 +587,7 @@ func TestAnEventOfARunCarriesOnlyANameDispatchKnows(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Tell(t, path, goingrun.Frame{Name: private, Data: working}, calledFrame(t, "Read the login bugs"))
-	told := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+	told := strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 	if !strings.Contains(told, "Read the login bugs") {
 		t.Fatalf("control: the replay tells %q, want the event whose name Dispatch knows in it", told)
 	}
@@ -634,7 +625,7 @@ func TestTheWordsOfARunReachOnlyAReaderWhoStillSeesWhatTheRunRead(t *testing.T) 
 	told := func(path string) (run, events string) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		return res.Body.String(), strings.Join(append(replayEvents(t, w.Alice, path, "", ""), replayEvents(t, w.Alice, path, "", "1")...), "\n")
+		return res.Body.String(), strings.Join(append(replayEvents(t, w.Alice, path, ""), replayEvents(t, w.Alice, path, "1")...), "\n")
 	}
 	paths := map[string]string{}
 	for _, reply := range []string{"Read vault", "Read VaUlT", "Read Quiet observatory", "Read Unannounced moon launch"} {
@@ -739,7 +730,7 @@ func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
 		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
-		events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+		events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 		if run.StopReason == nil || *run.StopReason != row.want || !strings.Contains(events, strconv.Quote(row.want)) {
 			t.Errorf("with the stored reason %q the run reads %s and replays %q, want the reason %q in both", row.stored, res.Body, events, row.want)
 		}
@@ -780,7 +771,7 @@ func TestAFailedRunsReasonCarriesNoWordsFromWhatTheRunRead(t *testing.T) {
 			res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 			apitest.RequireCommandStatus(t, "read the failed run", res, http.StatusOK)
 			run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
-			events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+			events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 			if run.State != agentwire.StateFailed || run.StopReason == nil || *run.StopReason != unknownEndWords || !strings.Contains(events, unknownEndWords) {
 				t.Errorf("%s, with %s, the run reads %s and replays %q, want it failed with %q in both", when, kept, res.Body, events, unknownEndWords)
 			}
