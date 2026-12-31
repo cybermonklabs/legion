@@ -30,6 +30,7 @@ const rigA = "rig-a";
 const rigB = "rig-b";
 const database = `activity_messages_${crypto.randomUUID().replaceAll("-", "")}`;
 const names: Record<string, string> = {
+  "transcripts.load_starts": `${database}.load_starts`,
   "transcripts.loads": `${database}.loads`,
   "transcripts.messages": `${database}.messages`,
   "transcripts.resets": `${database}.resets`,
@@ -37,7 +38,7 @@ const names: Record<string, string> = {
 };
 function local(sql: string) {
   const named = sql.replace(
-    /\b(transcripts\.(?:loads|messages|resets)|events\.session_batches)\b/g,
+    /\b(transcripts\.(?:load_starts|loads|messages|resets)|events\.session_batches)\b/g,
     (name) => names[name] ?? name
   );
   if (/\b(?:transcripts|events)\./.test(named)) throw new Error("A store table has no local name.");
@@ -45,6 +46,9 @@ function local(sql: string) {
 }
 
 const tables = [
+  `CREATE TABLE transcripts.load_starts (
+    host LowCardinality(String), batch Int32, started_at DateTime64(3, 'UTC')
+  ) ENGINE = MergeTree ORDER BY (host, batch)`,
   `CREATE TABLE transcripts.loads (
     host LowCardinality(String), batch Int32, loaded_at DateTime64(3, 'UTC')
   ) ENGINE = ReplacingMergeTree ORDER BY (host, batch)`,

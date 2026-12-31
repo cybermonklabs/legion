@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
@@ -305,6 +306,8 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
       ('box-1', 'no-coverage', '2026-12-27 01:59:59.900', 1, 1, 'c.jsonl', 4, 'r4'),
       ('box-1', 'no-coverage', '2026-12-27 02:00:00.100', 2, 1, 'c.jsonl', 5, 'r4')`);
     await publish(model);
+    // Membership proved through the generation's end, so the v2 route sums the sessions.
+    proveMembership(model);
     const handler = createHandler(verifiedRoutes(model));
     const calls = async (from: string, to: string) => {
       const url = new URL("http://activity.test/api/v2/activity/experiments/forest-exp-a");
