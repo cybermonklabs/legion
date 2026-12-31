@@ -100,6 +100,8 @@ FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
+AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
+AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
@@ -112,6 +114,7 @@ RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
+    AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
@@ -352,6 +355,8 @@ def related_targets(changed, definitions, script_tests):
         targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
+    if any(within(name, AGENT_SESSION) for name in changed):
+        targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:
