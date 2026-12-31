@@ -200,3 +200,40 @@ func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
 		}
 	}
 }
+
+func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
+	t.Parallel()
+	const (
+		hidden = `{"kind":"session","id":"private-writer","owner":"alice","origin":{"cwd":"/private","session_title":"Private title"},"project":"PRIV","proven":true}`
+		bare   = `{"kind":"session","id":"private-writer","owner":"alice","proven":true}`
+		shown  = `{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"project":"PUB"}`
+	)
+	hides := func(actor DispatchWorkflowActor) bool { return actor.ID == "private-writer" }
+	for _, row := range []struct{ name, stored, want string }{
+		{"every actor of an answer", `{"author":` + hidden + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + hidden + `,` + shown + `]}`,
+			`{"author":` + bare + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + bare + `,` + shown + `]}`},
+		{"a project alone", `{"kind":"session","id":"private-writer","project":"PRIV"}`, `{"kind":"session","id":"private-writer"}`},
+		{"an actor that holds another", `{"kind":"session","id":"private-writer","origin":{"cwd":"/private"},"for":` + hidden + `}`,
+			`{"kind":"session","id":"private-writer","for":` + bare + `}`},
+		{"a hidden actor in a visible one", `{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"for":` + hidden + `}`,
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"for":` + bare + `}`},
+		{"an object that does not decode", `[{"kind":"session","id":7,"origin":{"cwd":"/private"}}]`, `[{"kind":"session","id":7}]`},
+		{"an escaped name", `{"kind":"session","id":"private-writer","\u006frigin":{"cwd":"/private"}}`, `{"kind":"session","id":"private-writer"}`},
+		{"a person through an agent",
+			`{"act":{"session":"private-writer","session_proven":true,"title":"Private title"},"origin":{"cwd":"/private"},"kind":"user","id":"alice"}`,
+			`{"act":{"session":"private-writer","session_proven":true},"kind":"user","id":"alice"}`},
+		{"a visible agent through a hidden one",
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer","title":"Private title"}}`,
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer"}}`},
+		{"nothing hidden", `{"author":` + shown + `}`, `{"author":` + shown + `}`},
+		{"a hidden agent without an origin", `{"author":` + bare + `,"act":null}`, `{"author":` + bare + `,"act":null}`},
+	} {
+		agents, err := FindDispatchAgents([]byte(row.stored))
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if got := agents.HideOrigins(hides); string(got) != row.want {
+			t.Errorf("%s\n got %s\nwant %s", row.name, got, row.want)
+		}
+	}
+}

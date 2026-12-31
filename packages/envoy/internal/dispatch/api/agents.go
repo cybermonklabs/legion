@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -252,7 +254,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	seen, err := projectVisibleSessions(ctx, s.Deps.Store.Pool, ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
@@ -284,7 +286,18 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	return result, nil
 }
 
-func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+func seenSessionTitles(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {
+	if viewer, held := core.ViewerFrom(ctx); held {
+		seen, err := projectVisibleSessions(ctx, q, ids, viewer)
+		if err != nil {
+			return nil, err
+		}
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] })
+	}
+	return delivery.ResolveSessionTitles(ctx, q, ids)
+}
+
+func projectVisibleSessions(ctx context.Context, q core.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -293,7 +306,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		return seen, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(asof.WithoutCut(ctx), access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
