@@ -31,6 +31,7 @@ import {
 } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { DESKTOP_WIDTH, stubViewport } from "./features/margin/margin-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -954,18 +955,7 @@ test.each(["was never there", "goes away while its Details drawer is open"])(
       let there = missing !== "was never there";
       let commentReads = 0;
       window.localStorage.setItem(storageKey, "outline");
-      const originalMatchMedia = window.matchMedia;
-      window.matchMedia = ((query: string) =>
-        ({
-          addEventListener: () => {},
-          addListener: () => {},
-          dispatchEvent: () => true,
-          matches: query === MD_VIEWPORT_QUERY,
-          media: query,
-          onchange: null,
-          removeEventListener: () => {},
-          removeListener: () => {},
-        }) as MediaQueryList) as typeof window.matchMedia;
+      const restoreViewport = stubViewport(DESKTOP_WIDTH);
       const sockets = installFakeLiveSockets();
       answerRequests(
         http.get("/api/v2/issues/:key/comments", () => {
@@ -1019,7 +1009,7 @@ test.each(["was never there", "goes away while its Details drawer is open"])(
         queryClient.clear();
         sockets.restore();
         for (const read of reads) read.mockRestore();
-        window.matchMedia = originalMatchMedia;
+        restoreViewport();
         window.localStorage.removeItem(storageKey);
       }
     }

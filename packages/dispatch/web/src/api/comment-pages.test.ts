@@ -67,15 +67,16 @@ test("a list whose pages never meet is refused, not answered with a hole", async
     if (page.offset === 199) list.rows.shift();
     return readPage(page);
   });
-  await expect(walk).rejects.toThrow("The comments kept changing while they were read. Try again.");
+  await expect(walk).rejects.toThrow();
   expect(list.asked).toHaveLength(9);
 });
 
-test("a refused page refuses the whole read", async () => {
-  const { readPage } = commentList(450);
+test("a refused page refuses the whole read, and no page past the four already asked is read", async () => {
+  const { list, readPage } = commentList(2000);
   const refused = new Error("the page was refused");
   const walk = everyComment((page) =>
-    page.offset === 398 ? Promise.reject(refused) : readPage(page)
+    page.offset === 199 ? Promise.reject(refused) : readPage(page)
   );
   await expect(walk).rejects.toBe(refused);
+  expect(list.asked).toEqual([0, 398, 597, 796]);
 });

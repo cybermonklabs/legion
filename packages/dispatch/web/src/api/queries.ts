@@ -47,7 +47,7 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
-  ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "./types";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -404,10 +404,6 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
-}
-
 export const referenceTargetsQuery = (refs: readonly string[]) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
@@ -417,7 +413,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      return { targets: answers.flatMap((answer) => answer.targets) };
     },
   });
 };

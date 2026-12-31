@@ -100,7 +100,7 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
-  ReferenceTargets,
+  ReferenceTargetsAnswer,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -1841,14 +1841,9 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  listComments(key: string, artifact?: string, press?: NamedPress): Promise<CommentWithTrees[]> {
+  listComments(key: string, artifact?: string): Promise<CommentWithTrees[]> {
     return everyComment((page) =>
-      this.#inboxRead(
-        DISPATCH_TIMING_GET_ROUTES.issueComments,
-        { key },
-        { artifact, ...page },
-        page.offset === 0 ? press : undefined
-      )
+      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page })
     );
   }
 
@@ -2270,9 +2265,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargets> {
+  async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargetsAnswer> {
     const { items } = await this.read("/api/v2/reference-targets", {}, { ref: [...refs] });
-    return { targets: items };
+    return { targets: items ?? [] };
   }
 
   #referenceReadsRouteAbsent = false;
