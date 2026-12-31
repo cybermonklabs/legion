@@ -145,6 +145,8 @@ That action starts a Keeper and two replicas with the services' own launchers, r
 It fails unless each replica's ledger then records each schema file's version with that file's sha256, and the rule lists the schema files as its inputs.
 Then it stops both replicas and Keeper and keeps Keeper's snapshot and state file and each replica's `events` database.
 Each replica service copies its part of that state at its first start only, so a restart in a test keeps the replica's data.
+Bazel's sandbox can give each file of the state as a link, and the server ignores a link in its `metadata` directory, so the launchers copy the file that each link names.
+A launcher fails before the server starts if its copy holds a link, if a replica's copy has no `uuid` or `metadata/events.sql`, or if Keeper's copy has no snapshot.
 A second action, `//bazel/clickhouse:replicas_live_digest`, migrates two other live replicas in the same way and writes their digest (`telemetrytest.DigestStore`).
 `TestRestoredReplicasEqualLiveMigration` runs first in the target and compares the restored pair with that digest, aspect by aspect.
 The digest holds each object of `events` with its whole `create_table_query`, each column, each access entity with its settings and constraints, Keeper's metadata of the `events` database and of each replicated table's replica, and the migration ledger.
