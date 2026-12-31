@@ -409,11 +409,12 @@ def _problem_code(body):
 
 
 def refusal_of(error):
-    """The DispatchRefused that error, an answer urllib raised, stands for."""
-    try:
-        whole = error.read()
-    except (OSError, http.client.HTTPException):
-        whole = b""
+    """The DispatchRefused that error, an answer urllib raised, stands for. It closes the answer."""
+    with error:
+        try:
+            whole = error.read()
+        except (OSError, http.client.HTTPException):
+            whole = b""
     return DispatchRefused(error.code, whole[:400].decode("utf-8", "replace"), _problem_code(whole))
 
 
