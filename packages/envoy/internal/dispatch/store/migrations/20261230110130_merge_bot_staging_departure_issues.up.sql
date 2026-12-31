@@ -1,5 +1,5 @@
 -- replaces: 20261230110130_merge_bot_staging_departure_issues.up.sql sha256:9de3fd6e012b816bb3d05749e4338e8ccf7ef2ea8bf31e8e57e2feb085524c1d
--- Edited before any release ran it (legion-envoy-v69.0.0 holds no copy of this file): the edit adds
+-- Edited before any release ran it (legion-envoy-v76.0.0 holds no copy of this file): the edit adds
 -- set local lock_timeout = '500ms', so a try waits at most 500 ms for a lock and holds the reads
 -- and writes queued behind its ACCESS EXCLUSIVE request no longer; the runner tries again after
 -- its pause. A database that ran the first text holds the same schema.

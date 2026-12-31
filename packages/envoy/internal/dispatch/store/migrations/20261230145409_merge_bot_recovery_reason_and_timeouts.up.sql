@@ -1,5 +1,5 @@
 -- replaces: 20261230145409_merge_bot_recovery_reason_and_timeouts.up.sql sha256:5cac01e36ea6d890d51cbfb0d3a9254e351257dbf0cb43a8509c5728a22dd7a7
--- Edited before any release ran it (legion-envoy-v69.0.0 holds no copy of this file): the edit lowers
+-- Edited before any release ran it (legion-envoy-v76.0.0 holds no copy of this file): the edit lowers
 -- its set local lock_timeout from '3s' to '500ms', so a try waits at most 500 ms for a lock and holds the reads
 -- and writes queued behind its ACCESS EXCLUSIVE request no longer; the runner tries again after
 -- its pause. A database that ran the first text holds the same schema.
