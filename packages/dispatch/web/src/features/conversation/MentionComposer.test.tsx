@@ -4286,7 +4286,9 @@ test("a comment whose key was taken still says that it may stand after its Retry
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
     .mockRejectedValueOnce(new ApiError(422, { code: "KEY_REUSED", error: KEY_TAKEN }))
-    .mockRejectedValue(commentRefused);
+    .mockImplementation(() =>
+      Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: COMMENT_REFUSED }))
+    );
   const { view } = renderComposer();
   try {
     await user.type(screen.getByLabelText("Comment"), "Agreed");
