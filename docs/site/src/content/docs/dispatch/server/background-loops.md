@@ -34,6 +34,11 @@ A leased pass of such a timer counts for the period in which it came due, not th
 The passes that record their GitHub reads give `githubreads.Finish` the context from before their own deadline, so that a pass that meets its deadline still records the attempt.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
+Keep the repeat pass of `meaning_vectors` (`store.MarkMeaningVectorRepeats`) last in the maintenance pass, because with a full queue it takes all the time that is left of the pass's minute.
+A sweep that the end of its maintenance or delivery pass cuts off, or comes before, logs one warning with its name in `sweep`, and a later pass goes on with it.
+The repeat pass is the exception: it stops when less than 5 seconds of its pass are left, and then logs no warning, because a full queue can last for hours.
+The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` shows the rows that still wait.
+A process that stops in the middle of a pass logs no such warning.
 
 ## Work that two processes share
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -56,6 +57,10 @@ func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
 
 func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }
+
+func brokerTokenGiveUpArm(bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	return nil
+}
 
 type blockIndexTestWake struct{}
 

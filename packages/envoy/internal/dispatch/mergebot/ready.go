@@ -127,6 +127,8 @@ type Readiness struct {
 //     at a head that a push replaced (pull_request_former_heads) is a failure: a merge of the
 //     base can leave a manual check with no result at the new head, and that does not clear its
 //     failure (INFRA-4843). A result at a commit that is none of those heads does not decide it.
+//     With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, no check that CI does not run is among them:
+//     such a check needs a result or a carry at the head.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
 }

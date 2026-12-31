@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -98,22 +99,25 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if covers.Tied() && project != "" {
-		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if project != "" {
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err == nil && covers.Tied() {
+			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			err = readErr
+			// A restricted member's token is held to what its person reads on a private project, as
+			// projectScopeRefusal holds it, so the answer is a missing project's.
+			if err == nil && (!found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private) ||
+				private && viewer.Restricted && !viewer.Reads(project)) {
+				err = core.ErrProjectNotFound()
+			}
+		} else if err == nil {
+			err = goingrun.RequireSeen(r.Context(), s.Deps.Store.Pool, viewer, project, "")
+		}
+		if errors.Is(err, goingrun.ErrProjectUnseen) {
+			err = core.ErrProjectNotFound()
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
-		}
-		// A restricted member's token is held to what its person reads on a private project, as
-		// projectScopeRefusal holds it, so the answer is a missing project's.
-		if !found || !access.CredentialCovers(covers.Credential(viewer.Restricted), project, private) ||
-			private && viewer.Restricted && !viewer.Reads(project) {
-			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
@@ -240,8 +244,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx = core.WithRequestViewer(ctx, caller)
-		viewer, err := s.RequestViewer(ctx)
+		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), s.Deps.Store.Pool)
 		if err != nil {
 			return going.Found{}, err
 		}
