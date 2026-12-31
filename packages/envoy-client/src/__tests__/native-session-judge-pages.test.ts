@@ -188,6 +188,33 @@ test("a saved gap is never told again, and a receipt names it again when a page 
   expect(b.judge.faults).toEqual([owed]);
 });
 
+test("the saved gap of a full record goes before the first page, but not once another mailbox is named", () => {
+  const gap_id = hexId("gap", 1);
+  const gap = { gap_id, kind: "lost", session: SESSION, mailbox_id: "mailbox-1", since: NOW };
+  const saves = (b: Bench, request: SessionRequest) => {
+    b.answer(b.send(request), { ...page(), gaps: [gap], gaps_full: true, through: new Map() });
+    b.judge.given({ kind: "gap", gap }, b.seen);
+    b.judge.said(gapName(gap), "done", true, b.now);
+    b.host = { ...b.host, gaps: new Set([gapName(gap)]) };
+  };
+  const owed = "receipts: a saved gap of a full record waits for the first page";
+  const first = new Bench();
+  first.signed();
+  saves(first, read);
+  first.judge.rests(first.seen);
+  expect(first.judge.faults).toEqual([owed]);
+  const moved = new Bench();
+  moved.signed();
+  moved.read();
+  saves(moved, from(0));
+  const refusal = { code: "other_mailbox", mailbox_id: "mailbox-2" };
+  const call = moved.send(from(0));
+  const request_id = call.toString(16).padStart(32, "0");
+  moved.judge.answered(call, { request_id, refusal }, from(0), [], moved.seen);
+  moved.judge.rests(moved.seen);
+  expect(moved.judge.faults).not.toContain(owed);
+});
+
 test("the page of a read that went out two minutes ago is not heard at all", () => {
   for (const [after, faults] of [
     [119_999, []],
