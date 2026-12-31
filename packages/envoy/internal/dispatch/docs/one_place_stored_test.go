@@ -861,6 +861,49 @@ func (p onePlacePieces) store(t *testing.T, service *Service, kinds ...onePlaceK
 	return d
 }
 
+func TestASuggestionStoredInPiecesIsOnePlaceOnceNothingStandsBetweenThem(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, row := range []struct{ name, pieces, drawn, quote string }{
+		{"two paragraphs", "two paragraphs, one written between", "Intro. | [blue sky] | [green sea] | Tail.", "blue sky green sea"},
+		{"two paragraphs of a quote", "two paragraphs of a quote, one written between", "Intro. | [blue sky] | [green sea] | Tail.", "blue sky green sea"},
+		{"the second holds a word of the first", "two paragraphs, the second holds the words of the first", "Intro. | [blue] | [blue sky] | Tail.", "blue"},
+	} {
+		at := slices.IndexFunc(onePlaceInPieces, func(pieces onePlacePieces) bool { return pieces.name == row.pieces })
+		stored := onePlaceInPieces[at]
+		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+			t.Run(row.name+"/"+kind.name, func(t *testing.T) {
+				d := stored.store(t, service, kind)
+				d.settle(t)
+				d.require(t, stored.stored)
+				d.requireRefusedAccept(t, bob)
+				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						node.Children = slices.DeleteFunc(node.Children, func(child *pmdoc.Node) bool {
+							return child.Type == "paragraph" && pmdoc.TextContent(child) == "Between."
+						})
+						return true
+					})
+				})
+				d.settle(t)
+				d.require(t, onePlaceWant{drawn: row.drawn, quote: row.quote, names: stored.stored.names})
+				if row.quote == stored.stored.quote {
+					d.requireRefusedAccept(t, bob)
+					return
+				}
+				if err := d.accept(bob); err != nil {
+					t.Fatalf("accept the suggestion: %v", err)
+				}
+				left := pmdoc.TextContent(liveTree(t, service, d.artifactID))
+				if strings.Contains(left, "blue") || strings.Contains(left, "sea") || !strings.Contains(left, "Intro.") || !strings.Contains(left, "Tail.") {
+					t.Errorf("after the accept the document reads %q, want both pieces gone and the rest there", left)
+				}
+			})
+		}
+	}
+}
+
 func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)

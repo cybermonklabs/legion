@@ -6,6 +6,14 @@ body: |-
   An upload that changes two neighbouring paragraphs or items keeps the comment on the first, although a similar one that did not change stands beside them. The order decides where as many blocks stand above and below it, up to the next unchanged ones, as before the upload.
   Where a commented word was deleted and typed again without the mark, an upload that changes that word keeps the comment on its other word. A suggestion becomes an orphan there, because its accept would replace only a part of its words.
   The quote of a comment no longer shows a space inside a word that somebody split with a paste.
+  An upload that makes the words of a suggestion a part of a longer word, as "can" in "cannot", makes the suggestion an orphan. Before, its accept changed a part of the other word. A comment stays on the letters.
+  An upload that moves the words that somebody added to a suggestion away from it makes it an orphan too, and no longer leaves it on its older, shorter text.
+  Words that somebody pasted into one block of a comment on several blocks get no mark from an upload, also where the quote holds the same words elsewhere.
+  An upload that repeats the words of one block of a comment on several blocks, as "yes" in "yes, but yes to all", keeps the mark on the ones at the end of the block where they stood.
+  Where somebody types in one block of a comment on several blocks and an upload brings that block's older text, the block keeps its mark.
+  A comment torn into two other paragraphs, whose own paragraph reads its pieces together, becomes an orphan at the first settlement and not at the second.
+  A comment on a word of an answered question's option, which somebody changed and moved out of the option, becomes an orphan in the settlement that brings the option back. Before, the mark stayed on the moved word until the next edit.
+  A suggestion on two paragraphs that an earlier release stored with the text of the first alone can be accepted again once nothing stands between the two.
 time: 2026-12-31T22:00:00Z
 custom:
     Issue: INFRA-7439

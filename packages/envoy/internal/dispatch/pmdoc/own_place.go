@@ -203,6 +203,8 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // Where no marked text contains the quote, the runs of marked text that the named block holds or shares are the place
 // together, or all marked text of the document where that block holds none. The row has no place then where the named block
 // holds the quote without the mark, or the words of a place in several textblocks, which the row keeps its block for.
+// A replace or a delete whose row names no textblock, as one over several does not, has all its marked text as its place where
+// that is one run, the quote is a part of it and no word of the quote stands in the rest.
 // Marked text outside a place that is not Undecided is a copy where it is the quote, letter by letter. All the other is Beside
 // the place.
 // Where two blocks have the named id and both hold marked text, the row names none.
@@ -224,6 +226,9 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	quoted, err := f.quotedPlaces(row, runs, parts)
 	if err != nil {
 		return OwnPlace{}, false, err
+	}
+	if f.replacesInPieces(row, runs, parts, quoted) {
+		quoted = nil
 	}
 	place, found, err := f.choose(row, runs, parts, quoted)
 	if err != nil || !found {
@@ -284,6 +289,31 @@ func (f *PlaceFinder) joinWords(parts []markedPart) error {
 		part.inWord = !slices.ContainsFunc(between.units, func(unit uint16) bool { return unicode.IsSpace(rune(unit)) })
 	}
 	return nil
+}
+
+func (f *PlaceFinder) replacesInPieces(row PlaceRow, runs []MarkFound, parts []markedPart, quoted []quotedPlace) bool {
+	suggestion, suggests := runs[0].Attrs.Core.(SuggestionMarkAttrs)
+	if !suggests || suggestion.Kind.Value() == "insert" || len(runs) > 1 || len(quoted) != 1 || !quoted[0].exact {
+		return false
+	}
+	if row.BlockID != "" {
+		if blocks := f.spans[row.BlockID]; len(blocks) != 1 || isTextblock(blocks[0].Node.Type) {
+			return false
+		}
+	}
+	known := map[string]int32{}
+	words := WordsOf(row.Quote, known)
+	apart := false
+	for _, part := range parts {
+		if withinOne(part.Range, []Range{quoted[0].Range}) {
+			continue
+		}
+		if shared, _ := SharedWords(WordsOf(part.text, known), words, 1); shared > 0 {
+			return false
+		}
+		apart = true
+	}
+	return apart
 }
 
 // JoinRanges returns the stretches that ranges cover, in document order, with a gap between each and the next.
