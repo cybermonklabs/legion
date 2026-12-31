@@ -1166,7 +1166,7 @@ func TestACapabilityCheckResolvesAnOldCredentialOnce(t *testing.T) {
 }
 
 // TestAWriteThatStoresNothingLeavesItsCredentialCheckDue catches a check spent by a transaction
-// that rolled back, never opened, or whose commit failed: the credential can end before the retry.
+// that rolled back, never opened, only read, or whose commit failed: the credential can end before the retry.
 func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1190,6 +1190,19 @@ func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 					_ = tx.Rollback(ctx)
 				}
 				t.Fatalf("begin under an ended context answered %v, want its cancellation", err)
+			}
+		}},
+		{name: "a commit of a transaction that only read", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
+			tx, err := api.ServerBeginForTest(served, ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the transaction that only read: %v", err)
 			}
 		}},
 		{name: "a commit that fails", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
