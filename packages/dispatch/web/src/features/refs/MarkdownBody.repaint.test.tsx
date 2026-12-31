@@ -3,12 +3,14 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
+import { useFocusAfterPress } from "../../components/press-focus";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
@@ -910,6 +912,7 @@ interface GatedOptions {
   readonly decorate?: (element: HTMLElement) => void;
   readonly keepsPlace?: boolean;
   readonly onPaintFailed?: () => void;
+  readonly wrapper?: (props: { children: ReactNode }) => ReactNode;
 }
 
 function GatedBody({
@@ -957,7 +960,8 @@ function mountGated(
 ) {
   paints.opened[0] = OPEN;
   const view = renderWithQueries(
-    <GatedBody markdown={text("")} options={options} paints={paints} />
+    <GatedBody markdown={text("")} options={options} paints={paints} />,
+    { wrapper: options.wrapper }
   );
   return {
     container: view.container,
@@ -973,6 +977,7 @@ function mountGated(
       waitFor(() => expect(view.container.textContent).toContain(words), { timeout: 10_000 }),
     reach: (paint: number, stage: string) =>
       waitFor(() => expect(paints.reached[paint]).toBe(stage), { timeout: 10_000 }),
+    remove: () => view.rerender(null),
     rerender: (tail: string) =>
       view.rerender(<GatedBody markdown={text(tail)} options={options} paints={paints} />),
     unmount: view.unmount,
@@ -998,6 +1003,86 @@ test("a paint across tasks gives the focus back to the link the reader moved to 
       inBody: true,
       text: "second",
     });
+  } finally {
+    body.unmount();
+  }
+});
+
+function PageThatHandsOn({ children }: { children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  const [shown, setShown] = useState(true);
+  useFocusAfterPress(main);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+      {shown ? (
+        <button onClick={() => setShown(false)} type="button">
+          Hide this
+        </button>
+      ) : null}
+    </main>
+  );
+}
+
+function RoutedPage({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <MemoryRouter>
+      <PageThatHandsOn>{children}</PageThatHandsOn>
+    </MemoryRouter>
+  );
+}
+
+for (const [key, from] of [
+  ["Tab", FIRST],
+  ["ArrowDown", SECOND],
+] as const) {
+  test(`a paint across tasks gives the focus back to the link when ${key} was pressed in the frame before it took the link down`, async () => {
+    const paints = gatedPaints();
+    const body = mountGated(paints, undefined, { wrapper: RoutedPage });
+    try {
+      await body.painted("second");
+      body.link(from)?.focus();
+      body.rerender(" More.");
+      await body.reach(1, "built");
+      const letFramesGo = holdFrames();
+      try {
+        await userEvent.keyboard(`{${key}}`);
+        expect(document.activeElement).toBe(body.link(SECOND));
+        paints.opened[1] = 1;
+        await body.reach(1, "detached");
+      } finally {
+        await letFramesGo();
+      }
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+      paints.opened[1] = OPEN;
+      await body.painted("More.");
+      expect(focusedSpot(body.container)).toMatchObject({
+        href: SECOND,
+        inBody: true,
+        text: "second",
+      });
+    } finally {
+      body.unmount();
+    }
+  });
+}
+
+test("a press that takes its own control away hands the focus on after a body with a focused link went in the middle of its paint across tasks", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints, undefined, { wrapper: RoutedPage });
+  try {
+    await body.painted("second");
+    body.link(SECOND)?.focus();
+    body.rerender(" More.");
+    await body.reach(1, "built");
+    paints.opened[1] = 1;
+    await body.reach(1, "detached");
+    body.remove();
+    screen.getByRole("button", { name: "Hide this" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Hide this" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("main")));
   } finally {
     body.unmount();
   }

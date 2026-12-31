@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { focusLost } from "../../components/focus-place";
+import { pageMoveAhead } from "../../components/press-focus";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -377,11 +378,19 @@ function holdFocus(
   acrossTasks: boolean
 ): FocusHold {
   const page = element.ownerDocument;
-  let held = carried;
+  let held: FocusedNode | undefined;
   let released = false;
-  const drop = (): void => {
-    held = undefined;
+  let endMove: (() => void) | undefined;
+  const keep = (next: FocusedNode | undefined): void => {
+    held = next;
+    if (next === undefined) {
+      endMove?.();
+      endMove = undefined;
+    } else if (acrossTasks) {
+      endMove ??= pageMoveAhead({});
+    }
   };
+  const drop = (): void => keep(undefined);
   const left = ({ target }: FocusEvent): void => {
     if (target instanceof Node && (target === element || !element.contains(target))) drop();
   };
@@ -389,11 +398,12 @@ function holdFocus(
     if (released) return;
     const now = page.activeElement;
     if (now instanceof HTMLElement && now !== element && element.contains(now)) {
-      if (now !== held?.node) held = focusedNode(element, now);
+      if (now !== held?.node) keep(focusedNode(element, now));
     } else if (held?.node.isConnected === true || !focusLost()) {
       drop();
     }
   };
+  keep(carried);
   sample();
   if (acrossTasks) {
     page.addEventListener("pointerdown", drop, true);
