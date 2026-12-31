@@ -241,6 +241,13 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 
 	setDeliveryHeadState(t, rig.Database, 71, "main", "merged")
 	requireEligibility("with the second planned merge landed again", true, []string{})
+
+	apitest.SeedExec(t, rig.Database, "restore the admission rule before cutover", `
+		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select false $$`)
+	requireEligibility("with delivery complete and the blocker still open before cutover", false, []string{blocker})
+	closeTestIssue(t, rig.Handler, blocker)
+	requireEligibility("with delivery complete and the blocker closed before cutover", true, []string{})
 }
 
 // R51: an intermediate merge is not delivery. A blocker whose one planned merge merged into a base

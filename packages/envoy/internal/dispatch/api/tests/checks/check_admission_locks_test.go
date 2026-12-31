@@ -36,7 +36,11 @@ func newCheckedAdmissionRig(t *testing.T) checkedAdmissionRig {
 	rig.key = rig.Issue.Key
 	rig.blocker = testserver.NewRule7Issue(t, rig.TaskWorkflowRig, "Blocker of the checked admission")
 	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.blocker, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, rig.blocker)
 	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{rig.blocker}})
+	if before := testserver.ReadRule7(t, rig.TaskWorkflowRig, rig.key); before.Admission == nil || !before.Admission.Eligible {
+		t.Fatalf("the checked admission fixture must begin eligible: %+v", before.Admission)
+	}
 	rig.sequence = apitest.IssueLastSeq(t, rig.Database, rig.key)
 	return rig
 }

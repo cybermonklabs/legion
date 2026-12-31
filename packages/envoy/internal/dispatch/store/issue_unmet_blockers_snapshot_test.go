@@ -27,7 +27,7 @@ func TestTheUnmetBlockersAreJudgedInOneSnapshot(t *testing.T) {
 		return names
 	}
 	reached := map[string]bool{}
-	for next := called(IssueUnmetBlockersOf("$1")); len(next) > 0; {
+	for next := called(IssueUnmetBlockersOf("$1") + "\n" + TaskAdmissionBlockersQuery("$1")); len(next) > 0; {
 		rows, err := database.Pool.Query(t.Context(), `
 			select p.proname, p.provolatile = 'v',
 			       case when l.lanname in ('sql', 'plpgsql') then pg_get_functiondef(p.oid) else '' end

@@ -119,12 +119,13 @@ func TestTaskAdmissionRequiresVerifiedCloseWhenNothingWasDelivered(t *testing.T)
 func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
-	rig.WritePlan(t, rig.Issue, uuid.NewString(), apitest.TourDefaultPlan())
 	blockers := []string{testserver.NewRule7Issue(t, rig, "Initially closed"), testserver.NewRule7Issue(t, rig, "Initially open")}
 	slices.Sort(blockers)
 	first, second := blockers[0], blockers[1]
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, first)
 	testserver.WriteRule7Issue(t, rig, second, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, second)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": blockers})
 	before := testserver.ReadRule7(t, rig, key)
 	if before.Admission == nil || !before.Admission.Eligible {
@@ -171,6 +172,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	}
 	apitest.WantStatus(t, "refuse admission from a mixture of blocker states", response, http.StatusConflict)
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, first)
 	sequence = readSequence()
 	apitest.WantStatus(t, "confirm admission after both blockers close",
 		rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
@@ -181,7 +183,6 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
-	rig.WritePlan(t, rig.Issue, uuid.NewString(), apitest.TourDefaultPlan())
 	daemon := rig.Class("the project's daemon", rig.Daemon)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
 	judged := func(state string, want apitest.MatrixWant) {
@@ -198,6 +199,7 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 	}
 	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, blocker)
 	judged("an issue whose blocker is closed", apitest.WantAllowed())
 }
 

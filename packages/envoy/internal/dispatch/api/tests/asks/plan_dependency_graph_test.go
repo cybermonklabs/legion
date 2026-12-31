@@ -1330,8 +1330,8 @@ func TestPlanDependencyHoldsWhileTheDefaultBranchIsUnknown(t *testing.T) {
 }
 
 // R40: a planned merge whose task passes with no commit and names no pull request merges nothing.
-// The other task's protected merge and the unchanged result release readiness, while admission
-// still requires the issue to close before cutover. After cutover, they also release admission.
+// The other task's protected merge and the unchanged result release task readiness. Admission
+// keeps the whole issue waiting while the selected plan still requires a merge for the writer.
 func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmission(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
@@ -1353,16 +1353,19 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 	if inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs; inputs[0].Evidence != evidence {
 		t.Fatalf("%s used evidence %+v, want the finalization event %s", w.qualified.Issue.Key, inputs, evidence)
 	}
+	requireHeld := func(when string) {
+		t.Helper()
+		held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
+		if held.Eligible || !slices.Equal(held.BlockedBy, []string{w.producer.Issue.Key}) {
+			t.Fatalf("%s: %s admission = %+v, want held by %s", when, w.whole.Issue.Key, held, w.producer.Issue.Key)
+		}
+		testserver.RequireListedEligibility(t, tour.Handler, when, w.whole.Issue.Key, false, []string{w.producer.Issue.Key})
+	}
+	requireHeld("after cutover")
 	apitest.SeedExec(t, tour.Database, "restore the admission rule before cutover", `
 		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
 		language sql immutable parallel safe as $$ select false $$`)
-	held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
-	if held.Eligible || !slices.Contains(held.BlockedBy, w.producer.Issue.Key) {
-		t.Fatalf("%s admission = %+v with the writer's planned merge merging nothing, want held by %s",
-			w.whole.Issue.Key, held, w.producer.Issue.Key)
-	}
-	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
-	w.Check(t, w.whole, secondMerge)
+	requireHeld("before cutover")
 }
 
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
