@@ -1394,3 +1394,92 @@ fn of_a_unit_that_failed_no_run_says_that_what_it_sees_in_part_changed() {
         assert_eq!(said_of(NAME), Vec::<String>::new(), "{when}");
     }
 }
+
+/// Takes what the engine said of putting back `owner`, whose name no other test has.
+fn put_back_lines(owner: &str) -> Vec<String> {
+    said_of(owner);
+    let begin = format!("{owner} is put back");
+    SAID.lock().unwrap().extract_if(.., |line| line.starts_with(&begin)).collect()
+}
+
+/// The writer says that it wrote over the output of the owner, which was kept before the writer ended, and declares nothing
+/// there itself. The owner is put back in that run, with one line, and the next run keeps both.
+#[test]
+fn an_output_that_another_unit_says_it_wrote_over_is_put_back_in_that_run() {
+    const OWNER: &str = "owner of what is written over once";
+    const WRITER: &str = "writes over it once";
+    put_back_lines(OWNER);
+    let scratch = Scratch::new();
+    [format!("{OWNER}.src"), format!("{WRITER}.src")].iter().for_each(|name| scratch.write(name, "0"));
+    let starts = Cell::new(0);
+    let run = |name: &str| {
+        let mut ran = asks(&scratch, name, &file(&format!("{name}.src")));
+        if name == WRITER {
+            starts.set(starts.get() + 1);
+            if scratch.read(&format!("{WRITER}.src")) == "1" {
+                scratch.write(&format!("out/{OWNER}"), "over it");
+                ran.touched.push(Below { place: String::new(), path: format!("out/{OWNER}") });
+            }
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(OWNER), needs(WRITER, &[OWNER])], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let made = scratch.read(&format!("out/{OWNER}"));
+    assert_eq!(put_back_lines(OWNER), Vec::<String>::new());
+    scratch.write(&format!("{WRITER}.src"), "1");
+    later();
+    starts.set(0);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read(&format!("out/{OWNER}")), made, "{ends:?}");
+    assert_eq!(starts.get(), 1, "{ends:?}");
+    let line = format!("{OWNER} is put back: {WRITER} wrote out/{OWNER}, which is an output of {OWNER}");
+    assert_eq!(put_back_lines(OWNER), vec![line], "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+    assert_eq!(scratch.read(&format!("out/{OWNER}")), made);
+}
+
+/// The writer writes over the output of the owner and then reads what it wrote there, so each put-back changes what it read and
+/// it starts again. Each run ends, the owner's output holds the owner's result at its end, the writer starts twice at most in a
+/// run, and the second put-back says that nothing starts again for the owner.
+#[test]
+fn two_units_that_write_one_file_by_turns_end_each_run_with_the_owners_result() {
+    const OWNER: &str = "owner of what is written by turns";
+    const WRITER: &str = "writes over it by turns";
+    put_back_lines(OWNER);
+    let scratch = Scratch::new();
+    scratch.write(&format!("{OWNER}.src"), "0");
+    let starts = Cell::new(0);
+    let run = |name: &str| {
+        if name == OWNER {
+            return asks(&scratch, name, &file(&format!("{name}.src")));
+        }
+        starts.set(starts.get() + 1);
+        assert!(starts.get() < 20, "the run does not end");
+        let at = format!("out/{OWNER}");
+        scratch.write(&at, &format!("by the writer, {}", starts.get()));
+        let mut ran = asks(&scratch, name, &file(&at));
+        ran.touched.push(Below { place: String::new(), path: at });
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(OWNER), needs(WRITER, &[OWNER])], |_, asked| yes(asked), run);
+    let mut made = None;
+    for turn in 1..4 {
+        starts.set(0);
+        let ends = scratch.drive(&mut plugin);
+        let now = scratch.read(&format!("out/{OWNER}"));
+        assert!(!now.starts_with("by the writer"), "turn {turn}: the owner's output holds {now:?}: {ends:?}");
+        let first = made.get_or_insert_with(|| now.clone()).clone();
+        assert_eq!(first, now, "turn {turn}");
+        assert!((1..=2).contains(&starts.get()), "turn {turn}: the writer started {} times: {ends:?}", starts.get());
+        let lines = put_back_lines(OWNER);
+        assert!(!lines.is_empty(), "turn {turn}: no line: {ends:?}");
+        if starts.get() == 2 {
+            assert!(
+                lines.last().unwrap().contains("nothing starts again for it in this run"),
+                "turn {turn}: {lines:?}"
+            );
+        }
+    }
+}
