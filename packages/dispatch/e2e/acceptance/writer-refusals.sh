@@ -333,13 +333,13 @@ make_unmarked_tree() {
   tree_child_spec_id=""
 
   local root_spec="Root specification for tree ${tree_seq} in ${project}."
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR root ${tree_seq}" --arg s "$root_spec" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR root ${tree_seq}" --arg s "$root_spec" \
     '{project: $p, title: $t, spec: $s, force: true}')"
   fixture_want_status 201 "create unmarked root ${tree_seq}"
   tree_root="$(jq -er '.key' "$work/body")" || fixture_fail "read root key" "$(body)"
 
   local child_spec="Initial body of spec for tree ${tree_seq}. Alpha marker sentence."
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR child ${tree_seq}" --arg parent "$tree_root" --arg s "$child_spec" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR child ${tree_seq}" --arg parent "$tree_root" --arg s "$child_spec" \
     '{project: $p, title: $t, parent: $parent, spec: $s, force: true}')"
   fixture_want_status 201 "create child 1 of ${tree_root}"
   tree_child="$(jq -er '.key' "$work/body")" || fixture_fail "read child key" "$(body)"
@@ -347,7 +347,7 @@ make_unmarked_tree() {
 
   if ((count >= 2)); then
     local child2_spec="Initial body of sibling spec for tree ${tree_seq}."
-    person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR sibling ${tree_seq}" --arg parent "$tree_root" --arg s "$child2_spec" \
+    person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR sibling ${tree_seq}" --arg parent "$tree_root" --arg s "$child2_spec" \
       '{project: $p, title: $t, parent: $parent, spec: $s, force: true}')"
     fixture_want_status 201 "create child 2 of ${tree_root}"
     tree_child2="$(jq -er '.key' "$work/body")" || fixture_fail "read child2 key" "$(body)"
@@ -356,7 +356,7 @@ make_unmarked_tree() {
 
 mark_tree() {
   local root_key="$1"
-  person_send PATCH "/api/v1/issues/${root_key}" '{"labels":["legion"]}'
+  person_send PATCH "/api/v2/issues/${root_key}" '{"labels":["legion"]}'
   fixture_want_status 200 "add legion label to ${root_key}"
 
   send PUT "/api/v1/issues/${root_key}/role-holders" "$(jq -cn \
@@ -375,7 +375,7 @@ plain_issue=""
 make_issue() {
   local in="${1:-$project}"
   tree_seq=$((tree_seq + 1))
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$in" --arg t "WR issue ${tree_seq}" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$in" --arg t "WR issue ${tree_seq}" \
     '{project: $p, title: $t, force: true}')"
   fixture_want_status 201 "create issue ${tree_seq} in ${in}"
   plain_issue="$(jq -er '.key' "$work/body")" || fixture_fail "read issue key" "$(body)"
@@ -483,7 +483,7 @@ check_issue_fields() {
 run_close_rule() {
   local row="parent-status-conflict"
   make_tree 1
-  send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", actor: $a}')"
   if [[ "$status" != "409" ]]; then
     row_fail "$row" "$status" "$(api_code)" "want 409 PARENT_STATUS_CONFLICT, got $(api_error)"
@@ -529,7 +529,7 @@ run_close() {
 
   row="v1-patch-reopen"
   make_tree 1
-  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+  person_send PATCH "/api/v2/issues/${tree_child}" '{"status":"done"}'
   fixture_want_status 200 "alice closes ${tree_child} for v1 reopen"
   send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", actor: $a}')"
@@ -554,7 +554,7 @@ run_close() {
 
   row="v2-patch-reopen"
   make_tree 1
-  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+  person_send PATCH "/api/v2/issues/${tree_child}" '{"status":"done"}'
   fixture_want_status 200 "alice closes ${tree_child} for v2 reopen"
   send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", actor: $a}')"
@@ -631,7 +631,7 @@ run_close() {
 
   row="v1-status-change-include-parent-ignored"
   make_tree 1
-  person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
+  person_send PATCH "/api/v2/issues/${tree_root}" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
   get "/api/v1/issues/${tree_root}"
   fixture_want_status 200 "read ${tree_root} before the legacy reopen"
@@ -1219,12 +1219,12 @@ run_tree() {
 
   row="move-unlabelled-under-root"
   make_tree 1
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "Unlabelled root ${tree_seq}" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "Unlabelled root ${tree_seq}" \
     '{project: $p, title: $t, force: true}')"
   fixture_want_status 201 "create unlabelled root for move-unlabelled-under-root"
   local unlabelled
   unlabelled="$(jq -er '.key' "$work/body")" || fixture_fail "read unlabelled key" "$(body)"
-  send PATCH "/api/v1/issues/${unlabelled}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${unlabelled}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
     '{parent: $parent, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1234,7 +1234,7 @@ run_tree() {
 
   row="move-child-under-sibling"
   make_tree 2
-  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
     '{parent: $parent, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1244,7 +1244,7 @@ run_tree() {
 
   row="move-child-to-root"
   make_tree 1
-  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{parent: null, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1259,7 +1259,7 @@ run_tree() {
   local before_seq
   before_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
     fixture_fail "read ${tree_root} sequence" "$(body)"
-  send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{labels: [], actor: $a}')"
   if [[ "$status" != "403" || "$(api_code)" != "LEGION_LABEL_NOT_PERMITTED" ]]; then
     row_fail "$row" "$status" "$(api_code)" "expected 403 LEGION_LABEL_NOT_PERMITTED: $(api_error)"
@@ -1275,7 +1275,7 @@ run_tree() {
   fi
 
   row="person-remove-legion-label"
-  person_send PATCH "/api/v1/issues/${tree_root}" '{"labels":[]}'
+  person_send PATCH "/api/v2/issues/${tree_root}" '{"labels":[]}'
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
   else
@@ -1298,7 +1298,7 @@ run_tree() {
 
   row="close-root-unlink-children"
   make_tree 1
-  send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", unlink_children: true, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -2209,12 +2209,12 @@ kept_claim_force() {
   local row="claim-force"
   make_issue
   seed_sessions "$live_session"
-  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json "$live_session")" '{actor: $a}')"
+  send PUT "/api/v2/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json "$live_session")" '{actor: $a}')"
   fixture_want_status 200 "${live_session} claims ${plain_issue}"
-  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
+  send PUT "/api/v2/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.claim.actor.id == $s' --arg s "$live_session" || return 0
-  person_send POST "/api/v1/issues/${plain_issue}/claim" '{"force":true}'
+  person_send PUT "/api/v2/issues/${plain_issue}/claim" '{"force":true}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}/events?order=desc&limit=20" \
     '[.[] | select(.type == "issue.claimed")][0]
@@ -2306,10 +2306,10 @@ kept_subscription_other() {
 kept_p0_priority() {
   local row="p0-priority"
   make_issue
-  send PATCH "/api/v1/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
+  send PATCH "/api/v2/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == null' || return 0
-  person_send PATCH "/api/v1/issues/${plain_issue}" '{"priority":0}'
+  person_send PATCH "/api/v2/issues/${plain_issue}" '{"priority":0}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == 0' || return 0
   row_pass "$row"
@@ -2319,14 +2319,14 @@ kept_p0_child() {
   local row="p0-child" parent child
   make_issue
   parent="$plain_issue"
-  person_send PATCH "/api/v1/issues/${parent}" '{"priority":0}'
+  person_send PATCH "/api/v2/issues/${parent}" '{"priority":0}'
   fixture_want_status 200 "alice makes ${parent} P0"
   send PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
   fixture_want_status 200 "publish ${architect_session} as the architect of ${parent}"
-  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
-  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" \
+  send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" \
     --argjson a "$(actor_json "$architect_session")" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
   kept_admitted "$row" 201 || return 0

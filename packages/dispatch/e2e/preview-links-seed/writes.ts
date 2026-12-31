@@ -1,3 +1,4 @@
+import type { Body } from "../../web/src/api/paths";
 import type { GraphEdge } from "../../web/src/api/types";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
@@ -68,6 +69,10 @@ export class Preview {
 
   send(method: string, path: string, body?: object): Promise<unknown> {
     return this.request(method, `/api/v1/${path}`, body);
+  }
+
+  createIssue(body: Body<"/api/v2/issues", "post">): Promise<unknown> {
+    return this.request("POST", "/api/v2/issues", body);
   }
 
   private async request(method: string, route: string, body?: object): Promise<unknown> {
@@ -169,7 +174,7 @@ export async function createStandIn(
   specBlocks: number
 ): Promise<string> {
   return createdKey(
-    await preview.send("POST", "issues", {
+    await preview.createIssue({
       force: true,
       project: FIRST_STAND_IN,
       spec: documentText([], specBlocks),
@@ -290,7 +295,7 @@ export async function writePlan(
       }
       for (let index = 0; index < (links["child issue"] ?? 0); index++) {
         const made = createdKey(
-          await preview.send("POST", "issues", {
+          await preview.createIssue({
             force: true,
             parent: standIn,
             project: entry.project,
@@ -301,7 +306,7 @@ export async function writePlan(
       }
       for (let index = 0; index < (links.blocker ?? 0); index++) {
         const made = createdKey(
-          await preview.send("POST", "issues", {
+          await preview.createIssue({
             blocked_by: [standIn],
             force: true,
             project: entry.project,

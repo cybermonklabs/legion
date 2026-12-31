@@ -463,7 +463,7 @@ function drawHistoryWithHandoff(): () => void {
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([LISTED]),
   ];
   const queryClient = new QueryClient({

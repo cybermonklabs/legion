@@ -12,7 +12,6 @@ import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
-  changeIssueStatus,
   claimIssue,
   createAsk,
   createComment,
@@ -88,6 +87,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
+const issueWriteURL = (key: string, suffix = "") => new RegExp(`/api/v2/issues/${key}${suffix}$`);
 const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
@@ -395,7 +395,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
 for (const label of ["Close issue", "Reopen issue", "Status select", "Release", "Pin"] as const) {
   test(`${label} keeps keyboard focus during its issue write`, async ({ page }) => {
     const issue = await seedIssue("Issue state controls");
-    if (label === "Reopen issue") await changeIssueStatus(issue.key, { status: "done" });
+    if (label === "Reopen issue") await patchIssue(issue.key, { status: "done" });
     if (label === "Release") {
       const id = "e2e-claim-holder";
       const token = await mintAgentToken("claim-e2e", "alice");
@@ -414,7 +414,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
         label,
         /Saving/,
         "PATCH",
-        issueURL(issue.key),
+        issueWriteURL(issue.key),
         { busyIn: page.getByRole("status").filter({ hasText: "Saving…" }) }
       );
     } else if (label === "Release") {
@@ -423,7 +423,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
         label,
         /Releasing/,
         "DELETE",
-        issueURL(issue.key, "/claim")
+        issueWriteURL(issue.key, "/claim")
       );
     } else if (label === "Pin") {
       await checkPress(
@@ -440,7 +440,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
         label,
         label === "Close issue" ? /Closing/ : /Reopening/,
         "PATCH",
-        issueURL(issue.key)
+        issueWriteURL(issue.key)
       );
     }
   });
@@ -481,7 +481,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
       `Create issue ${label}`,
       /Creating/,
       "POST",
-      /\/api\/v1\/issues$/,
+      /\/api\/v2\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
         : {
@@ -512,7 +512,7 @@ for (const label of ["Move them with it", "Unlink them"] as const) {
     const dialog = page.getByRole("dialog", { name: new RegExp(`^Move ${parent.key} to `) });
     const choice = button(dialog, label);
     await expect(choice, `${label}: dry run leaves the choice ready`).toBeEnabled();
-    await checkPress(choice, label, /Saving/, "POST", issueURL(parent.key, "/status-change"), {
+    await checkPress(choice, label, /Saving/, "PATCH", issueWriteURL(parent.key), {
       matches: (request) => request.postDataJSON().dry_run !== true,
     });
   });
@@ -655,7 +655,7 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
     "Assign to me",
     /Assigning/,
     "PATCH",
-    issueURL(issue.key)
+    issueWriteURL(issue.key)
   );
 });
 

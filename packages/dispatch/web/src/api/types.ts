@@ -194,7 +194,6 @@ export type {
   IssueCollaborators,
   IssueComponents,
   IssueComponentsInput,
-  IssueCoverage,
   IssueDecisions,
   IssueDetails,
   IssuePriority,
@@ -204,7 +203,6 @@ export type {
   IssueReferenceSummaryDocument,
   IssueReferences,
   IssueReferencesAnswer,
-  IssueSteps,
   IssueSummary,
   IssueSummaryPage,
   ItemBlock,
@@ -262,7 +260,6 @@ export type {
   ReferenceTarget,
   ReferenceTargets,
   ReplyBlockWithTrees,
-  RequirementCoverage,
   ResultCommitStands,
   SearchArtifactRef,
   SearchAsk,
@@ -276,7 +273,6 @@ export type {
   StateResponse,
   StatusChangeAnswer,
   StatusChangeEntry,
-  StatusChangeInput,
   StepRecord,
   Subscriber,
   SubscriptionRemovedEventPayload,
@@ -287,7 +283,6 @@ export type {
   TextRewrite,
   TextWording,
   TmuxPlace,
-  UpdateIssueInput,
   UserAgentState,
   UserAgentStateInput,
   UserAgentStates,
@@ -304,8 +299,10 @@ export type {
 export type {
   ArtifactV2,
   CreatePriorityInput,
+  IssueCoverage,
   Member,
   PageOfArtifactV2,
+  PageOfStepTask,
   PatchPriorityInput,
   PrioritiesV2,
   Priority,
@@ -314,9 +311,37 @@ export type {
   PriorityWork,
   ProjectAccess,
   ProjectV2,
+  RequirementCoverage,
+  StepTask,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { StepTask } from "@legion/contracts/dispatch-api-v2";
+import type { Body } from "./paths";
+
+type IssuePatchBody = Body<"/api/v2/issues/{key}", "patch">;
+
+type StatusChangeOption = "dry_run" | "include_children" | "include_parent" | "unlink_children";
+
+export type UpdateIssueInput = Omit<IssuePatchBody, StatusChangeOption | "status"> & {
+  status?: string | null;
+};
+
+export type StatusChange = Pick<
+  IssuePatchBody,
+  "actor" | "expected_sequence" | "include_children" | "unlink_children"
+> & { readonly status: string };
+
+export type StatusChangeInput = StatusChange &
+  (
+    | { readonly dry_run: true }
+    | { readonly dry_run?: boolean; readonly include_children: true }
+    | { readonly dry_run?: boolean; readonly unlink_children: true }
+  );
+
+export interface IssueSteps {
+  readonly tasks: readonly StepTask[];
+}
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

@@ -7,7 +7,7 @@ export function updateBanner(page: Page): Locator {
 }
 
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
+  await page.route(`**/api/v2/issues/${refusedKey}`, async (route) => {
     if (route.request().method() === "PATCH")
       await route.fulfill({ status: 403, json: { error: "Move refused" } });
     else await route.continue();

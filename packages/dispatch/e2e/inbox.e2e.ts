@@ -730,7 +730,7 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await pickFromList(control, "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
@@ -1749,7 +1749,7 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${first.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${first.key}`
     );
     await pickFromList(listTrigger(controls, `Priority of ${first.key}`), "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
