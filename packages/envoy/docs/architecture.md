@@ -288,8 +288,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, every `private.` subject, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
   With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
-  The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
   The endpoint `sends_resolve` judges the subject that Dispatch names, and answers `bad_request` before it wakes or hands over.
+  The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
   So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
   Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
   A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused there too.
