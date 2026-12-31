@@ -110,7 +110,9 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case !found:
 		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
 	case reads:
-		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+		snapshot := d.recorder.workflows[issue]
+		snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Plan = issue, claim.ProjectOfKey(issue), shown.Status, d.recorder.taskPlans[issue]
+		answer = snapshot
 	default:
 		var write dispatch.TaskPlanWrite
 		defer r.Body.Close()

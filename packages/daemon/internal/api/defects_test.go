@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -198,6 +201,82 @@ func closeWaitRequestsOn(t *testing.T, h *harness, issue string) []string {
 		t.Fatalf("read the open defects of %s: %v", issue, err)
 	}
 	return record.CloseWaitOf(record.CloseFacts{Defects: open}).Requests
+}
+
+const (
+	unmergedHead = "9bfc4c5b6e8c4f95207a3adb191d7ac7c407c443"
+	movedHead    = "1bd1c08c365291632b0634784a28415b1c62c11f"
+)
+
+func seedCarriedUnmergedHead(t *testing.T, h *harness) string {
+	t.Helper()
+	id := seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindUnmergedHead, CarriedBy: 1,
+		Head: unmergedHead, UnmergedTask: "default", ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC),
+		Text: "task default passed at " + unmergedHead + ", which no merged head holds: this change carries that head as its input, so its work is not lost."})
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().MergeDefects(ctx, tx, statusRoot, 1, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))
+	}); err != nil {
+		t.Fatalf("merge the change that carries reason %d: %v", id, err)
+	}
+	if heads := carriedUnmergedHeadsOf(t, h); len(heads) != 1 || heads[0].Head != unmergedHead {
+		t.Fatalf("premise: the carried unmerged heads of %s are %+v, want %s alone", statusRoot, heads, unmergedHead)
+	}
+	return strconv.FormatInt(id, 10)
+}
+
+func carriedUnmergedHeadsOf(t *testing.T, h *harness) []record.UnmergedHead {
+	t.Helper()
+	var heads []record.UnmergedHead
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		heads, err = record.NewStore().CarriedUnmergedHeads(ctx, tx, statusRoot, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("read the carried unmerged heads of %s: %v", statusRoot, err)
+	}
+	return heads
+}
+
+func seedHeadPullRequest(t *testing.T, h *harness, number int, state record.PullRequestState, head string) {
+	t.Helper()
+	pr := record.PullRequest{State: state, Issue: statusRoot, Repo: "acme/widgets", Number: number,
+		Branch: fmt.Sprintf("legion/%s-%d", statusRoot, number), Base: "main", HeadSHA: head, Failing: []string{}}
+	if state == record.PullRequestMerged {
+		pr.MergeSHA, pr.MergedAt = strings.Repeat("c", 40), time.Date(2026, 11, 27, 4, 0, 0, 0, time.UTC)
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, pr)
+	}); err != nil {
+		t.Fatalf("record pull request #%d of %s: %v", number, statusRoot, err)
+	}
+}
+
+func seedRunAt(t *testing.T, h *harness, task string, generation, number int, commit string) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(context.Background(), `insert into step_starts (issue, generation, task, kind, attempt, claim,
+		started_at, run, entry, branch, role, pr_repo, pr_number, end_commit)
+		values ($1, $2, $3, 'step', row(1, 9)::retained_attempt, 'legion-test-legion-208-implementer', now(), 'ended', 1, $4,
+			'implementer', 'acme/widgets', $5, $6)`, statusRoot, generation, task, fmt.Sprintf("legion/%s-%d", statusRoot, number), number, commit); err != nil {
+		t.Fatalf("record the run of task %s of %s in generation %d that ended at %s on #%d: %v", task, statusRoot, generation, commit, number, err)
+	}
+}
+
+func seedRunEndedAt(t *testing.T, h *harness, number int, commit string) {
+	t.Helper()
+	seedRunAt(t, h, "default", 1, number, commit)
+}
+
+func showDispatchPulls(statuses *statusRecorder, attempts []dispatch.WorkflowAttempt, pulls ...dispatch.WorkflowPull) {
+	statuses.workflows = map[string]dispatch.WorkflowSnapshot{statusRoot: {Attempts: attempts, PullRequests: pulls}}
+}
+
+func dispatchPull(number int, state, head string) dispatch.WorkflowPull {
+	return dispatch.WorkflowPull{Repository: "acme/widgets", Number: number, Head: head, State: state, Base: "main"}
+}
+
+func reportedAttempt(task string, number int, commit string) dispatch.WorkflowAttempt {
+	return dispatch.WorkflowAttempt{ID: fmt.Sprintf("attempt-%s-%d", task, number), Task: task, TaskKey: task,
+		Report: &report.Receipt{Facts: report.Facts{Commit: commit, PullRequest: &report.ResultPullRequest{Repository: "acme/widgets", Number: number}}}}
 }
 
 func TestReportDefectAnswersEachCase(t *testing.T) {
@@ -608,6 +687,168 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("defects = %+v, want the defect still open", rows)
 		}
 	})
+
+	verifyingWithReason := func(t *testing.T, over func(*statusRecorder) dispatch.Client) (*harness, *statusRecorder, string) {
+		t.Helper()
+		h, _, statuses := statusHarnessOver(t, over)
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
+		return h, statuses, seedCarriedUnmergedHead(t, h)
+	}
+	closedOnTheCommit := func(t *testing.T, h *harness, _ *statusRecorder) {
+		t.Helper()
+		seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
+		seedRunEndedAt(t, h, 51, unmergedHead)
+	}
+	stillLive := func(t *testing.T, h *harness) {
+		t.Helper()
+		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].withdrawn {
+			t.Fatalf("defects = %+v, want the reason still live", rows)
+		}
+		if heads := carriedUnmergedHeadsOf(t, h); len(heads) != 1 || heads[0].Head != unmergedHead {
+			t.Fatalf("the carried unmerged heads of %s after the refusal are %+v, want %s still held", statusRoot, heads, unmergedHead)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, h *harness, statuses *statusRecorder)
+	}{
+		{"whose head in Legion's record is the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, unmergedHead)
+		}},
+		{"that a run of the reason's task named as it ended at the commit, its head moved on past it", closedOnTheCommit},
+		{"whose head in Dispatch's record is the commit", func(t *testing.T, _ *harness, statuses *statusRecorder) {
+			showDispatchPulls(statuses, nil, dispatchPull(54, "closed", unmergedHead))
+		}},
+		{"that an attempt of the reason's task reported with the commit in Dispatch's record, which alone records it", func(t *testing.T, _ *harness, statuses *statusRecorder) {
+			showDispatchPulls(statuses, []dispatch.WorkflowAttempt{reportedAttempt("default", 53, unmergedHead)}, dispatchPull(53, "closed", movedHead))
+		}},
+		{"that Dispatch shows closed while Legion's record still shows it open", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestOpen, movedHead)
+			seedRunEndedAt(t, h, 51, unmergedHead)
+			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", movedHead))
+		}},
+	} {
+		t.Run("the owning architect withdraws an unmerged_head reason whose pull request "+tc.name+" closed without a merge", func(t *testing.T) {
+			t.Parallel()
+			h, statuses, id := verifyingWithReason(t, nil)
+			tc.seed(t, h, statuses)
+			const reason = "The pull request of this commit was closed on purpose: its work is not wanted."
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			answer := answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, reason))
+			if answer.State != "withdrawn" || answer.Defect != id {
+				t.Fatalf("answer = %+v, want reason %s withdrawn", answer, id)
+			}
+			rows := defectRows(t, h, statusRoot)
+			if len(rows) != 1 || rows[0].kind != string(record.DefectKindUnmergedHead) || rows[0].head != unmergedHead ||
+				!rows[0].withdrawn || rows[0].reason != reason {
+				t.Fatalf("defects = %+v, want the one unmerged_head reason kept on record, withdrawn with the architect's reason", rows)
+			}
+			if heads := carriedUnmergedHeadsOf(t, h); len(heads) != 0 {
+				t.Fatalf("the carried unmerged heads of %s after the withdrawal are %+v, want none: a withdrawn reason holds no done", statusRoot, heads)
+			}
+			again := answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "again"))
+			if again.State != "withdrawn" || again.Defect != id {
+				t.Fatalf("a second withdrawal answered %+v, want reason %s withdrawn", again, id)
+			}
+			if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].reason != reason {
+				t.Fatalf("defects after a second withdrawal = %+v, want the first reason kept", rows)
+			}
+		})
+	}
+
+	const noPullRequest = "Neither Dispatch nor Legion records a pull request that holds the commit"
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, h *harness, statuses *statusRecorder)
+		says string
+	}{
+		{"whose pull request is still open, so it can still merge the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 52, record.PullRequestOpen, unmergedHead)
+		}, "Pull request acme/widgets#52 holds it and is open."},
+		{"whose commit one pull request closed and another holds open", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			closedOnTheCommit(t, h, statuses)
+			seedHeadPullRequest(t, h, 52, record.PullRequestOpen, unmergedHead)
+		}, "Pull request acme/widgets#52 holds it and is open."},
+		{"whose pull request Dispatch shows open while Legion's record shows it closed", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			closedOnTheCommit(t, h, statuses)
+			showDispatchPulls(statuses, nil, dispatchPull(51, "open", movedHead))
+		}, "Pull request acme/widgets#51 holds it and is open."},
+		{"whose commit a run named a pull request at that no record shows the state of, beside a closed one", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 52, record.PullRequestClosed, unmergedHead)
+			seedRunEndedAt(t, h, 55, unmergedHead)
+		}, "A run named pull request acme/widgets#55 at the commit, and neither Dispatch nor Legion records its state"},
+		{"whose commit no recorded pull request holds, a closed one of another commit beside it", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
+		}, noPullRequest},
+		{"whose closed pull request only a run of another task named at the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
+			seedRunAt(t, h, "other-work", 1, 51, unmergedHead)
+		}, noPullRequest},
+		{"whose closed pull request only a run of another generation named at the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
+			seedRunAt(t, h, "default", 2, 51, unmergedHead)
+		}, noPullRequest},
+		{"whose closed pull request only an attempt of another task reported with the commit in Dispatch's record", func(t *testing.T, _ *harness, statuses *statusRecorder) {
+			showDispatchPulls(statuses, []dispatch.WorkflowAttempt{reportedAttempt("other-work", 53, unmergedHead)}, dispatchPull(53, "closed", movedHead))
+		}, noPullRequest},
+		{"whose pull request merged other commits in its place, a squash or a rebase, the case the reason records", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestMerged, unmergedHead)
+		}, "Pull request acme/widgets#51 merged other commits in its place."},
+	} {
+		t.Run("an unmerged_head reason "+tc.name+" is refused DEFECT_HEAD_NOT_MERGED", func(t *testing.T) {
+			t.Parallel()
+			h, statuses, id := verifyingWithReason(t, nil)
+			tc.seed(t, h, statuses)
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusConflict, "DEFECT_HEAD_NOT_MERGED")
+			if !strings.Contains(says, unmergedHead) || !strings.Contains(says, tc.says) {
+				t.Errorf("the refusal says %q, want it to name commit %s and say %q", says, unmergedHead, tc.says)
+			}
+			stillLive(t, h)
+		})
+	}
+
+	t.Run("an unmerged_head reason whose withdrawal cannot read Dispatch is refused DISPATCH_READ_FAILED", func(t *testing.T) {
+		t.Parallel()
+		h, statuses, id := verifyingWithReason(t, func(statuses *statusRecorder) dispatch.Client { return unreadWorkflow{statuses} })
+		closedOnTheCommit(t, h, statuses)
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusBadGateway, "DISPATCH_READ_FAILED")
+		if !strings.Contains(says, "nothing was withdrawn") {
+			t.Errorf("the refusal says %q, want it to say that nothing was withdrawn", says)
+		}
+		stillLive(t, h)
+	})
+
+	t.Run("the child's architect is refused DEFECT_WITHDRAW_NOT_OWNER an unmerged_head reason whose pull request closed without a merge", func(t *testing.T) {
+		t.Parallel()
+		h, statuses, id := verifyingWithReason(t, nil)
+		closedOnTheCommit(t, h, statuses)
+		architect := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleArchitect)
+		refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusForbidden, "DEFECT_WITHDRAW_NOT_OWNER")
+		stillLive(t, h)
+	})
+
+	t.Run("an unmerged_head reason a merge was proved to hold is refused DEFECT_IN_MERGED_CHANGE", func(t *testing.T) {
+		t.Parallel()
+		h, statuses, id := verifyingWithReason(t, nil)
+		closedOnTheCommit(t, h, statuses)
+		if _, err := h.store.Pool().Exec(context.Background(), "update defects set unmerged_head_proved_at = now() where issue = $1 and id::text = $2",
+			statusRoot, id); err != nil {
+			t.Fatalf("prove the commit of reason %s merged: %v", id, err)
+		}
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusConflict, "DEFECT_IN_MERGED_CHANGE")
+		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].withdrawn {
+			t.Fatalf("defects = %+v, want the proved reason left as it is", rows)
+		}
+	})
+}
+
+type unreadWorkflow struct{ *statusRecorder }
+
+func (unreadWorkflow) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{}, errors.New("dispatch.test did not answer")
 }
 
 func TestWithdrawnDefectReasonsSurviveLaterReports(t *testing.T) {

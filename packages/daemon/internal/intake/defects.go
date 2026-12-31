@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type DefectReport struct {
@@ -23,6 +24,7 @@ type DefectWithdrawal struct {
 	Defect int64
 	Reason string
 	By     claim.Token
+	Work   *dispatch.WorkflowSnapshot
 }
 
 func (f DefectWithdrawal) namedIssue() (string, bool) { return f.Issue, true }
