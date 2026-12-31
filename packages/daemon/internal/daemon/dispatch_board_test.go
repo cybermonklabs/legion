@@ -1218,11 +1218,7 @@ func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
 }
 
 func issueOfDispatchPath(path string) string {
-	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
-	if !ok {
-		rest = strings.TrimPrefix(path, "/api/v2/issues/")
-	}
-	key, _, _ := strings.Cut(rest, "/")
+	key, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v2/issues/"), "/")
 	return key
 }
 
@@ -1706,6 +1702,7 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 }
 
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
+	gates := publishesDesignGates(b.t, req)
 	var hold chan struct{}
 	b.mu.Lock()
 	if req.Method == http.MethodGet && b.readPaths != nil {
@@ -1721,7 +1718,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 			}
 		}
 	}
-	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") && !gates {
 		hold = b.heldWrites
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {

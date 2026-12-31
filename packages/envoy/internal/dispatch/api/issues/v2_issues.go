@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -202,12 +203,11 @@ type IssueReachV2 struct {
 
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
-	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
-	DesignGatesOpen       json.RawMessage         `json:"design_gates_open"`
-	IncludeChildren       *bool                   `json:"include_children,omitempty"`
-	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
-	DryRun                *bool                   `json:"dry_run,omitempty"`
-	IncludeParent         *bool                   `json:"include_parent,omitempty"`
+	issues.DesignGatesPatch
+	IncludeChildren *bool `json:"include_children,omitempty"`
+	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
+	DryRun          *bool `json:"dry_run,omitempty"`
+	IncludeParent   *bool `json:"include_parent,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {

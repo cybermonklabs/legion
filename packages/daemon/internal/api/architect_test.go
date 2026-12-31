@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -486,7 +487,7 @@ func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatc
 	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
-func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
+func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []issues.DesignGate, _ *bool) error {
 	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil
 }

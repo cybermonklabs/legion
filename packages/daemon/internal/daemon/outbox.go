@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
@@ -1895,9 +1896,9 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 	if r.dispatch == nil {
 		return errors.New("design gates executor has no Dispatch client")
 	}
-	gates := make([]dispatch.DesignGateDocument, len(payload.Gates))
+	gates := make([]issues.DesignGate, len(payload.Gates))
 	for i, gate := range payload.Gates {
-		gates[i] = dispatch.DesignGateDocument{Step: string(gate.Step), ArtifactID: gate.ArtifactID, Holds: gate.Holds}
+		gates[i] = issues.DesignGate{Step: string(gate.Step), ArtifactID: gate.ArtifactID, Holds: gate.Holds}
 	}
 	if err := r.dispatch.PutDesignGates(ctx, payload.Issue, gates, payload.Open); err != nil {
 		return fmt.Errorf("publish the design gates of %s: %w", payload.Issue, err)
@@ -3864,7 +3865,7 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	}
 	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
 	switch {
-	case dispatch.NoRouteAtV2(err):
+	case dispatch.NoRoute(err):
 		return false, false, nil
 	case dispatch.Missing(err):
 		return true, true, nil

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -653,7 +654,7 @@ func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, repo
 func (d *outboxDispatch) PutPlan(context.Context, string, string, report.PlanWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
+func (d *outboxDispatch) PutDesignGates(context.Context, string, []issues.DesignGate, *bool) error {
 	return nil
 }
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -318,7 +319,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	requireSpecHold := func() {
 		t.Helper()
 		var listed struct {
-			DesignGates []dispatch.DesignGateDocument `json:"design_gates"`
+			DesignGates []issues.DesignGate `json:"design_gates"`
 		}
 		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &listed, asPerson)
 		if len(listed.DesignGates) != 1 || listed.DesignGates[0].Step != "spec" ||
