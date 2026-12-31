@@ -12,24 +12,17 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// pictureLink is a picture in a text of Dispatch, as PICTURE_SYNTAX in
-// packages/contracts/src/dispatch-text-rules.ts has it. The groups are "agent/", the session, issue or
-// project that holds the picture, its name and its version.
 var pictureLink = regexp.MustCompile(`!\[(?:\\.|[^\\\]\n]){0,512}\]\(dispatch://(agent/)?([^\s()/]+)/artifact/([^\s()/@]+)@v([1-9][0-9]{0,18})(?:\s{1,4}"(?:\\.|[^\\"]){0,256}")?\)`)
 
 var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
 const (
-	picturesMost = 8
-	// A model takes no larger one (PICTURE_SHOWN_MAX_BYTES in packages/contracts).
-	pictureMostBytes = 3_750_000
-	// The launcher reads a line of at most 10 MiB, and base64 makes three bytes four.
+	picturesMost      = 8
+	pictureMostBytes  = 3_750_000
 	picturesMostBytes = 7 << 20
-	// picturesWait is for all pictures of one message, because later messages of persons wait for them.
-	picturesWait = 30 * time.Second
+	picturesWait      = 30 * time.Second
 )
 
-// pictures reads the pictures of a person's message, and says which of them it leaves out.
 func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	ctx, done := context.WithTimeout(ctx, picturesWait)
 	defer done()

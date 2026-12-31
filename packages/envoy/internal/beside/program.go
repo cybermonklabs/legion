@@ -30,11 +30,10 @@ const (
 	longestReply = 16 << 20
 )
 
-// abilities is what a sender can ask of the agent: a message after its turn, and one into it. A side
-// question ("btw") is not a message to the conversation, so the program does not offer it.
 var abilities = []string{"aside", "steer"}
 
-// Settings is what the program knows before it joins the agent.
+// Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
+// an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 type Settings struct {
 	Socket      string
 	ListenerURL string
@@ -42,12 +41,10 @@ type Settings struct {
 	DispatchURL string
 	Title       string
 	Dir         string
-	// StateDir keeps what must outlive the program. Empty keeps nothing.
-	StateDir string
-	Version  string
-	// Login is the session's login at Envoy's listener and Dispatch, and at the hub.
-	Login func(session string) (http.RoundTripper, []bus.DialOption, error)
-	Log   *slog.Logger
+	StateDir    string
+	Version     string
+	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
+	Log         *slog.Logger
 }
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
@@ -98,8 +95,6 @@ func Run(ctx context.Context, s Settings) error {
 	return <-ended
 }
 
-// environment is the process's own, but bus may reach a server on another machine: in a cluster every
-// pod's server is one, and the program goes only to the one that its caller names.
 func environment(name string) (string, bool) {
 	if name == bus.AllowRemoteEnvVar {
 		return "1", true
@@ -114,7 +109,6 @@ func (s Settings) namesFile(session string) string {
 	return filepath.Join(s.StateDir, "envoy-names-"+session+".jsonl")
 }
 
-// link is the session at Envoy's hub and listener, and at Dispatch.
 type link struct {
 	Settings
 	session  string
@@ -138,8 +132,6 @@ func (l *link) connection(up bool, err error) {
 	}
 }
 
-// keepRegistered registers the session once the hub's connection is up, after each new connection, and
-// at each heartbeat, so that the listener lists it as alive.
 func (l *link) keepRegistered(ctx context.Context) {
 	var next <-chan time.Time
 	for {
@@ -151,7 +143,6 @@ func (l *link) keepRegistered(ctx context.Context) {
 		}
 		wait := contracts.SessionHeartbeat
 		if err := l.register(ctx); err != nil {
-			// Every agent asks again after a fault of the listener, so not all at the same moment.
 			wait = 20*time.Second + rand.N(20*time.Second)
 			l.Log.Warn("the session is not registered", "error", err, "again_after", wait)
 		}
@@ -159,15 +150,12 @@ func (l *link) keepRegistered(ctx context.Context) {
 	}
 }
 
-// registration is the listener's request and what the plugins send with it for Dispatch.
 type registration struct {
 	listenerwire.SubscribeRequest
 	TranscriptSources json.RawMessage `json:"transcript_sources"`
 }
 
-// register keeps the topics that the listener knows of the session: it adds the ones named to them.
 func (l *link) register(ctx context.Context) error {
-	// The listener sends as soon as it answers, so the hub must have the subscription before.
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
 	if err := l.hub.FlushWithContext(flushed); err != nil {
@@ -188,7 +176,6 @@ func (l *link) register(ctx context.Context) error {
 	return nil
 }
 
-// refusedText says to the sender why a message never goes in.
 func refusedText(reason string) string {
 	switch reason {
 	case legionacp.ReasonPlanMode:
@@ -199,9 +186,6 @@ func refusedText(reason string) string {
 	return reason
 }
 
-// refused tells the agent that sent a message why it never goes in. It answers false when the program
-// ends before the listener took that; the next one tells it again, with the same key. The key names this
-// session too, because each of several agents can give up the same message of a topic.
 func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
 	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
@@ -227,7 +211,6 @@ func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason stri
 	}
 }
 
-// refusal is an answer that is not 200.
 type refusal struct {
 	status int
 	body   string
@@ -235,7 +218,6 @@ type refusal struct {
 
 func (r *refusal) Error() string { return fmt.Sprintf("status %d: %s", r.status, r.body) }
 
-// final reports an answer that another try does not change.
 func (r *refusal) final() bool {
 	switch r.status {
 	case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:

@@ -20,8 +20,6 @@ import (
 
 const hubSession = "conversation-1"
 
-// hub stands in for the launcher: it keeps one conversation and answers its clients by the rules of
-// the launcher's contract. A test decides when a turn begins and ends and when a message is saved.
 type hub struct {
 	t testing.TB
 
@@ -41,25 +39,25 @@ type hub struct {
 	writers      map[string]string
 	waiting      []string
 	states       map[string]string
-	held         map[string]bool // what a stop or a failed turn holds back, until a turn ends well
-	told         map[string]bool // the messages of which clients have the line, until one is dropped
+	held         map[string]bool
+	told         map[string]bool
 	never        map[string]string
 	sources      string
 	refuses      map[string]bool
-	closed       bool // Legion's daemon closed turn admission
+	closed       bool
 	fates        map[string]string
 	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
 	joins        []legionacp.AttachParams
 	asked        int
-	calls        map[string][]string // the methods with which each message came, also a repeat
+	calls        map[string][]string
 	idle         func()
 }
 
 type hubClient struct {
 	conn    net.Conn
 	joined  bool
-	took    map[string]bool // what the launcher has from this connection and has not saved: it must not come again
+	took    map[string]bool
 	prompts map[string]json.RawMessage
 }
 
@@ -80,7 +78,6 @@ func (h *hub) dial(context.Context) (io.ReadWriteCloser, error) {
 	return ours, nil
 }
 
-// listen serves the hub on a Unix socket, for a program in a process of its own.
 func (h *hub) listen() string {
 	socket := testtmp.Socket(h.t, "hub")
 	listener, err := net.Listen("unix", socket)
@@ -131,7 +128,6 @@ func (h *hub) serve(c *hubClient) {
 	}
 }
 
-// What the launcher answers to a message that comes for the running turn.
 var (
 	wentIn   = legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}
 	mayStart = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
@@ -201,7 +197,6 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	}
 }
 
-// message reads the message of a request, and answers the request itself where the hub knows the ID.
 func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (string, bool) {
 	var asked struct {
 		SessionID string             `json:"sessionId"`
@@ -223,9 +218,6 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 		h.t.Errorf("the program sent %s again, and the launcher has it: %v", message, h.calls[message])
 	}
 	h.texts[message], h.blocks[message], h.writers[message] = asked.Prompt[0].Text.Text, asked.Prompt, writer
-	// The first time only: the connection ends before the launcher has the message ("lost") or before it
-	// answers ("taken"), or its answer comes only when the test calls late ("silent", or "slow" where it
-	// took the message).
 	if fate := h.fates[message]; fate != "" {
 		delete(h.fates, message)
 		if fate == "taken" || fate == "slow" {
@@ -291,7 +283,6 @@ func (c *hubClient) write(value any) {
 
 func (h *hub) sayLocked(update map[string]any) { h.sayOfLocked(h.session, update) }
 
-// sayOfLocked says a line of the agent's session, or of a subagent's, which comes the same way.
 func (h *hub) sayOfLocked(session string, update map[string]any) {
 	for c := range h.clients {
 		if c.joined {
@@ -300,8 +291,6 @@ func (h *hub) sayOfLocked(session string, update map[string]any) {
 	}
 }
 
-// takeLocked puts a message into the running turn. The launcher says so with the message itself, before it
-// answers.
 func (h *hub) takeLocked(message string) {
 	delete(h.held, message)
 	h.waiting = append(h.waiting, message)
@@ -319,7 +308,6 @@ func (h *hub) tellLocked(message string) {
 	h.sayLocked(map[string]any{"sessionUpdate": updateUserMessage, "messageId": message, "content": acp.TextBlock(h.texts[message])})
 }
 
-// refuse gives a message up, as the launcher does after three turns of it in which the program died.
 func (h *hub) refuse(message, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -338,7 +326,6 @@ func (h *hub) dropLocked(message string) {
 	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "dropped"})
 }
 
-// mayComeLocked lets the message come again.
 func (h *hub) mayComeLocked(message string) {
 	for c := range h.clients {
 		delete(c.took, message)
@@ -355,14 +342,12 @@ func (h *hub) beginLocked(message string) {
 	h.sayLocked(started)
 }
 
-// begin starts a turn of the program itself.
 func (h *hub) begin() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.beginLocked("")
 }
 
-// save puts what waits into the conversation, as a program does when it saves it.
 func (h *hub) save() { h.saveThose(func(string) bool { return true }) }
 
 func (h *hub) saveThose(which func(message string) bool) {
@@ -376,13 +361,12 @@ func (h *hub) saveThose(which func(message string) bool) {
 		}
 		h.conversation = append(h.conversation, message)
 		h.states[message] = "saved"
-		h.mayComeLocked(message) // The listener can hand over again what it did not hear was saved.
+		h.mayComeLocked(message)
 		h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "saved"})
 	}
 	h.waiting = wait
 }
 
-// saveUnseen saves what waits, and the launcher is gone before it says so.
 func (h *hub) saveUnseen() {
 	h.mu.Lock()
 	h.conversation = append(h.conversation, h.waiting...)
@@ -394,14 +378,12 @@ func (h *hub) saveUnseen() {
 	h.stop()
 }
 
-// end ends the turn. When a person stopped it, the stop holds back what waits.
 func (h *hub) end(reason acp.StopReason) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.endLocked(reason)
 }
 
-// shortTurn is a turn that is over before any message can go into it.
 func (h *hub) shortTurn() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -409,8 +391,6 @@ func (h *hub) shortTurn() {
 	h.endLocked(acp.StopReasonEndTurn)
 }
 
-// endKept is a stop after which the program keeps what waits for its next turn. The launcher says so before
-// the turn ends, or after it.
 func (h *hub) endKept(first bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -428,8 +408,6 @@ func (h *hub) endKept(first bool) {
 	}
 }
 
-// fail ends the turn with an error of the model. The launcher still has new tries: what waits goes in
-// again with retry.
 func (h *hub) fail() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -442,7 +420,6 @@ func (h *hub) retry(message string) {
 	h.beginLocked(message)
 }
 
-// endLocked ends the turn. After a stop, or an error of the model without a new try, what waits is nowhere.
 func (h *hub) endLocked(reason acp.StopReason) {
 	var nowhere []string
 	switch reason {
@@ -472,7 +449,6 @@ func (h *hub) completeLocked(reason acp.StopReason) {
 	}
 }
 
-// endUnseen is a person's stop while no client is connected.
 func (h *hub) endUnseen() {
 	h.mu.Lock()
 	h.away = true
@@ -487,7 +463,6 @@ func (h *hub) endUnseen() {
 	h.mu.Unlock()
 }
 
-// breakOff ends every connection. The message has this fate when it comes over the next one.
 func (h *hub) breakOff(message, fate string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -498,7 +473,6 @@ func (h *hub) breakOff(message, fate string) {
 	}
 }
 
-// stop ends the launcher: its connections break, and what waits is lost.
 func (h *hub) stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -512,7 +486,6 @@ func (h *hub) stop() {
 
 func (h *hub) start() { h.startAs(hubSession) }
 
-// startAs starts the launcher with another conversation.
 func (h *hub) startAs(session string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -527,8 +500,6 @@ func (h *hub) sayEnded() {
 	h.sayLocked(map[string]any{"sessionUpdate": legionacp.UpdateSessionEnded, "reason": legionacp.EndedStopped})
 }
 
-// waitFor returns once the hub holds the messages in the order given, in the conversation and then
-// not yet saved.
 func (h *hub) awaitAsked(n int) {
 	h.t.Helper()
 	testwait.Eventually(h.t, fmt.Sprintf("the program to send %d messages", n), func() bool {
