@@ -55,12 +55,13 @@ const executionSeconds = 60;
  * and the store takes a statement as a form field of at most 128 KiB.
  */
 export const timeSplitReadKeys = 64;
-const fillReserveMs = 20_000;
+/** No batch starts its statements later than this before the step budget ends. */
+export const fillReserveMs = 20_000;
 /**
  * The part of the step budget left after each admission read for the rest of its batch (the cut
- * guard's second check, the assembly and the split) and for the step's write. The guard's waits for
- * open loads end when the batch's admission reads must (`readBatch`), so its second check spends
- * this reserve on its statements alone, not on waits.
+ * guard's second check, the assembly and the split) and for the step's write. The guard's second
+ * check ends its waits for open loads when the batch's admission reads must (`readBatch`), so it
+ * spends this reserve on its statements alone, not on waits.
  */
 export const admissionReserveMs = 10_000;
 /** The words that refuse an admission answer whose read does not fit in its share of the budget. */
@@ -433,11 +434,13 @@ type Plan = { member: Member; from: number; changed: boolean };
 /**
  * T1's reads for one batch of members over `window`, and their assembly, one assembly for each
  * Legion project of the batch's workers: the admission snapshots of one project are one sequence.
- * Each project's admission read ends by `admissionEndsAt` (`readAdmission`), and so does each wait
- * of the cut guard for open loads, at either check: a check that finds a load still open then
- * refuses, so the guard's second check leaves the rest of the step to the split and the write.
- * A session whose transcript rows the cut guard does not prove at `observedAt` gets the guard's
- * words as its span: T1 then splits none of its time. `retry` names the sessions to read again.
+ * The cut guard's first check ends its waits for open loads by `startEndsAt`, the last time a batch
+ * may start its statements: a batch proven later would start them with less of the step than it
+ * needs. Each project's admission read ends by `admissionEndsAt` (`readAdmission`), and so does
+ * each wait of the guard's second check. A check that finds a load still open at its end refuses,
+ * so the second check leaves the rest of the step to the split and the write. A session whose
+ * transcript rows the cut guard does not prove at `observedAt` gets the guard's words as its span:
+ * T1 then splits none of its time. `retry` names the sessions to read again.
  */
 async function readBatch(
   store: StoreReader,
@@ -447,6 +450,7 @@ async function readBatch(
   withFacts: boolean,
   wait: OpenLoadWait | null,
   signal: AbortSignal,
+  startEndsAt: number,
   admissionEndsAt: number
 ): Promise<{
   inputs: Map<string, SessionInput>;
@@ -461,7 +465,7 @@ async function readBatch(
     depends: { messages: true, toolCalls: true, sessionsLatest: true },
     ...(wait === null ? {} : { wait, waitEndsAt: admissionEndsAt }),
   });
-  const before = await guard.before(keys, signal);
+  const before = await guard.before(keys, signal, { waitEndsAt: startEndsAt });
   // A read whose hosts the guard refused before it began cannot be proven, so it sends no statement.
   const read = <S extends z.ZodType>(name: string, schema: S, sql: string, threads?: number) => {
     refuseCut(before);
@@ -796,6 +800,7 @@ export function experimentTimeSplitRefresh(
             withFacts,
             wait,
             signal,
+            budgetEndsAt - fillReserveMs,
             budgetEndsAt - admissionReserveMs
           );
           for (const plan of batch) {

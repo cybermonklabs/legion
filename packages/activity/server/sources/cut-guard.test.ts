@@ -296,7 +296,7 @@ function waitClock(start = observedAt + 60_000) {
     },
     log: (line) => lines.push(line),
   };
-  return { wait, lines, now: () => now };
+  return { wait, lines, now: () => now, advance: (ms: number) => (now += ms) };
 }
 
 test("an open load at the before-check that commits after the cut lets the read go on at the same cut", async () => {
@@ -458,6 +458,109 @@ test("a wait ends by the end its read names, before the cut is 30 minutes old, a
   });
   expect(again.calls.length).toBe(1);
   expect(late.lines).toEqual([]);
+});
+
+// Fails if a wait sends a poll that it cannot end by the end its read names: with polls of 0.7 s,
+// a poll sent at that end would end the wait 0.7 s past it.
+test("a wait sends no poll that its longest host statement so far could not end by the end its read names", async () => {
+  const clock = waitClock();
+  const store = fakeStore([[committed("a", 3), open("a", 4)]]);
+  // Each host statement takes 0.7 s on the wait's clock.
+  const read: StoreReader = (...args) => {
+    clock.advance(700);
+    return store.read(...args);
+  };
+  const waitEndsAt = clock.now() + 8_000;
+  const guard = cutGuard(read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 7_300,
+  });
+  // The check ends at 0.7 s, a poll after 5 s ends at 6.4 s, and the last sleep of 0.9 s leaves the
+  // last poll 0.7 s, so it ends at the end the read names.
+  expect(store.calls.length).toBe(3);
+  expect(clock.now()).toBe(waitEndsAt);
+  expect(clock.lines).toEqual([
+    "Activity stopped waiting at the cut for the load of a (batch 4) to commit after 7 s: the read has no time left to wait.",
+  ]);
+  // With less time left after the check than its 0.7 s, the check refuses at once, with no wait.
+  const short = waitClock();
+  const again = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const shortRead: StoreReader = (...args) => {
+    short.advance(700);
+    return again.read(...args);
+  };
+  const shortGuard = cutGuard(shortRead, {
+    observedAt,
+    depends: { messages: true },
+    wait: short.wait,
+    waitEndsAt: short.now() + 1_200,
+  });
+  expect(await shortGuard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+  expect(again.calls.length).toBe(1);
+  expect(short.lines).toEqual([]);
+  // A poll slower than the check bounds the polls after it: a check of 0.2 s and polls of 1.5 s.
+  const slow = waitClock();
+  const third = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const slowRead: StoreReader = (...args) => {
+    slow.advance(third.calls.length === 0 ? 200 : 1_500);
+    return third.read(...args);
+  };
+  const slowEndsAt = slow.now() + 9_000;
+  const slowGuard = cutGuard(slowRead, {
+    observedAt,
+    depends: { messages: true },
+    wait: slow.wait,
+    waitEndsAt: slowEndsAt,
+  });
+  await slowGuard.before([key("a", "s1")], signal);
+  // The check ends at 0.2 s, a poll after 5 s ends at 6.7 s, and the last sleep of 0.8 s leaves the
+  // last poll 1.5 s.
+  expect(third.calls.length).toBe(3);
+  expect(slow.now()).toBe(slowEndsAt);
+});
+
+// Fails if a check's own end does not end its waits, or lets them pass the guard's end.
+test("a check's own end ends its waits before the guard's end, and never after it", async () => {
+  const clock = waitClock();
+  const store = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt: clock.now() + 67_000,
+  });
+  const earlier = clock.now() + 12_000;
+  expect(await guard.before([key("a", "s1")], signal, { waitEndsAt: earlier })).toMatchObject({
+    proven: false,
+    waitedMs: 12_000,
+  });
+  expect(clock.now()).toBe(earlier);
+  // A check's end past the guard's end keeps the guard's.
+  const late = waitClock();
+  const again = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const guardEnd = late.now() + 7_000;
+  const lateGuard = cutGuard(again.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: late.wait,
+    waitEndsAt: guardEnd,
+  });
+  expect(
+    await lateGuard.before([key("a", "s1")], signal, { waitEndsAt: guardEnd + 60_000 })
+  ).toMatchObject({ proven: false, waitedMs: 7_000 });
+  expect(late.now()).toBe(guardEnd);
 });
 
 test("an aborted signal ends the wait", async () => {

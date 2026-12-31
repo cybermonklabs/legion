@@ -171,7 +171,9 @@ The session-row states above account for rows that the store has since merged aw
 The cut guard (`cut-guard.ts`) checks each logical read that uses it at the read's observation.
 Before the first statement on a host and after the last statement, it compares the host's loads committed before the cut.
 A host with no such load, an open load or different committed loads between checks makes the whole read unproven.
-For an open load alone the refresh reader can wait for it to commit, checking every five seconds at the same cut, up to three waits and at most until the cut is 30 minutes old or the reader is cancelled.
+For an open load alone the refresh reader can wait for it to commit, checking every five seconds at the same cut, up to three waits and at most until the cut is 30 minutes old, until the end the read names (`waitEndsAt`), or until the reader is cancelled.
+A check may name an earlier end for its own waits, and a wait sends no poll that could not end by its end, judged by the guard's longest host statement so far.
+The Experiment time split's first check of a batch ends its waits when no batch may start any more, and its second check when the batch's admission reads must end.
 A session is unproven when a batch the cut did not commit holds a non-usage reset of its files or, for a read that depends on those rows, a newer row of the session or a row of one of its calls that started before the cut or has no start.
 A reset deletes the earlier rows of its files from every table.
 The guard reads the reset's own row, so a session batch index that has not named the reset's batch yet does not hide it, and a reset that left a file empty has its row too.

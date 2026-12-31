@@ -25,6 +25,7 @@ import {
   changedTimeSplitSessionsSql,
   dropStaleReadsSql,
   experimentTimeSplitRefresh,
+  fillReserveMs,
 } from "./time-split-refresh";
 
 const legionReason = "no Legion launch event for this worker session";
@@ -830,14 +831,15 @@ test("the cut guard's second check stops waiting for an open load when the batch
 });
 
 // Fails if a first check that refuses lets the batch send its statements, or waits for an open load
-// past the batch's share of the step budget.
-test("the cut guard's first check stops waiting for an open load when the batch's share of the step budget ends, and the batch then sends none of its statements", async () => {
+// past the last time a batch may start.
+test("the cut guard's first check stops waiting for an open load when no batch may start any more, and the batch then sends none of its statements", async () => {
   try {
     const refused = await openLoadRefresh(Number.POSITIVE_INFINITY, true);
     expect(refused.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
-    expect(refused.pastShareMs).toBe(0);
+    // It stops `fillReserveMs` before the budget ends, before the admission read's share does.
+    expect(refused.pastShareMs).toBe(admissionReserveMs - fillReserveMs);
     expect(refused.lines).toEqual([
-      "Activity stopped waiting at the cut for the load of box-1 (batch 2) to commit after 50 s: the read has no time left to wait.",
+      "Activity stopped waiting at the cut for the load of box-1 (batch 2) to commit after 40 s: the read has no time left to wait.",
     ]);
     // The step reads whether the store has the facts column before its batches; the batch sends
     // nothing.
@@ -850,6 +852,139 @@ test("the cut guard's first check stops waiting for an open load when the batch'
       "Activity waited 5 s at the cut for the load of box-1 (batch 2) to commit (wait 1 of 3).",
     ]);
     expect(proven.sent.some((sql) => sql.includes("kind = 'admission'"))).toBe(true);
+  } finally {
+    setSystemTime();
+  }
+});
+
+/**
+ * One refresh of the fixture's worker session `no-coverage` whose batch's first cut-guard check
+ * sees a load open from the step's start until `commitsAfterMs` later, and whose every other
+ * statement takes `readMs`. The step's budget stops the step when it ends, as the step's runner
+ * does. Returns whether the step wrote, the reads it kept, the guard's lines and the statements
+ * sent but the guard's own and the facts column check.
+ */
+async function lateCommitRefresh(commitsAfterMs: number, readMs: number) {
+  using model = experimentModel();
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
+  const now = day.from + hour + 60_000;
+  setSystemTime(new Date(now));
+  const budgetEndsAt = now + surfaceStepBudgetMs;
+  const step = new AbortController();
+  const lines: string[] = [];
+  const expire = () => {
+    if (Date.now() >= budgetEndsAt) step.abort(new Error("the step's budget ended"));
+    step.signal.throwIfAborted();
+  };
+  const wait: OpenLoadWait = {
+    ...openLoadWait,
+    now: Date.now,
+    sleep: async (ms) => {
+      setSystemTime(new Date(Date.now() + ms));
+      expire();
+    },
+    log: (line) => lines.push(line),
+  };
+  const sent: string[] = [];
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    _params: unknown,
+    decode: (row: unknown) => T
+  ) {
+    if (sql === cutHostsSql) {
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
+      if (Date.now() < now + commitsAfterMs)
+        yield decode({
+          host: "box-1",
+          state: "open",
+          loads: 1,
+          batch: 2,
+          at: 1,
+          block: 0,
+          hash: "",
+        });
+      return;
+    }
+    if (cutGuardStatements.includes(sql)) return;
+    if (sql.includes("system.columns")) {
+      yield decode({ n: "0" });
+      return;
+    }
+    sent.push(sql);
+    setSystemTime(new Date(Date.now() + readMs));
+    expire();
+    if (sql.includes("events.legion_worker_events_public"))
+      yield decode({
+        session: "no-coverage",
+        event_kind: "launch",
+        at_ms: String(day.from),
+        issue_key: "ACME-2",
+        worker_role: "worker",
+      });
+    if (sql.includes("kind = 'admission'")) yield decode(snapshotRow(day.from, 1, 0));
+  };
+  try {
+    const write = await experimentTimeSplitRefresh(store, { openLoadWait: wait }).prepare(
+      { from: day.from, to: day.from + hour, observedAt: day.from + hour, previous: null },
+      step.signal,
+      {
+        db,
+        generation: surfaceGenerationRead(db, "experiment_memberships"),
+        last: null,
+        budgetEndsAt,
+      }
+    );
+    if (typeof write !== "function") throw new Error("the refresh returned no write");
+    write(db, "g");
+    return {
+      outcome: "wrote",
+      written: db
+        .query<{ session_id: string; retry: number }, []>(
+          "SELECT session_id, retry FROM experiment_time_split_reads ORDER BY host, session_id"
+        )
+        .all(),
+      lines,
+      sent: sent.length,
+    };
+  } catch (error) {
+    return {
+      outcome: `failed: ${(error as Error).message}`,
+      written: [],
+      lines,
+      sent: sent.length,
+    };
+  }
+}
+
+// Fails if the batch's first check waits for an open load past the last time a batch may start: a
+// load that commits after it lets the batch start statements that then run past the step's budget,
+// which ends the step, and every batch it read is lost.
+test("a load at the batch's first check that commits after no batch may start any more refuses the batch, and the step writes", async () => {
+  try {
+    // The load commits 45 s into the step, between the last start (40 s) and the end of the
+    // admission read's share (50 s); each statement takes 1.5 s.
+    const late = await lateCommitRefresh(45_000, 1_500);
+    expect(late.outcome).toBe("wrote");
+    expect(late.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
+    expect(late.sent).toBe(0);
+    expect(late.lines).toEqual([
+      "Activity stopped waiting at the cut for the load of box-1 (batch 2) to commit after 40 s: the read has no time left to wait.",
+    ]);
+    // Its control: a load that commits before the last start proves the batch, whose statements of
+    // 1.5 s each then fit in the step.
+    const early = await lateCommitRefresh(30_000, 1_500);
+    expect(early.outcome).toBe("wrote");
+    expect(early.written).toEqual([{ session_id: "no-coverage", retry: 0 }]);
+    expect(early.sent).toBeGreaterThan(0);
   } finally {
     setSystemTime();
   }
