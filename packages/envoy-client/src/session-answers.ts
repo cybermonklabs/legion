@@ -1,21 +1,12 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-  actorActText,
-  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  type SessionAnswer,
-} from "@legion/contracts";
+import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
 import { deletedMark, editedMark } from "./actor-text";
 import { dispatchWordsText, QUESTION_HEAD, textHead } from "./ask-answer";
 import { leftOutWords, type ReadTime } from "./dispatch-commands/as-of";
 import type { DispatchConfigResolution } from "./dispatch-config";
-import {
-  AnswerCut,
-  answeredByOlderBuild,
-  DispatchClient,
-  DispatchServiceError,
-} from "./dispatch-http";
+import { AnswerCut, answeredByOlderBuild, DispatchClient } from "./dispatch-http";
 import { ownerTitle } from "./dispatch-owner";
 import { sessionDirectory, writeAtomically } from "./dispatch-session-directory";
 import { messageFor } from "./errors";
@@ -580,10 +571,6 @@ async function settleWithin<T>(
   }
 }
 
-function tokenCarriesCut(error: unknown): boolean {
-  return error instanceof DispatchServiceError && error.code === DISPATCH_AS_OF_TOKEN_NOT_SERVED;
-}
-
 export async function readSessionAnswers(
   options: ReadSessionAnswersOptions
 ): Promise<SessionAnswersRead> {
@@ -673,27 +660,21 @@ export async function readSessionAnswers(
     });
     const ask = async (atCut: boolean) => {
       const cut = new AnswerCut();
-      const maxChars = SESSION_ANSWERS_MAX_CHARS;
-      const response = atCut
-        ? await client.sessionAnswersAtCut(session, { maxChars }, cut)
-        : await client.sessionAnswers(
-            session,
-            { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString(), maxChars },
-            cut
-          );
+      const response = await client.sessionAnswers(
+        session,
+        {
+          ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
+          maxChars: SESSION_ANSWERS_MAX_CHARS,
+        },
+        cut
+      );
       return { response, cut, atCut };
     };
     const started = ask(current.omittedAtCut || current.cache?.as_of !== undefined)
-      .then(
-        (answer) => {
-          const atCut = answer.cut.cut !== undefined;
-          return answer.atCut === atCut ? answer : ask(atCut);
-        },
-        (error: unknown) => {
-          if (!tokenCarriesCut(error)) throw error;
-          return ask(true);
-        }
-      )
+      .then((answer) => {
+        const atCut = answer.cut.cut !== undefined;
+        return answer.atCut === atCut ? answer : ask(atCut);
+      })
       .then(
         ({ response, cut }): ReadOutcome => {
           const asOf = cut.cut;

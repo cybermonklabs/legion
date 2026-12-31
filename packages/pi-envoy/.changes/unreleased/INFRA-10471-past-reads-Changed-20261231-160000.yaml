@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch results --as-of` and `dispatch answers --as-of` call Dispatch's `/api/v2` routes, as the
+  same reads without `--as-of` do. For an issue that did not exist then, `dispatch results --as-of`
+  says `ISSUE_NOT_FOUND`. Before, it said `NOT_FOUND`. For a read-only token that carries a past
+  time, the plugin reads what people wrote to a session from
+  `GET /api/v2/agents/{session_id}/answers` too, and no longer from the `/api/v1` route.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10471

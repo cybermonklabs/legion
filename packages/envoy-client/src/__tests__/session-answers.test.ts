@@ -1658,7 +1658,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
   const CUT = "2026-10-27T09:00:00.000000Z";
   const unworded = { ...answer, ask: { id: "ask-1" } } as unknown as SessionAnswer;
   const atCut = () =>
-    new Response(JSON.stringify({ session_id: "ses", since: SINCE, total: 1, items: [unworded] }), {
+    new Response(JSON.stringify({ session_id: "ses", from: SINCE, total: 1, items: [unworded] }), {
       status: 200,
       headers: {
         "Content-Type": "application/json",
@@ -1683,7 +1683,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(fresh.text).not.toContain("undefined");
     expect(paths).toEqual([
       `/api/v2/agents/${session}/answers?command_outcomes=true&from=${encodeURIComponent(SINCE)}&max_chars=8000&limit=200&offset=0`,
-      `/api/v1/agents/${session}/answers?command_outcomes=true&max_chars=8000`,
+      `/api/v2/agents/${session}/answers?command_outcomes=true&max_chars=8000&limit=200&offset=0`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8")).as_of).toBe(CUT);
 
@@ -1702,67 +1702,38 @@ describe("readSessionAnswers under a token that carries a cut", () => {
 
   const refused = (status: number, code: string) => json({ code, error: "refused" }, status);
 
-  test("a token with a cut that the new route refuses is read on the old route, and the next read asks it at once", async () => {
-    const session = newSession();
-    const { paths, fetchImpl } = fakeDispatchFetch({
-      handler: ({ url }) =>
-        url.pathname.startsWith("/api/v2/") ? refused(403, "AS_OF_TOKEN_NOT_SERVED") : atCut(),
-    });
-    const options = {
-      session,
-      dispatch: dispatchAt(),
-      env: envAt(stateDir()),
-      fetchImpl,
-      now: () => NOW,
-    };
-    const atTheCut = `/api/v1/agents/${session}/answers?command_outcomes=true&max_chars=8000`;
-
-    const first = await readSessionAnswers(options);
-    expect(first.source).toBe("fresh");
-    expect(first.text).toContain(`Question: left out at ${CUT}`);
-    expect(paths).toEqual([
-      `/api/v2/agents/${session}/answers?command_outcomes=true&from=${encodeURIComponent(SINCE)}&max_chars=8000&limit=200&offset=0`,
-      atTheCut,
-    ]);
-
-    expect((await readSessionAnswers(options)).text).toBe(first.text);
-    expect(paths.slice(2)).toEqual([atTheCut]);
-  });
-
   test.each([
     [400, "AS_OF_NOT_SERVED"],
     [400, "QUERY_KEY_UNKNOWN"],
     [401, "UNAUTHORIZED"],
     [403, "ACTOR_SESSION_MISMATCH"],
+    [403, "AS_OF_TOKEN_NOT_SERVED"],
     [403, "READ_ONLY_TOKEN"],
     [404, "SESSION_NOT_FOUND"],
     [500, "INTERNAL"],
-  ])(
-    "a %d %s of the new route is a failed read, and the old route is not asked",
-    async (status, code) => {
-      const { paths, fetchImpl } = fakeDispatchFetch({
-        handler: ({ url }) =>
-          url.pathname.startsWith("/api/v2/") ? refused(status, code) : listed(recent),
-      });
-      const read = await readSessionAnswers({
-        session: newSession(),
-        dispatch: dispatchAt(),
-        env: envAt(stateDir()),
-        fetchImpl,
-        now: () => NOW,
-      });
-      expect(read).toMatchObject({ source: "failure", reason: `${code}: refused` });
-      expect(paths.length).toBeGreaterThan(0);
-      expect(paths.filter((path) => !path.startsWith("/api/v2/"))).toEqual([]);
-    }
-  );
+  ])("a %d %s is a failed read, and no other route is asked", async (status, code) => {
+    const { paths, fetchImpl } = fakeDispatchFetch({
+      handler: ({ url }) =>
+        url.pathname.startsWith("/api/v2/") ? refused(status, code) : listed(recent),
+    });
+    const read = await readSessionAnswers({
+      session: newSession(),
+      dispatch: dispatchAt(),
+      env: envAt(stateDir()),
+      fetchImpl,
+      now: () => NOW,
+    });
+    expect(read).toMatchObject({ source: "failure", reason: `${code}: refused` });
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.filter((path) => !path.startsWith("/api/v2/"))).toEqual([]);
+  });
 
   test("a named omission clears the previous list; a malformed absent header preserves it", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
     const later = "2026-10-27T11:30:00.000000Z";
-    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const missing = { session_id: session, from: "2026-10-24T11:30:00Z" };
     let respond = atCut;
     const { calls, fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
@@ -1798,7 +1769,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const session = newSession();
     const dispatch = dispatchAt();
     const later = "2026-10-27T11:30:00.000000Z";
-    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const missing = { session_id: session, from: "2026-10-24T11:30:00Z" };
     const omissionResponse = () =>
       Response.json(missing, {
         headers: {
@@ -1843,7 +1814,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const dispatchA = dispatchAt();
     const dispatchB = dispatchAt();
     const later = "2026-10-27T11:30:00.000000Z";
-    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const missing = { session_id: session, from: "2026-10-24T11:30:00Z" };
     let mode: "list" | "omission" | "failure" = "list";
     const { fetchImpl } = fakeDispatchFetch({
       handler: () => {
@@ -1896,7 +1867,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const session = newSession();
     const dispatch = dispatchAt();
     const later = "2026-10-27T11:30:00.000000Z";
-    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const missing = { session_id: session, from: "2026-10-24T11:30:00Z" };
     let respond = () =>
       Response.json(missing, {
         headers: {
@@ -1985,7 +1956,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
         const items = [written, older].filter(
           (item) => Date.parse(item.at) >= since && Date.parse(item.at) <= cutAt
         );
-        const body = { session_id: session, since: asked, from: asked, total: items.length, items };
+        const body = { session_id: session, from: asked, total: items.length, items };
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { "Content-Type": "application/json", [DISPATCH_AS_OF_HEADER]: cut },
@@ -2045,7 +2016,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
         const items = [atFirst, atLater, recent].filter(
           (item) => Date.parse(item.at) >= since && Date.parse(item.at) <= end
         );
-        const body = { session_id: session, since: asked, from: asked, total: items.length, items };
+        const body = { session_id: session, from: asked, total: items.length, items };
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: {

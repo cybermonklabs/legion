@@ -370,18 +370,8 @@ export function referenceRoutes(
       const body = raw === "" ? {} : (JSON.parse(raw) as Record<string, unknown>)
       requests.push({ index: requests.length + 1, path: url.pathname, query: url.search, body })
       recordReferenceEvidence("dispatch", { kind: "request", ...requests.at(-1) })
-      const version = /^\/api\/(v[12])\/agents\/[^/]+\/answers$/.exec(url.pathname)?.[1]
-      if (version !== undefined) {
+      if (/^\/api\/v2\/agents\/[^/]+\/answers$/.test(url.pathname)) {
         if (state.unavailable) return new Response("read unavailable", { status: 503 })
-        if (version === "v2" && state.asOf !== undefined) {
-          return Response.json(
-            {
-              code: "AS_OF_TOKEN_NOT_SERVED",
-              error: `this token reads Dispatch as of ${state.asOf}; ${url.pathname} holds no past answer`,
-            },
-            { status: 403 },
-          )
-        }
         const start =
           state.since ??
           new Date(
@@ -389,9 +379,10 @@ export function referenceRoutes(
           ).toISOString()
         const answer = {
           session_id: session(),
-          ...(version === "v2"
-            ? { from: start, to: null, limit: 200, offset: 0 }
-            : { since: start }),
+          from: start,
+          to: null,
+          limit: 200,
+          offset: 0,
           total: state.total ?? state.items.length,
           items: state.items,
         }

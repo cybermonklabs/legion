@@ -497,14 +497,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/results"],
-    kind: "answers",
-    calledAtACutBy: ["results: an issue named owner/repo#n"],
-  },
-  {
     routes: ["GET /api/v2/issues/{key}/checks"],
-    kind: "present only",
-    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
+    kind: "answers",
+    calledBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search/results"],
@@ -517,14 +512,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["search: a query", "search: --kind"],
   },
   {
-    routes: ["GET /api/v1/agents/{session_id}/answers"],
-    kind: "answers",
-    calledAtACutBy: ["answers: this session's answers"],
-  },
-  {
     routes: ["GET /api/v2/agents/{session_id}/answers"],
-    kind: "present only",
-    calledAtThePresentBy: ["answers: this session's answers"],
+    kind: "answers",
+    calledBy: ["answers: this session's answers"],
   },
   {
     routes: ["GET /api/v1/asks/open"],
@@ -878,16 +868,12 @@ function answerFor(
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
       return Response.json([RUNBOOK_BLOCK]);
-    case "GET /api/v1/issues/{key}/results":
-      return Response.json(issueResultsBody());
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPage(issueResultsBody()));
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":
       return Response.json(fakeSearchPage([]));
-    case "GET /api/v1/agents/{session_id}/answers":
-      return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
     case "GET /api/v2/agents/{session_id}/answers":
       return Response.json({ session_id: params.session_id, from: AT, to: null, ...pageOf([]) });
     case "GET /api/v1/asks/open":

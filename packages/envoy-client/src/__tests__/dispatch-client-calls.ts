@@ -77,7 +77,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
   priorities: (client) => client.priorities(["DSP"]),
   sessionAnswers: (client) => client.sessionAnswers("session-1"),
-  sessionAnswersAtCut: (client) => client.sessionAnswersAtCut("session-1", {}, AT),
   unsubscribeRequests: (client) => client.unsubscribeRequests("session-1", { limit: 1, offset: 0 }),
   reportUnsubscribeRequest: (client) => client.reportUnsubscribeRequest("session-1", "dispatch-1"),
   agentStates: (client) => client.agentStates(["session-1"]),

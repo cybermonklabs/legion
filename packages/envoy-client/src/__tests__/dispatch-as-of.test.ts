@@ -47,8 +47,6 @@ afterAll(() => {
 });
 
 const PAST_ROUTES: Readonly<Record<string, string>> = {
-  "GET /api/v2/agents/{session_id}/answers": "GET /api/v1/agents/{session_id}/answers",
-  "GET /api/v2/issues/{key}/checks": "GET /api/v1/issues/{key}/results",
   "GET /api/v2/search-results": "GET /api/v1/search/results",
 };
 

@@ -2203,26 +2203,16 @@ export class DispatchClient {
         return sessionAnswersOf(page, page.items);
       }
     }
-    const { first, rows } = await this.#wholeDocument<
-      SessionAnswer,
-      SessionAnswersPage & ListPage<SessionAnswer>
-    >(path, ({ kind, id }) => `${kind}/${id}`, query, read);
+    const { first, rows } = await this.#wholeDocument<SessionAnswer, SessionAnswersPage>(
+      path,
+      ({ kind, id }) => `${kind}/${id}`,
+      query,
+      read
+    );
+    if (first.items === undefined) return sessionAnswersOf(first, undefined);
     return sessionAnswersOf(
       first,
       maxChars === undefined ? rows : (answersPastCap(rows, maxChars) ?? rows)
-    );
-  }
-
-  async sessionAnswersAtCut(
-    sessionID: string,
-    options: { readonly maxChars?: number },
-    read: AsOfRead
-  ): Promise<SessionAnswersList> {
-    const { maxChars } = options;
-    return this.#read(
-      ["api", "v1", "agents", sessionID, "answers"],
-      { command_outcomes: "true", ...(maxChars === undefined ? {} : { max_chars: maxChars }) },
-      read
     );
   }
 
@@ -2421,13 +2411,11 @@ export class DispatchClient {
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueChecks> {
     const key = await this.#resolveIssue(issue, read);
     const query: Readonly<Record<string, string>> = at === undefined ? {} : { at };
-    if (read.asOf !== undefined) {
-      return this.#read(["api", "v1", "issues", key, "results"], query, read);
-    }
     const { first, rows } = await this.#wholeDocument<CheckV2, IssueChecksV2>(
       ["api", "v2", "issues", key, "checks"],
       ({ block_id }) => block_id,
-      query
+      query,
+      read
     );
     const { issue: named, verification_artifact_id } = first;
     return { checks: rows, issue: named, verification_artifact_id };
@@ -3719,7 +3707,7 @@ export class DispatchClient {
     }
   }
 
-  async #wholeDocument<Row, Page extends ListPage<Row>>(
+  async #wholeDocument<Row, Page extends Partial<ListPage<Row>>>(
     path: readonly string[],
     keyOf: (row: Row) => string,
     query: object = {},
@@ -3730,7 +3718,9 @@ export class DispatchClient {
       async (page) => {
         const answer = await this.#read<Page>(path, { ...query, ...page }, read);
         if (page.offset === 0) first = answer;
-        return answer;
+        return read.asOf !== undefined && answer.items === undefined
+          ? { items: null, total: 0 }
+          : (answer as ListPage<Row>);
       },
       keyOf,
       listMoved(path)

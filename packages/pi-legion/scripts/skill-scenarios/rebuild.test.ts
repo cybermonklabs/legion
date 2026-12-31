@@ -4886,6 +4886,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     `/api/v1/agents/${who}/answers?max_chars=8000&${atTheCut}`,
     `/api/v2/agents/${who}/answers?command_outcomes=true&from=${encodeURIComponent(since)}&max_chars=8000&limit=200&offset=0`,
+    `/api/v2/agents/${who}/answers?command_outcomes=true&limit=200&offset=0&${atTheCut}`,
   ];
   let session = "";
   const answered: { status: number; asOf: string | null; body: unknown }[] = [];
@@ -4950,6 +4951,19 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
         offset: 0,
       },
     },
+    {
+      status: 200,
+      asOf: planningKase.at,
+      body: {
+        session_id: session,
+        from: "2025-12-29T00:00:00Z",
+        to: null,
+        items: [],
+        total: 0,
+        limit: 200,
+        offset: 0,
+      },
+    },
     ...reads("ses-other").map(() => notCaptured),
   ]);
   const first = answered[0]?.body;
@@ -4974,7 +4988,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
+    `/api/v2/agents/${who}/answers?command_outcomes=true&limit=200&offset=0&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({

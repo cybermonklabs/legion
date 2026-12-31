@@ -73,18 +73,14 @@ const ANSWERS_ROUTES = [
   "/api/v1/artifacts/{id}/versions/{number}",
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
-  "/api/v1/issues/{key}/results",
+  "/api/v2/issues/{key}/checks",
   "/api/v1/search/results",
-  "/api/v1/agents/{session_id}/answers",
+  "/api/v2/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
 ];
 
-const PRESENT_ONLY_ROUTES = [
-  "/api/v2/agents/{session_id}/answers",
-  "/api/v2/issues/{key}/checks",
-  "/api/v2/search-results",
-];
+const PRESENT_ONLY_ROUTES = ["/api/v2/search-results"];
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
@@ -403,10 +399,10 @@ function documentText(when: When, blocks: boolean): Answered {
   };
 }
 
-function results(when: When) {
+function results(when: When): Answered {
   const body = issueResultsBody();
   return {
-    body: {
+    body: checksPage({
       ...body,
       checks: body.checks.map((check) =>
         presentOnly(
@@ -433,20 +429,22 @@ function results(when: When) {
           ]
         )
       ),
-    },
-    absent: [
-      "/checks/*/compared_with",
-      "/checks/*/compared_nothing",
-      "/checks/*/pass_stands",
-      "/checks/*/ci",
-      "/checks/*/ci_unread",
-      "/checks/*/results/*/commit_stands",
-      "/checks/*/results/*/currency",
-      "/checks/*/version",
-      "/checks/*/sha256",
-      "/checks/*/results/*/check_words_moved",
-      "/checks/*/repo",
-    ],
+    }),
+    absent: body.checks.flatMap(({ results }, index) => [
+      `/items/${index}/compared_with`,
+      `/items/${index}/compared_nothing`,
+      `/items/${index}/pass_stands`,
+      `/items/${index}/ci`,
+      `/items/${index}/ci_unread`,
+      `/items/${index}/version`,
+      `/items/${index}/sha256`,
+      `/items/${index}/repo`,
+      ...results.flatMap((_, place) => [
+        `/items/${index}/results/${place}/commit_stands`,
+        `/items/${index}/results/${place}/currency`,
+        `/items/${index}/results/${place}/check_words_moved`,
+      ]),
+    ]),
   };
 }
 
@@ -464,7 +462,7 @@ function sessionMessage(id: string, at: number, text: string): SessionAnswer {
   };
 }
 
-function answers(when: When) {
+function answers(when: When): Answered {
   const answered: SessionAnswer = {
     kind: "answer",
     relation: "answered_your_ask",
@@ -481,12 +479,12 @@ function answers(when: When) {
   return {
     body: {
       session_id: SESSION,
-      since: iso(when.ms - 72 * HOUR),
-      total: 2,
-      items: [
+      from: iso(when.ms - 72 * HOUR),
+      to: null,
+      ...pageOf([
         answered,
         sessionMessage("m-old", when.ms - 80 * HOUR, "The words of 80 hours before."),
-      ],
+      ]),
     },
     absent: ["/items/*/ask/question"],
   };
@@ -657,10 +655,8 @@ function answerFor(
       return params.id === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
-    case "GET /api/v1/issues/{key}/results":
-      return results(when);
     case "GET /api/v2/issues/{key}/checks":
-      return { body: checksPage(results(when).body) };
+      return results(when);
     case "GET /api/v1/search/results":
       return {
         body: fakeSearchResponse([searchHit(when)]),
@@ -668,12 +664,8 @@ function answerFor(
       };
     case "GET /api/v2/search-results":
       return { body: fakeSearchPage([searchHit(when)]) };
-    case "GET /api/v1/agents/{session_id}/answers":
+    case "GET /api/v2/agents/{session_id}/answers":
       return answers(when);
-    case "GET /api/v2/agents/{session_id}/answers": {
-      const { items, since: from, session_id } = answers(when).body;
-      return { body: { session_id, from, to: null, ...pageOf(items) } };
-    }
     case "GET /api/v1/asks/open":
       return openAsks(when);
     case "GET /api/v2/me/inbox":
@@ -777,9 +769,9 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       const answered =
         acknowledged &&
         options.omitSessionAnswers === true &&
-        route === "GET /api/v1/agents/{session_id}/answers"
+        route === "GET /api/v2/agents/{session_id}/answers"
           ? {
-              body: { session_id: SESSION, since: iso(when.ms - 72 * HOUR) },
+              body: { session_id: SESSION, from: iso(when.ms - 72 * HOUR), to: null },
               absent: ["/items", "/total"],
             }
           : answerFor(route, params, url.searchParams, when);

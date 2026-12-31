@@ -24,10 +24,7 @@ export async function answersCommand(
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const client = dispatchClient();
-  const response = await (cut === undefined
-    ? client.sessionAnswers(sessionId)
-    : client.sessionAnswersAtCut(sessionId, {}, cut)
-  ).catch((error: unknown) => {
+  const response = await client.sessionAnswers(sessionId, {}, cut).catch((error: unknown) => {
     if (answeredByOlderBuild(error)) {
       throw new Error(
         `This Dispatch (${configUrl}) has no answers route yet: its build is older than the answers route.`
