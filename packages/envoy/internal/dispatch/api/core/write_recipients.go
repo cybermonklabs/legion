@@ -777,9 +777,13 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
-		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`
-			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+`
+		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`, asked as materialized (
+				select root.*, `+access.RecordedPersonSQL("lower(root.author->>'id')")+` as asker
+				from messages root join thread on thread.id = root.id
+				where `+rootFilter+`
+			)
+			select lower(asked.author->>'id') from asked join messages reply on reply.id = $1
+			where `+inboxsql.ReplyFound("asked", "reply", "asked.asker")+`
 		`, post.ID)
 		if err != nil {
 			return err
