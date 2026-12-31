@@ -281,6 +281,35 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 	}
 }
 
+func TestTheFirstLineAfterAStartIsDecidedOnceTheBarHasOpened(t *testing.T) {
+	t.Parallel()
+	const words = "bump the hull survey to P1"
+	script := func(warmed chan struct{}) *apitest.ScriptedDecisions {
+		return &apitest.ScriptedDecisions{Yes: []string{"op:priority"}, Picks: map[string]string{"wants": question.LineDo},
+			Opening: 1500 * time.Millisecond, Warmed: warmed}
+	}
+	line := func(w testserver.CommandWitness) api.GoingLineForTest {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: words,
+			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
+		return apitest.DecodeBody[api.GoingLineForTest](t, res)
+	}
+	cold := testserver.NewCommandWitness(t)
+	testserver.ScriptDecisions(t, cold.Server, script(nil))
+	if got := line(cold); got.Decided {
+		t.Fatalf("control: with no warm-up, the first line over a first connection that opens in 1.5 s is %+v, want ask, not decided", got)
+	}
+	warm := testserver.NewCommandWitness(t)
+	warmed := make(chan struct{}, 1)
+	testserver.ScriptDecisions(t, warm.Server, script(warmed))
+	apitest.RequireCommandStatus(t, "open the bar", apitest.DispatchRequest(t, warm.Alice, http.MethodGet, "/api/v1/going/capability", nil, ""), http.StatusOK)
+	testwait.Receive(t, "the warm-up of the decision model's connection", warmed)
+	if got := line(warm); got.Line != question.LineDo || !got.Decided {
+		t.Fatalf("the first line after the bar opened is %+v, want do, decided", got)
+	}
+}
+
 func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

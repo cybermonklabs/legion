@@ -49,10 +49,14 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.Notices = listenerHub
 	startup.listenerHub = listenerHub
-	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
+	options := appContextOptions(boot, built)
+	appCtx, err := routes.BuildAppContext(options)
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
 		startup.exitBoot()
+	}
+	if options.Decider != nil {
+		options.Decider.Warm()
 	}
 	if !boot.MigrateStep {
 		releaseEnv := startup.releaseEnv
