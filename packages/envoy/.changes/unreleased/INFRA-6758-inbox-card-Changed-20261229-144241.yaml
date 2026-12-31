@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Inbox draws a question, a decision, an approval request and a thread as one card. A head in the card holds the issue, the kind and the item's controls, and the reply box and the decision buttons stand at the foot of the reading column.
+time: 2026-12-29T14:42:41Z
+custom:
+  Issue: INFRA-6758
