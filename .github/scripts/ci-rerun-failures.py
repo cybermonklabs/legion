@@ -312,7 +312,7 @@ def prior_results(repository, run, attempt, client):
                 record = logs[job_id]
                 if isinstance(record, str):
                     raise Unreadable(record)
-                if record.attempt > earlier:
+                if record.attempt != job.get('run_attempt'):
                     raise Unreadable('the log belongs to a later attempt')
                 if not matches_job(record, job.get('name')):
                     raise Unreadable('the log belongs to a different job')
