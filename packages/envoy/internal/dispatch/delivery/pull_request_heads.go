@@ -412,8 +412,9 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // write that moves the issue and records the move through its broker takes the owners of both issues
 // before any head or dependent row lock. Otherwise the head write could hold the owed link read
 // while the issue write held the owner lock, each waiting for the other. A write that keeps the
-// issue takes none, and so does the plan's binding (RecordObservedTaskPullHead), which names no issue
-// and has no broker. That holds only while nothing after it in its transaction takes one. Every writer
+// issue takes none for it, which is safe only while nothing after it in its transaction takes one. The
+// plan's binding (RecordObservedTaskPullHead) names no issue: it takes the owner of the stored one
+// only where GitHub's id shows another pull request than the one credited to that issue. Every writer
 // of a row's issue takes the pull request's advisory lock, so the row's reread rejects only an
 // issue changed outside that protocol, whose owner this write did not lock.
 //

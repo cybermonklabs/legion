@@ -149,17 +149,52 @@ const (
 	keepItemKeys      = `
 		select maintain_pull_request_item_claims(jsonb_build_array(jsonb_build_object(
 			'repo', $1::text, 'number', $2::integer, 'head_sha', '', 'own_issue_keys', $3::text[])), true)
-		where not exists (select from pull_request_items where repo = $1 and number = $2 and own_issue_keys @> $3)`
+		where $4 or not exists (select from pull_request_items where repo = $1 and number = $2 and own_issue_keys @> $3)`
+	itemWordsEdited = `
+		select exists (select from pull_request_items
+			where repo = $1 and number = $2 and own_inputs->>'read_inputs_digest' is distinct from '` + editedWordsDigest + `'
+				and (own_inputs->'inputs') - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[]
+					<> $3::jsonb - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])`
+	oweEditedWords = `
+		update pull_request_items set own_inputs = own_inputs || '{"read_inputs_digest": "` + editedWordsDigest + `"}'
+		where repo = $1 and number = $2 and own_inputs is not null`
+	editedWordsDigest = "edited"
 )
+
+func keepReadKeys(ctx context.Context, tx pgx.Tx, item string, head PullRequestHead) error {
+	inputs := head.itemEvidence.ownInputs(itemAnswerOf(head, false).head).Inputs
+	encoded, err := json.Marshal(inputs)
+	if err != nil {
+		return err
+	}
+	var edited bool
+	if err := tx.QueryRow(ctx, itemWordsEdited, item, head.Number, encoded).Scan(&edited); err != nil {
+		return err
+	}
+	if edited {
+		if strings.ToLower(head.Repo) == item {
+			if err := store.ExecLockWait(ctx, tx, lockItemHeads, item, head.Number); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, oweEditedWords, item, head.Number); err != nil {
+			return err
+		}
+	}
+	keys := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys)
+	if len(keys) == 0 && !edited {
+		return nil
+	}
+	_, err = tx.Exec(ctx, keepItemKeys, item, head.Number, nonNil(keys), edited)
+	return err
+}
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
 	whole := evidence != nil && evidence.whole
 	if evidence != nil && !whole {
-		if keys := slices.Concat(evidence.inputs.TitleKeys, evidence.inputs.BodyTrailerKeys); len(keys) > 0 {
-			if _, err := tx.Exec(ctx, keepItemKeys, item, head.Number, keys); err != nil {
-				return err
-			}
+		if err := keepReadKeys(ctx, tx, item, head); err != nil {
+			return err
 		}
 	}
 	if !head.itemWordsRefused && !whole {

@@ -770,6 +770,89 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 	}
 }
 
+// TestALaterBodyOfAPullRequestReadThroughAForkCounts reads a pull request whole through the fork of its branch and then
+// edits its body. The digest of such a head leaves the body out, so it stays the same. What the body names from then on
+// counts all the same, also where the second read asks for no commits, because an issue links the pull request, or GitHub
+// refuses them.
+func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
+	t.Parallel()
+	const number, sha = 942, "9429429429429429429429429429429429429429"
+	for _, tc := range []struct {
+		name            string
+		body            string
+		linked, refused bool
+		hides, owed     bool
+	}{
+		{name: "the second read is whole", body: "The work.\n\nDispatch: " + hiddenIssue, hides: true},
+		{name: "an issue links it before the second read", body: "The work.\n\nDispatch: " + hiddenIssue, linked: true, hides: true, owed: true},
+		{name: "an issue links it, and its later body cites another issue", body: "Closes https://github.com/acme/gadgets/issues/60.", linked: true, owed: true},
+		{name: "an issue links it, and its later body names nothing", body: "More of the work.", linked: true},
+		{name: "GitHub refuses the commits of the second read", body: "The work.\n\nDispatch: " + hiddenIssue, refused: true, hides: true, owed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			fake := newFakeGitHub(t)
+			pull, edited := parentPullJSON(number, "Work", "work", sha, "open"), false
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/"+forkRepo+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })
+			fake.handle("GET /repos/"+forkRepo+"/pulls/942", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+			for _, repo := range []string{forkRepo, parentRepo} {
+				fake.handle("GET /repos/"+repo+"/pulls/942/commits", func(w http.ResponseWriter, _ *http.Request) {
+					if edited && tc.refused {
+						http.Error(w, "{}", http.StatusForbidden)
+						return
+					}
+					mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work"}}})
+				})
+			}
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
+			read := func() PullRequestHead {
+				t.Helper()
+				pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{}, forkRepo, sha, time.Now())
+				if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
+					t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
+				}
+				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls); err != nil || stored != 1 {
+					t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
+				}
+				rig.settle(t)
+				return pulls.Heads[0]
+			}
+			requireHidden := func(when string, want bool) {
+				t.Helper()
+				use := readAnswerItemUseIn(t, rig, parentRepo, number, HeadAnswers{}, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+				outsider := readAnswerItemUseIn(t, rig, parentRepo, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false)
+				if slices.Contains(use.TargetProjectKeys, "HIDE") != want || outsider.Hidden != want {
+					t.Errorf("%s, the pull request is for readers of %v and hidden from a reader without HIDE: %t; want HIDE: %t", when, use.TargetProjectKeys, outsider.Hidden, want)
+				}
+			}
+			if !read().itemEvidence.whole {
+				t.Fatal("the first read through the fork is not of every commit, which the case needs")
+			}
+			requireHidden("before its body changes", false)
+			if tc.linked {
+				rig.link(t, rig.own, "https://github.com/"+parentRepo+"/pull/942")
+				rig.settle(t)
+			}
+			edited = true
+			pull["body"], pull["updated_at"] = tc.body, "2026-12-10T06:13:17Z"
+			for _, when := range []string{"once the later body is stored", "once it is stored again"} {
+				if whole := read().itemEvidence.whole; whole == (tc.linked || tc.refused) {
+					t.Fatalf("%s, the read was of every commit: %t, which the case does not mean", when, whole)
+				}
+				requireHidden(when, tc.hides)
+				var owed bool
+				if err := rig.pool.QueryRow(rig.ctx, `select own_words_owed_head is not null from pull_request_items where repo = $1 and number = $2`,
+					parentRepo, number).Scan(&owed); err != nil || owed != tc.owed {
+					t.Errorf("%s, a read of the commit is owed: %t, %v; want %t", when, owed, err, tc.owed)
+				}
+			}
+		})
+	}
+}
+
 func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
 	t.Helper()
 	return readAnswerItemUseIn(t, rig, gadgetsRepo, number, answers, projects, everyProject)
