@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,7 +69,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 			return err
 		}},
 		{"the run's end", everyRun, func() error {
-			return goingrun.Stop(t.Context(), database.Pool, run, "alice", going.GoingStoppedByPersonForTest)
+			return goingrun.Stop(t.Context(), database.Pool, run, model.BrowserActor("alice"), going.GoingStoppedByPersonForTest)
 		}},
 	} {
 		settle()
