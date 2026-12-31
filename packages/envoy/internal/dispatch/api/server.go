@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -128,7 +129,7 @@ type DepsInput struct {
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
+	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
@@ -424,6 +425,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.Horizon,
+		DeliveryChanges:           s.DeliveryChanges,
 		RunRankOrders:             s.runRankOrders,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
@@ -471,8 +473,12 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon  func() *events.Horizon
-	RunRankOrders func(context.Context, <-chan struct{})
+	EventHorizon func() *events.Horizon
+	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
+	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
+	// move at most waits for the log's lock in the process. Wait waits for it.
+	DeliveryChanges *delivery.ChangeMover
+	RunRankOrders   func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -530,9 +536,9 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and if so has each socket read its reader
-	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
-	// on a server registered with a Store.
+	// live socket is open, whether anything is restricted, and has each socket read its reader again
+	// if something is or was at the check before. It ends with the server's lifetime. Each process
+	// that serves live sockets calls it once, on a server registered with a Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -544,6 +550,7 @@ func (s *server) waitBackground() {
 	}
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
+	s.DeliveryChanges.Close()
 	s.HorizonObserver.Wait()
 	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
@@ -630,7 +637,16 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	registerDeliveryAcceptState(s, deps)
 	registerAgentsState(s, deps)
 	s.registerInstruments(deps.Metrics)
+	var pool *store.Pool
+	if deps.Store != nil {
+		pool = deps.Store.Pool
+	}
+	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
+	if deps.Notices != nil && set.Has(roles.API) {
+		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
+		s.DeliveryHub.Listen(deps.Notices)
+	}
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes, brokerRoutes := s.routesWithBrokerReplays()

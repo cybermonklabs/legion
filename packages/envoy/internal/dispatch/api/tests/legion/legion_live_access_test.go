@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -101,7 +102,8 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 
 // TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect: bob sees LIVE-1 through
 // a group, and the process's shared connection to Postgres is lost. The group is written without him, and
-// its notification reaches no one: the hub takes the event of the group's change and sends bob nothing.
+// its notification reaches no one. The process's own read of the event log, which needs no such
+// connection, wakes the hub: it takes the event of the group's change and sends bob nothing.
 // The connection comes back and he is refused NOT_FOUND. Control: leave AccessWake nil and he is sent
 // nothing.
 func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect(t *testing.T) {
@@ -113,6 +115,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 
 	redial := world.notices.Drop(t)
 	world.writeGroup(t)
+	world.notices.Hub.Signal(events.EventsChannel)
 	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "the group's change")
 	world.bob.SentNothingUnread(t, "the group lost bob while nothing listened")
 	redial()
@@ -211,7 +214,7 @@ func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *tes
 	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
 	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
 	bob.Refusal(t, "board", "LEGION_NOT_CONFIGURED")
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	world.hide(t, "VAULT")
@@ -250,6 +253,7 @@ func TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach(t *testing.T) {
 func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 	t.Parallel()
 	world := newIssueViewWorld(t)
+	world.notices.Run(t)
 	open := func(login string) *testserver.SocketClient {
 		client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))
@@ -257,7 +261,7 @@ func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 	}
 	alice := open(issueViewAlice)
 	alice.Snapshot(t, "issue")
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	world.markPhase(t, "reviewing")
@@ -294,7 +298,7 @@ func TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess(t *testing.T) {
 	world.hide(t, "VAULT")
 	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, issueViewBob, "full", "VAULT")
 	bob := world.open(t, issueViewBob)
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	takeOffUnheard(t, world.rig.Database, "VAULT", issueViewBob)
@@ -313,7 +317,7 @@ func TestASubscriptionThatMissedTheCheckOfALossIsRefused(t *testing.T) {
 	world.notices.Run(t)
 	world.open(t, issueViewAlice)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	frame, mark := world.takeFrame(t, issueViewBob), world.hub.Mark()
@@ -339,7 +343,7 @@ func TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess(t *testi
 	world.notices.Run(t)
 	world.open(t, issueViewAlice)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	frame := world.takeFrame(t, issueViewBob)
@@ -371,7 +375,7 @@ func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 	world.notices.Run(t)
 	readers := map[string]*testserver.SocketClient{"bob": world.open(t, issueViewBob), "carol": world.open(t, carol)}
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	reads, reached, released := 0, make(chan struct{}), make(chan struct{})
@@ -420,7 +424,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	world.notices.Run(t)
 	world.open(t, issueViewBob)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	held.Armed.Store(true)

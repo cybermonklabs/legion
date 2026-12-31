@@ -230,16 +230,7 @@ type agentViewFrame struct {
 
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": streamedSessionID}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
@@ -604,7 +595,7 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events", "delivery-jobs"}
+var deliveryDurables = []string{"delivery-events"}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()

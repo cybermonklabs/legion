@@ -101,8 +101,6 @@ const GoingRunCallerCheckForTest = goingRunCallerCheck
 
 const GoingRunStreamIdleForTest = goingRunStreamIdle
 
-const GoingStoppedByPersonForTest = goingStoppedByPerson
-
 const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
@@ -118,6 +116,14 @@ func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { ret
 type InvocationRefusalWriterForTest = invocationRefusalWriter
 
 func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 

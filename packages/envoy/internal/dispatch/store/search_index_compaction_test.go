@@ -118,10 +118,10 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	requireSearchItems(t, commentsOf(storedSearchItems(t, s)), commentsOf(expectedSearchItems(t, s)))
 }
 
-func commentsOf(rows map[searchItemKey]searchItemRow) map[searchItemKey]searchItemRow {
-	comments := map[searchItemKey]searchItemRow{}
+func commentsOf(rows map[SearchItemKey]searchItemRow) map[SearchItemKey]searchItemRow {
+	comments := map[SearchItemKey]searchItemRow{}
 	for key, row := range rows {
-		if key.kind == "comment" {
+		if key.Kind == "comment" {
 			comments[key] = row
 		}
 	}

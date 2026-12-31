@@ -126,6 +126,7 @@ type startupState struct {
 	outboxStopped   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
 	registered              atomic.Pointer[processes.Registration]
@@ -174,7 +175,7 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents                                 <-chan struct{}
+	searchItemsEvents, outboxEvents                   <-chan struct{}
 	fileText                                          api.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}

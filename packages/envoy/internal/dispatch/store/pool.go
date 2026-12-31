@@ -95,6 +95,7 @@ type Pool struct {
 	compaction            *pgxpool.Pool
 	textTrees             *pgxpool.Pool
 	horizon               *pgxpool.Pool
+	eventWakes            *pgxpool.Pool
 	indexBuilds           *pgxpool.Pool
 	githubGraphQLBulk     *pgxpool.Pool
 	githubGraphQLTargeted *pgxpool.Pool
@@ -642,17 +643,17 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
-// connections dial through it - the delivery hub's and the event stream relay's listeners, each
-// held only while something subscribes to them, the events outbox's listener, the process's shared
-// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test
-// alone, the build with -tags testhooks that production never runs. Each connection is hijacked as
-// soon as it is opened, so it leaves with its caller and the pool holds none between dials: what one
-// bounds is dials in flight, not connections held. A caller redialling while another dials waits
-// that dial out, which is what a loop that dials and then waits for notifications for the life of
-// the process can afford, and what the sender's first send after a failure can afford too.
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Four
+// connections dial through it - the event stream relay's listener, held only while something
+// subscribes to it, the events outbox's listener, the process's shared listener hub (pglisten.Hub,
+// on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken background
+// loops are registered, one connection for all of their channels) and the document rooms' NOTIFY
+// sender - and a fifth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the
+// build with -tags testhooks that production never runs. Each connection is hijacked as soon as it
+// is opened, so it leaves with its caller and the pool holds none between dials: what one bounds is
+// dials in flight, not connections held. A caller redialling while another dials waits that dial
+// out, which is what a loop that dials and then waits for notifications for the life of the process
+// can afford, and what the sender's first send after a failure can afford too.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -708,7 +709,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the two delivery intakes', the Legion state intake's and the CI intake's) and the
+// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
 // keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
 // roles at the default size. The requirement is one connection per caller that can be using one at
 // the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
@@ -746,21 +747,22 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
-//     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
-//     event back.
+//     one PassRetry after a pass that failed and one soon after a pass that ended holding an input
+//     back.
 //
 // The other leased names are:
 //   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
 //     that can hold its own lease for minutes.
-//   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
-//     delivery-consumer-legion-state-events: one per durable for its intake's take-over
-//     (delivery.consumerLease), the two delivery durables and the Legion state intake's
-//     legion-state-events.
+//   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
+//     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
+//     Legion state intake's.
 //   - key-fill: the fill of the rows' keys (api.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
 //     follows the BM25 counts fill in one job on one caller.
+//   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
+//     (api.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -771,10 +773,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each other name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The key and meaning vector fills are not loops of a cadence: each runs until its progress reads
-// done. Each holds a connection for its pass and retries after a failed or skipped pass; an operator
-// can pause the key fill, and the meaning fill can pause while an operator takes a backup. Each
-// connection goes back once its pass is done, so each fill is counted like any other caller.
+// The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
+// until its progress reads done. Each holds a connection for its pass and retries after a failed or
+// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
+// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
+// other caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -793,11 +796,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
 //
-// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
+// Each of the two take-over intakes holds its durable's hold, every statement of which runs alone
 // on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
 // goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
 // goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
-// inside the take-over beside its lease's connection. That is six more callers. The CI copy,
+// inside the take-over beside its lease's connection. That is four more callers. The CI copy,
 // receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
 // take-over (delivery.ReserveCIIntakeLeases).
 //
@@ -820,16 +823,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the BM25 counts fill and the search word counts' walk one more, the meaning vector fill
-// one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds and
-// renewals six more, the push sender's hold and renewal two more, and the search coverage report one
-// more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
-// hold one hold each and renew it: four more, all of the worker role.
+// more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
+// fill one more, the meaning vector fill one more, the key fill one more, the check states settler
+// one more, the HNSW freeze one more, the delivery resume one more, the four sequential boot repairs
+// one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
+// more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
+// embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
+// worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 144 connections
+// A process running all roles at the default sizes opens at most 142 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -845,7 +849,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 52
+const LeasePoolSize = 50
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -853,7 +857,7 @@ const LeasePoolSize = 52
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intakes and the Legion state intake - and the keyword fill take and renew
+// intakes - the delivery intake and the Legion state intake - and the keyword fill take and renew
 // their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
 // connection, and the keyword fill writes its batches here beside its hold.
 //
@@ -1155,9 +1159,8 @@ const registryPoolSize = 1
 func RegistryPoolSize() int32 { return registryPoolSize }
 
 // ListenerConnections counts the production listener rows for all roles: the shared hub,
-// room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
-// hub hold their listeners only while subscribed, including while a live view is open.
-// The test hooks' fan-out is not included because only dispatchd-test holds one.
+// room-sync sender, event relay and outbox LISTEN. The event relay holds its listener only while
+// subscribed. The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -1188,9 +1191,9 @@ const HealthRetirementConnections = healthRetirementAllowance
 // sizes, ConnectionsFor of all roles: every pool's size - the shared pool, its setting's default
 // less the background index builds' pool, the rooms, document checks, room-appends, health, lease,
 // outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the background
-// index builds' pool (IndexBuildConnections), the registry's own pool (processes.Register) and the
-// event horizon's (Horizon) - the one-backend health retirement allowance (healthRetirementAllowance) for a
-// retiring health backend overlapping a replacement, the listener connections it may hold at once
+// index builds' pool (IndexBuildConnections), the registry's own pool (processes.Register), the
+// event horizon's (Horizon) and the event wakes' (EventWakes) - the one-backend health retirement
+// allowance (healthRetirementAllowance) for a retiring health backend overlapping a replacement, the listener connections it may hold at once
 // (ListenerConnections), which the listener pool dials and hands off rather than holds, and the
 // HNSW freeze's direct connection (HNSWFreezeConnections). Transient PostgreSQL cancel sockets are
 // not server backends and are outside this count. A process given larger sizes opens more;
@@ -1211,15 +1214,16 @@ const HealthRetirementConnections = healthRetirementAllowance
 // backend holds. So a deployment declares the last two to the infra component's connection budget
 // as process kinds of their own (otherProcesses): the lock watch once, since one migration runs at
 // a time, and the outlived builds three times.
-const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand (Pool.Sizes). Only a test process given a
 // connection budget holds them below what its roles and pool-size settings give (WithPoolBudget,
 // ScaledPoolSizes), so that the Dispatch processes a test suite starts fit a test server too small
 // for production's. The health probe's pool and retirement allowance, the registry's pool, the
-// HNSW freeze's direct connection, the background index builds' pool and the listener connections
-// are the same whatever the budget (unscaledConnections), so none of them is here.
+// event wakes' pool, the HNSW freeze's direct connection, the background index builds' pool and the
+// listener connections are the same whatever the budget (unscaledConnections), so none of them is
+// here.
 type PoolLimits struct {
 	Shared                int32
 	Rooms                 int32
@@ -1260,11 +1264,11 @@ var productionPoolSizes = PoolLimits{
 //   - DocumentChecks, 1: a check or a fetch takes no lock and no other connection (DocumentChecksPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
-//   - Leases, 4: an intake's take-over holds its consumer lease's connection while its SetToken
-//     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
-//     Legion state intake, which runs with or without the GitHub App - take their durables over
-//     independently, so three connections can be held while all three take-overs wait for a
-//     fourth. Every other caller, the CI intake's hold among them, holds one at a time.
+//   - Leases, 3: an intake's take-over holds its consumer lease's connection while its SetToken
+//     takes a second (LeasePoolSize), and the two intakes - the delivery intake and the Legion
+//     state intake, which runs with or without the GitHub App - take their durables over
+//     independently, so two connections can be held while both take-overs wait for a third. Every
+//     other caller, the CI intake's hold among them, holds one at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Relay, 1: a relay holds one connection at a time, for one statement or one short
@@ -1278,7 +1282,7 @@ var productionPoolSizes = PoolLimits{
 //     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
-var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
@@ -1295,9 +1299,9 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolLimits,
 // whatever its budget: the health probe's pool and retirement allowance, the registry's pool, the
-// HNSW freeze's direct connection, the background index builds' pool and one connection per
-// listener it may hold at once, the test hooks' included.
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
+// event wakes' pool, the HNSW freeze's direct connection, the background index builds' pool and one
+// connection per listener it may hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1314,7 +1318,7 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
+// 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). The shared pool's minimum, 2, is the pool its setting's floor opens in
 // every process, and the background index builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
@@ -1561,7 +1565,7 @@ func (p *Pool) TextTrees() (*Pool, error) {
 }
 
 // horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The
-// server keeps one Horizon, whose concurrent callers share the one observation in flight, so one
+// server keeps one Horizon on it, whose concurrent callers share the one observation in flight, so one
 // connection serves the observations, but for one its callers passed over once its statements ran
 // past the Horizon's bound: that one holds its connection until it ends, the one started in its
 // place takes the other, and a third observation or a mark waits for a connection on its
@@ -1573,20 +1577,33 @@ func (p *Pool) TextTrees() (*Pool, error) {
 const horizonPoolSize = 2
 
 // Horizon is the pool the event log's safe horizon (events.Horizon) takes its observations, its
-// marks and the reads beside them, its stall diagnosis and its persist write through. Every reader that pages the event log by a global id cursor - the
-// event stream relay, the delivery hub, a references read since a cursor - reads only up to what
-// an observation has proven safe. Under load the API's requests queue for the shared pool's
-// connections, and an observation queued behind them holds back every live reader of the event
-// log; on a pool of its own it waits for none of them, and holds no connection a request could
-// use. Like the rooms pool it is outside the nested-acquire guard, because a separate pool cannot
-// close the cycle the guard prevents: none of those statements (each one batch or one row) asks
-// for a second connection while it holds one.
+// marks and the reads beside them, its stall diagnosis and its persist write through. The event
+// stream relay and a references read since a cursor read the event log only up to what an
+// observation has proven safe. Under load the API's requests queue for the shared pool's
+// connections, and an observation queued behind them holds back the live stream and the other
+// readers that read up to the safe horizon; on a pool of its own it waits for none of them, and
+// holds no connection a request could use. Like the rooms pool it is outside the nested-acquire
+// guard, because a separate pool cannot close the cycle the guard prevents: none of those statements
+// (each one batch or one row) asks for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 	return p.separate(&p.horizon, horizonPool, nil)
 }
 
 func (p *Pool) wrapSeparate(pool *pgxpool.Pool) *Pool {
 	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName, turns: p.turns}).under(p.decorators)
+}
+
+const eventWakesPoolSize = 1
+
+// EventWakes is the pool of the process's events.LogWaker alone, whose reads wake every reader of
+// the event log. It holds one connection, since the waker runs one statement at a time and cancels
+// one that outlasts its bound. The horizon's pool would not do: requests take its connections too
+// (a mark for each GET /auth/whoami), and an observation its callers passed over holds one until it
+// ends. A connection the waker loses is dialed again by its next read. Like the other separate
+// pools it is outside the nested-acquire guard, since the waker holds nothing while it asks for a
+// connection.
+func (p *Pool) EventWakes() (*pgxpool.Pool, error) {
+	return p.separate(&p.eventWakes, eventWakesPool, nil)
 }
 
 // githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
@@ -1894,7 +1911,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	for _, request := range p.requests {
 		separates = append(separates, request.pool)
 	}
@@ -1966,7 +1983,7 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 16), "requests"
+	entries, own := make([]entry, 0, 17), "requests"
 	for _, request := range p.requests {
 		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
 	}
@@ -1982,6 +1999,7 @@ func (p *Pool) Stats() []PoolStats {
 		{"relay", poolTable[relayPool].Name, p.relay.Load()},
 		{"compaction", poolTable[compactionPool].Name, p.compaction},
 		{"horizon", poolTable[horizonPool].Name, p.horizon},
+		{"event-wakes", poolTable[eventWakesPool].Name, p.eventWakes},
 		{"text-trees", poolTable[textTreesPool].Name, p.textTrees},
 		{"index-builds", poolTable[indexBuildsPool].Name, p.indexBuilds},
 		{"github-graphql-bulk", poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
