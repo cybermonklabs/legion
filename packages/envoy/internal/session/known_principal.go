@@ -201,6 +201,9 @@ func (a Admission) KeyPrincipal() string { return a.admitted.record.keyHolder() 
 
 func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
 
+// Recorded says that the store holds a record of the session, one that does not decode included.
+func (a Admission) Recorded() bool { return a.admitted.found }
+
 func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
 	return a.holds && a.admitted.record.ScopeHolds(projects, brokerToken, keyThumbprint)
 }
@@ -212,10 +215,11 @@ const (
 
 func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	held := a.admitted.record
-	if a.notOpen || presented == "" {
-		return held.KeyThumbprint, held.ProofHash, false, ""
-	}
 	switch {
+	case a.notOpen:
+		return presented, "", false, ""
+	case presented == "":
+		return held.KeyThumbprint, held.ProofHash, false, ""
 	case held.KeyThumbprint == "" || held.KeyThumbprint == presented:
 		return presented, "", true, ""
 	case a.provenBy(proof):
@@ -338,18 +342,19 @@ func (s *KnownSessions) clearNamingEntry(ctx context.Context, judged judgedRegis
 // JudgeRegistration answers no error where AdmitRegistration would admit a registration of sessionID
 // by principal, by the same read of the leader's record and the same question to beforeClear, and
 // beforeClear's error where it refuses. It writes nothing: a registration that is refused for
-// another reason is judged by it before anything of the session changes.
+// another reason is judged by it before anything of the session changes. Its admission is for
+// reading what the record holds (Admission.HeldKey, Admission.Recorded), not for a write.
 //
 // Where the record names no principal, it answers what that record says of the registration that
 // cleared it. That registration clears the record before it writes the session's entry and names
 // itself after, and the cleared record keeps the key of the one before. So this judgement still
 // passes a registration with that key while a newer one is under way.
-func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (UnnamedRecord, error) {
+func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (Admission, UnnamedRecord, error) {
 	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
 	if err != nil || judged.named {
-		return UnnamedRecord{}, err
+		return judged.admission, UnnamedRecord{}, err
 	}
-	return UnnamedRecord{Since: judged.admission.admitted.storedAt, replaces: judged.replaces}, nil
+	return judged.admission, UnnamedRecord{Since: judged.admission.admitted.storedAt, replaces: judged.replaces}, nil
 }
 
 // UnnamedRecord is a known-session record that names no principal: when the server stored it, and
@@ -375,7 +380,7 @@ func (u UnnamedRecord) Precedes(entry EntryCredential) bool {
 	case u.Since.IsZero() || !entry.found:
 		return false
 	case u.replaces != "":
-		return entry.admissionToken != u.replaces
+		return entry.AdmissionToken() != u.replaces
 	}
 	return entry.StoredAt.After(u.Since)
 }

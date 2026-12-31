@@ -187,6 +187,12 @@ func (d *listenerDeps) admitHeld(r *http.Request, sessionID string) (ended func(
 	}
 }
 
+func (d *listenerDeps) withdrawHeld(r *http.Request, sessionID string) {
+	if _, held := heldProjects(r); held && d.consumers != nil {
+		d.consumers.admissions.withdrawUnstored(sessionID)
+	}
+}
+
 func (d *listenerDeps) admitStored(r *http.Request, sessionID string) {
 	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
 		d.consumers.admissions.admitAt(sessionID, projects, revision)
@@ -1490,8 +1496,8 @@ func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, re
 	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
