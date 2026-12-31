@@ -635,7 +635,8 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 // nothing from a listing that is not todo (task_admission.go, the !AdmissionBound branch), so a
 // status a lost event set stayed unapplied. This read takes the stop (recoverTaskStop) at its own
 // event in the issue's event log, so the stop keeps the mover that event names, as the delivered
-// event's stop does, also where the workflow does not name who set the status.
+// event's stop does, also where the workflow does not name who set the status. A read that finds the
+// root closed takes the stop with the close, so that stop names no mover.
 func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -647,6 +648,7 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 		check   func(t *testing.T, want backlogStopView)
 		actor   string
 		unnamed bool
+		closed  bool
 	}{
 		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person",
 			check: func(t *testing.T, want backlogStopView) {
@@ -693,7 +695,7 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 				}
 			}},
 		{name: "a person's removal of the label, then a done", changed: "labels", by: backlogStopPerson, change: backlogStopUnlabel, then: backlogStopTo(record.DoneStatus),
-			actor: "user:a-person",
+			actor: "user:a-person", closed: true,
 			check: func(t *testing.T, want backlogStopView) {
 				if want.HandedOver || want.DispatchStatus != record.DoneStatus || want.Phase != phase.Done || want.StoppedBy != backlogStopRoot || want.Slot {
 					t.Fatalf("the delivered removal and done leave %s at %+v, want it closed and held: the control cannot fail", backlogStopRoot, want)
@@ -721,8 +723,12 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			if got != want {
 				t.Fatalf("%s after the give-up's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
 			}
-			if actor != tc.actor || wantActor != tc.actor {
-				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
+			readActor := tc.actor
+			if tc.closed {
+				readActor = record.StopActorDispatch
+			}
+			if actor != readActor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q and %q", actor, wantActor, readActor, tc.actor)
 			}
 		})
 	}
