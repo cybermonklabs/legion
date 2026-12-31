@@ -19,13 +19,18 @@ const ANSWERED_PUTS: readonly string[] = [
   "claimIssue",
   "resolveAsk",
 ] satisfies ClientMethod[];
-const KEYED_PUTS: readonly string[] = [
+const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
   "answerAsk",
   "claimIssue",
+  "deleteArtifact",
+  "followAsk",
+  "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
   "retractResult",
+  "unfollowAsk",
+  "writePersonWait",
 ] satisfies ClientMethod[];
 const STATUS_CHANGES: readonly string[] = [
   "changeIssueStatus",
@@ -33,7 +38,7 @@ const STATUS_CHANGES: readonly string[] = [
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, ask state, claim, comment take, task report and retraction keyed, every POST, PATCH, ask state and claim answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -76,13 +81,16 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
       for (const { method, key } of requests) {
         if (
-          (method === "PUT" && KEYED_PUTS.includes(name)) ||
+          ((method === "PUT" || method === "DELETE") && KEYED_PUTS_AND_DELETES.includes(name)) ||
           ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
         ) {
           expect({ name, method, key }).toEqual({
             name,
             method,
-            key: expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
+            key:
+              name === "reportWorkflowRun"
+                ? "bound-report-attempt"
+                : expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
           });
           keys.push(key as string);
         } else {
