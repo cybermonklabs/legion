@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -590,6 +590,8 @@
+@@ -601,6 +601,8 @@
  		}
  		held, stateErr := bus.HoldsSequence(w.ctx, w.leader, w.cfg.Stream, seq)
  		switch {
