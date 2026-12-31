@@ -1,6 +1,6 @@
 # nats-render-step-is-default: a hub with a callout and no step renders the first hold, as if the first hold were the default.
 # package: ./infra/core/
-# must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads
+# must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain
 # must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/default
 --- a/packages/envoy/infra/core/nats_auth.go

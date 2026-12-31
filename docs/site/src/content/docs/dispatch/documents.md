@@ -219,9 +219,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -269,7 +274,10 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A document stores a new picture without the link around it for now, and keeps the link of each picture that it holds with one.
+A picture that a document holds with a link keeps it.
+But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
+For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
+In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
