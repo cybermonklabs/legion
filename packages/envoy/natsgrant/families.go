@@ -143,7 +143,6 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
 	}
 	for _, keys := range fanoutServiceKeys() {
 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))

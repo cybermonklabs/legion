@@ -452,7 +452,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
 		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
-		"$KV.envoy_access_list.>":                              {"dispatch-outbox", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {

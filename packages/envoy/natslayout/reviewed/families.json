@@ -484,14 +484,6 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
-    "pattern": "$KV.envoy_access_list.>",
-    "writers": ["dispatch-outbox", "held-operator"],
-    "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
     "pattern": "$O.envoy_intake_bodies.>",
     "writers": ["intake-receiver"],
     "except": [],
