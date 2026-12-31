@@ -127,12 +127,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 		return err
 	}
 	project := lockOrderProj
-	event, err := f.broker.Append(ctx, tx, model.Event{
-		ProjectKey: &project,
-		Type:       "graph.written",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
-	})
+	event, err := f.broker.Append(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project}, model.Actor{Kind: "user", ID: "alice"}, model.ProjectUpdatedEventPayload{}))
 	if err != nil {
 		return err
 	}

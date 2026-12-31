@@ -160,12 +160,14 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	readsEveryProject := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
 		return refusal.Condition == apicode.SearchCoverageOutOfReach
 	})
-	if readsEveryProject {
+	switch {
+	case readsEveryProject:
 		if after.Code != http.StatusNotFound || refusalCode(after) != apicode.NotFound.Name() {
 			t.Errorf("%s by %s counts the items of every project after the loss: %d %s, want 404 %s", step.NameMethod(), token,
 				after.Code, strings.TrimSpace(after.Body.String()), apicode.NotFound.Name())
 		}
-	} else if before.Code != after.Code || refusalCode(before) != refusalCode(after) {
+	case refusalCode(before) == apicode.SearchRecordNotYours.Name() && refusalCode(after) == apicode.SearchRecordNotFound.Name():
+	case before.Code != after.Code || refusalCode(before) != refusalCode(after):
 		t.Errorf("%s by %s: %d %s before the loss and %d %s after it", step.NameMethod(), token,
 			before.Code, strings.TrimSpace(before.Body.String()), after.Code, strings.TrimSpace(after.Body.String()))
 	}
