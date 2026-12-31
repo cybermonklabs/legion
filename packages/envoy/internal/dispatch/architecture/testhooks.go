@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -30,3 +32,48 @@ func (i *Importer) AfterFlightTakenForTest(taken func()) { i.afterFlightTaken = 
 // AfterCalledAtForTest has the importer call stamped once a sync has the time of its call and
 // before it looks for a run to join.
 func (i *Importer) AfterCalledAtForTest(stamped func()) { i.afterCalledAt = stamped }
+
+type importerHooks struct {
+	afterCalledAt          func()
+	afterFlightTaken       func()
+	afterSyncRefusal       func()
+	afterFailureSuperseded func()
+	afterPushSync          func()
+	afterSourcesLocked     func(tx pgx.Tx)
+}
+
+func (h *importerHooks) runAfterCalledAt() {
+	if h.afterCalledAt != nil {
+		h.afterCalledAt()
+	}
+}
+
+func (h *importerHooks) runAfterFlightTaken() {
+	if h.afterFlightTaken != nil {
+		h.afterFlightTaken()
+	}
+}
+
+func (h *importerHooks) runAfterSyncRefusal() {
+	if h.afterSyncRefusal != nil {
+		h.afterSyncRefusal()
+	}
+}
+
+func (h *importerHooks) runAfterFailureSuperseded() {
+	if h.afterFailureSuperseded != nil {
+		h.afterFailureSuperseded()
+	}
+}
+
+func (h *importerHooks) runAfterPushSync() {
+	if h.afterPushSync != nil {
+		h.afterPushSync()
+	}
+}
+
+func (h *importerHooks) runAfterSourcesLocked(tx pgx.Tx) {
+	if h.afterSourcesLocked != nil {
+		h.afterSourcesLocked(tx)
+	}
+}

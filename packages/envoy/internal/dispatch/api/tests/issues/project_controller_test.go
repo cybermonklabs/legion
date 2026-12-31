@@ -139,7 +139,7 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 			const token = "controller"
 			rig.SaySession(token, apitest.BrokerTestProject, apitest.BrokerTestSession)
 			if setting.on {
-				turnedOn := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", nil)
+				turnedOn := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true})
 				apitest.RequireTaken(t, "turn on proven sessions", turnedOn, http.StatusOK)
 			}
 			parent := rig.Issue(t, apitest.OtherControllerProject, "P0 source in another project", map[string]any{"priority": 0})
@@ -325,7 +325,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 
 	t.Run("private-project", func(t *testing.T) {
 		private := &testserver.PrivateProjectRig{BrokerTokenRig: rig.BrokerTokenRig, Caller: rig.Caller}
-		made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.PrivateTestProject, "name": "Private project"})
+		made := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.PrivateTestProject, "name": "Private project"})
 		apitest.RequireTaken(t, "create private test project", made, http.StatusCreated)
 		daemon := testserver.LiveDaemonToken(rig.Caller.Jkt)
 		daemon.Session, daemon.Projects = "legion-daemon:"+apitest.PrivateTestProject, []string{apitest.PrivateTestProject}
