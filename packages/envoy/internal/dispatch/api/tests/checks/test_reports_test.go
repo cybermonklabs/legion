@@ -7,9 +7,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -601,5 +604,108 @@ func TestAGroupReportNeedsTheCommitDispatchRecorded(t *testing.T) {
 	recordEvent(queueRef)
 	if answer := rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport); answer.Code != http.StatusCreated {
 		t.Fatalf("the recorded merge group's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+}
+
+// reportEvents answers the report_id of each test_report.recorded event on issue, oldest first.
+func (r *testReportRig) reportEvents(t *testing.T, issue string) []int64 {
+	t.Helper()
+	rows, err := r.Database.Pool.Query(context.Background(),
+		`select (payload->>'report_id')::bigint from events where issue_key = $1 and type = 'test_report.recorded' order by id`, issue)
+	if err != nil {
+		t.Fatalf("read the test_report.recorded events of %s: %v", issue, err)
+	}
+	reports, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the test_report.recorded events of %s: %v", issue, err)
+	}
+	return reports
+}
+
+// A stored report appends test_report.recorded on the issue of the open pull request head it is
+// bound to where the head's declaration list, or the run, attempt and tests that decide one of its
+// declared checks, changed: the first report, and a newer run with the same declarations and the
+// same outcome. The same report again, and an older run's report that decides nothing, append
+// nothing.
+func TestAnEvidenceChangeAtAnOpenHeadAppendsTheIssuesEvent(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	send := func(run int) int64 {
+		t.Helper()
+		token := rig.token(testReportMerge, func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+			token.CI.RunID = strconv.Itoa(run)
+		})
+		body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit},
+			apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+		body["run_id"] = run
+		answer := rig.send(t, token, body)
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("the report of run %d answered %d %s, want 201", run, answer.Code, answer.Body.String())
+		}
+		return apitest.DecodeBody[testReportReceipt](t, answer).ReportID
+	}
+	first := send(7)
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first}) {
+		t.Fatalf("after the first report at the open head, %s holds test_report.recorded of reports %v, want [%d]", issue, events, first)
+	}
+	send(7)
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first}) {
+		t.Fatalf("after the same report again, %s holds test_report.recorded of reports %v, want [%d]", issue, events, first)
+	}
+	newer := send(8)
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first, newer}) {
+		t.Fatalf("after run 8 with the same declarations and outcome, %s holds test_report.recorded of reports %v, want [%d %d]",
+			issue, events, first, newer)
+	}
+	send(6)
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first, newer}) {
+		t.Fatalf("after run 6, which decides nothing at the head, %s holds test_report.recorded of reports %v, want [%d %d]",
+			issue, events, first, newer)
+	}
+}
+
+// A main report appends test_report.recorded on the issue of each pull request whose recorded
+// merge commit it tested, also where it binds none of that issue's checks, and on no issue whose
+// pull request merged at another commit. The same report again appends nothing.
+func TestAMainReportAtAMergeCommitAppendsTheIssuesEvent(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	merged, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Refunds reach the ledger")
+	elsewhere, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Rotate the signing keys nightly")
+	declaring, revision := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Cache the tenant list")
+	for _, head := range []struct {
+		number             int
+		sha, issue, commit string
+	}{
+		{21, strings.Repeat("a", 40), merged, apitest.SpecResultsCommit},
+		{22, strings.Repeat("b", 40), elsewhere, specResultsOtherCommit},
+	} {
+		apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, head.number, head.sha, "merged", head.issue)
+		if _, err := rig.Database.Pool.Exec(context.Background(), `update pull_request_heads set merge_commit_sha = $3 where repo = $1 and number = $2`,
+			apitest.SpecResultsRepository, head.number, head.commit); err != nil {
+			t.Fatalf("record the merge commit of pull request %d: %v", head.number, err)
+		}
+	}
+	body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: declaring, Block: "k1", Revision: revision, Outcome: "pass"})
+	token := rig.token(apitest.SpecResultsCommit, nil)
+	answer := rig.send(t, token, body)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the main report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	id := apitest.DecodeBody[testReportReceipt](t, answer).ReportID
+	if events := rig.reportEvents(t, merged); !slices.Equal(events, []int64{id}) {
+		t.Fatalf("%s, whose pull request merged at the tested commit, holds test_report.recorded of reports %v, want [%d]", merged, events, id)
+	}
+	if events := rig.reportEvents(t, elsewhere); len(events) != 0 {
+		t.Fatalf("%s, whose pull request merged at another commit, holds test_report.recorded of reports %v, want none", elsewhere, events)
+	}
+	if again := rig.send(t, token, body); again.Code != http.StatusCreated {
+		t.Fatalf("the same main report again answered %d %s, want 201", again.Code, again.Body.String())
+	}
+	if events := rig.reportEvents(t, merged); !slices.Equal(events, []int64{id}) {
+		t.Fatalf("after the same report again, %s holds test_report.recorded of reports %v, want [%d]", merged, events, id)
 	}
 }
