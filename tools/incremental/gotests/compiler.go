@@ -131,6 +131,7 @@ func (l *looking) kept(keep, name string, look func(*looking) (*compiler, error)
 	}
 	// What the loader finds for a program of the compiler, besides the libraries that it finds now.
 	one.ask("file", "/etc/ld.so.cache")
+	one.ask("file", "/etc/ld.so.preload")
 	for _, dir := range filepath.SplitList(os.Getenv("LD_LIBRARY_PATH")) {
 		one.ask("dir", dir)
 	}
@@ -262,6 +263,10 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 	list, _, _ = strings.Cut(list, "\n")
 	own := filepath.SplitList(list)
 	starts, linkers := 0, []string{"real-ld", "collect-ld", "ld", "lto1"}
+	machine, err := l.says(asked, "-dumpmachine")
+	if err != nil {
+		return nil, err
+	}
 	for line := range strings.Lines(said) {
 		// A line that begins with a space is a command that the compiler would run.
 		words := strings.Fields(line)
@@ -272,10 +277,17 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 		for i := range words {
 			words[i] = strings.TrimPrefix(strings.Trim(words[i], `"`), "-plugin-opt=")
 		}
-		if sum, err = l.started(words[0], own); err != nil {
-			return nil, err
+		names := words[:1]
+		if !filepath.IsAbs(words[0]) {
+			// Some gcc say as, and first look for one with the name of the machine before it.
+			names = []string{words[0], strings.TrimSpace(machine) + "-" + words[0]}
 		}
-		parts = append(parts, sum)
+		for _, name := range names {
+			if sum, err = l.started(name, own); err != nil {
+				return nil, err
+			}
+			parts = append(parts, sum)
+		}
 		for _, word := range words[1:] {
 			if flavor, chosen := strings.CutPrefix(word, "-fuse-ld="); chosen {
 				linkers = append(linkers, "ld."+flavor)
@@ -398,9 +410,13 @@ func (l *looking) started(name string, own []string) (string, error) {
 
 // linkerTakes are the files that the linker takes into a program beside what the go command gives it: where a program starts, and the libraries
 // that come with the compiler and with C's own library, as far as a package may name them (selfContained in golist.go). Those that the
-// compiler takes for a program that can lie at any place stand in what it says of itself.
+// compiler takes for a program that can lie at any place are named too, since one can come to a directory before theirs. By a file specs in
+// one of these directories gcc does other things.
 var linkerTakes = func() []string {
-	names := []string{"crt1.o", "crti.o", "crtn.o", "crtbegin.o", "crtend.o", "libgcc_s.so.1", "libc_nonshared.a"}
+	names := []string{"specs", "libgcc_s.so.1", "libc_nonshared.a", "crti.o", "crtn.o"}
+	for _, name := range []string{"crt1", "Scrt1", "rcrt1", "gcrt1", "crtbegin", "crtbeginS", "crtbeginT", "crtend", "crtendS"} {
+		names = append(names, name+".o")
+	}
 	for _, name := range []string{"gcc", "gcc_s", "c", "m", "dl", "pthread", "rt", "util", "resolv"} {
 		names = append(names, "lib"+name+".so", "lib"+name+".a")
 	}
@@ -419,6 +435,7 @@ func (l *looking) linked(dirs []string) (string, error) {
 			l.ask("file", dir)
 			continue
 		}
+		l.ask("dir", dir)
 		there = append(there, dir)
 	}
 	for _, name := range linkerTakes {
@@ -429,8 +446,10 @@ func (l *looking) linked(dirs []string) (string, error) {
 		}
 		for _, dir := range places {
 			at := filepath.Join(dir, name)
-			if _, err := os.Stat(at); err != nil {
-				l.ask("file", at)
+			if !exists(at) {
+				if dir == l.root {
+					l.ask("file", at)
+				}
 				continue
 			}
 			sum, err := l.content(at)

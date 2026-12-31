@@ -69,6 +69,14 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The compiler looks for what a program starts with in lib beside the directory of LIBRARY_PATH, before it does in its own directories.
+	assembler, err := exec.LookPath("as")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := exec.Command(real, "-dumpmachine").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	begin, err := exec.Command(real, "-print-file-name=crt1.o").Output()
 	if err != nil || !filepath.IsAbs(string(begin)) {
 		t.Fatalf("the compiler says %q of where a program starts: %v", begin, err)
@@ -115,6 +123,8 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		{"a file where a program starts, in an earlier directory", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "x") }, true, true},
 		{"another one of these", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "y") }, true, true},
 		{"a library of gcc in the directory where the go command runs", write("module/libgcc_s.so.1", "x"), true, true},
+		{"an assembler with the name of the machine", func() { copied(t, assembler, at("bin/"+strings.TrimSpace(string(machine))+"-as"), "x") }, true, true},
+		{"a file by which gcc does other things", write("lib/specs", ""), true, true},
 		{"another header", write("include/count.h", "2"), true, true},
 		{"the header compiled beforehand", write("include/count.h.gch", "x"), true, true},
 		// The next analysis asks the compiler which of the two it reads.
