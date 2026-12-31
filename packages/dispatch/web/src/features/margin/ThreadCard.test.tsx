@@ -1090,6 +1090,25 @@ test("an expanded suggestion card offers Accept and Reject exactly once", () => 
   }
 });
 
+test("a suggestion whose Accept was refused as already decided offers no Accept and no Resolve while it reads as undecided", () => {
+  const suggested = suggestionThread();
+  const view = renderCard(suggested, {
+    actionFailure: {
+      decided: true,
+      id: suggested.root.comment.id,
+      message: "This suggestion was already decided.",
+      retryable: false,
+    },
+  });
+  try {
+    expect(screen.getByText("This suggestion was already decided.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a collapsed comment card keeps its text preview and offers no suggestion controls", async () => {
   const view = renderCard(thread(), { expanded: false });
 
@@ -1537,6 +1556,48 @@ test("a comment editor its comment's deletion in another session closes, with th
     stopWatching();
     view.unmount();
     getCommentBody.mockRestore();
+  }
+});
+
+test("a comment deleted in another session while the reader types a reply to it leaves the focus on its card", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const tree = (current: Thread) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <EditableCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          expanded
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          onToggle={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={current}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(thread()));
+  try {
+    const field = screen.getByRole("textbox", { name: "Reply" });
+    await user.click(field);
+    await user.paste("A reply");
+    expect(field).toHaveFocus();
+    view.rerender(tree(thread({ root: { comment: deletedRoot, kind: "comment" } })));
+    await afterFrameAndTasks();
+    expect(field.isConnected).toBe(false);
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+  } finally {
+    view.unmount();
+    queryClient.clear();
   }
 });
 

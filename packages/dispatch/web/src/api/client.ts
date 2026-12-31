@@ -186,7 +186,9 @@ export class ApiError extends Error {
     retryAfter?: string,
     beforeKey = false
   ) {
-    super(payload.error ?? `Dispatch request failed (${status})`);
+    super(
+      typeof payload.error === "string" ? payload.error : `Dispatch request failed (${status})`
+    );
     this.name = "ApiError";
     this.code = payload.code;
     this.status = status;
@@ -2322,6 +2324,16 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(
+    query: Query<"/api/v1/reference-rows", "get">,
+    options: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/reference-rows", {}, query, options);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,
