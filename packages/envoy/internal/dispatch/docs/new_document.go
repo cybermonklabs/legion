@@ -85,9 +85,9 @@ type NewArtifact struct {
 // otherwise locks no row before it looks its artifact up by name or slug and takes a new slug, so
 // two uploads at once - `plan.md` and `plan-md` - could each miss the other and leave two
 // documents that one reference names. The API also takes this lock before rereading the row for
-// a title correction or removal of a project document (beginArtifactWrite). These writes take
-// the project lock before any row lock, room lock or document owner lock. It waits as
-// store.LockAdvisory does, since another upload holds the lock through its write.
+// a title correction (beginArtifactWrite) or removal (beginRemovalWrite) of a project document.
+// These writes take the project lock before any row lock, room lock or document owner lock. It
+// waits as store.LockAdvisory does, since another upload holds the lock through its write.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('project-artifacts:' || $1)`, Arg: project}); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)

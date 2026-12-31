@@ -119,3 +119,16 @@ func AnchorRefusalAnswers() []RouteAnswer {
 func UploadPreconditionRefusalAnswers() []RouteAnswer {
 	return []RouteAnswer{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
 }
+
+var (
+	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
+)
+
+var (
+	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}
+	documentOfConversationRefusal = apicode.Refusal{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned}
+)
+
+func ProjectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentMissingRefusal, documentOfIssueRefusal, documentOfConversationRefusal)
+}

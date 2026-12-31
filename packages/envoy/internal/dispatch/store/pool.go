@@ -1206,17 +1206,17 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
-// so the pool can open another. A connection whose session-level advisory lock could not be taken
-// or released (duty.FreeSessionLock), or whose room append could not be rolled back, leaves its
-// pool and is closed within 15 s, and until then the pool can open another. While a migration
-// runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a connection of
-// its own beside the migration's, to read what the migration's backend waits for, and closes it
-// when the migration's statement returns. And a concurrent index build that a stopping worker
-// process leaves running keeps its backend past the process (buildOutlivingContext): one for each
-// of the search, meaning-vector and owed index builds, each kept to one at a time by the key the
-// backend holds. So a deployment declares the last two to the infra component's connection budget
-// as process kinds of their own (otherProcesses): the lock watch once, since one migration runs at
-// a time, and the outlived builds three times.
+// so the pool can open another. A connection whose session-level advisory lock could not be
+// released (duty.FreeSessionLock, duty.FreeSessionUnlock), or whose room append could not be rolled
+// back, leaves its pool and is closed within 15 s, and until then the pool can open another. While
+// a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a
+// connection of its own beside the migration's, to read what the migration's backend waits for, and
+// closes it when the migration's statement returns. And a concurrent index build that a stopping
+// worker process leaves running keeps its backend past the process (buildOutlivingContext): one for
+// each of the search, meaning-vector and owed index builds, each kept to one at a time by the key
+// the backend holds. So a deployment declares the last two to the infra component's connection
+// budget as process kinds of their own (otherProcesses): the lock watch once, since one migration
+// runs at a time, and the outlived builds three times.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -2227,6 +2227,13 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 
 func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	options = effectiveTransactionOptions(options)
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
 	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
 	if p.request != nil {
 		carried, _ := ctx.Value(scopeKey{}).(*scope)
@@ -2238,7 +2245,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 				return nil, ErrNoTransactionViewer
 			}
 			if source != nil {
-				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source)
+				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source, committed)
 			}
 		}
 	}
@@ -2249,7 +2256,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	if settings == nil {
 		source = nil
 	}
-	return target.begin(ctx, settings, options, source)
+	return target.begin(ctx, settings, options, source, committed)
 }
 
 var closedViewer, _ = Prepare(Viewer{})
@@ -2270,7 +2277,7 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 	return options
 }
 
-func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2284,12 +2291,13 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 		tx = request
 	}
-	beforeCommit, waits := beforeCommitOf(ctx), turnRequestOf(ctx)
-	if options.AccessMode == pgx.ReadOnly {
+	readOnly := options.AccessMode == pgx.ReadOnly
+	beforeCommit, waits := beforeCommitOf(ctx, readOnly), turnRequestOf(ctx)
+	if readOnly {
 		waits = nil
 	}
-	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn, request: waits}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || committed != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, committed: committed, releaseConn: releaseConn, request: waits}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2379,9 +2387,12 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
 // What a step writes commits with the transaction's own writes or not at all. A request's context
-// holds steps in three slots, which a transaction takes in this order: the Legion fence's
-// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
-// (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
+// holds steps in four slots, which a transaction takes in this order: the Legion fence's
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
+// (WithBeforeWriteCommit), which a read-only transaction does not take, and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. The fence's and the request-write
+// steps can wait for a lock, and the write check judges what ended during those waits, so it
+// follows them. A ReadSnapshot takes none of them.
 // After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
 // a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -2436,10 +2447,14 @@ func CommitStoredNothing(err error) bool {
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-func beforeCommitOf(ctx context.Context) BeforeCommit {
+func beforeCommitOf(ctx context.Context, readOnly bool) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
+	steps := ordinary
+	if !readOnly {
+		steps = chainBeforeCommit(writeCheckOf(ctx).commit, steps)
+	}
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, steps))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2458,9 +2473,10 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
-// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
-// without removing ordinary steps.
+// context derived from it, but a ReadSnapshot, before the write check's and the ordinary steps.
+// Steps in this slot run in installation order. A side record of the request must omit them with
+// WithoutBeforeCommit, which omits the key's commit mark too: a record that marks the key would
+// have a repeat told that the write landed.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -2469,6 +2485,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
 // It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
@@ -2507,6 +2524,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	committed    func()
 	releaseConn  func()
 	request      *turnRequest
 	ended        bool
@@ -2530,6 +2548,9 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	err := Commit(ctx, t.Tx)
 	if t.request != nil && !storedNothing(err) {
 		t.request.noteCommit()
+	}
+	if err == nil && t.committed != nil {
+		t.committed()
 	}
 	return err
 }

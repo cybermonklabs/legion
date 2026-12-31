@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -96,45 +97,46 @@ func lockPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (bool
 	return mine, err
 }
 
+func roleCopySubject(eventID int64, role string) string {
+	return fmt.Sprintf("event %d to %s", eventID, role)
+}
+
 type holderWrite struct {
 	appended      []model.Event
 	commitComment model.CommitComment
 }
 
-func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(pgx.Tx) (holderWrite, error)) error {
-	tx, err := deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
-		return err
-	} else if !mine {
-		return errNotTheHolder
-	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
-	written, err := write(tx)
-	if err != nil {
-		return err
-	}
-	keepHold := func(ctx context.Context, tx pgx.Tx) error {
-		if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
+func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(pgx.Tx) (holderWrite, error)) error {
+	var written holderWrite
+	err := deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "role-copies", Subject: subject,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
+				return err
+			} else if !mine {
+				return errNotTheHolder
+			}
+			deps.runAfterHoldRead()
+			var err error
+			written, err = write(tx)
 			return err
-		} else if !mine {
-			return errNotTheHolder
-		}
-		if deps.holdLocked != nil {
-			deps.holdLocked()
-		}
-		return nil
-	}
-	if written.commitComment != nil {
-		err = written.commitComment(ctx, keepHold)
-	} else if err = keepHold(ctx, tx); err == nil {
-		err = tx.Commit(ctx)
-	}
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			keepHold := func(ctx context.Context, tx pgx.Tx) error {
+				if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
+					return err
+				} else if !mine {
+					return errNotTheHolder
+				}
+				deps.runAfterHoldLocked()
+				return nil
+			}
+			if written.commitComment != nil {
+				return written.commitComment(ctx, keepHold)
+			}
+			return keepHold(ctx, tx)
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -491,7 +493,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, roleCopySubject(held.eventID, held.role), func(tx pgx.Tx) (holderWrite, error) {
 		var carried bool
 		if err := tx.QueryRow(ctx, `
 			select exists (

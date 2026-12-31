@@ -54,7 +54,7 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 
 func (q *turnQueue) learnLoad(t *turn, load *TurnLoad) {
 	t.load = turnLock{owner: load.Owner, load: load.Key}
-	q.learn(t, turnLock{owner: load.Owner}, turnExclusive, turnAsk{rank: turnRanks[load.Owner.Kind], several: true})
+	q.learn(t, turnLock{owner: load.Owner}, turnExclusive, turnAsk{rank: turnRanks[load.Owner.Kind], listed: true})
 	q.learn(t, t.load, turnExclusive, turnAsk{})
 }
 
@@ -71,18 +71,10 @@ func (q *turnQueue) startLoad(t *turn) {
 }
 
 func (q *turnQueue) holdAside(t *turn, documents ...turnLock) {
-	var passed []turnLock
 	for _, document := range documents {
 		q.loads[document] = t
-		for _, behind := range q.byLock[document] {
-			for _, lock := range behind.order {
-				if !slices.Contains(passed, lock) {
-					passed = append(passed, lock)
-				}
-			}
-		}
 	}
-	q.wakeOn(passed)
+	q.wakeAll()
 }
 
 func (q *turnQueue) standsAside(t *turn, lock turnLock) bool {
@@ -108,7 +100,6 @@ func (q *turnQueue) leaveOwners(t *turn) {
 	t.order = documents
 	q.leave(t, left)
 	q.holdAside(t, documents...)
-	q.wakeOn(left)
 }
 
 // ClaimDocument claims a document of owner for a write that changes it, in the opening of the write's
@@ -122,7 +113,7 @@ func ClaimDocument(tx pgx.Tx, owner Owner, document string) error {
 		return nil
 	case turn.busy:
 		return errTurnBusy
-	case !turn.writer.queue.claim(turn.writer.turn, []turnLock{{owner: owner, load: document}}, turnExclusive, turn.reached):
+	case !turn.writer.queue.claim(turn.writer.turn, []turnLock{{owner: owner, load: document}}, turnExclusive, false, turn.reached):
 		turn.busy = true
 		return errTurnBusy
 	}

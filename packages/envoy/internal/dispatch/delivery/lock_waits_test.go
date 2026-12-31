@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,10 +32,17 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
+	checkedProgramSet := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", nil)
+	}
+	checkedPrograms := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", []string{"renderer"})
+	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &store.LockBatch{}
-		queueLockChanges(batch)
-		return store.SendBatch(ctx, tx, batch)
+		batch := &pgx.Batch{}
+		var locks advisorystore.Batch
+		queueLockChanges(batch, &locks)
+		return locks.Send(ctx, tx, batch).Close()
 	}
 	headLinkRead := func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "example/wait", 7) }
 	headUpsert := func(ctx context.Context, tx pgx.Tx) error {
@@ -47,9 +55,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
-			from (values ($1::text)) named(repo)`, repo)
-		return err
+		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
@@ -87,6 +93,8 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
+		{Name: "a close's check of a repository's deploys behind a deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgramSet},
+		{Name: "a close's check of a program's deploys behind its deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedPrograms},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
