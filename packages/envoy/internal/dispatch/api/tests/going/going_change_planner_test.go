@@ -139,9 +139,9 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	const words = "The ferry shipped on time."
-	startChangePlanner(t, w.Server, &scriptedDecisions{
-		yes:   []string{"instructs", "touch:body"},
-		picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "touch:body"},
+		Picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
 	}, `{"body":"`+words+`"}`)
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
 	run := testwait.Until(t, "the run to plan or answer", func() (api.GoingRunWithPlanForTest, bool) {
@@ -511,7 +511,7 @@ func TestARestrictedMembersChangeIsPlannedAsAFullMembersIs(t *testing.T) {
 				apitest.SeedExec(t, w.Db, "who owns the project", `update projects set owner = $1 where key = $2`, apitest.CommandWitnessAlice, apitest.CommandWitnessProject)
 				apitest.SeedExec(t, w.Db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, apitest.CommandWitnessAlice)
 			}
-			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "")
 			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			if plan := w.Reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) != 1 {
 				t.Fatalf("closing %s planned %+v, want one row", issue, plan)

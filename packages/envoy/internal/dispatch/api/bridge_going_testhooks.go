@@ -43,8 +43,6 @@ type GoingCancellationForTest = goingCancellation
 
 type GoingCapabilityForTest = goingCapability
 
-type GoingCatalogueBodyForTest = goingCatalogueBody
-
 const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
@@ -106,15 +104,9 @@ var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
 var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
-var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
-
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
-var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
-
 var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
-
-var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 var ServerGoingRunSightsForTest = (*server).GoingRunSights
 

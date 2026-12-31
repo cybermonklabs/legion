@@ -18,6 +18,8 @@ import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";
 
 export const TABLE_ROWS = 8;
 
+const SHORT_CELL = 24;
+
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/u;
 
 function issueKeyOf(value: unknown): string | undefined {
@@ -48,6 +50,12 @@ export function TableBlock({
       (first === undefined ? undefined : issueKeyOf(row[first])) ??
       JSON.stringify(columns.map((column) => cellText(row[column])))
   );
+  const titled = !columns.includes("title");
+  const long = new Set(
+    columns.filter((column) =>
+      rows.some((row) => columnText(column, row[column]).length > SHORT_CELL)
+    )
+  );
   const holdsLinks = rows.some((row) => {
     if (first !== undefined && issueKeyOf(row[first]) !== undefined) return true;
     if (!columns.includes("priority")) return false;
@@ -60,6 +68,7 @@ export function TableBlock({
         <div data-testid="going-block-table">
           <TableShell
             className={whole ? undefined : "max-h-80"}
+            fadeTrailing
             holdsControls={holdsLinks}
             label={block.title === "" ? "Table" : block.title}
             size="dense"
@@ -83,17 +92,25 @@ export function TableBlock({
                     if (issue !== undefined) {
                       cell = (
                         <a
-                          className="inline-flex max-w-full"
+                          className="inline-flex max-w-64"
                           data-testid="going-block-item"
                           href={buildReferencePath({ key: issue, kind: "issue" })}
                         >
-                          <ItemChip issue={issue} />
+                          <ItemChip issue={issue} titled={titled} />
                         </a>
                       );
                     } else if (priority !== undefined && priority.level !== null) {
                       cell = <PriorityValue priority={priority} />;
                     }
-                    return <TableCell key={column}>{cell}</TableCell>;
+                    return issue === undefined && long.has(column) ? (
+                      <TableCell key={column} wrap="words">
+                        <div className="min-w-48">{cell}</div>
+                      </TableCell>
+                    ) : (
+                      <TableCell key={column} wrap="nowrap">
+                        {cell}
+                      </TableCell>
+                    );
                   })}
                 </TableRow>
               ))}

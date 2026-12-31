@@ -11,8 +11,6 @@ var goingReadSources = sync.OnceValue(func() map[string]core.GoingReadRows {
 	return core.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingAgentReadRoute)
 })
 
-// goingAgentReads are the routes the command bar reads: the GET operations of its catalogue, which
-// are what its read mux mounts.
 var goingAgentReads = sync.OnceValue(func() map[[2]string]bool {
 	catalogue, err := BuildGoingAPI()
 	if err != nil {

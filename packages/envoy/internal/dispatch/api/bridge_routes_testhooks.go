@@ -9,6 +9,7 @@ import (
 
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -53,6 +54,10 @@ var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
 var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
 
 var BrokerSignInsCallForTest = brokerSignInsCall
+
+var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
+
+var CallerKindNameForTest = callerKindName
 
 var CallerRuleAlternativeForTest = callerRuleAlternative
 
@@ -121,6 +126,14 @@ var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 type PersonNodesV2QueryForTest = personNodesV2Query
 
 func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
+func PlanWritePolicyForTest(route core.ApiRoute, planWrites map[[2]string]bool) (policed, refusesChangedPlan bool) {
+	base := routeRefusalPolicy(route)
+	if base == nil {
+		return false, false
+	}
+	return true, planWritePolicy(route, planWrites, base).HandlerCodes.Has(apicode.GoingPlanChanged)
+}
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
