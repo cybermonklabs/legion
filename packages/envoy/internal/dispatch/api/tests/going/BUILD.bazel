@@ -54,6 +54,7 @@ go_test(
         "going_link_words_test.go",
         "going_node_rules_test.go",
         "going_plan_broadcast_test.go",
+        "going_plan_call_stop_test.go",
         "going_plan_caller_test.go",
         "going_plan_calls_test.go",
         "going_plan_membership_age_test.go",
