@@ -456,19 +456,38 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != old.launch.TaskLaunch {
 		t.Fatalf("the old worker holds the delivery %+v, want the one of its launch %+v", pending, old.launch.TaskLaunch)
 	}
+	conn, registered := r.conns.Conn(old.launch.Claim)
+	oldConn, isFake := conn.(*fake.Conn)
+	if !registered || !isFake {
+		t.Fatalf("the old worker's connection is %T (registered %t), want the fake connection the test registered", conn, registered)
+	}
+	var send string
+	for _, p := range oldConn.Prompts() {
+		if p.DeliveryID == pending.ID {
+			send = p.SendID
+		}
+	}
+	if send == "" {
+		t.Fatalf("the old worker's connection carried no prompt of the delivery %s: %+v", pending.ID, oldConn.Prompts())
+	}
+	generation := old.launch.ProcessGeneration
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: old.launch.Claim, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: old.launch.Claim},
-		supervise.StreamPromptResult{Claim: old.launch.Claim, DeliveryID: pending.ID, AgentInvoked: true, Status: "completed"},
+		supervise.StreamTurnEnd{Claim: old.launch.Claim, Number: 1, Generation: generation},
+		supervise.StreamPromptResult{Claim: old.launch.Claim, DeliveryID: pending.ID, SendID: send, AgentInvoked: true,
+			Status: "completed", Generation: generation},
 	} {
 		if err := oldMachine.Handle(ctx, ev); err != nil {
 			t.Fatalf("end the turn of the old task with %T: %v", ev, err)
 		}
 	}
-	unpinOld()
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		t.Fatalf("settle the completed task before reusing its named agent: %v", err)
 	}
+	if held := oldMachine.View().Claim.Pending; held != nil {
+		t.Fatalf("settling kept the old task's delivery %+v: the old worker's turn end or prompt result did not take effect", held)
+	}
+	unpinOld()
 	if err := old.running(); err != nil {
 		t.Fatalf("the old worker was gone before model replacement: %v", err)
 	}
