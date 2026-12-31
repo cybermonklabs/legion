@@ -413,6 +413,7 @@ go_test(
         "block_index_pace_test.go",
         "block_index_pass_test.go",
         "block_index_replaced_read_test.go",
+        "block_index_retype_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_shrunk_hooks_test.go",
         "block_index_test.go",

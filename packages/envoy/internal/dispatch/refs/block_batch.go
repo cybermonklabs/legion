@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -98,6 +101,13 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		if recorded, err = newestRecordedTexts(ctx, q, version.ArtifactID, missing); err != nil {
 			return BlockIndexing{}, false, err
 		}
+		typed, err := liveTypedBlocks(ctx, q, version.Record.RefKey, missing)
+		if err != nil {
+			return BlockIndexing{}, false, err
+		}
+		for _, id := range typed {
+			recorded[id] = batch.Newest
+		}
 	}
 	choice, due := chooseBatch(index, version, cited, recorded, batch)
 	if !due {
@@ -138,8 +148,8 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 
 // chooseBatch chooses what the next early batch of version writes, and answers false where none is
 // due. It reads nothing. cited is what refs holds of the document's targets (documentRefs), and
-// recorded the newest version at which a text of each missing block is recorded, for a version older
-// than the newest.
+// recorded the newest version that states each missing block, by its text or by its node, for a version
+// older than the newest.
 //
 // The last batch alone writes:
 //   - each block that the issue tree lists, by its stored or its new type, with its links;
@@ -396,6 +406,42 @@ func newestRecordedTexts(ctx context.Context, q store.Queryer, artifactID string
 		return nil, fmt.Errorf("read the newest recorded text of blocks of %s: %w", artifactID, err)
 	}
 	return recorded, nil
+}
+
+// liveTypedBlocks is which of blocks the store holds as a decision or a reading that is not gone. A
+// write that leaves the index to a pass states these by their node alone, with no row and no text.
+// The lowest and the highest address bound the read, since no bound made of the document's own address
+// is right in every collation.
+func liveTypedBlocks(ctx context.Context, q store.Queryer, refKey string, blocks []string) ([]string, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		with span as (
+			select min($2::text || '#' || b.id) as low, max($2::text || '#' || b.id) as high from unnest($1::text[]) as b (id)
+		)
+		select node.id from span
+		cross join unnest($3::text[]) as typed (supertag)
+		cross join lateral (
+			select g.id from graph_nodes g
+			where g.supertag = typed.supertag and g.kind = $4 and g.id between span.low and span.high and g.state <> $5
+			offset 0
+		) node
+	`, blocks, refKey, []string{DecisionSupertag, ReadingSupertag}, BlockNodeKind, graphstore.StateGone)
+	if err != nil {
+		return nil, fmt.Errorf("read the decisions and readings among the blocks of %s: %w", refKey, err)
+	}
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the decisions and readings among the blocks of %s: %w", refKey, err)
+	}
+	var typed []string
+	for _, address := range addresses {
+		if id, own := strings.CutPrefix(address, refKey+"#"); own {
+			typed = append(typed, id)
+		}
+	}
+	return typed, nil
 }
 
 // Unpositioned says that a link the indexing plans has no position yet: it takes that of the event
