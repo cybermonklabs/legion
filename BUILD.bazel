@@ -696,6 +696,8 @@ tool_harness_test(
     ],
     data = [
         ".github/ci-tools.yaml",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/ci_concurrency_test.py",
         ".github/scripts/publish-tool-mirrors.py",
         ".github/scripts/tool_mirrors_test.py",
         ".github/workflows/tool-mirrors.yaml",

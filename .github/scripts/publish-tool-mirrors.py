@@ -8,22 +8,30 @@ row's primary does not serve the bytes, and hold it to the same digest. This scr
 row's digest. A tag `tool-<name>-<version>-<first eight hex of the digest>` names each copy, so the
 package keeps it.
 
-For each row it reads the blob and the tag, then:
+For each row it reads the tag, then the blob, then:
 
-  blob and tag present     held: nothing is pushed.
-  blob present, no tag     tagged: the package's own blob is read back, held to the digest and
-                           pushed again under the tag.
+  tag names the blob       held: nothing is pushed.
+  blob present, and no     tagged: the package's own blob is read back, held to the digest and
+  tag or a tag that        pushed again under the tag, and read back.
+  names other bytes
   tag present, no blob     refused: the package held the copy and lost it. Filling it again
-                           would hide that.
+                           would hide that. The blob is asked for again after each wait of
+                           READ_BACK_WAITS first, since ghcr.io can answer 404 just after a write.
   neither present          filled: `mirror_from` is fetched, `mirror_member` is taken out of it
                            where the row names one, the bytes are held to the digest and pushed,
-                           and the blob is read back.
+                           and the blob and the tag are read back.
   neither, upstream down   cold: a warning, and no push. A later run fills it. "Down" is a
-                           connection that fails or times out, or a 5xx, 408 or 429 answer; any
-                           other 4xx fails the row, since no later run cures a wrong address.
+                           connection that fails or times out, a response cut short of its
+                           Content-Length, or a 5xx, 408 or 429 answer; any other 4xx fails the
+                           row, since no later run cures a wrong address.
+
+The tag is read first because ORAS stores a copy's blob before its tag: a run that overlaps
+another run's push and sees the tag also sees the blob, so it does not take a copy in flight for
+a lost one.
 
 A registry error, a digest mismatch, a member the archive does not hold, a failed push or a failed
-read-back fails the row. Every row is tried; the run fails at the end if any row failed.
+read-back fails the row. Every row is tried, WORKERS at a time; the run fails at the end if any
+row failed.
 
 ORAS reads the registry login from the Docker configuration (docker/login-action writes it in
 CI). This script passes no credential. With --check it pushes nothing: it reads the package,
@@ -38,6 +46,7 @@ get their copies before it merges.
 import argparse
 import hashlib
 import http.client
+import json
 import re
 import shutil
 import ssl
@@ -156,9 +165,8 @@ class Registry:
         return subprocess.run(["oras", *args, *self.flags], cwd=cwd, stdin=subprocess.DEVNULL,
                               check=False, capture_output=True, text=True)
 
-    def present(self, kind, ref):
-        """True or False for a blob or a manifest, or RowError for any other answer."""
-        result = self.run("blob" if kind == "blob" else "manifest", "fetch", "--descriptor", ref)
+    def answer(self, result, ref):
+        """True for a result that read ref, False for a 404, or RowError for any other answer."""
         if result.returncode == 0:
             return True
         last = (result.stderr.strip().splitlines() or [""])[-1]
@@ -166,6 +174,19 @@ class Registry:
         if last.endswith(": not found"):
             return False
         raise RowError(f"oras could not read {ref} (exit {result.returncode}): {last}")
+
+    def blob_present(self, ref):
+        return self.answer(self.run("blob", "fetch", "--descriptor", ref), ref)
+
+    def tag_layers(self, ref):
+        """The layer digests of the manifest the tag names, or None when the tag does not resolve."""
+        result = self.run("manifest", "fetch", ref)
+        if not self.answer(result, ref):
+            return None
+        try:
+            return {layer.get("digest") for layer in json.loads(result.stdout).get("layers") or []}
+        except (ValueError, AttributeError) as error:
+            raise RowError(f"{ref} names a manifest this script cannot read ({error})") from None
 
     def fetch_blob(self, ref, dest):
         result = self.run("blob", "fetch", "--output", str(dest), ref)
@@ -189,9 +210,10 @@ def sha256(path):
 def fetch(url, dest, max_time):
     """The bytes url serves, at dest, or Unavailable after FETCH_ATTEMPTS tries.
 
-    A connection that fails or times out, or a 5xx, 408 or 429 answer, is an outage. Any other
-    4xx says the address is wrong or the asset is gone, which no later run cures, so it fails the
-    row. A local write error is this run's own and fails the row too."""
+    A connection that fails or times out, a response that ends before its Content-Length, or a
+    5xx, 408 or 429 answer, is an outage. Any other 4xx says the address is wrong or the asset is
+    gone, which no later run cures, so it fails the row. A local write error is this run's own and
+    fails the row too."""
     request = urllib.request.Request(url, headers={"User-Agent": "legion-publish-tool-mirrors"})
     reason = ""
     for attempt in range(FETCH_ATTEMPTS):
@@ -200,8 +222,14 @@ def fetch(url, dest, max_time):
         with open(dest, "wb") as out:
             try:
                 with urllib.request.urlopen(request, timeout=max_time) as answer:
+                    length, written = answer.headers.get("Content-Length", ""), 0
                     while block := answer.read(1 << 20):
-                        out.write(block)
+                        written += out.write(block)
+                # http.client returns what arrived when a sized response ends early, and raises
+                # nothing, so a cut transfer would read as bytes of the wrong digest.
+                if length.isdigit() and written != int(length):
+                    reason = f"the response ended after {written} of its {length} bytes"
+                    continue
                 return
             except urllib.error.HTTPError as error:
                 if 400 <= error.code < 500 and error.code not in (408, 429):
@@ -237,33 +265,42 @@ def verify(row, path, what):
         raise RowError(f"{what} has sha256 {found}, and the row pins {row.digest}; nothing is pushed")
 
 
-def read_back(registry, row):
-    """Wait out a registry that answers 404 for a moment after a write."""
+def settled(check):
+    """Ask again after each wait of READ_BACK_WAITS while check() is false: ghcr.io can answer 404
+    for a moment after a write. True once check() is true."""
     for wait in (*READ_BACK_WAITS, None):
-        if registry.present("blob", row.blob_ref):
-            return
+        if check():
+            return True
         if wait is None:
-            raise RowError(f"pushed {row.tag_ref}, and {row.blob_ref} is still not found")
+            return False
         time.sleep(wait)
 
 
 def publish(registry, row, work, check):
     """One row's decision, as the word printed for it."""
-    blob = registry.present("blob", row.blob_ref)
-    tag = registry.present("manifest", row.tag_ref)
-    if blob and tag:
+    digest = f"sha256:{row.digest}"
+    # The tag before the blob: ORAS stores a copy's blob before its tag, so a run that sees a tag
+    # another run is still writing also sees that run's blob. A blob missing behind a tag is asked
+    # for again before it counts as lost.
+    layers = registry.tag_layers(row.tag_ref)
+    blob = registry.blob_present(row.blob_ref)
+    if layers is not None and not blob:
+        if not settled(lambda: registry.blob_present(row.blob_ref)):
+            raise RowError(f"{row.tag_ref} resolves and {row.blob_ref} is not found: the package lost "
+                           "this copy. Find out why before you fill it again")
+        blob = True
+    if blob and layers is not None and digest in layers:
         return "held"
-    if tag:
-        raise RowError(f"{row.tag_ref} resolves and {row.blob_ref} is not found: the package lost "
-                       "this copy. Find out why before you fill it again")
     path = work / "push" / row.title
     path.parent.mkdir()
     if blob:
+        # No tag, or a tag that names other bytes: the tag is what keeps the blob in the package.
         if check:
             return "would-tag"
         registry.fetch_blob(row.blob_ref, path)
         verify(row, path, f"the package's blob {row.blob_ref}")
         registry.push(row, path)
+        read_back(registry, row)
         return "tagged"
     archive = work / "download"
     try:
@@ -283,6 +320,15 @@ def publish(registry, row, work, check):
     registry.push(row, path)
     read_back(registry, row)
     return "filled"
+
+
+def read_back(registry, row):
+    """After a push: the blob is found and the tag names it, or the row fails."""
+    digest = f"sha256:{row.digest}"
+    if not settled(lambda: registry.blob_present(row.blob_ref)):
+        raise RowError(f"pushed {row.tag_ref}, and {row.blob_ref} is still not found")
+    if not settled(lambda: digest in (registry.tag_layers(row.tag_ref) or ())):
+        raise RowError(f"pushed {row.tag_ref}, and it does not name {row.blob_ref}")
 
 
 def main(argv=None):

@@ -1,16 +1,19 @@
 """Check publish-tool-mirrors.py: what it covers, and each of its decisions against a registry.
 
 CoverageTest holds the publisher's manifest list to every manifest a reader names: the shell
-helper's default (.github/ci-tools.yaml), and each `ci_tools = "//..."` label of MODULE.bazel and
-the files it includes, which bazel/ci_tools.bzl's repository rules read. A manifest with a
-ghcr-mirror row that the publisher does not read is a copy no route fills.
+helper's default (read from .github/scripts/ci-tools.sh), and each `ci_tools = "//..."` label of
+MODULE.bazel and the files it includes, which bazel/ci_tools.bzl's repository rules read. A
+manifest with a ghcr-mirror row that the publisher does not read is a copy no route fills. It also
+holds the workflow's triggers and job conditions to the events its header names.
 
 PublishTest runs the publisher with ORAS against `crane registry serve`, an OCI registry on
 loopback, and serves the upstream assets from a local HTTP server. Each test uses its own
-repository path in that registry.
+repository path in that registry, and reads the registry's request log to say which writes (POST,
+PUT, PATCH, DELETE) each decision made.
 """
 
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import http.server
@@ -24,18 +27,26 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import yaml
+
+from ci_concurrency_test import Expression, truthy
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/scripts/publish-tool-mirrors.py"
 WORKFLOW = ROOT / ".github/workflows/tool-mirrors.yaml"
-SHELL_DEFAULT = ".github/ci-tools.yaml"
-INCLUDE = re.compile(r'^include\("//([^:"]*):([^"]+)"\)', re.MULTILINE)
+SHELL_HELPER = ".github/scripts/ci-tools.sh"
+INCLUDE = re.compile(r'^include\(\s*"//([^:"]*):([^"]+)"\s*,?\s*\)', re.MULTILINE)
 MANIFEST_LABEL = re.compile(r'\bci_tools\s*=\s*"//([^:"]*):([^"]+)"')
+# ci_tools__manifest's default: the manifest beside the helper's directory.
+SHELL_DEFAULT = re.compile(r'printf \'%s\\n\' "\$here/([^"]+)"')
+WRITES = ("POST", "PUT", "PATCH", "DELETE")
 
 
 def load_publisher():
@@ -52,10 +63,18 @@ def label_path(package, name):
     return f"{package}/{name}" if package else name
 
 
+def shell_default(root):
+    """The manifest .github/scripts/ci-tools.sh reads when CI_TOOLS_MANIFEST is unset."""
+    match = SHELL_DEFAULT.search((Path(root) / SHELL_HELPER).read_text())
+    if not match:
+        raise AssertionError(f"{SHELL_HELPER} names no default manifest this test can read")
+    return os.path.normpath(os.path.join(os.path.dirname(SHELL_HELPER), match.group(1)))
+
+
 def reader_manifests(root):
     """Every manifest a reader names: the shell helper's default, and each ci_tools label of
     MODULE.bazel and the module files it includes."""
-    found, pending, seen = {SHELL_DEFAULT}, ["MODULE.bazel"], set()
+    found, pending, seen = {shell_default(root)}, ["MODULE.bazel"], set()
     while pending:
         module = pending.pop()
         if module in seen:
@@ -79,45 +98,93 @@ def uncovered(root, published):
     return missing
 
 
+def starts(job, event, ref):
+    """Whether the job's `if` lets it start for the event on the ref. An expression the evaluator
+    cannot read raises, so it cannot pass as true."""
+    condition = str(job.get("if", "true")).strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2]
+    context = {"github": {"event_name": event, "ref": ref}, "inputs": {}}
+    return truthy(Expression(condition, context).evaluate())
+
+
 class CoverageTest(unittest.TestCase):
     def test_every_ghcr_mirror_row_a_reader_fetches_is_published(self):
+        self.assertEqual(".github/ci-tools.yaml", shell_default(ROOT))
         self.assertEqual([], uncovered(ROOT, publisher.MANIFESTS))
         rows = publisher.mirror_rows(ROOT, publisher.MANIFESTS)
-        # The count is the control against a reader of nothing: these two files hold 77 rows today.
+        # The count is the control against a reader of nothing: these two files hold 79 rows today.
         self.assertGreater(len(rows), 70)
         self.assertIn(("bazel/tools/pins.yaml", "docker"), {(row.manifest, row.name) for row in rows})
 
     def test_a_manifest_the_publisher_skips_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
-            Path(root, "MODULE.bazel").write_text('include("//extra:extra.MODULE.bazel")\n')
+            # A call split over lines, as a formatter writes a long one.
+            Path(root, "MODULE.bazel").write_text('include(\n    "//extra:extra.MODULE.bazel",\n)\n')
             Path(root, "extra").mkdir()
             Path(root, "extra/extra.MODULE.bazel").write_text('tool(ci_tools = "//extra:pins.yaml")\n')
             Path(root, "extra/pins.yaml").write_text(
                 "registry: ghcr.io/a/b\ntools:\n  - name: kept\n    second_source: ghcr-mirror\n"
                 "  - name: npm-row\n    second_source: npm\n")
-            Path(root, ".github").mkdir()
-            Path(root, SHELL_DEFAULT).write_text("registry: ghcr.io/a/b\ntools: []\n")
-            self.assertEqual([("extra/pins.yaml", "kept")], uncovered(root, (SHELL_DEFAULT,)))
-            self.assertEqual([], uncovered(root, (SHELL_DEFAULT, "extra/pins.yaml")))
+            Path(root, ".github/scripts").mkdir(parents=True)
+            Path(root, SHELL_HELPER).write_text('  printf \'%s\\n\' "$here/../shell.yaml"\n')
+            Path(root, ".github/shell.yaml").write_text(
+                "registry: ghcr.io/a/b\ntools:\n  - name: shell-row\n    second_source: ghcr-mirror\n")
+            self.assertEqual([(".github/shell.yaml", "shell-row"), ("extra/pins.yaml", "kept")],
+                             uncovered(root, ()))
+            self.assertEqual([], uncovered(root, (".github/shell.yaml", "extra/pins.yaml")))
 
     def test_the_workflow_publishes_on_each_manifest_change(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         triggers = workflow[True]  # PyYAML reads the key `on` as True.
-        paths = set(triggers["push"]["paths"])
         self.assertEqual(["main"], triggers["push"]["branches"])
         self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("schedule", triggers)
         expected = {*publisher.MANIFESTS, ".github/scripts/publish-tool-mirrors.py", ".github/workflows/tool-mirrors.yaml"}
-        self.assertLessEqual(expected, paths)
+        self.assertLessEqual(expected, set(triggers["push"]["paths"]))
         self.assertLessEqual(expected, set(triggers["pull_request"]["paths"]))
-        runs = [step.get("run", "") for job in workflow["jobs"].values() for step in job["steps"]]
-        self.assertTrue(any("publish-tool-mirrors.py" in run for run in runs))
+
+    def test_only_main_reaches_the_job_that_writes(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        self.assertEqual({"contents": "read"}, workflow["permissions"])
+        writers = {name for name, job in workflow["jobs"].items()
+                   if (job.get("permissions") or {}).get("packages") == "write"}
+        self.assertEqual({"publish"}, writers)
+        publish, check = workflow["jobs"]["publish"], workflow["jobs"]["check"]
+        main = "refs/heads/main"
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertTrue(starts(publish, event, main), event)
+            self.assertFalse(starts(check, event, main), event)
+        self.assertFalse(starts(publish, "workflow_dispatch", "refs/heads/feature"))
+        self.assertFalse(starts(publish, "pull_request", "refs/pull/1/merge"))
+        self.assertTrue(starts(check, "pull_request", "refs/pull/1/merge"))
+
+        def runs(job):
+            return [step.get("run", "") for step in job["steps"] if "publish-tool-mirrors.py" in step.get("run", "")]
+        self.assertTrue(runs(publish) and not any("--check" in run for run in runs(publish)), runs(publish))
+        self.assertTrue(runs(check) and all("--check" in run for run in runs(check)), runs(check))
+        # One group for every writer, no expression in it, and no waiting run replaced.
+        self.assertEqual({"group": "tool-mirrors-publish", "cancel-in-progress": False, "queue": "max"},
+                         publish["concurrency"])
 
 
 def digest_of(data):
     return hashlib.sha256(data).hexdigest()
 
 
-class Quiet(http.server.SimpleHTTPRequestHandler):
+class Assets(http.server.SimpleHTTPRequestHandler):
+    """The asset directory, and /truncated: eight bytes promised and four sent."""
+
+    def do_GET(self):
+        if self.path != "/truncated":
+            return super().do_GET()
+        self.send_response(200)
+        self.send_header("Content-Length", "8")
+        self.end_headers()
+        self.wfile.write(b"half")
+        self.wfile.flush()
+        self.close_connection = True
+
     def log_message(self, *args):
         pass
 
@@ -130,7 +197,7 @@ class PublishTest(unittest.TestCase):
         (cls.work / "docker").mkdir()
         cls.assets = cls.work / "assets"
         cls.assets.mkdir()
-        handler = functools.partial(Quiet, directory=str(cls.assets))
+        handler = functools.partial(Assets, directory=str(cls.assets))
         cls.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=cls.http.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.http.server_address[1]}"
@@ -145,8 +212,16 @@ class PublishTest(unittest.TestCase):
             cls.registry.kill()
             raise RuntimeError(f"crane registry serve printed {line!r}")
         cls.host = f"127.0.0.1:{match.group(1)}"
-        threading.Thread(target=cls.registry.stderr.read, daemon=True).start()
+        cls.log, cls.logged = [], threading.Condition()
+        threading.Thread(target=cls.read_log, daemon=True).start()
         publisher.FETCH_ATTEMPTS = 1
+
+    @classmethod
+    def read_log(cls):
+        for line in cls.registry.stderr:
+            with cls.logged:
+                cls.log.append(line.rstrip("\n"))
+                cls.logged.notify_all()
 
     @classmethod
     def tearDownClass(cls):
@@ -157,6 +232,20 @@ class PublishTest(unittest.TestCase):
     def setUp(self):
         self.repo = f"{self.host}/legion/{self.id().rsplit('.', 1)[-1]}"
         self.rows = []
+        self.mark = len(self.log)
+
+    def writes(self):
+        """The writes to this test's repository since the last call, as `METHOD path` lines from
+        the registry's log. A request of its own marks where the log has caught up to."""
+        marker = f"/v2/marker-{uuid.uuid4().hex}/tags/list"
+        with contextlib.suppress(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://{self.host}{marker}").close()
+        with self.logged:
+            self.assertTrue(self.logged.wait_for(lambda: any(marker in line for line in self.log[self.mark:]), 10))
+            lines, self.mark = self.log[self.mark:], len(self.log)
+        prefix = f"/v2/{self.repo.split('/', 1)[1]}/"
+        requests = [line.split()[2:4] for line in lines if len(line.split()) >= 4]
+        return [f"{method} {path}" for method, path in requests if method in WRITES and path.startswith(prefix)]
 
     def asset(self, name, data):
         (self.assets / name).write_bytes(data)
@@ -179,12 +268,22 @@ class PublishTest(unittest.TestCase):
     def oras(self, *args):
         return subprocess.run(["oras", *args, "--plain-http"], check=False, capture_output=True, text=True)
 
+    def push_file(self, name, data, tag):
+        path = self.work / name
+        path.write_bytes(data)
+        pushed = subprocess.run(["oras", "push", "--plain-http", "--no-tty", f"{self.repo}:{tag}", name],
+                                cwd=self.work, check=False, capture_output=True, text=True)
+        self.assertEqual(0, pushed.returncode, pushed.stderr)
+
     def blob(self, data):
         result = self.oras("blob", "fetch", "--output", "-", f"{self.repo}@sha256:{digest_of(data)}")
         return result.stdout if result.returncode == 0 else None
 
     def tagged(self, tag):
         return self.oras("manifest", "fetch", "--descriptor", f"{self.repo}:{tag}").returncode == 0
+
+    def names(self, tag, data):
+        return f"sha256:{digest_of(data)}" in (publisher.Registry(True).tag_layers(f"{self.repo}:{tag}") or ())
 
     def test_fills_a_file_a_tar_member_and_a_zip_member_under_their_digests(self):
         whole = b"#!/bin/sh\necho whole\n"
@@ -204,12 +303,22 @@ class PublishTest(unittest.TestCase):
         status, out, err = self.publish()
         self.assertEqual(0, status, err)
         self.assertIn("3 ghcr-mirror rows: 3 filled", out)
+        writes = self.writes()
         for data, tag in zip((whole, member, zipped), tags):
             self.assertEqual(data.decode(), self.blob(data))
-            self.assertTrue(self.tagged(tag), tag)
+            self.assertTrue(self.names(tag, data), tag)
+            self.assertTrue(any(f"digest=sha256%3A{digest_of(data)}" in write for write in writes), writes)
+            self.assertIn(f"PUT /v2/{self.repo.split('/', 1)[1]}/manifests/{tag}", writes)
+
+    def test_holds_a_filled_row_and_writes_nothing(self):
+        data = b"held\n"
+        self.row("held", data, self.asset("held", data))
+        self.assertEqual(0, self.publish()[0])
+        self.assertTrue(self.writes(), "the fill wrote nothing, so the empty list below proves nothing")
         status, out, err = self.publish()
         self.assertEqual(0, status, err)
-        self.assertIn("3 ghcr-mirror rows: 3 held", out)
+        self.assertIn("1 ghcr-mirror rows: 1 held", out)
+        self.assertEqual([], self.writes())
 
     def test_repairs_a_missing_tag_from_the_package_s_own_blob(self):
         data = b"held blob\n"
@@ -217,24 +326,62 @@ class PublishTest(unittest.TestCase):
         path.write_bytes(data)
         pushed = self.oras("blob", "push", f"{self.repo}@sha256:{digest_of(data)}", str(path))
         self.assertEqual(0, pushed.returncode, pushed.stderr)
+        self.writes()
         # The upstream is down, so a fill from it would be cold: `tagged` proves it read the package.
         tag = self.row("loose", data, f"{self.dead}/loose")
         status, out, err = self.publish()
         self.assertEqual(0, status, err)
         self.assertIn(f"tagged {self.repo.rsplit('/', 1)[-1]}.yaml loose", out)
-        self.assertTrue(self.tagged(tag))
+        self.assertTrue(self.names(tag, data))
+        writes = self.writes()
+        self.assertIn(f"PUT /v2/{self.repo.split('/', 1)[1]}/manifests/{tag}", writes)
+        self.assertFalse(any(f"digest=sha256%3A{digest_of(data)}" in write for write in writes), writes)
+
+    def test_tags_again_a_tag_that_names_other_bytes(self):
+        data = b"pinned bytes\n"
+        tag = self.row("moved", data, f"{self.dead}/moved")
+        self.push_file("pinned", data, "elsewhere")
+        self.push_file("other", b"other bytes\n", tag)
+        self.assertFalse(self.names(tag, data))
+        status, out, err = self.publish()
+        self.assertEqual(0, status, err)
+        self.assertIn("1 ghcr-mirror rows: 1 tagged", out)
+        self.assertTrue(self.names(tag, data))
 
     def test_refuses_a_tag_whose_blob_is_gone(self):
         data = b"lost later\n"
-        self.row("lost", data, self.asset("lost", data))
+        self.row("erased", data, self.asset("erased", data))
         self.assertEqual(0, self.publish()[0])
         name, path = self.repo.split("/", 1)
         request = urllib.request.Request(f"http://{name}/v2/{path}/blobs/sha256:{digest_of(data)}", method="DELETE")
         urllib.request.urlopen(request).close()
-        status, out, err = self.publish()
+        self.writes()
+        with mock.patch.object(publisher, "READ_BACK_WAITS", (0,)):
+            status, out, err = self.publish()
         self.assertEqual(1, status, out)
         self.assertIn("the package lost this copy", err)
+        self.assertIn("::erased: ", err)  # the refusal names the row
         self.assertIsNone(self.blob(data), "a lost copy is not filled again")
+        self.assertEqual([], self.writes())
+
+    def test_a_copy_another_run_writes_between_the_reads_is_not_lost(self):
+        data = b"raced\n"
+        tag = self.row("raced", data, self.asset("raced", data))
+        run, reads = publisher.Registry.run, []
+
+        def other_run_after_first_read(registry, *args, **kwargs):
+            result = run(registry, *args, **kwargs)
+            if "fetch" in args:
+                reads.append(args)
+                if len(reads) == 1:
+                    self.push_file("raced", data, tag)
+            return result
+
+        with mock.patch.object(publisher.Registry, "run", other_run_after_first_read):
+            status, _, err = self.publish()
+        self.assertEqual(0, status, err)
+        self.assertNotIn("lost", err)
+        self.assertTrue(self.names(tag, data))
 
     def test_leaves_a_row_cold_when_its_upstream_does_not_answer(self):
         data = b"never served\n"
@@ -245,12 +392,22 @@ class PublishTest(unittest.TestCase):
         self.assertIn("::warning", err)
         self.assertIsNone(self.blob(data))
         self.assertFalse(self.tagged(tag))
+        self.assertEqual([], self.writes())
+
+    def test_a_response_cut_short_is_an_outage_not_a_mismatch(self):
+        self.row("cut", b"eight by", f"{self.base}/truncated")
+        status, out, err = self.publish()
+        self.assertEqual(0, status, err)
+        self.assertIn("cold ", out)
+        self.assertIn("ended after 4 of its 8 bytes", err)
+        self.assertEqual([], self.writes())
 
     def test_fails_a_row_whose_upstream_answers_404(self):
         self.row("gone", b"gone\n", f"{self.base}/no-such-asset")
         status, _, err = self.publish()
         self.assertEqual(1, status)
         self.assertIn("answered 404", err)
+        self.assertEqual([], self.writes())
 
     def test_pushes_nothing_for_bytes_that_are_not_the_row_s(self):
         data = b"pinned\n"
@@ -260,6 +417,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn(f"the row pins {digest_of(data)}", err)
         self.assertIsNone(self.blob(b"something else\n"))
         self.assertFalse(self.tagged(tag))
+        self.assertEqual([], self.writes())
 
     def test_fails_a_row_whose_archive_lacks_the_member(self):
         archive = io.BytesIO()
@@ -269,6 +427,62 @@ class PublishTest(unittest.TestCase):
         status, _, err = self.publish()
         self.assertEqual(1, status)
         self.assertIn("holds no member dist/tool", err)
+        self.assertEqual([], self.writes())
+
+    def test_a_failed_upload_fails_the_row(self):
+        data = b"refused upload\n"
+        self.row("refused", data, self.asset("refused", data))
+        push, dead = publisher.Registry.push, self.dead.removeprefix("http://")
+
+        def push_to_a_registry_that_does_not_answer(registry, row, path):
+            return push(registry, dataclasses.replace(row, registry=f"{dead}/legion/refused"), path)
+
+        with mock.patch.object(publisher.Registry, "push", push_to_a_registry_that_does_not_answer):
+            status, _, err = self.publish()
+        self.assertEqual(1, status)
+        self.assertIn("oras push", err)
+        self.assertIn("failed", err)
+        self.assertIsNone(self.blob(data))
+
+    def test_a_blob_not_found_after_the_push_fails_the_row(self):
+        data = b"vanishes\n"
+        self.row("vanishes", data, self.asset("vanishes", data))
+        present, pushed = publisher.Registry.blob_present, []
+        original_push = publisher.Registry.push
+
+        def push(registry, row, path):
+            pushed.append(row)
+            return original_push(registry, row, path)
+
+        def blob_present(registry, ref):
+            return False if pushed else present(registry, ref)
+
+        with mock.patch.object(publisher.Registry, "push", push), \
+                mock.patch.object(publisher.Registry, "blob_present", blob_present), \
+                mock.patch.object(publisher, "READ_BACK_WAITS", (0,)):
+            status, _, err = self.publish()
+        self.assertEqual(1, status)
+        self.assertIn("is still not found", err)
+
+    def test_a_tag_that_does_not_name_the_blob_after_the_push_fails_the_row(self):
+        data = b"untagged after\n"
+        self.row("untagged", data, self.asset("untagged", data))
+        layers, pushed = publisher.Registry.tag_layers, []
+        original_push = publisher.Registry.push
+
+        def push(registry, row, path):
+            pushed.append(row)
+            return original_push(registry, row, path)
+
+        def tag_layers(registry, ref):
+            return set() if pushed else layers(registry, ref)
+
+        with mock.patch.object(publisher.Registry, "push", push), \
+                mock.patch.object(publisher.Registry, "tag_layers", tag_layers), \
+                mock.patch.object(publisher, "READ_BACK_WAITS", (0,)):
+            status, _, err = self.publish()
+        self.assertEqual(1, status)
+        self.assertIn("does not name", err)
 
     def test_one_failed_row_does_not_stop_the_others(self):
         good = b"good\n"
@@ -277,7 +491,7 @@ class PublishTest(unittest.TestCase):
         status, out, _ = self.publish()
         self.assertEqual(1, status)
         self.assertIn("1 failed, 1 filled", out)
-        self.assertTrue(self.tagged(tag))
+        self.assertTrue(self.names(tag, good))
 
     def test_check_pushes_nothing(self):
         data = b"checked\n"
@@ -287,6 +501,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn("would-fill ", out)
         self.assertIsNone(self.blob(data))
         self.assertFalse(self.tagged(tag))
+        self.assertEqual([], self.writes())
 
     def test_a_registry_that_does_not_answer_fails_the_row(self):
         self.repo = f"{self.dead.removeprefix('http://')}/legion/dead"
