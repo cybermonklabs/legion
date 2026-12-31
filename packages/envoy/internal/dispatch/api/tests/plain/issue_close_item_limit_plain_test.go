@@ -319,6 +319,7 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 }
 
 func itemLimitFillUpdate(doc *crdt.Doc, items int) []byte {
+	items--
 	before := doc.StateVector()
 	withoutNewItems := crdt.EncodeStateAsUpdateV1(doc, before)
 	if items <= 0 || withoutNewItems[0] != 0 {
