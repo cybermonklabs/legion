@@ -75,7 +75,11 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
-			at := apitest.WithQuery(target, variant.Query)
+			asked := target
+			if strings.HasPrefix(variant.Query, "as_of=") && slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
+				asked = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
+			}
+			at := apitest.WithQuery(asked, variant.Query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
 			if bare.Code != http.StatusOK {
 				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
