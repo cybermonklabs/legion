@@ -448,7 +448,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     const wasUnread = earlier !== undefined && (await withdrawWaiting(directory, earlier))
     if (slot !== undefined) linesPut.delete(slot)
     if (wasUnread && line?.isOver === true) return
-    const name = await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
+    const kept = line?.isOver === true ? { ...item, line } : item
+    const name = await putInbox(directory, { ...kept, content: fitStatusLine(item.content) })
     if (slot !== undefined && line?.isOver === false) linesPut.set(slot, name)
   }
 

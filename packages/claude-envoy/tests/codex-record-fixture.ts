@@ -70,7 +70,7 @@ const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"
 const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-hook.ts")
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
-const CLOCK_AHEAD_MS = 60_000
+export const CLOCK_AHEAD_MS = 60_000
 export const MANAGED_ROLE = "managed-codex-role"
 
 export interface HistoryBase {
@@ -1036,14 +1036,14 @@ exit "$(cat "$call/exit")"
       return preload
     }
 
-    const clockThatJumps = () => {
+    const clockThatJumps = (ahead = 0) => {
       const jumped = join(root, "the-clock-jumped")
       const preload = join(root, "clock-that-jumps.ts")
       writeFileSync(
         preload,
         `import { existsSync } from "node:fs"
 const now = Date.now
-Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
 `,
       )
       return { preload, jump: () => writeFileSync(jumped, "") }

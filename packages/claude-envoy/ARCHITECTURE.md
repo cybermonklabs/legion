@@ -205,13 +205,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
   It reads the rollouts last, since a message moves from a waiting place to a row and never back.
   Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
-  After a minute of that, the agent gets one status line with the reason.
+  After a minute of that, the session whose message waits gets one status line with the reason.
+  That session alone hears of the end, also where a person has left it (`outageOf` in `src/codex/codex-server.ts`).
+  A message that goes back to Envoy while such a place cannot be read ends no outage: the place is read on until it answers (`watchUnread` in `src/codex/codex-takes.ts`).
   A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
   A hook that is killed before its output gives it back: the next hook finds the note of a process that has ended, and shows the line (`returnLostLines` in `src/codex/codex-inbox.ts`).
   The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
   A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A new line about the records takes the place of one that no hook has shown, and once the records answer that one goes away and nothing is said, so nobody reads advice about a file that was put right (`placeStatusLine` in `src/codex/codex-delivery.ts`).
-  A line that waited while its session was left goes before the next prompt there can show it, and what is still true is told again (`discardStatusLines` in `src/codex/codex-inbox.ts`, `sessionChanged` in `packages/envoy-client/src/host/records-outage.ts`).
+  A line that waited while its session was left goes before the next prompt there can show it, except the end of an outage, and what is still true is told again (`discardStatusLines` in `src/codex/codex-inbox.ts`, `sessionChanged` in `packages/envoy-client/src/host/records-outage.ts`).
   The server reads a move from two files, each at its own time, so a line goes to the inbox of the session that it is about and not of the thread that runs, and it replaces a line of that inbox alone.
   That is the session at the moment when the line is told, also where the line then waits behind a message (`status` in `src/envoy-channel-server.ts`).
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
