@@ -58,6 +58,7 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { DragHandle, type DragHandleProps } from "./DragHandle";
 export {
   Description,
   ErrorText,

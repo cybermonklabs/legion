@@ -9,6 +9,7 @@ import {
   Count,
   Description,
   DisclosureButton,
+  DragHandle,
   Field,
   ICON_NAMES,
   IconButton,
@@ -233,6 +234,9 @@ export function Page() {
           </DisclosureButton>
           {pastOpen ? <p>Two changes came before this one.</p> : null}
         </div>
+      </Section>
+      <Section heading="Drag handle">
+        <DragHandle label="Move #1 Telescope">#1</DragHandle>
       </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">

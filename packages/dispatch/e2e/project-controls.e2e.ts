@@ -1,5 +1,5 @@
-/** @stack real a file reaches the server from the upload area, and the server answers the private switch */
-import { createProject } from "./api";
+/** @stack real a file reaches the server from the upload area, the server answers the private switch, and it orders the priorities */
+import { createPriority, createProject } from "./api";
 import { readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -94,6 +94,37 @@ for (const width of WIDTHS) {
       await expect(toggle).not.toBeChecked();
       await expect(toggle).toBeEnabled();
       await expect(page.getByText("Visibility: Public", { exact: true })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): two priorities of its own, and the page of priorities opened.
+  test(`by touch at ${width} px, the handle that moves a priority and the arrow that opens it each take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await createPriority({ owner: "alice", title: "First" });
+    await createPriority({ owner: "alice", title: "Second" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/priorities");
+      for (const [place, title] of [
+        ["#1", "First"],
+        ["#2", "Second"],
+      ]) {
+        const row = page.getByRole("row", { exact: true, name: `${place} ${title}` });
+        const handle = row.getByRole("button", { name: `Move ${place} ${title}: drag it` });
+        await expect(handle).toHaveText(place ?? "");
+        await expectOneClearPress(handle, width);
+        await expectOneClearPress(
+          row.getByRole("button", { exact: true, name: `Open ${place} ${title}` }),
+          width
+        );
+      }
     } finally {
       await context.close();
     }

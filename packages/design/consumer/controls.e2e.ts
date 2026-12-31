@@ -162,6 +162,7 @@ const FOCUSABLE = [
   "Undo",
   "Erase",
   "Past changes",
+  "Move #1 Telescope",
   "Digest",
 ];
 
@@ -442,7 +443,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+  test("text links, a disclosure button, a drag handle and a medium-weight checkbox each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);

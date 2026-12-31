@@ -227,6 +227,7 @@ export async function measureOwnLookTargets(page: Page): Promise<void> {
     ["Undo", button(page, "Undo")],
     ["Erase", button(page, "Erase")],
     ["Past changes", button(page, "Past changes")],
+    ["Move #1 Telescope", button(page, "Move #1 Telescope")],
     ["Live", choiceLabel(page, "Live")],
     ["Digest", choiceLabel(page, "Digest")],
   ] as const) {
