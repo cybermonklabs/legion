@@ -305,6 +305,17 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
+	t.Run("a_refused_setting_leaves_out_no_reader_of_the_log", func(t *testing.T) {
+		readers := topology.FanoutLogReaders()
+		for _, reader := range readers {
+			require.NoError(t, h.admin.DeleteConsumer(reader.Stream, reader.Consumer.Config.Durable, nats.Context(testwait.Context(t))))
+		}
+		stdout.Reset()
+		stderr.Reset()
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
+		require.Equal(t, madeLines()[len(madeLines())-len(readers):], lines(stdout.String()), "the log's readers that apply makes beside a refused setting")
+		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
+	})
 }
 
 type brokenStdout struct{}

@@ -100,10 +100,7 @@ func TestFanoutRows(t *testing.T) {
 			want["ENVOY_NOTIFICATIONS fanout-oldlog-"+n] = nil
 		}
 		got := map[string][]string{}
-		for _, reader := range topology.FixedReaders() {
-			if !topology.FanoutReads(reader) {
-				continue
-			}
+		for _, reader := range topology.FanoutReaders() {
 			config := reader.Consumer.Config
 			name := reader.Stream + " " + config.Durable
 			require.NotContains(t, got, name, "a reader declared twice")

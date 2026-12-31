@@ -46,29 +46,19 @@ func CheckReaders(ctx context.Context, conn Requester, readers []topology.FixedR
 	var differences []Difference
 	streams := readerStreams{}
 	for _, reader := range readers {
-		durable := reader.Consumer.Config.Durable
 		stream, err := streams.of(ctx, conn, reader.Stream)
 		if err != nil {
 			return differences, err
 		}
 		if !stream.found {
-			differences = append(differences, Difference{Stream: reader.Stream, Consumer: durable})
+			differences = append(differences, Difference{Stream: reader.Stream, Consumer: reader.Consumer.Config.Durable})
 			continue
 		}
-		held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(reader.Stream, durable), errCodeConsumerNotFound)
-		eventline.APIErrorCode("CheckReaders", "CONSUMER.INFO", code)
+		found, err := checkConsumer(ctx, conn, reader.Stream, stream.replicas, reader.Consumer)
 		if err != nil {
-			return differences, fmt.Errorf("read %s: %w", named(reader.Stream, durable), err)
+			return differences, err
 		}
-		if !found {
-			differences = append(differences, Difference{Stream: reader.Stream, Consumer: durable})
-			continue
-		}
-		compared, err := compareConsumer(reader.Consumer, held, stream.replicas)
-		if err != nil {
-			return differences, fmt.Errorf("read %s: %w", named(reader.Stream, durable), err)
-		}
-		differences = append(differences, compared.differences(reader.Stream, durable)...)
+		differences = append(differences, found...)
 	}
 	return differences, nil
 }

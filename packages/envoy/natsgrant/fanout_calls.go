@@ -61,7 +61,7 @@ var fanoutCalls = sync.OnceValue(func() []FanoutCall {
 	for _, bucket := range []string{native.FanoutBucket, topology.FanoutLivenessBucket} {
 		add(bucket, fanoutStoreForms, "<bucket>", bucket)
 	}
-	for _, reader := range fanoutReaders() {
+	for _, reader := range topology.FanoutReaders() {
 		stream, durable := reader.Stream, reader.Consumer.Config.Durable
 		add(stream+"."+durable, fanoutReaderForms, "<stream>", stream, "<reader>", durable)
 	}

@@ -10,6 +10,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -55,6 +56,24 @@ func TestTheFanoutGrantIsExactly(t *testing.T) {
 	require.Equal(t, []string{"_INBOX_envoy._fanout.>"}, grant.Subscribe)
 	require.Empty(t, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
+}
+
+func TestTheFanoutGrantWritesTheKeysOfTheContract(t *testing.T) {
+	t.Parallel()
+	const slice, session = 7, "ses_example"
+	for _, build := range []func() (string, error){
+		func() (string, error) { return native.FanoutRowKey(slice, session) },
+		func() (string, error) { return native.FanoutBehindKey(slice, session) },
+		func() (string, error) { return native.FanoutPlaceKey(slice) },
+		func() (string, error) { return native.FanoutOwnerKey(slice) },
+		func() (string, error) { return native.FanoutSignKey(slice) },
+		func() (string, error) { return native.FanoutLossKey(native.FanoutLossStoreLog) },
+		func() (string, error) { return native.FanoutLossKey(native.FanoutLossStoreMailboxes) },
+	} {
+		key, err := build()
+		require.NoError(t, err)
+		require.NotEmpty(t, collisions(natsgrant.Fanout(), []string{"$KV." + native.FanoutBucket + "." + key}), "fan-out's storing login cannot write %s", key)
+	}
 }
 
 func TestTheFanoutCallsAreTheServersChangingCalls(t *testing.T) {
