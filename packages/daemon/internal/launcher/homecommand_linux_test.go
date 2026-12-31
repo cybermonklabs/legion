@@ -1,0 +1,510 @@
+//go:build linux
+
+package launcher
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"golang.org/x/sys/unix"
+)
+
+const roleShimEnv = "LEGION_LAUNCHER_TEST_ROLE_SHIM"
+
+func init() { mainHelpers[roleShimEnv] = roleShimWithoutMounts }
+
+func roleShimWithoutMounts() {
+	var cfg RoleInitConfig
+	err := errors.Join(json.Unmarshal([]byte(os.Getenv(roleShimEnv)), &cfg), adoptOrphans())
+	if err == nil {
+		cfg.Stdout, cfg.Stderr = os.Stdout, os.Stderr
+		syscall.CloseOnExec(cfg.StatusFD)
+		exits := make(chan os.Signal, 1)
+		signal.Notify(exits, syscall.SIGCHLD)
+		stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		defer cancel()
+		err = runRoleShim(stop, cfg, exits)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "role-init:", err)
+		os.Exit(1)
+	}
+}
+
+const (
+	pidNamespaceForm = "PID namespace"
+	microVMForm      = "microVM"
+	processesForm    = "processes of a microVM"
+)
+
+func inEachForm(t *testing.T, forms []string, test func(t *testing.T, form string)) {
+	for _, form := range forms {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			test(t, form)
+		})
+	}
+}
+
+var (
+	formsWithAHome = []string{pidNamespaceForm, microVMForm}
+	allForms       = []string{pidNamespaceForm, microVMForm, processesForm}
+)
+
+const homeTick = `tick() { while :; do echo x >>"$RIG/$1"; sleep 0.05; done; }; export -f tick; `
+
+const homeAgent = `
+( setsid bash -c 'tick agent-orphan & exit' "$TAG-agent" & )
+while [ ! -e "$RIG/agent-ends" ]; do
+	echo x >>"$RIG/agent"
+	if [ -e "$RIG/agent-kills" ]; then
+		for p in /proc/[0-9]*; do
+			if grep -qx "PPid:[[:space:]]*$PPID" $p/status && tr '\0' '\n' <$p/cmdline | grep -qx ` + HomeCommandSubcommand + `; then
+				kill -9 ${p#/proc/}
+			fi
+		done 2>/dev/null
+		rm "$RIG/agent-kills"
+	fi
+	sleep 0.05
+done`
+
+const homeCommandOfManyProcesses = homeTick + `
+tick plain &
+setsid bash -c 'tick session' "$TAG-command" &
+( setsid bash -c 'tick twice & exit' "$TAG-command" & )
+( setsid bash -c 'trap "" TERM HUP INT QUIT; ( tick deaf & ) & exit' "$TAG-command" & )
+( unshare -U bash -c 'tick namespace & exit' "$TAG-command" 2>/dev/null & )
+passes() { echo x >>"$RIG/passes"; sleep 0.01; passes & }
+( passes ) </dev/null >/dev/null 2>&1
+echo said
+while [ ! -e "$RIG/shell-ends" ]; do sleep 0.02; done
+exit 7`
+
+type homeRig struct {
+	*testing.T
+	m               *manager
+	process         *roleProcess
+	id              string
+	home            string
+	inside, outside string
+	ended           chan struct{}
+}
+
+func newHomeRig(t *testing.T, form, program string) *homeRig {
+	t.Helper()
+	r := &homeRig{T: t, id: rand.Text(), ended: make(chan struct{})}
+	if form == processesForm {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.inside = t.TempDir()
+		r.outside = r.inside
+		r.m = &manager{
+			role: "a", namespaced: true, guard: &pidGuard{}, log: &roleLog{stdout: &lockedBuffer{}, stderr: &lockedBuffer{}},
+			cfg: Config{MicroVM: true, roleInitLaunch: func(cfg RoleInitConfig) ([]string, []string, error) {
+				body, err := json.Marshal(cfg)
+				return []string{self}, []string{roleShimEnv + "=" + string(body)}, err
+			}},
+		}
+	} else {
+		rig := newRoleCommandRig(t)
+		rig.m.cfg.MicroVM = form == microVMForm
+		r.m, r.home, r.inside, r.outside = rig.m, rig.cover.Home, rig.stateDir(), rig.roleState("")
+	}
+	process, err := r.m.command(shimwire.LauncherStart{Generation: 5, Argv: []string{"/bin/bash", "-c", homeTick + program, r.id + "-agent"}}, r.environment())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.start(); err != nil {
+		t.Fatal(err)
+	}
+	r.process = process
+	r.m.child = &child{
+		generation: 5, pid: process.cmd.Process.Pid, process: process.cmd.Process, status: process.status, output: process.output,
+		unproven: make(chan struct{}), done: make(chan struct{}),
+	}
+	go func() {
+		_, _ = io.ReadAll(process.status)
+		_ = process.cmd.Wait()
+		close(r.ended)
+	}()
+	t.Cleanup(func() {
+		r.touch("agent-ends")
+		r.untilTheRoleEnded()
+		_ = process.status.Close()
+		if t.Failed() {
+			t.Logf("the launcher's log: %s", r.m.log.stderr.(*lockedBuffer).String())
+		}
+	})
+	return r
+}
+
+func (r *homeRig) environment() []string {
+	return append(os.Environ(), "RIG="+r.inside, "TAG="+r.id, "ROLE_HOME="+r.home)
+}
+
+func (r *homeRig) untilTheRoleEnded() {
+	r.Helper()
+	select {
+	case <-r.ended:
+	case <-time.After(waitBound(r.T)):
+		_ = r.process.cmd.Process.Kill()
+		r.Error("role-init did not end")
+	}
+}
+
+func (r *homeRig) touch(name string) {
+	r.Helper()
+	if err := os.WriteFile(filepath.Join(r.outside, name), nil, 0o600); err != nil {
+		r.Error(err)
+	}
+}
+
+func (r *homeRig) size(name string) int64 {
+	info, err := os.Stat(filepath.Join(r.outside, name))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+func (r *homeRig) grow(names ...string) {
+	r.Helper()
+	for _, name := range names {
+		before := r.size(name)
+		testwait.Eventually(r.T, "the file "+name+" to grow", func() bool { return r.size(name) > before })
+	}
+}
+
+func (r *homeRig) processesOf(who string) (pids []int) {
+	r.Helper()
+	all, err := procPIDs("/proc")
+	if err != nil {
+		r.Fatal(err)
+	}
+	for _, pid := range all {
+		line, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+		if slices.Contains(strings.Split(string(line), "\x00"), r.id+"-"+who) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+type homeRun struct {
+	cancel context.CancelFunc
+	heard  *heardOutput
+	ended  chan error
+}
+
+func (r *homeRig) runs(line string) *homeRun {
+	return r.runsProgram(agentrun.Command{Argv: []string{"/bin/bash", "-c", line, r.id + "-command"}, Environment: r.environment(), Directory: "/"})
+}
+
+func (r *homeRig) runsProgram(command agentrun.Command) *homeRun {
+	r.Helper()
+	ctx, cancel := context.WithTimeout(r.Context(), waitBound(r.T))
+	run := &homeRun{cancel: cancel, heard: &heardOutput{}, ended: make(chan error, 1)}
+	r.Cleanup(cancel)
+	command.Output, command.InHome = run.heard, true
+	host := &agentHost{m: r.m, generation: 5, active: r.m.child}
+	go func() { run.ended <- host.Run(ctx, command) }()
+	return run
+}
+
+func (r *homeRig) runsManyProcesses() *homeRun {
+	r.Helper()
+	run := r.runs(homeCommandOfManyProcesses)
+	r.untilManyRun()
+	testwait.Eventually(r.T, "the command to speak", func() bool { return run.heard.String() == "said\n" })
+	return run
+}
+
+func (r *homeRig) untilManyRun() {
+	r.Helper()
+	r.grow("plain", "session", "twice", "deaf", "passes", "agent", "agent-orphan")
+	if len(r.processesOf("command")) < 5 {
+		r.Fatalf("the command has the processes %v, want at least five", r.processesOf("command"))
+	}
+}
+
+func (r *homeRig) nothingLeft() {
+	r.Helper()
+	if left := r.processesOf("command"); len(left) > 0 {
+		r.Errorf("the processes %v of the command still run", left)
+	}
+	sizes := func() (all []int64) {
+		for _, name := range []string{"plain", "session", "twice", "deaf", "passes", "namespace"} {
+			all = append(all, r.size(name))
+		}
+		return all
+	}
+	before := sizes()
+	time.Sleep(200 * time.Millisecond)
+	if after := sizes(); !slices.Equal(before, after) {
+		r.Errorf("the files of the command grew from %v to %v after its end", before, after)
+	}
+}
+
+func (r *homeRig) ends(run *homeRun) error {
+	r.Helper()
+	return testwait.Receive(r.T, "the end of the command", run.ended)
+}
+
+func endedWith(err error) string {
+	exit := &agentrun.ExitError{}
+	switch {
+	case err == nil:
+		return "exit 0"
+	case errors.As(err, &exit):
+		return fmt.Sprint("exit ", exit.Code)
+	case errors.Is(err, context.Canceled):
+		return "closing"
+	case errors.Is(err, errCommandUnreported):
+		return "unknown"
+	}
+	return err.Error()
+}
+
+func TestACommandOfAClientSharesTheHomeOfTheAgent(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, formsWithAHome, func(t *testing.T, form string) {
+		const facts = `facts() {
+	id -u; id -g; for n in mnt pid ipc net uts; do readlink /proc/self/ns/$n; done
+	for ((n = 3; n < 40; n++)); do [ ! -e /proc/$$/fd/$n ] || echo "descriptor $n"; done
+}; `
+		r := newHomeRig(t, form, facts+`
+echo agent >"$ROLE_HOME/from-agent"
+facts >"$RIG/agent-facts"
+until [ -s "$ROLE_HOME/from-command" ]; do sleep 0.02; done
+cat "$ROLE_HOME/from-command" >"$RIG/agent-read"
+`+homeAgent)
+		testwait.Eventually(t, "the agent to look at itself", func() bool { return r.size("agent-facts") > 0 })
+		run := r.runs(facts + `
+cat "$ROLE_HOME/from-agent"
+echo command >"$ROLE_HOME/from-command"
+facts >"$RIG/command-facts"
+if readlink /proc/$PPID/fd/3 >/dev/null; then echo open; else echo hidden; fi
+until [ -e "$RIG/looked" ]; do sleep 0.02; done`)
+		r.grow("agent-read")
+		testwait.Eventually(t, "the command to look at itself", func() bool { return strings.Count(run.heard.String(), "\n") == 2 })
+		_, parent, _, _, ok, err := readStat("/proc", r.processesOf("command")[0])
+		if line, failed := os.Readlink(filepath.Join("/proc", strconv.Itoa(parent), "fd/3")); !ok || err != nil || failed != nil || !strings.HasPrefix(line, "socket:") {
+			t.Errorf("the parent of the command, %d, holds %q (%v, %v), want its line to the launcher", parent, line, err, failed)
+		}
+		r.touch("looked")
+		if got := endedWith(r.ends(run)); got != "exit 0" || run.heard.String() != "agent\nhidden\n" {
+			t.Errorf("the command ended with %s and printed %q, want exit 0, what the agent wrote and a hidden line", got, run.heard)
+		}
+		read := map[string]string{}
+		for _, name := range []string{"agent-read", "agent-facts", "command-facts"} {
+			body, err := os.ReadFile(filepath.Join(r.outside, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read[name] = string(body)
+		}
+		if read["agent-read"] != "command\n" {
+			t.Errorf("the agent read %q, want what the command wrote", read["agent-read"])
+		}
+		if read["agent-facts"] != read["command-facts"] || strings.Count(read["agent-facts"], "\n") != 7 {
+			t.Errorf("the agent has\n%s\nand the command\n%s\nwant the same user and namespaces, and no descriptor", read["agent-facts"], read["command-facts"])
+		}
+
+		given := []string{"HOME=" + r.home, "KEPT=1", "PATH=/usr/bin:/bin"}
+		if err := r.ends(r.runsProgram(agentrun.Command{Argv: []string{"/usr/bin/touch", "made-here"}, Environment: given, Directory: r.inside})); err != nil {
+			t.Errorf("a command in %s ended with %v", r.inside, err)
+		}
+		if _, err := os.Stat(filepath.Join(r.outside, "made-here")); err != nil {
+			t.Errorf("the command did not run in its directory: %v", err)
+		}
+		shows := r.runsProgram(agentrun.Command{Argv: []string{"/usr/bin/env"}, Environment: given, Directory: "/"})
+		if err := r.ends(shows); err != nil || shows.heard.String() != strings.Join(given, "\n")+"\n" {
+			t.Errorf("the command has the environment %q (%v), want %q", shows.heard, err, given)
+		}
+	})
+}
+
+func TestACommandOfAClientEndsWithAllItsProcesses(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		for name, tc := range map[string]struct {
+			end  func(r *homeRig, run *homeRun)
+			want string
+		}{
+			"with its own shell":                  {func(r *homeRig, _ *homeRun) { r.touch("shell-ends") }, "exit 7"},
+			"with its context":                    {func(_ *homeRig, run *homeRun) { run.cancel() }, "closing"},
+			"with the commands of its generation": {func(r *homeRig, _ *homeRun) { r.m.endRoleCommands(5) }, "closing"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newHomeRig(t, form, homeAgent)
+				run := r.runsManyProcesses()
+				tc.end(r, run)
+				if got := endedWith(r.ends(run)); got != tc.want {
+					t.Errorf("the command ended with %s, want %s", got, tc.want)
+				}
+				r.nothingLeft()
+				r.grow("agent", "agent-orphan")
+			})
+		}
+	})
+}
+
+func TestACommandOfAClientEndsWithItsLauncher(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		line, theirs, err := rolePair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = read.Close() }()
+		if !roleInitTakes(r.m.child.status, unix.UnixRights(int(theirs.Fd()), int(write.Fd()), int(write.Fd()))) {
+			t.Fatal("role-init takes no command")
+		}
+		_, _ = theirs.Close(), write.Close()
+		if err := json.NewEncoder(line).Encode(homeCommand{Argv: []string{"/bin/bash", "-c", homeCommandOfManyProcesses, r.id + "-command"}, Env: r.environment(), Directory: "/"}); err != nil {
+			t.Fatal(err)
+		}
+		r.untilManyRun()
+		_, _ = line.Close(), r.process.status.Close()
+		testwait.Eventually(t, "the processes of the command to end", func() bool { return len(r.processesOf("command")) == 0 })
+		r.nothingLeft()
+		r.grow("agent", "agent-orphan")
+	})
+}
+
+func TestTheAgentThatKillsTheParentOfACommandGoesOn(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		run := r.runsManyProcesses()
+		r.touch("agent-kills")
+		if got := endedWith(r.ends(run)); got != "unknown" {
+			t.Errorf("the command whose parent the agent killed ended with %s, want unknown", got)
+		}
+		r.grow("agent", "agent-orphan")
+		next := r.runs("echo next")
+		if got := endedWith(r.ends(next)); got != "exit 0" || next.heard.String() != "next\n" {
+			t.Errorf("the next command ended with %s and printed %q, want exit 0 and next", got, next.heard)
+		}
+		r.touch("agent-ends")
+		r.untilTheRoleEnded()
+		r.nothingLeft()
+	})
+}
+
+func TestACommandOfAClientEndsWithTheAgent(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		run := r.runsManyProcesses()
+		r.touch("agent-ends")
+		if got := endedWith(r.ends(run)); got != "closing" {
+			t.Errorf("the command that ran as the agent ended ended with %s, want closing", got)
+		}
+		r.untilTheRoleEnded()
+		r.nothingLeft()
+	})
+}
+
+func TestARoleThatIsStoppedTakesNoCommand(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, "trap '' TERM"+homeAgent)
+		r.grow("agent")
+		run := r.runs("echo said; sleep 600")
+		testwait.Eventually(t, "the command to speak", func() bool { return run.heard.String() == "said\n" })
+		if err := r.process.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if got := endedWith(r.ends(run)); got != "closing" {
+			t.Errorf("the command that ran at the stop ended with %s, want closing", got)
+		}
+		if got := endedWith(r.ends(r.runs(`echo x >"$RIG/ran-late"`))); got != "closing" || r.size("ran-late") != 0 {
+			t.Errorf("a command after the stop ended with %s and wrote %d bytes, want closing and nothing", got, r.size("ran-late"))
+		}
+		r.grow("agent")
+	})
+}
+
+func TestACommandAtTheEndOfTheAgentHasAKnownEnd(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		var asking sync.WaitGroup
+		var mu sync.Mutex
+		ran := 0
+		for range 4 {
+			asking.Go(func() {
+				for {
+					got := endedWith(<-r.runs("true").ended)
+					if got == "closing" {
+						return
+					}
+					if got != "exit 0" {
+						t.Errorf("a command at the end of the agent ended with %s, want exit 0 or closing", got)
+						return
+					}
+					mu.Lock()
+					ran++
+					mu.Unlock()
+				}
+			})
+		}
+		testwait.Eventually(t, "each asker to have run a command", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return ran >= 8
+		})
+		r.touch("agent-ends")
+		asking.Wait()
+		r.untilTheRoleEnded()
+	})
+}
+
+func TestHowACommandInTheHomeEnds(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, []string{pidNamespaceForm, processesForm}, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		for name, tc := range map[string]struct{ line, output, want string }{
+			"with a code":              {"echo out; echo err >&2; exit 3", "out\n", "exit 3"},
+			"on a signal":              {"echo out; kill -9 $$", "out\n", "exit 137"},
+			"with much output":         {`head -c 300000 /dev/zero | tr '\0' a`, strings.Repeat("a", 300_000), "exit 0"},
+			"after it kills its group": {`trap "" USR1; kill -USR1 0; exit 4`, "", "exit 4"},
+		} {
+			run := r.runs(tc.line)
+			if got := endedWith(r.ends(run)); got != tc.want || run.heard.String() != tc.output {
+				t.Errorf("a command that ends %s ended with %s and %d bytes of output, want %s and %d", name, got, len(run.heard.String()), tc.want, len(tc.output))
+			}
+		}
+		lost := r.runsProgram(agentrun.Command{Argv: []string{"/bin/true"}, Directory: "/there/is/no/such/directory"})
+		if err := r.ends(lost); endedWith(err) != "unknown" || !strings.Contains(err.Error(), "no such file or directory") {
+			t.Errorf("a command in no directory ended with %v, want unknown and the reason", err)
+		}
+		r.grow("agent", "agent-orphan")
+	})
+}

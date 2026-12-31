@@ -97,8 +97,11 @@ func TestACommandRunsOnceInTheAgentsDirectoryAlsoDuringATurn(t *testing.T) {
 		writer.ranShell(writer.asksShell("m-2", "git status"), answer)
 		watcher.wants(`m-2 runs "git status" by `+ana, `m-2 ran "git status" by `+ana+`: exit 0, "On branch main"`)
 		ran := r.host.ran("/bin/bash")
-		if len(ran) != 1 || ran[0].Argv[len(ran[0].Argv)-1] != "git status" || ran[0].Directory != r.settings.Directory {
-			t.Fatalf("the launcher ran %+v, want one git status in %s", ran, r.settings.Directory)
+		if len(ran) != 1 || ran[0].Argv[len(ran[0].Argv)-1] != "git status" || ran[0].Directory != r.settings.Directory || !ran[0].InHome {
+			t.Fatalf("the launcher ran %+v, want one git status in %s, in the home of the agent", ran, r.settings.Directory)
+		}
+		if installed := r.host.ran("--target"); len(installed) != 1 || installed[0].InHome {
+			t.Errorf("the launcher ran %+v, want one installer of skills, in a home of its own", installed)
 		}
 		both := append(slices.Clone(ran[0].Argv[:len(ran[0].Argv)-1]), "echo out; echo err >&2; exit 3")
 		said, err := exec.Command(both[0], both[1:]...).Output()

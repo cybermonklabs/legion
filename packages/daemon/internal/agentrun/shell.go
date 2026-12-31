@@ -89,6 +89,7 @@ func (r *runner) runShell(run *shellRun) {
 		}),
 		Directory: program.Directory,
 		Output:    output,
+		InHome:    true,
 	})
 	result := legionacp.ShellResult{Ended: legionacp.ShellExit}
 	exit := &ExitError{}

@@ -731,7 +731,7 @@ type child struct {
 	cmd          *exec.Cmd
 	process      *os.Process
 	dir          string
-	status       *os.File
+	status       *net.UnixConn
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper

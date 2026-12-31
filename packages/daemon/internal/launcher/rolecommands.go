@@ -25,6 +25,7 @@ type roleCommand struct {
 	Directory  string
 	Stdout     io.Writer
 	Stderr     io.Writer
+	InHome     bool
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -119,6 +120,13 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	}
 	defer m.clearCommandHomes()
 	defer m.releaseRoleCommand(hold)
+	if command.InHome && m.namespaced {
+		if active == nil {
+			return errNoRoleProgram
+		}
+		command.Generation = generation
+		return m.runInHome(ctx, command, active.status)
+	}
 	home, err := m.commandHome()
 	if err != nil {
 		return err

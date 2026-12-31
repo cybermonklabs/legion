@@ -610,6 +610,12 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	}
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
+	served := make(chan struct{})
+	go func() { serveHomeCommands(cfg); close(served) }()
+	refuseHomeCommands := func() {
+		_ = unix.Shutdown(cfg.StatusFD, unix.SHUT_RD)
+		<-served
+	}
 	stopped := stop.Done()
 	stopArrived := false
 	for running := true; running; {
@@ -624,11 +630,13 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 			roleLogf(cfg, "role-init: dropped a signal sent to the role's process group (%v): it ends only the processes of the role that take it", sig)
 		case <-stopped:
 			stopped, stopArrived = nil, true
+			refuseHomeCommands()
 			if err := terminateRole(cfg); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		}
 	}
+	refuseHomeCommands()
 	reportStatus(cfg, cmd.ProcessState)
 	return endRoleProcesses(cfg, stopArrived)
 }
