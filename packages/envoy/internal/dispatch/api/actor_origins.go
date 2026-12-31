@@ -66,12 +66,16 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	}
 	hides, unasked := s.hiddenAgents(ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
-			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		s.warnOriginsUnread(ctx, err)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
 	return agents.HideOrigins(hides), nil
+}
+
+func (s *server) warnOriginsUnread(ctx context.Context, err error) {
+	s.Log().WarnContext(ctx, "dispatch: the origins of agents are left out, since it could not be read which of them the reader sees",
+		append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
 
 // hiddenAgents tells which of agents viewer does not see: each that names a project hidden from
