@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  On the Inbox and on an issue's Threads tab, the letters typed at once after `r` go into the reply
+  box of the thread that `r` was pressed on, also while that box is still loading. Before, they were
+  the page's keys: in "half a reply", `h`, `a` and `l` acted on the page and `f` moved the caret to
+  the search box, which took the rest. Now the letters wait in a hidden field, which shows over the
+  thread after a second. If the reader goes to another row or control, or presses `Escape`, before
+  the box is drawn, the letters do not follow the reader, and the box does not take the caret later.
+  Letters typed in the first second are dropped then; letters the field already showed stay in that
+  thread's draft. An up or down arrow right after `r`, with no letter typed, moves to the next or
+  previous row.
+time: 2026-12-31T21:58:53Z
+custom:
+  Issue: INFRA-9221
