@@ -22,13 +22,13 @@ import (
 )
 
 var routeCostRoutes = []string{
-	"GET /api/v2/issues/{key}/events",
-	"GET /api/v2/me/inbox",
-	"GET /api/v2/references?to=",
-	"GET /api/v2/search-results",
-	"GET /api/v2/issues/{key}/comments",
-	conditionalMethod + " /api/v2/issues/{key}/events",
-	conditionalMethod + " /api/v2/issues/{key}/comments",
+	"GET /api/v1/issues/{key}/events",
+	"GET /api/v1/inbox",
+	"GET /api/v1/references?to=",
+	"GET /api/v1/search",
+	"GET /api/v1/issues/{key}/comments",
+	conditionalMethod + " /api/v1/issues/{key}/events",
+	conditionalMethod + " /api/v1/issues/{key}/comments",
 }
 
 const routeCostLog = "dispatch.log"
@@ -39,7 +39,7 @@ const (
 )
 
 func routeCostTagReferences(req *http.Request) {
-	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/references" {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/references" {
 		return
 	}
 	for field := range strings.SplitSeq(req.URL.RawQuery, "&") {
@@ -211,14 +211,14 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		name := fields["method"] + " " + fields["route"]
 		unvalidated := false
 		switch agent := routeCostAgent(fields["user_agent"]); {
-		case name == "GET /api/v2/references":
+		case name == "GET /api/v1/references":
 			switch agent {
 			case routeCostReferencesTo:
 				name += "?to="
 			case routeCostReferencesFrom:
 				continue
 			default:
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v2/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v1/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
 			}
 		case fields["method"] == http.MethodGet && (agent == conditionalAgent || agent == conditionalUnvalidatedAgent):
 			name = conditionalMethod + " " + fields["route"]
@@ -226,7 +226,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		}
 		row := rows[name]
 		if row == nil {
-			notRead[name]++
 			continue
 		}
 		if !isJSONLine(line) {

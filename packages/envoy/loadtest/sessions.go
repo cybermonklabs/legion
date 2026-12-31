@@ -299,7 +299,9 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 		type subscriber struct {
 			SessionID string `json:"session_id"`
 		}
-		subscribers, err := readList[subscriber](ctx, a, path, who{})
+		var page struct{ Items []subscriber }
+		err := json.Unmarshal(res.body, &page)
+		subscribers := page.Items
 		if err != nil {
 			return fmt.Errorf("subscriber check: %w", err)
 		}

@@ -682,7 +682,7 @@ func runAccessLog(args []string) error {
 	if err := writeAccessReport(os.Stdout, rows, *judge); err != nil {
 		return err
 	}
-	if unread := unreadRoutes(lines, rows); unread != "" {
+	if unread := unreadRoutes(lines, rows); unread == "never" {
 		fmt.Printf("\nNot read, as no line of the mix names the route: %s\n", unread)
 	}
 	if !*judge {

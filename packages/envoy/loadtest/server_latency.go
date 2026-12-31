@@ -428,7 +428,7 @@ func validSubscriberMode(mode string) bool { return mode == "judged" || mode == 
 
 func reportOnly(route, mode string) bool {
 	return mode == "reported" &&
-		(route == "GET /api/v2/issues/{key}/subscribers" || route == "GET /api/v2/artifacts/{id}/subscribers")
+		(route == "GET /api/v1/issues/{key}/subscribers" || route == "GET /api/v1/artifacts/{id}/subscribers")
 }
 
 func readLatencyRoutes(path string) ([]routeKey, error) {
