@@ -310,7 +310,7 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, token c
 
 func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
 	key, says, said := record.OutboxPublishKey(row.ID, row.CreatedAt), now.News, stored.News
-	if len(now.News) == 0 {
+	if len(now.Task) > 0 {
 		says, said = []byte(now.Task), []byte(stored.Task)
 	}
 	if bytes.Equal(says, said) {
