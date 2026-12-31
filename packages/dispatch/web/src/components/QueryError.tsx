@@ -6,6 +6,8 @@ import { useReadPress } from "./held-press";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  children?: ReactNode;
+  compact?: boolean;
   error?: unknown;
   message: string;
   onRetry?: () => unknown;
@@ -23,6 +25,8 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 export function QueryError({
   alert = true,
+  children,
+  compact = false,
   error,
   message,
   onRetry,
@@ -33,19 +37,29 @@ export function QueryError({
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
-      {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
-      {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...retryPress}
-          type="button"
-        >
-          {retryLabel}
-        </button>
+      {refilling ? (
+        <AgentListRefilling />
+      ) : (
+        <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
+      )}
+      {onRetry === undefined && children == null ? null : (
+        <span className="flex shrink-0 items-center gap-3">
+          {onRetry === undefined ? null : (
+            // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
+            <button
+              className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+              {...retryPress}
+              type="button"
+            >
+              {retryLabel}
+            </button>
+          )}
+          {children}
+        </span>
       )}
     </div>
   );
