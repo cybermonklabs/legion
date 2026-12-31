@@ -324,6 +324,7 @@ func (l *live) updateOf(session string, update map[string]any) {
 }
 
 func (l *live) raw(message map[string]any) {
+	message = maps.Clone(message)
 	message["session_id"] = l.store.conversation
 	l.send(map[string]any{"method": "_claude/sdkMessage", "params": map[string]any{
 		"sessionId": l.store.conversation, "message": message,

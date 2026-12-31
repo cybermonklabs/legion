@@ -101,10 +101,11 @@ func (r *runner) leave() {
 	t.ending = t.result
 }
 
-// settleTurn gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
-// program that waited behind it and had not completed, and each message that the program had got. The adapter answers a stop at once. Claude
-// Code can begin such a message all the same, or say only later how such a turn ended. In whatever order that comes,
-// it ends as stopped, and gives no new try, no debt and no turn. Only what came after the stop starts work.
+// settleTurn gives a turn to a stop. A stop ends all that was there: the turn that ran, each turn of the program that
+// waited behind it, and each message that the program had got. The adapter answers a stop at once. Claude Code can
+// begin such a message all the same, or say only later how such a turn ended. In whatever order that comes, it ends as
+// stopped, and gives no new try, no debt and no turn. A turn that had completed before the stop stays completed, but
+// frees no message that the stop holds. Only what came after the stop starts work.
 //
 // While the turn of a later message is open, the daemon needs no other one.
 func (r *runner) settleTurn(t *turn) {
@@ -120,16 +121,18 @@ func (r *runner) settleTurn(t *turn) {
 }
 
 func (r *runner) took(id string) {
-	t := r.prompted()
-	if in := r.gave[id]; r.work != nil && in != nil && in != t && in.stopped {
-		r.settleTurn(r.work)
-		return
-	}
+	t, in := r.prompted(), r.gave[id]
 	switch {
-	case t == nil || r.work == nil || slices.Contains(r.work.took, id):
+	case r.work == nil || slices.Contains(r.work.took, id):
+		return
+	case in != nil && in.stopped && (in != t || r.work != t && len(t.took) > 0):
+		// The program can also work for this message and a later one at once. Then that work is not stopped.
+		if r.work != t {
+			r.settleTurn(r.work)
+		}
 		return
 	case r.work == t:
-	case len(t.took) > 0:
+	case t == nil || len(t.took) > 0:
 		return
 	default:
 		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == r.work })
@@ -207,7 +210,9 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
 	switch {
-	case ending.Reason != launcherwire.EndReasonStopped || t.stopped || t.settled:
+	case t.settled:
+		ending.Reason = launcherwire.EndReasonStopped
+	case ending.Reason != launcherwire.EndReasonStopped || t.stopped:
 	case t.kind == journal.KindProgram && r.halted:
 		// Claude Code began this turn, for the end of a job, just before the stop reached it. The launcher heard of the
 		// turn after the stop, and only this end says that it was stopped too.
