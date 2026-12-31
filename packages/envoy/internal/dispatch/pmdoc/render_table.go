@@ -33,7 +33,7 @@ func (r *renderer) table(table *Node, prefix string) {
 func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string) {
 	if line, unchanged := r.rowLines[row]; unchanged {
 		r.writeSyntax(line)
-		r.copied += len(line)
+		r.countCopied(len(line))
 		return
 	}
 	want := "table_cell"
