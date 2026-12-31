@@ -11,7 +11,9 @@ body: |-
   The caller is served as when it calls itself, and the listener's own
   projects limit each call: through an edge listener nobody reaches a role of another project, also not
   with the scope `public` or `person`. `native.ValidateRoleAuthority` returns that limit beside the
-  caller. A claim that came through a listener leaves no address for a push in the lease, and a caller
+  caller. A claim through an edge listener writes no succession record, since the service cannot know
+  whose the sessions are that it names. A claim that came through a listener leaves no address for a push
+  in the lease, and a caller
   whom nobody verified never counts as the same person as another. No listener of this release makes
   these calls.
   A send of a caller that names no session has the kind `unnamed`, which

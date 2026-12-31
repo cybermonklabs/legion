@@ -470,6 +470,25 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 	}
 }
 
+func TestAnEnvelopeStatesNoOtherRoleThanTheRequest(t *testing.T) {
+	t.Parallel()
+	const key = "publish.post-1"
+	for stated, takes := range map[string]bool{"INFRA.reviewer": true, "PRIV.reviewer": false, "INFRA.tester": false, "no role": false} {
+		request := sendOf(t, key, everyProject(), map[string]any{"source": "agent", "source_session": nil, "role": stated})
+		request.PublicationID = key
+		envelope, err := listenerwire.DecodeEnvelope(request.Envelope)
+		require.NoError(t, err)
+		refusal := checkMessage(native.RoleCallerDaemon, request, envelope)
+		if takes {
+			require.Nil(t, refusal, stated)
+			continue
+		}
+		require.NotNil(t, refusal, stated)
+		require.Equal(t, http.StatusBadRequest, refusal.Status)
+		require.Contains(t, refusal.Message, "the envelope's role is not role")
+	}
+}
+
 func TestAProjectThatTheMessageNamesDecidesNothing(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)

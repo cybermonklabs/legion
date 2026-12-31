@@ -186,7 +186,7 @@ Note the time of a deleted lease as `leases_lost_at` in the record of the role's
 The request and the answer are `RoleSendRequest` and `RoleSendAnswer` of `packages/envoy/listenerwire/native`.
 The service refuses, before it hands anything over and also while every place for a running send is taken:
 
-- a request that it cannot read, and an envelope whose topic is not the request's role (error `400`);
+- a request that it cannot read, and an envelope whose topic, or whose `role` where it states one, is not the request's role (error `400`);
 
 - a `publication_id` that is not the envelope's `dedupe_key` (error `400`).
   A `dispatch` caller repeats a message whose kept copy expired under `envoybus.RolePublicationID` of that key, the role and the attempt, and may state that `attempt` too, a whole number from 2 up.
@@ -312,6 +312,10 @@ Such a caller is served as when it calls itself, but for these points:
   Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
+- Behind a listener of some projects, the next session of a process keeps the role as elsewhere, but the service writes no record that it took its predecessor's place, since it cannot know whether the two belong to those projects.
+  A claim of the same person on another way counts as another person's.
+  So such an agent gets its predecessor's direct mail from the listener alone.
+
 - A session that claims through a listener gets no push for its mail.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
@@ -403,7 +407,7 @@ The line of a hand-over has `elapsed` too, and its `handover` is `answered` (wit
 A send that the service turned away before that writes one line `role send refused`, with the same fields but the last two, and with an `error` where the reason alone does not say what is wrong.
 Where a listener sends for nobody or for a caller for which it may not send, `caller_kind` is `listener`, `caller` is that listener, and the `error` says `a listener does not make this call for such a caller` with the kind that it named, or with what is wrong about the daemon that it named.
 A `read` to which no listener gave an answer that can be read writes one line `no listener said who holds a role`, with `role`, `project`, `caller_kind`, `caller` and a `reason`: `no_listener`, `no_answer`, `no_connection` or `unreadable_answer`.
-No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name.
+No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name, and, for a daemon that a listener named wrongly, its scope and its project.
 
 ## Stop
 

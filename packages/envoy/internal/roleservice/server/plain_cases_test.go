@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -1059,6 +1060,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
 			"ENVOY_SESSION_REAP_INTERVAL=100ms",
 			"ENVOY_ROLE_CLAIM_REAP_INTERVAL=100ms",
+			"ENVOY_DISPATCH_ENDPOINTS=on",
 		},
 	})
 	showWhenFailed(t, "the listener beside Dispatch", beside.listener.Process)
@@ -1097,6 +1099,42 @@ func (p *programs) besideDispatch(t *testing.T) {
 		holder := p.register(t, "epoch-1")
 		beside.claim(t, nil, holder.identity, role)
 		p.receivesOnce(t, holder, post.PayloadSummary)
+	})
+	t.Run("each-request-of-dispatch", func(t *testing.T) {
+		agent, role, topic := p.register(t, receipts), p.role(openProject), "notifications.team."+id.New()
+		p.claim(t, nil, agent.identity, role)
+		direct := contracts.AgentSendEnvelope(agent.identity, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
+		conn, err := nats.Connect(p.hub, p.serviceCredential(t, dispatchAccount), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(dispatchIdentity)), nats.NoReconnect())
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		for endpoint, row := range map[string]struct {
+			fields  map[string]any
+			outcome string
+		}{
+			native.DispatchEndpointInterestsList:     {map[string]any{"subject": topic}, listenerwire.DispatchOutcomeInterests},
+			native.DispatchEndpointInterestsUnfollow: {map[string]any{"session_id": agent.identity, "topics": []string{topic}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson}}, listenerwire.DispatchOutcomeRemoved},
+			native.DispatchEndpointSendsResolve: {map[string]any{
+				"read_only": false, "session_id": agent.identity, "subject": direct.Topic, "envelope": direct,
+				"project": nil, "handoff": true, "connected_only": false, "direct_send": nil,
+			}, listenerwire.DispatchOutcomeConnected},
+			native.DispatchEndpointSessionsSuccessors: {map[string]any{"session_id": agent.identity}, listenerwire.DispatchOutcomeSuccessors},
+			native.DispatchEndpointSessionsRoles:      {nil, listenerwire.DispatchOutcomeRoles},
+		} {
+			request := map[string]any{"request_id": id.New()}
+			maps.Copy(request, row.fields)
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(dispatchIdentity))
+			require.NoError(t, err)
+			answer, err := conn.RequestWithContext(testwait.Context(t), subject, body)
+			require.NoError(t, err, "Dispatch asks %s", subject)
+			var got struct {
+				RequestID string `json:"request_id"`
+				Outcome   string `json:"outcome"`
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
+			require.Equal(t, []any{request["request_id"], row.outcome}, []any{got.RequestID, got.Outcome}, "%s: %s", endpoint, answer.Data)
+		}
 	})
 	t.Run("no-publish-on-another-programs-lane", func(t *testing.T) {
 		for _, topic := range []string{"notifications.dispatch.issue.INFRA-1.comment", "notifications.github.acme.widgets.ci.repair", "notifications.ci.acme.widgets"} {

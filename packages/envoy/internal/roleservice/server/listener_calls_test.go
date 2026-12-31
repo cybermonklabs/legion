@@ -428,7 +428,7 @@ func TestAListenerNamesADaemonByItsOwnProjectAlone(t *testing.T) {
 			{"its own token", "acme", named("ACME"), true},
 			{"another project's token", "priv", named("ACME"), false},
 			{"no project", "acme", named(), false},
-			{"every public project", "acme", public("daemon:acme"), false},
+			{"its project and every public one", "acme", native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ACME"}}, false},
 		} {
 			t.Run(through.identity+" names a daemon by "+row.what, func(t *testing.T) {
 				daemon := through.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: row.identity, Scope: behind("daemon:"+row.identity, row.scope)})
@@ -582,6 +582,59 @@ func TestOnePersonIsOneOnBothWays(t *testing.T) {
 			require.Equal(t, row.wins, s.linked(t, after, before), "the link to the first session")
 		})
 	}
+}
+
+func TestAClaimThroughAnEdgeListenerWritesNoSuccessionRecord(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub, edge := s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")
+	itself := func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, scope) }
+	for _, row := range []struct {
+		name          string
+		first, second func(id string, scope native.CanonicalScope) speaker
+		scope         native.CanonicalScope
+		mode          string
+		wins, linked  bool
+	}{
+		{"one-process-behind-the-edge", edge.forSession, edge.forSession, named("ACME"), soft, true, false},
+		{"edge-then-itself", edge.forSession, itself, named("ACME"), hard, true, false},
+		{"edge-then-hub", edge.forSession, hub.forSession, named("ACME"), hard, true, false},
+		{"itself-then-edge", itself, edge.forSession, named("ACME"), hard, true, false},
+		{"one-process-behind-the-hub", hub.forSession, hub.forSession, named("ACME"), soft, true, true},
+		{"unverified-behind-the-edge", edge.forSession, edge.forSession, public(native.RoleUnverified), soft, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			role, before, after := acme(row.name), "ses_before_"+row.name, "ses_after_"+row.name
+			s.seen(t, before, "p1")
+			s.seen(t, after, "p1")
+			epoch := row.first(before, row.scope).takes(t, role)
+			require.Equal(t, epoch, row.first(before, row.scope).takes(t, role), "a second claim of the holder")
+			require.Equal(t, row.scope.OnBehalfOf == native.RoleUnverified, s.holderOf(t, role).Principal == "", "the lease names a principal")
+			answer := row.second(after, row.scope).claim(t, role, row.mode, before)
+			require.Equal(t, row.wins, answer.Result == native.RoleClaimResultHeld, "%+v", answer)
+			require.Equal(t, row.linked, s.linked(t, after, before), "a record that %s took the place of %s", after, before)
+		})
+	}
+}
+
+func TestAnEdgeListenerChangesNoSuccessionRecordOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	core := rolelease.Role{Project: "CORE", Name: "reviewer"}
+	for _, id := range []string{"ses_core_old", "ses_core_new", "ses_core_other", "ses_acme"} {
+		s.seen(t, id, "p1")
+	}
+	s.session(t, "ses_core_old", named("CORE")).takes(t, core)
+	require.Equal(t, native.RoleClaimResultHeld, s.session(t, "ses_core_new", named("CORE")).claim(t, core, soft, "ses_core_old").Result)
+	require.True(t, s.linked(t, "ses_core_new", "ses_core_old"), "no record to change")
+	before := s.written(t)["KV_"+bus.RoleSuccessionBucket]
+	edge := s.listener(t, edgeListener, "ACME")
+	for _, pair := range [][2]string{{"ses_core_old", "ses_core_new"}, {"ses_core_other", "ses_acme"}} {
+		role := acme("after-" + pair[1])
+		edge.forSession(pair[0], named("ACME")).takes(t, role)
+		require.Equal(t, native.RoleClaimResultHeld, edge.forSession(pair[1], named("ACME")).claim(t, role, hard, pair[0]).Result)
+	}
+	require.Equal(t, before, s.written(t)["KV_"+bus.RoleSuccessionBucket], "the edge listener wrote a succession record")
 }
 
 func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {

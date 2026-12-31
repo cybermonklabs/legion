@@ -60,6 +60,9 @@ func checkMessage(kind string, request native.RoleSendRequest, stated contracts.
 	if err != nil || lane == stated.Topic || claim.Project != request.Project || claim.Role != request.Role {
 		return refuse(http.StatusBadRequest, "the envelope's topic %q does not name role %q of project %q", stated.Topic, request.Role, request.Project)
 	}
+	if marked, err := contracts.RoleClaimOf(stated.Role); stated.Role != "" && (err != nil || marked.Key != claim.Key) {
+		return refuse(http.StatusBadRequest, "the envelope's role is not role %q of project %q", request.Role, request.Project)
+	}
 	if !namesOneMessage(kind, request, stated.DedupeKey, claim.Key) {
 		return refuse(http.StatusBadRequest, "publication_id must equal the envelope's dedupe_key with no attempt stated, or, from dispatch alone, be the id of attempt 2 or later at keeping that message for role %s and match the attempt that the request states, if any", claim.Key)
 	}
