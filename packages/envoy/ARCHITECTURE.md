@@ -1245,7 +1245,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
-  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
+  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch answers `200` to a switch to private only after the project's entry stands.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.

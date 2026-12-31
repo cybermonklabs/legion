@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -51,6 +52,8 @@ const (
 )
 
 var errLocked = errors.New("another transaction holds a lock that the repair needs")
+
+var errNotListed = errors.New("the private-projects bucket does not hold the project's newest switch in time")
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
@@ -179,38 +182,60 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
-	if err == nil {
+	if err == nil && result.Marked {
 		w.tellListed(listed)
 	}
 	return result, err
 }
 
-// AwaitListed waits until the bucket holds the key of project's newest switch to private, for 10
-// seconds at most, and then 3 seconds more: each listener reads the bucket again every 2 seconds
-// (cmd/listener, privateProjectsRefresh). For a project that is public it waits for nothing. It asks
-// the database again each second, since no pass ends while NATS is out of reach and a switch back to
-// public ends the wait then too.
-func (w *Writer) AwaitListed(ctx context.Context, project string) error {
-	limited, cancel := context.WithTimeout(ctx, cmp.Or(w.listWait, listWait))
+// AwaitListed waits until every listener has had 3 seconds to read project's newest switch to
+// private from the bucket (cmd/listener reads it again every 2 seconds), and says what the project is
+// then: model.ProjectPrivate, or model.ProjectPublic at once where the database says so. Its error is
+// that of a project that is still private and whose newest switch the bucket does not hold: 10
+// seconds have passed, or the database does not answer. It reads the database again each second and
+// after each pass, also through those 3 seconds, so that a switch by somebody else ends the wait or
+// starts the 3 seconds again. The passes alone would not do: none ends while NATS is out of reach.
+// The wait takes 14 seconds at most.
+func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility string, err error) {
+	wait, read := cmp.Or(w.listWait, listWait), cmp.Or(w.listenersRead, listenersRead)
+	ctx, cancel := context.WithTimeout(ctx, wait+read+readAgain)
 	defer cancel()
+	giveUp := time.Now().Add(wait)
+	var held int64
+	var readBy time.Time
 	for {
 		listed, passed := w.lastListed()
-		read, err := access.ReadPrivacy(limited, w.DB, map[string]int64{project: 0})
+		privacy, err := access.ReadPrivacy(ctx, w.DB, map[string]int64{project: 0})
 		if err != nil {
-			return err
+			return model.ProjectPrivate, err
 		}
-		says := read[project]
+		says, now := privacy[project], time.Now()
 		if !says.Private {
-			return nil
+			return model.ProjectPublic, nil
 		}
-		if revision, ok := listed[project]; ok && revision == says.Newest {
-			return clock.Real().Sleep(ctx, cmp.Or(w.listenersRead, listenersRead))
+		revision, ok := listed[project]
+		stands, end := ok && revision == says.Newest, giveUp
+		switch {
+		case !stands:
+			held = 0
+		case held != says.Newest:
+			held, readBy = says.Newest, now.Add(read)
+		}
+		if stands {
+			end = readBy
+		}
+		switch {
+		case now.Before(end):
+		case stands:
+			return model.ProjectPrivate, nil
+		default:
+			return model.ProjectPrivate, errNotListed
 		}
 		select {
 		case <-passed:
-		case <-clock.Real().After(readAgain):
-		case <-limited.Done():
-			return fmt.Errorf("the private-projects bucket holds no key of project %s's newest switch: %w", project, limited.Err())
+		case <-clock.Real().After(min(readAgain, end.Sub(now))):
+		case <-ctx.Done():
+			return model.ProjectPrivate, ctx.Err()
 		}
 	}
 }

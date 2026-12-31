@@ -31,22 +31,23 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	if viewer.Restricted {
-		answer = limitedAccessRecord(answer, viewer.Person)
-	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
-	key := r.PathValue("key")
+	key, reads := r.PathValue("key"), viewer
 	if s.AdminReaches(r, viewer, key) {
-		viewer = *model.ServerViewer
+		reads = *model.ServerViewer
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return model.ProjectAccess{}, err
 	}
-	return access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(viewer))
+	record, err := access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(reads))
+	if err == nil && viewer.Restricted {
+		record = limitedAccessRecord(record, viewer.Person)
+	}
+	return record, err
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -110,29 +111,42 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if private && s.Deps.AwaitPrivateListed != nil {
-		err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
-		answer = s.accessAfterWait(r, answer)
-		if err != nil && answer.Visibility == model.ProjectPrivate {
+		visibility, err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
+		if err != nil {
 			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
 				"project", answer.Project, "error", err)
 			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and the same request asks again")
+				"Dispatch goes on adding it, and a new switch to private asks again")
 			return
 		}
+		answer = s.accessAfterWait(r, answer)
+		answer.Visibility = visibility
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		return written
+	now, err := s.accessRecordNow(r)
+	switch {
+	case err == nil:
+		return now
+	case !errors.Is(err, access.ErrProjectNotFound):
+		slog.WarnContext(r.Context(), "dispatch: read a project's access record again after a switch to private; the answer is the record as the switch left it",
+			"project", written.Project, "error", err)
 	}
-	now, err := s.accessRecord(r, viewer)
-	if err != nil {
-		return written
+	return written
+}
+
+func (s *server) accessRecordNow(r *http.Request) (model.ProjectAccess, error) {
+	caller, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
 	}
-	return now
+	viewer, err := s.ViewerOf(r.Context(), caller)
+	if err != nil {
+		return model.ProjectAccess{}, err
+	}
+	return s.accessRecord(r, viewer)
 }
 
 func (s *server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {

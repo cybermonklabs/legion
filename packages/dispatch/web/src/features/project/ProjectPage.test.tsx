@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -311,6 +312,67 @@ test("Access says beside Private that Envoy has not confirmed it, for as long as
   }
 });
 
+interface ResentChange {
+  readonly change: string;
+  readonly first: () => HTMLElement;
+  readonly newer: Partial<typeof coreAccess>;
+  readonly shows: () => HTMLElement | null;
+  readonly written: Partial<typeof coreAccess>;
+}
+
+const resentChanges: ResentChange[] = [
+  {
+    change: "switch to private",
+    first: () => screen.getByRole("switch", { name: "Private project" }),
+    newer: { people: ["later@example.com"], visibility: "public" },
+    shows: () => screen.queryByText("Visibility: Public"),
+    written: { visibility: "private" },
+  },
+  {
+    change: "Remove",
+    first: () => screen.getByRole("button", { name: "Remove guest@example.com" }),
+    newer: { people: ["guest@example.com", "later@example.com"] },
+    shows: () => screen.queryByRole("button", { name: "Remove guest@example.com" }),
+    written: { people: [] },
+  },
+];
+
+test.each(resentChanges)(
+  "a $change whose answer was lost goes again under its key, and the page ends on the newer change made since",
+  async ({ first, newer, shows, written }) => {
+    let record = coreAccess;
+    const answers = new Map<string | null, typeof coreAccess>();
+    const sent: (string | null)[] = [];
+    const write = ({ request }: { request: Request }) => {
+      const key = request.headers.get("Idempotency-Key");
+      sent.push(key);
+      const kept = answers.get(key);
+      if (kept !== undefined) return Response.json(kept);
+      answers.set(key, { ...record, ...written });
+      record = { ...record, ...written, ...newer };
+      return Response.error();
+    };
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+      http.put("/api/v2/projects/CORE/access", write),
+      http.delete("/api/v2/projects/CORE/access/persons/:email", write)
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      await screen.findByRole("switch", { name: "Private project" });
+      await userEvent.setup().click(first());
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(await screen.findByText("later@example.com")).toBeInTheDocument();
+      await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
+      expect(shows()).toBeInTheDocument();
+      expect(sent[0]).not.toBeNull();
+      expect(sent[1]).toBe(sent[0] ?? null);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
 test("an administrator opens a private project's access record without seeing its content tabs", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
@@ -507,11 +569,13 @@ test.each([
 });
 
 test("removing a person gives focus to the access list heading", async () => {
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
-      Response.json({ ...coreAccess, people: [] })
-    )
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () => {
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
+    })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
@@ -529,12 +593,14 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const sent: string[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.delete("/api/v2/projects/CORE/access/persons/:email", async ({ request }) => {
       sent.push(`${request.method} ${new URL(request.url).pathname}`);
       await saved.promise;
-      return Response.json({ ...coreAccess, people: [] });
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com");
@@ -786,7 +852,7 @@ const keptRemove: KeptChange = {
 
 const removeAnsweredGone: KeptChange = {
   ...keptRemove,
-  answered: { code: "PROJECT_NOT_FOUND", error: "project not found", status: 404 },
+  answered: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the first request was saved" },
   change: "Remove answered with no record,",
 };
 
@@ -906,7 +972,10 @@ test("a direct Remove answered with no record while Access is closed reads again
       if (sends === 1) return Response.error();
       await resent.promise;
       missing = true;
-      return Response.json(gone, { status: 404 });
+      return Response.json(
+        { code: IDEMPOTENCY_KEY_COMMITTED, error: "the first request was saved" },
+        { status: 409 }
+      );
     })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
@@ -1066,12 +1135,14 @@ test("the new owner is chosen from the people who have signed in, and the transf
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const attempted: unknown[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put("/api/v2/projects/CORE/access", async ({ request }) => {
       attempted.push(await request.json());
       await saved.promise;
-      return Response.json({ ...coreAccess, owner: "new@example.com" });
+      record = { ...coreAccess, owner: "new@example.com" };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com", coreAccess.owner);

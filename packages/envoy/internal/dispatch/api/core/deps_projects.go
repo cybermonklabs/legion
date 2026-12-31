@@ -18,7 +18,7 @@ type ProjectsDeps struct {
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
 	PrivacyStores      PrivacyStores
 	PrivateSwitch      []string
-	AwaitPrivateListed func(ctx context.Context, project string) error
+	AwaitPrivateListed func(ctx context.Context, project string) (visibility string, err error)
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses

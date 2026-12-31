@@ -14,7 +14,7 @@ type ProjectsTestOptions struct {
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
 	PrivateSwitch            []string
-	AwaitPrivateListed       func(ctx context.Context, project string) error
+	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string

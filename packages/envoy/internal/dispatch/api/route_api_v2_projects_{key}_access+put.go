@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. " +
 			"visibility public shows the project to every full member. visibility private hides it at once from everyone its list does not name, " +
 			"and answers once Envoy holds the project as private too, some seconds later. When Envoy's list of private projects does not hold it " +
-			"within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; the same request asks again. " +
+			"within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; a new switch to private asks again. " +
 			"visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE, with nothing changed, unless DISPATCH_PRIVATE_SWITCH names the project. " +
 			"owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +

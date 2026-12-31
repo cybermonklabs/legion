@@ -13,7 +13,7 @@ type ProjectsDepsInput struct {
 	// PrivacyStores is the configured service-account-to-store list. See Deps.
 	PrivacyStores      core.PrivacyStores
 	PrivateSwitch      []string
-	AwaitPrivateListed func(ctx context.Context, project string) error
+	AwaitPrivateListed func(ctx context.Context, project string) (visibility string, err error)
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []core.ServiceSubject
