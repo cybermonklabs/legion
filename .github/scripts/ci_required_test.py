@@ -1120,8 +1120,7 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
         self.comparison(builds + site_build + tests)
         rejected = self.select(deleted, builds, fails=True)
-        for label in checks:
-            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+        self.assertIn(f'The change removes the package of {", ".join(checks)}\n', rejected.stderr)
 
     def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
         site = 'docs/site'
