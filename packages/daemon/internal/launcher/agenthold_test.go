@@ -105,7 +105,7 @@ func TestAgentHoldHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
-	user, child := active.user, m.child
+	user, child := active.space.user, m.child
 	m.mu.Unlock()
 	switch {
 	case user == nil:

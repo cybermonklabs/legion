@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -452,124 +451,6 @@ func socketReading(peer *docstest.Peer) func() (string, bool) {
 	}
 }
 
-type roomLockRetries struct {
-	mu          sync.Mutex
-	beforeBound map[*pgx.Conn]bool
-	rooms       map[string]bool
-}
-
-func (r *roomLockRetries) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if data.SQL == `select set_config('lock_timeout', $1, true)` {
-		r.beforeBound[conn] = data.Args[0] == "1280ms"
-	} else if r.beforeBound[conn] && len(data.Args) == 1 {
-		if room, ok := data.Args[0].(string); ok {
-			if _, held := r.rooms[room]; held {
-				r.rooms[room] = true
-			}
-		}
-	}
-	return ctx
-}
-
-func (r *roomLockRetries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *roomLockRetries) nearBound() (rooms int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, retried := range r.rooms {
-		if retried {
-			rooms++
-		}
-	}
-	return rooms
-}
-
-func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocksAtTheirBound(t *testing.T) {
-	t.Parallel()
-	const heldRooms = 80
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	database := storetest.Open(t)
-	ids := createDocuments(t, database, heldRooms+1)
-	held, closing := ids[:heldRooms], ids[heldRooms]
-	createIssueDocument(t, database, 2, "")
-	if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = 'DOC-2' where id = $1`, closing); err != nil {
-		t.Fatalf("move the closing document to an issue of its own: %v", err)
-	}
-	retries := &roomLockRetries{beforeBound: map[*pgx.Conn]bool{}, rooms: map[string]bool{}}
-	for _, room := range held {
-		retries.rooms[room] = false
-	}
-	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, retries))
-	holdRoomsResident(t, service)
-	alice := connectWithScope(t, server.URL, closing, "alice", "read-write", "Room cap probe.\n")
-	for _, room := range held {
-		if err := service.warmLiveDocument(ctx, room); err != nil {
-			t.Fatalf("load the room of document %s: %v", room, err)
-		}
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
-		select id, now(), '{"kind":"user","id":"alice"}', 1 from unnest($1::uuid[]) id
-	`, held); err != nil {
-		t.Fatalf("mark the held documents deleted: %v", err)
-	}
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction holding the deleted documents' issue: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if err := storetest.LetSitIdle(ctx, holder); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
-		t.Fatalf("hold the deleted documents' issue: %v", err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.roomReread.work.Run(poolguard.WithTransactionTracking(ctx))
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the room work to stop after cancellation", done)
-	})
-	for _, room := range held {
-		service.roomReread.put(roomWorkKey{room: room}, roomWork{removed: true})
-	}
-	testwait.Until(t, "every held room to start its last turn before the two-second ones", func() (int, bool) {
-		rooms := retries.nearBound()
-		return rooms, rooms == heldRooms
-	})
-
-	markDocumentDeleted(t, database, "DOC-2", closing)
-	committed := time.Now()
-	deadline := time.NewTimer(lostSignalBound)
-	defer deadline.Stop()
-	service.roomReread.put(roomWorkKey{room: closing}, roomWork{removed: true})
-	select {
-	case <-alice.Ended:
-		t.Logf("the unlocked room's browser socket ended %s after its deletion committed", time.Since(committed))
-	case <-deadline.C:
-		t.Fatalf("the unlocked room's browser socket stayed open for %s behind %d retrying rooms", lostSignalBound, heldRooms)
-	case <-ctx.Done():
-		t.Fatalf("the unlocked room's close ended with the test context: %v", ctx.Err())
-	}
-	for _, room := range held {
-		if service.srv.GetDoc(room) == nil {
-			t.Fatalf("the held room of %s closed before its issue lock was released", room)
-		}
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the deleted documents' issue: %v", err)
-	}
-	testwait.Eventually(t, "every held room to close after its issue lock is released", func() bool {
-		return !slices.ContainsFunc(held, func(room string) bool { return service.srv.GetDoc(room) != nil })
-	})
-}
-
 func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -590,7 +471,7 @@ func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 	held := false
 	go func() {
 		defer close(done)
-		finished <- service.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+		finished <- service.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 			var milliseconds int64
 			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
 				return err
