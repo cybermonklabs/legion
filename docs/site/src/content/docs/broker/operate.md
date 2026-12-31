@@ -429,9 +429,8 @@ can say too early that the old path has ended.
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended` or `account_ended`), the
   `pending_bytes` that the server had not sent it yet, and the `outcome`. Two brokers can find the same
   connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
-  `broker: the login that cuts NATS connections signed in` comes at each login of the broker there: once
-  for each server at a start, more often while the hub's one address leads to a server that the broker
-  already has, and again every few minutes, since that login ends too.
+  `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
+  its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
 - **The same login looks for a session that asks for another list of projects.** It then ends no
   connection, writes no such line and counts nothing as overdue. An agent that is started again with
   another list is let in once no server holds a connection of its session, and else at the end of the
@@ -452,7 +451,8 @@ The answer has the time from which the end counts (`ended_at`) and the number th
 `ends` (`cut`). The hub refuses such a token as `service_ended` in
 `broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
 403 `service_ended`. **The broker's other HTTP routes do not ask that.** They take such a token until
-it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. Before you
+it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. An ended
+account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
@@ -4931,7 +4931,7 @@ the broker.
   connections. A right has ended, and 10 seconds later its connections may still receive messages.
   Take the largest increase across pods over a few minutes and alert on any, since each pod counts the
   same end. `server_silent` says that a server of the hub is down, stands still or is not in the hub any
-  more, or that the NATS writer hold is held, during which the broker cuts nothing, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
+  more, or that the NATS writer hold is held: the broker then gets no new login at the hub, and cuts nothing once its last one has ended, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
   does not end a connection when it is asked to, and `kind_unknown` that an older release runs beside a
   newer one or after it: only the newer one can carry out such an end, so go forward to it. The WARN line `broker: the NATS connections of ended
   rights are not known to be gone 8 seconds after the find` names the servers. This alert is a page.
