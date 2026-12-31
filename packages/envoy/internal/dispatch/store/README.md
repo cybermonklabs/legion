@@ -596,10 +596,10 @@ While marking is on, a write records a mark in its own transaction, and the work
 The delete of a comment or a message is an exception: it removes the item's waiting windows in its own transaction.
 While the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
 `embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
-While the kept triggers stand, a changed text and a dead item are written to that row too, for a rollback.
+Until the permanent switch (`search_upkeep_switched`), the older triggers write a changed text to that row too, for a rollback.
 Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
 `server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
-Until a later release ends the work of the kept triggers, they still do it in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
+Until the permanent switch, the kept triggers still do that work in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
 
 **Build the search indexes outside schema migrations** (`store.BuildSearchIndexes`): over 3.84 GB of text in 696,000 rows, their measured builds took 18 min 22 s.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.

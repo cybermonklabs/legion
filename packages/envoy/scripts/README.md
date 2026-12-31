@@ -2390,7 +2390,8 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
+test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`, or
+`-tags testhooks,twobuild,upkeepbuild` for `twobuild_upkeep*_test.go`), which runs it beside this tree or another build
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
@@ -2427,6 +2428,7 @@ A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `d
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+The search-upkeep tests that run beside an earlier build read `DISPATCH_UPKEEP_EXPANDED_BUILD` instead; the `dispatch_upkeep_switch_*_test` targets of `cmd/dispatch` set it.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server rollback-floor check.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
@@ -2524,6 +2526,11 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
+
+Each `dispatch_upkeep_*_test` target of that package runs one test tagged `upkeepbuild`.
+The separate tag keeps these tests out of the two `twobuild` targets, which do not declare the earlier build below.
+`MODULE.bazel` gives `//packages/envoy/scripts:dispatch_upkeep_expanded` a `commit` in place of a `pin`, so neither `TWO_BUILDS_PREVIOUS` nor a new previous release changes it.
+`twobuild_upkeep_test.go` names the same commit, and a test fails on a build of any other commit, so change both files together.
 
 ## capture-stored-formats.sh
 

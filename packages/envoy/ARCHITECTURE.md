@@ -502,9 +502,14 @@ The three share one module, which pins their dependency versions, and one image;
   It reads open transactions, not the registry of processes, since neither an absent row nor an old heartbeat proves that a call ended.
   The migration's SQL refuses for itself unless the retirement is recorded and either its transaction carries the runner's drain or no other user transaction is open, since a runner can be older than the migrations it reads from a directory.
 
-- The first completed search-upkeep activation leaves a permanent database record, because clearing temporary activation state cannot make the older embedding and coverage shape current again.
-  The activation writes its record in the same transaction, and every older upkeep function and its compatibility probe stay as they are.
-  The window writer is repaired in a separate deployment before any later compatibility-probe replacement, because an invocation already open can retain the preceding function body.
+- The first completed search-upkeep activation leaves a permanent database record (`search_upkeep_switched`), because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
+  The activation writes its record in the same transaction, and no reset removes it.
+  Until the record exists, the older trigger functions maintain the older embedding shape and coverage counts; once it exists they return without that work, so a trigger's presence does not show which shape is current.
+  Restore tooling must preserve queued text and the record, from one consistent source state, before a schema begins recording activation.
+  The window writer is repaired in a separate deployment before the migration that replaces the compatibility probe, because an invocation already open can retain the preceding function body.
+  An image rollback keeps the newer schema, so the older release must read queued window text and restore current text and covers before it settles a vector.
+  Before the switch, the server's fold, recount, coverage read and reconcile use objects of the older upkeep.
+  Each of their transactions first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitch` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
 
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.

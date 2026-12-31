@@ -2103,7 +2103,8 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, after: (*workerAloneRig).awaitCoverageRecount, check: workerAloneSQL(
+		`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -2339,6 +2340,7 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
+	activation *duty.Hold
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
@@ -2910,6 +2912,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 }
 
 func (r *workerAloneRig) seedCoverage() {
+	r.activation = takeUpkeepLaneHold(r.t, r.db)
 	for _, stmt := range []string{
 		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
@@ -2925,9 +2928,11 @@ func (r *workerAloneRig) seedCoverage() {
 	}
 }
 
-func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
+func (r *workerAloneRig) awaitCoverageRecount() {
 	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
+	if err := r.activation.Release(r.ctx); err != nil {
+		r.t.Fatalf("let the search upkeep activate: %v", err)
+	}
 }
 
 func (r *workerAloneRig) checkCoverageReport() {
