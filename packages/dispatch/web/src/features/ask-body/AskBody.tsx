@@ -50,7 +50,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
-import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
+import { type AskAnswer, AskAnswerArea, AskAnswerNotes } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
 import { focusAnswerField } from "../inbox/answer-place";
@@ -365,7 +365,7 @@ export function AskBody({
   const answerActions = ({
     reasonId,
     refusedPress,
-  }: AskAnswerActions<AnswerRefusalName>): ReactNode => {
+  }: Pick<AskAnswer<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
@@ -457,37 +457,7 @@ export function AskBody({
     >
       {(answerText) => (
         <AskAnswerArea
-          actions={answerActions}
           draft={answerText}
-          field={(props) => (
-            <MentionField
-              {...props}
-              askAnswer={true}
-              className={outline ? undefined : `font-normal ${growingField}`}
-              fieldRef={answerFieldRef}
-              held={refusing}
-              issueKey={displayedAsk.issue_key ?? undefined}
-              label={
-                menu.asksBack
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : reasonRequired
-                    ? ASK_FORM_WORDS.reason_required
-                    : isApproval
-                      ? answerPlaceholder
-                      : ASK_FORM_WORDS.your_answer
-              }
-              labelHidden={menu.asksBack || !reasonRequired}
-              look={outline ? OUTLINE_FIELD : undefined}
-              onKeyDown={props.onKeyDown}
-              pickerFloats={outline}
-              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
-              project={askDocumentProject(displayedAsk, askOwner)}
-              rows={outline ? 1 : props.rows}
-              sharedDraft={sharedDraft}
-              writing={dispatchWritingBox("ask-answer", "ask-answer")}
-            />
-          )}
           keySends={choiceShown ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
@@ -510,7 +480,42 @@ export function AskBody({
           upload={upload}
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
-        />
+        >
+          {({ field, notes, reasonId, refusedPress }: AskAnswer<AnswerRefusalName>) => (
+            <>
+              <MentionField
+                {...field}
+                askAnswer={true}
+                className={outline ? undefined : `font-normal ${growingField}`}
+                fieldRef={answerFieldRef}
+                held={refusing}
+                issueKey={displayedAsk.issue_key ?? undefined}
+                label={
+                  menu.asksBack
+                    ? ASK_FORM_WORDS.placeholder.ask_back
+                    : reasonRequired
+                      ? ASK_FORM_WORDS.reason_required
+                      : isApproval
+                        ? answerPlaceholder
+                        : ASK_FORM_WORDS.your_answer
+                }
+                labelHidden={menu.asksBack || !reasonRequired}
+                look={outline ? OUTLINE_FIELD : undefined}
+                pickerFloats={outline}
+                pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+                placeholder={
+                  menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder
+                }
+                project={askDocumentProject(displayedAsk, askOwner)}
+                rows={outline ? 1 : field.rows}
+                sharedDraft={sharedDraft}
+                writing={dispatchWritingBox("ask-answer", "ask-answer")}
+              />
+              <AskAnswerNotes {...notes} />
+              {answerActions({ reasonId, refusedPress })}
+            </>
+          )}
+        </AskAnswerArea>
       )}
     </AnswerBox>
   );
@@ -811,11 +816,12 @@ export function AskBody({
           control={(name) => (
             <AskAsker
               ask={displayedAsk}
-              label={name}
               onOpenChange={setAskerOpen}
               open={askerOpen}
               thread={threadQuery.data}
-            />
+            >
+              {name}
+            </AskAsker>
           )}
           leading={lead}
           marks={marks}

@@ -4374,16 +4374,10 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              leading: phoneReading ? (
-                // Square corners make the whole 44×44 px box a touch target.
-                <div className="flex shrink-0 items-center [&_button]:rounded-none">
-                  <PhoneBackButton onBack={paneSelection.close} />
-                  <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
-                </div>
-              ) : undefined,
+              lead: phoneReading,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
               overflowActions: phoneReading
-                ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
+                ? [snoozeAction, dismissAction].flatMap((action) => action?.id ?? [])
                 : undefined,
               overflowRef: phoneReading ? phoneOverflow : undefined,
             }
@@ -4411,6 +4405,25 @@ function InboxBody({
       size={BAR_SIZE}
       state={barState}
     >
+      {(place) => {
+        if (place.at === "line") return barControls;
+        if (place.at === "overflow") {
+          return [snoozeAction, dismissAction]
+            .find((action) => action?.id === place.id)
+            ?.draw(place.close);
+        }
+        return (
+          // Square corners make the whole 44×44 px box a touch target.
+          <div className="flex shrink-0 items-center [&_button]:rounded-none">
+            <PhoneBackButton onBack={paneSelection.close} />
+            <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
+          </div>
+        );
+      }}
+    </SelectionBar>
+  );
+  const barControls = (
+    <>
       {phoneReading ? null : snoozeAction?.draw()}
       {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
@@ -4437,7 +4450,7 @@ function InboxBody({
           Clear selection
         </button>
       )}
-    </SelectionBar>
+    </>
   );
 
   // Everything above the list under the header line, the same whether or not any band has a row,

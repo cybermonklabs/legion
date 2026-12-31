@@ -329,7 +329,7 @@ const HOLDS_NO_PANEL = () => {};
 function DetailsFill(): null {
   const fill = useCallback(
     (conversation: ReactNode) => (
-      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
+      <IssueMarginCards panelHost={HOLDS_NO_PANEL}>{conversation}</IssueMarginCards>
     ),
     []
   );

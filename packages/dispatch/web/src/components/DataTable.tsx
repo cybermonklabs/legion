@@ -624,15 +624,15 @@ export function DataTable<Row>({
 export interface DataTableCellsProps<Row> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
+  readonly children?: ReactNode;
   readonly highlight?: string;
-  readonly trailing?: ReactNode;
 }
 
 export function DataTableCells<Row>({
   cellClass,
+  children,
   highlight,
   row,
-  trailing,
 }: DataTableCellsProps<Row>): ReactNode {
   return (
     <>
@@ -641,7 +641,7 @@ export function DataTableCells<Row>({
         return (
           <td
             // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -652,8 +652,8 @@ export function DataTableCells<Row>({
           </td>
         );
       })}
-      {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+      {children === undefined ? null : (
+        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{children}</td>
       )}
     </>
   );

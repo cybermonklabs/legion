@@ -99,18 +99,17 @@ export function DocumentPage(): ReactNode {
       <ArtifactQueryStates
         deleted={
           <DeletedDocumentRoute
-            missing={
-              <ArtifactNotFound
-                label="Document not found"
-                linkText={notFoundLinkText}
-                to={notFoundTo}
-              >
-                {keptEdits}
-              </ArtifactNotFound>
-            }
             owner={{ project: documentRoute.project }}
             slug={documentRoute.slug}
-          />
+          >
+            <ArtifactNotFound
+              label="Document not found"
+              linkText={notFoundLinkText}
+              to={notFoundTo}
+            >
+              {keptEdits}
+            </ArtifactNotFound>
+          </DeletedDocumentRoute>
         }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"

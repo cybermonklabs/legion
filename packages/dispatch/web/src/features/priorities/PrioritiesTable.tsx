@@ -13,7 +13,7 @@ import { useTableAddress } from "../../lib/page-address";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
-import { newPriorityActionIn, useNewPriority } from "./NewPriority";
+import { NewPriorityForm, newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {
   buildPriorityItems,
@@ -248,7 +248,7 @@ export function PrioritiesTable({
           table={table}
         />
         {}
-        {newPriority.form}
+        {newPriority.form === undefined ? null : <NewPriorityForm {...newPriority.form} />}
         {undrawn.map(({ item, mine }) => (
           <ChangedMeanwhile
             key={item.priority.id}
