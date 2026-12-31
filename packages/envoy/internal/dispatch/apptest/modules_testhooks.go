@@ -67,6 +67,18 @@ func SortAsServed(routes []core.ApiRouteForTest, server *api.ServerForTest) {
 	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
 }
 
+// TableRoute is the composed route of name, as RouteName spells it, bound to no server.
+func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
+	for _, route := range Table(false) {
+		if RouteName(route) == name {
+			return route
+		}
+	}
+	t.Fatalf("the composition holds no route %s", name)
+	return core.ApiRouteForTest{}
+}
+
 // Visits is the routes a walk has reached.
 type Visits struct {
 	mu      sync.Mutex
