@@ -200,6 +200,58 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 	}
 }
 
+// The merge before the warm-up is of the last open head. The fake is told of it before its two
+// envelopes go out, and the record of the window's merges leaves it out. A refusal of the fake
+// publishes nothing and is an error, as is an envelope the stream never answers.
+func TestTheMergesDriverAnnouncesOneMergeThatItsRecordLeavesOut(t *testing.T) {
+	t.Parallel()
+	msgs, publish := capturedPublishes()
+	told := map[int]int{}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: mergeTestHeads, authors: []string{"alice"}, publish: publish, ackWait: time.Second,
+		tell: func(_ context.Context, m githubfake.Merge) error {
+			if _, again := told[m.Number]; !again {
+				told[m.Number] = len(*msgs)
+			}
+			return nil
+		}}
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := driver.announce(context.Background(), from.Add(-30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	last := mergeTestHeads[len(mergeTestHeads)-1]
+	if before, ok := told[last.Number]; !ok || len(told) != 1 || before != 0 || len(*msgs) != 2 {
+		t.Fatalf("the fake was told of the merges %v (by the messages before each) and %d messages went out, want #%d alone, told before its two envelopes", told, len(*msgs), last.Number)
+	}
+	_, pr := mergePayload(t, (*msgs)[0])
+	_, workflow := mergePayload(t, (*msgs)[1])
+	if pr["kind"] != "pr" || pr["action"] != "closed" || pr["number"] != strconv.Itoa(last.Number) || workflow["kind"] != "workflow" || workflow["head_sha"] != pr["merge_commit_sha"] {
+		t.Errorf("the envelopes are %v and %v, want the merged close of #%d and its deploy run", pr, workflow, last.Number)
+	}
+
+	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	if rec.Merges < len(mergeTestHeads) || rec.Envelopes != 2*rec.Merges || len(*msgs) != rec.Envelopes+2 {
+		t.Errorf("the record counts %d merges and %d envelopes of %d messages, want every message but the first two", rec.Merges, rec.Envelopes, len(*msgs))
+	}
+	ids := map[string]bool{}
+	for _, msg := range *msgs {
+		ids[msg.Header.Get(nats.MsgIdHdr)] = true
+	}
+	if len(ids) != len(*msgs) {
+		t.Errorf("%d messages carry %d Nats-Msg-Ids, want one each", len(*msgs), len(ids))
+	}
+
+	sent := len(*msgs)
+	driver.tell = func(context.Context, githubfake.Merge) error { return errors.New("the fake refused it") }
+	if err := driver.announce(context.Background(), from); err == nil || !strings.Contains(err.Error(), "the fake refused it") || len(*msgs) != sent {
+		t.Errorf("a merge the fake refused gave the error %v and %d messages, want its refusal and none", err, len(*msgs)-sent)
+	}
+	driver.tell, driver.ackWait = toldNothing, 50*time.Millisecond
+	driver.publish = func(msg *nats.Msg) (nats.PubAckFuture, error) { return silentFuture{msg: msg}, nil }
+	if err := driver.announce(context.Background(), from); err == nil || !strings.Contains(err.Error(), "no acknowledgement") {
+		t.Errorf("a merge the stream never answered gave the error %v, want the missing acknowledgement", err)
+	}
+}
+
 func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 	t.Parallel()
 	lastSent := func(rec mergesRecord) *time.Time {

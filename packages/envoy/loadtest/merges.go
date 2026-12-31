@@ -189,6 +189,39 @@ func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
 	return out
 }
 
+// announce publishes one merge before the warm-up. Dispatch keeps GitHub's answer that no pull
+// request heads a commit for days once a pull request event has reached it, and for five minutes
+// before that (delivery.PullRequestEventsArrive), so with the window's merges alone it would ask
+// again in the window about commits that the warm-up asked about. The merge is of the last open
+// head, which the window's merges reach last. merges.json leaves it out, since the judge divides
+// the window's GitHub requests by the merges counted there.
+func (d *mergesDriver) announce(ctx context.Context, at time.Time) error {
+	merge := d.mergesOf(len(d.heads)-1, at, at.Unix())[0]
+	if err := d.tell(ctx, merge.told()); err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, d.ackWait)
+	defer cancel()
+	for _, m := range mergeEnvelopes(merge) {
+		msg, err := m.natsMsg()
+		if err != nil {
+			return err
+		}
+		future, err := d.publish(msg)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-future.Ok():
+		case err := <-future.Err():
+			return err
+		case <-wait.Done():
+			return fmt.Errorf("no acknowledgement of %s: %w", m.msgID, wait.Err())
+		}
+	}
+	return nil
+}
+
 func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(context.Context, time.Time) bool) mergesRecord {
 	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, SettingsGiven: d.settingsGiven, OpenHeads: len(d.heads), Copies: d.copies}
 	if len(d.heads) > 0 {
@@ -527,10 +560,17 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		return nil, err
 	}
 	st.lg.Printf("merges: %g a day of %s's %d open heads by %d population authors, deploy workflow %s, %d delivery views, %d copies of each", cfg.perDay, repo, len(heads), len(settings.PopulationAuthors), settings.DeployWorkflowPath, cfg.views, driver.copies)
-	return &mergesRun{
+	run := &mergesRun{
 		driver: driver,
 		views:  views, count: cfg.views, record: make(chan mergesRecord, 1), endViews: endViews, close: closeNATS, tailReceipt: tailReceipt,
-	}, nil
+	}
+	if driver.copies == 0 {
+		if err := driver.announce(ctx, time.Now()); err != nil {
+			run.stop()
+			return nil, fmt.Errorf("the merge before the warm-up: %w", err)
+		}
+	}
+	return run, nil
 }
 
 func (m *mergesRun) publish(ctx context.Context, from, to time.Time) {
