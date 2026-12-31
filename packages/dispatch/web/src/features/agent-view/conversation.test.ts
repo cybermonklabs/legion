@@ -1402,25 +1402,48 @@ describe("the subagents a call's line remembers from the session's list", () => 
       ...others,
       listed(50, []),
     ]);
-    expect([...(state.rememberedSubagents?.keys() ?? [])]).toEqual(["c1"]);
+    const calls = [...(state.rememberedSubagents?.keys() ?? [])];
+    expect([calls.length, calls[0], calls.at(-1)]).toEqual([257, "c1", "c-2559"]);
     expect(shown(state)).toEqual(["completed", "failed"]);
   });
 
-  test("while older rows are on their way, the page keeps what the list says of calls it has not loaded, and forgets it after", () => {
-    const list = (state: AgentConversation, awaitsRows: boolean, seq: number, rows: Row[]) => {
-      const frame = liveFrame(listed(seq, rows));
-      if (frame === undefined) throw new Error("the list is not readable");
-      return applyRenderableFrame(state, frame, awaitsRows);
+  test("a child that left the list before its call was loaded shows its end, also where the call's result has no room to name it", () => {
+    const left = applyFrames(EMPTY_CONVERSATION, [
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const full = result(
+      2,
+      Array.from({ length: 64 }, (_, index): Row => [`Other ${index}`, "completed"])
+    );
+    const omitting = {
+      ...full,
+      result: { ...full.result, view: { ...full.result.view, omitted: 1 } },
     };
-    const ended = list(EMPTY_CONVERSATION, true, 3, [["Scout", "completed"]]);
-    const left = list(ended, true, 4, []);
     for (const take of [mergeHistory, mergeReplay]) {
-      const loaded = take(left, [call, result(2, [["Scout", "running"]])]);
-      expect(shown(loaded)).toEqual(["completed"]);
-      expect(shown(list(loaded, false, 5, []))).toEqual(["completed"]);
+      const older = take(left, [call, result(2, [["Scout", "running"]])]);
+      expect(shown(applyFrames(older, [listed(5, [])]))).toEqual(["completed"]);
+      const loaded = take(left, [call, omitting]);
+      expect(loaded.rememberedSubagents?.get("c1")).toMatchObject({ named: 65 });
+      expect(subagentsOf(loaded)).toHaveLength(65);
+      expect(subagentsOf(loaded).find(({ id }) => id === "Scout")?.state).toBe("completed");
     }
-    expect(list(left, false, 5, []).rememberedSubagents).toBeUndefined();
-    expect(list(ended, false, 4, []).rememberedSubagents).toBeUndefined();
+  });
+
+  test("the page forgets a call it has not loaded once 256 newer ones left the list", () => {
+    const after = (count: number) =>
+      applyFrames(EMPTY_CONVERSATION, [
+        listed(3, [["Scout", "completed"]]),
+        ...Array.from({ length: count }, (_, index) => ({
+          ...listed(4 + index, []),
+          subagents: [
+            { id: `other-${index}`, state: "completed", title: "Other", toolCallId: `c-${index}` },
+          ],
+        })),
+        listed(4 + count, []),
+      ]);
+    expect(shown(after(255))).toEqual(["completed"]);
+    expect(shown(after(256))).toEqual([]);
   });
 
   test("a result sent again for its subagents alone leaves the call's turn the same object, and one with new words does not", () => {

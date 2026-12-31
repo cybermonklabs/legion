@@ -18,6 +18,8 @@ export interface CallSubagents {
 
 export type SubagentMemory = ReadonlyMap<string, CallSubagents>;
 
+const UNLOADED_CALLS_MAX = 256;
+
 export const RememberedSubagents = createContext<SubagentMemory | undefined>(undefined);
 
 function sameLine(left: AgentStreamSubagent, right: AgentStreamSubagent): boolean {
@@ -97,17 +99,19 @@ export function rememberList(
   memory: SubagentMemory | undefined,
   previous: AgentStreamSubagentsFrame | undefined,
   list: AgentStreamSubagentsFrame,
-  keeps: (toolCallId: string) => boolean
+  isLoaded: (toolCallId: string) => boolean
 ): SubagentMemory | undefined {
   const listed = listedByCall(list);
-  const next = new Map<string, CallSubagents>();
-  for (const [toolCallId, call] of memory ?? []) {
-    if (listed.has(toolCallId) || keeps(toolCallId)) next.set(toolCallId, call);
-  }
-  let changed = next.size !== (memory?.size ?? 0);
+  const next = new Map(memory);
+  const unloaded = [...next.keys()].filter((id) => !listed.has(id) && !isLoaded(id));
+  const forgotten = unloaded.slice(0, Math.max(0, unloaded.length - UNLOADED_CALLS_MAX));
+  for (const toolCallId of forgotten) next.delete(toolCallId);
+  let changed = forgotten.length > 0;
   const note = (toolCallId: string, entries: readonly RememberedSubagent[]) => {
     if (entries.length === 0) return;
-    next.set(toolCallId, withEntries(next.get(toolCallId), entries));
+    const call = withEntries(next.get(toolCallId), entries);
+    next.delete(toolCallId);
+    next.set(toolCallId, call);
     changed = true;
   };
   for (const [toolCallId, subagents] of listed) {
@@ -135,8 +139,7 @@ export function rememberList(
       })
     );
   }
-  if (!changed) return memory;
-  return next.size === 0 ? undefined : next;
+  return changed ? next : memory;
 }
 
 export function rememberedAfter(

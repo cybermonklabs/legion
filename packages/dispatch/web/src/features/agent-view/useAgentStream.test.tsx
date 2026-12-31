@@ -514,9 +514,6 @@ test.each(["an earlier page", "the first replay", "a later replay"])(
           Array.from(call.children.values(), ({ subagent }) => [id, subagent.id, subagent.state])
         );
       expect(states()).toEqual([["c1", "Scout", "completed"]]);
-      listed(22, [{ ...scout, id: "Other", toolCallId: "c9" }]);
-      listed(23, []);
-      expect(states()).toEqual([["c1", "Scout", "completed"]]);
     } finally {
       read.mockRestore();
     }

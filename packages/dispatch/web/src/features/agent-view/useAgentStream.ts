@@ -24,7 +24,6 @@ import {
   acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
-  awaitsRows,
   beginHistoryPage,
   dueTopRead,
   EMPTY_HISTORY,
@@ -385,11 +384,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             const conversation =
               renderable === undefined
                 ? previous.conversation
-                : applyRenderableFrame(
-                    previous.conversation,
-                    renderable,
-                    awaitsRows(previous.history)
-                  );
+                : applyRenderableFrame(previous.conversation, renderable);
             const restored = restoredBy(renderable, previous, conversation);
             if (
               previous.answered &&

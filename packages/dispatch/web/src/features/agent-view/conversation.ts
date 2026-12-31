@@ -173,8 +173,7 @@ function loadedCalls(messages: readonly AgentStreamMessage[]): ReadonlySet<strin
 
 export function applyRenderableFrame(
   previous: AgentConversation,
-  frame: Exclude<AgentStreamFrame, { kind: "conversation" }>,
-  awaitsRows = false
+  frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
 ): AgentConversation {
   if (frame.kind === "conversation-cleared") return clearConversation(previous, frame.seq);
   const state =
@@ -240,8 +239,7 @@ export function applyRenderableFrame(
       state.rememberedSubagents,
       state.subagents,
       subagents,
-      (toolCallId) =>
-        awaitsRows || loaded.has(toolCallId) || Object.hasOwn(state.results, toolCallId)
+      (toolCallId) => loaded.has(toolCallId) || Object.hasOwn(state.results, toolCallId)
     );
     return { ...state, rememberedSubagents, subagents };
   }
