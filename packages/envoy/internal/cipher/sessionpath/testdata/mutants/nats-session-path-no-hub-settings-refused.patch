@@ -5,7 +5,7 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells
 --- a/packages/envoy/internal/cipher/config/nats.go
 +++ b/packages/envoy/internal/cipher/config/nats.go
-@@ -85,7 +85,7 @@
+@@ -123,7 +123,7 @@
  		return NATSCallout{}, err
  	}
  	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&

@@ -532,6 +532,14 @@ func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.
 	if err != nil {
 		return nil, err
 	}
+	// A session's own todo of a child it stopped clears that stop only through the issue worker's
+	// custody write (ResumeOwnStop), so it too waits for its own event.
+	var held string
+	if recorded.StoppedBy == recorded.Key {
+		if held, err = w.ownStopActor(ctx, recorded.Key); err != nil {
+			return nil, err
+		}
+	}
 	var events []intake.IssueHint
 	controllerReopens := recorded.Status == record.DoneStatus
 	for i, entry := range entries {
@@ -555,7 +563,8 @@ func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.
 		case notice:
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
 		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) &&
-			(asked || issue.StatusChanged && workflow.TodoMoveClearsStop(recorded, *issue) || controllerReopens && workflow.ControllerMovesToTodo(*issue)):
+			(asked || issue.StatusChanged && workflow.TodoMoveClearsStop(recorded, *issue) || controllerReopens && workflow.ControllerMovesToTodo(*issue) ||
+				held != "" && sessionTodoActor(recorded, *issue, entry.seq) == held):
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		}
 		controllerReopens = controllerReopens && (!recorded.VerifiedClosedRoot() || entry.issue == nil || !entry.issue.StatusChanged)
