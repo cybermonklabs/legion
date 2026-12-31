@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `GET /api/v2/me/answers` leaves out what the caller answered in a private project that they may not read, from the page and from its `total`. Narrowed by `root` to an issue of such a project, it answers as for an issue that does not exist, and an item that stays names no such issue as its `root`.
+  `GET /api/v2/me/answers` leaves out what the caller answered in a private project that they may not read, from the page and from its `total`. `root=` stops at an issue of such a project and leaves out everything below it, and for that issue itself it answers as for one that does not exist. The `root` of an item is the topmost issue above it before the first issue of such a project.
 time: 2026-12-31T04:01:00Z
 custom:
   Issue: INFRA-10469

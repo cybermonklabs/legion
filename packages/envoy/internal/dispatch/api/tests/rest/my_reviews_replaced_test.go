@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -59,7 +58,7 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, qu
 	if err != nil {
 		t.Fatalf("%+v: read the replaced statement: %v", query, err)
 	}
-	reviews, total, err := api.CollectMyReviewsForTest(rows, model.Viewer{All: true})
+	reviews, total, err := api.CollectMyReviewsForTest(rows)
 	if err != nil {
 		t.Fatalf("%+v: collect the replaced statement's rows: %v", query, err)
 	}
@@ -100,14 +99,14 @@ func requireReplacedMyReviews(t *testing.T, handler http.Handler, served *api.Se
 
 func historyQuery(query ownhistory.V2Query) string {
 	values := url.Values{"project": query.Project}
-	if query.Root != "" {
-		values.Set("root", query.Root)
+	if query.Root != nil {
+		values.Set("root", *query.Root)
 	}
 	if query.ThroughToken != nil {
 		values.Set("through_token", strconv.FormatBool(*query.ThroughToken))
 	}
-	if query.TokenName != "" {
-		values.Set("token_name", query.TokenName)
+	if query.TokenName != nil {
+		values.Set("token_name", *query.TokenName)
 	}
 	for name, bound := range map[string]*time.Time{"from": query.From, "to": query.To} {
 		if bound != nil {
@@ -204,19 +203,19 @@ func TestMyReviewsAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 		{"alice", ownhistory.V2Query{Project: []string{"OTHER"}}, 16},
 		{"alice", ownhistory.V2Query{Project: []string{"TEST", "OTHER"}}, 38},
 		{"alice", ownhistory.V2Query{Project: []string{"NONE"}}, 0},
-		{"alice", ownhistory.V2Query{Root: seed.root}, 22},
-		{"alice", ownhistory.V2Query{Root: seed.child}, 14},
-		{"alice", ownhistory.V2Query{Root: "TEST-999999"}, 0},
+		{"alice", ownhistory.V2Query{Root: new(seed.root)}, 22},
+		{"alice", ownhistory.V2Query{Root: new(seed.child)}, 14},
+		{"alice", ownhistory.V2Query{Root: new("TEST-999999")}, 0},
 		{"alice", ownhistory.V2Query{ThroughToken: new(true)}, 19},
 		{"alice", ownhistory.V2Query{ThroughToken: new(false)}, 19},
-		{"alice", ownhistory.V2Query{TokenName: "laptop"}, 9},
-		{"alice", ownhistory.V2Query{TokenName: "absent"}, 0},
+		{"alice", ownhistory.V2Query{TokenName: new("laptop")}, 9},
+		{"alice", ownhistory.V2Query{TokenName: new("absent")}, 0},
 		{"alice", ownhistory.V2Query{From: at(3)}, 23},
 		{"alice", ownhistory.V2Query{To: through(3)}, 21},
 		{"alice", ownhistory.V2Query{Project: []string{"TEST"}, To: through(3)}, 12},
-		{"alice", ownhistory.V2Query{Project: []string{"TEST"}, Root: seed.child, ThroughToken: new(true), From: at(0), To: through(2)}, 4},
+		{"alice", ownhistory.V2Query{Project: []string{"TEST"}, Root: new(seed.child), ThroughToken: new(true), From: at(0), To: through(2)}, 4},
 		{"bob", ownhistory.V2Query{}, 7},
-		{"bob", ownhistory.V2Query{Root: seed.child}, 4},
+		{"bob", ownhistory.V2Query{Root: new(seed.child)}, 4},
 	} {
 		t.Run(reader.login+historyQuery(reader.query), func(t *testing.T) {
 			if total := requireReplacedMyReviews(t, seed.handler, seed.served, reader.login, reader.query); total != reader.total {

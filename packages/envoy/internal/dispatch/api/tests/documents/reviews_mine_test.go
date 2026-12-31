@@ -113,6 +113,7 @@ func TestMyReviewsFilters(t *testing.T) {
 		"?from=" + at(second.Add(1)) + "&to=" + at(second): apicode.InvalidQuery,
 		"?from=bad":          apicode.InvalidQuery,
 		"?through_token=yes": apicode.InvalidQuery,
+		"?root=":             apicode.InvalidQuery,
 		"?limit=201":         apicode.InvalidLimit,
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, route+query, nil, "alice")

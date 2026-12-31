@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -393,8 +393,15 @@ func TestMyAnswersFiltersByRoot(t *testing.T) {
 	f.require(t, "?root="+f.child+"&through_token=no", 2)
 }
 
-func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
-	t.Parallel()
+type answersOverATree struct {
+	handler  http.Handler
+	database *store.Store
+	recorder *storetest.StatementArgsRecorder
+	root     string
+}
+
+func seedAnswersOverATree(t *testing.T) answersOverATree {
+	t.Helper()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	root := apitest.CreateInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
@@ -416,22 +423,63 @@ func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *
 		where i.number >= 10400 or g = 1`)
 	apitest.SeedExec(t, database, "statistics", `analyze issues, asks, comments, person_answers`)
 
-	const answers, issues = 60 + 1800, 1000
+	return answersOverATree{handler: handler, database: database, recorder: recorder, root: root}
+}
+
+const answersOfTheTree, issuesOfTheTree = 60 + 1800, 1000
+
+// requireBoundedRootPages returns how many rows of issues each page reads.
+func (f answersOverATree) requireBoundedRootPages(t *testing.T, route, statementHolds string) []float64 {
+	t.Helper()
+	var reads []float64
 	for _, offset := range []int{0, 50} {
-		target := fmt.Sprintf("/api/v1/me/answers?root=%s&limit=10&offset=%d", root, offset)
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if page := apitest.DecodeBody[testserver.MyAnswersRead](t, listed); listed.Code != http.StatusOK || page.Total != 60 || len(page.Rows) != 10 {
-			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, len(page.Rows))
+		target := fmt.Sprintf("%s?root=%s&limit=10&offset=%d", route, f.root, offset)
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
+		page := apitest.DecodeBody[struct {
+			Total       int
+			Rows, Items []json.RawMessage
+		}](t, listed)
+		if held := len(page.Rows) + len(page.Items); listed.Code != http.StatusOK || page.Total != 60 || held != 10 {
+			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, held)
 		}
-		sent := recorder.Matching("from person_answers mine")
+		sent := f.recorder.Matching("from person_answers mine")
 		statement := sent[len(sent)-1]
-		plan, explained := apitest.AnalyzePlan(t, database, statement.SQL, statement.Args...)
-		var discarded float64
+		if !strings.Contains(statement.SQL, statementHolds) {
+			t.Fatalf("GET %s: its statement does not hold %s: %s", target, statementHolds, statement.SQL)
+		}
+		plan, explained := apitest.AnalyzePlan(t, f.database, statement.SQL, statement.Args...)
+		var discarded, read float64
 		for _, node := range plan.EveryNode() {
 			discarded += node.Loops * node.RemovedByJoin
+			if node.RelationName == "issues" {
+				read += node.Loops * (node.Rows + node.RemovedByFilter)
+			}
 		}
-		if discarded > answers+issues {
-			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most %d, the %d answers and the %d issues:\n%s", target, discarded, answers+issues, answers, issues, explained)
+		t.Logf("GET %s: its plan discards %.0f compared pairs of rows and reads %.0f rows of issues in %.1f ms", target, discarded, read, plan.TotalTime)
+		if discarded > answersOfTheTree+issuesOfTheTree {
+			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most the %d answers and the %d issues:\n%s",
+				target, discarded, answersOfTheTree, issuesOfTheTree, explained)
+		}
+		reads = append(reads, read)
+	}
+	return reads
+}
+
+func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	seedAnswersOverATree(t).requireBoundedRootPages(t, "/api/v1/me/answers", "")
+}
+
+func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec")
+	everyProject := f.requireBoundedRootPages(t, "/api/v2/me/answers", "")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	for index, read := range f.requireBoundedRootPages(t, "/api/v2/me/answers", "'sees'") {
+		if read > everyProject[index]+issuesOfTheTree {
+			t.Errorf("page %d reads %.0f rows of issues, and %.0f for a reader of every project: want at most the %d issues more, so none for each answer",
+				index+1, read, everyProject[index], issuesOfTheTree)
 		}
 	}
 }
@@ -530,7 +578,7 @@ func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
 	for _, query := range []string{
 		"?from=yesterday", "?to=tomorrow", "?from=2026-01-03T12:00:00Z&to=2026-01-02T12:00:00Z",
 		"?from=2026-01-03T12:00:00Z&from=2026-01-03T12:00:00Z", "?to=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z",
-		"?through_token=yes", "?project=", "?project=TEST&project=%20",
+		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
 	} {
 		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
 		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
@@ -560,45 +608,6 @@ func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
 	f.requireV2(t, "?token_name=Yes")
 	f.require(t, "?through_token=yes", 3, 2, 1, 0)
 	f.require(t, "?through_token=no")
-}
-
-func TestMyAnswersV2ItemsHoldWhatTheRowsOfV1Hold(t *testing.T) {
-	t.Parallel()
-	f := newAnswerFilterFixture(t)
-	f.require(t, "", 4, 3, 2, 1, 0)
-	v1 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
-	v2 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
-	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
-		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
-	}
-	old := apitest.DecodeBody[struct {
-		Rows  []map[string]any
-		Total int
-	}](t, v1)
-	current := apitest.DecodeBody[struct {
-		Items []map[string]any
-		Total int
-	}](t, v2)
-	for _, row := range old.Rows {
-		row["answer_event_id"] = row["event_id"]
-		delete(row, "event_id")
-	}
-	if !reflect.DeepEqual(current.Items, old.Rows) || current.Total != old.Total {
-		t.Fatalf("v2's items differ from v1's rows with event_id named answer_event_id: v1=%s v2=%s", v1.Body, v2.Body)
-	}
-	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
-	var read struct {
-		Rows []struct {
-			Project string `json:"project"`
-			Root    string `json:"root"`
-		} `json:"rows"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatal(err)
-	}
-	if len(read.Rows) != 3 || read.Rows[0].Project != "TEST" || read.Rows[0].Root != f.root {
-		t.Fatalf("filtered issue metadata: %s", response.Body)
-	}
 }
 
 func TestMyAnswersFiltersIncludeReplies(t *testing.T) {

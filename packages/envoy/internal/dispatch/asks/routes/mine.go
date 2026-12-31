@@ -211,10 +211,7 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, model.Viewer{All: true}, filters, page)
-	if err == nil {
-		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
-	}
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, *model.ServerViewer, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -239,9 +236,6 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 	}
 	page := asks.Page(query.PageQuery)
 	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
-	if err == nil {
-		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
-	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -249,10 +243,7 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 	answers := h.myAnswers(r, said, total, page)
 	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
 	for index, row := range answers.Rows {
-		items[index] = displaymodel.MyAnswerV2{
-			MyAnswerItem: row.MyAnswerItem, Project: row.Project, Root: row.Root, AnswerEventID: row.EventID,
-			ThroughToken: row.ThroughToken, WaitingOnPerson: row.WaitingOnPerson,
-		}
+		items[index] = displaymodel.MyAnswerV2(row)
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }

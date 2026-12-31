@@ -52,10 +52,12 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	seen, under, everyRow := "", refs.IssuesUnder, access.SeesEveryRow(viewer)
+	seen, under, topIssue, parentIssue := "", refs.IssuesUnder, refs.TopIssueOf, "review.parent_issue_key"
+	everyRow := access.SeesEveryRow(viewer)
 	if !everyRow {
 		args = append(args, access.VisibilityArgument(viewer))
-		seen, under = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4")
+		seen, under, topIssue = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4"), refs.TopIssueSeen("$4")
+		parentIssue = "case when " + access.ProjectClause(access.KeyProjectSQL(parentIssue), "$4") + " then " + parentIssue + " end"
 	}
 	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
@@ -86,9 +88,9 @@ func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer m
  )
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
-        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
+        review.content_sha256, review.content_sha256_source, `+parentIssue+`,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
+        `+topIssue("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id
@@ -104,10 +106,10 @@ func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer m
 	if err != nil {
 		return nil, 0, err
 	}
-	return collectMyReviews(rows, viewer)
+	return collectMyReviews(rows)
 }
 
-func collectMyReviews(rows pgx.Rows, viewer model.Viewer) ([]core.MyReviewRead, int, error) {
+func collectMyReviews(rows pgx.Rows) ([]core.MyReviewRead, int, error) {
 	defer rows.Close()
 	reviews, total := []core.MyReviewRead{}, 0
 	for rows.Next() {
@@ -123,11 +125,8 @@ func collectMyReviews(rows pgx.Rows, viewer model.Viewer) ([]core.MyReviewRead, 
 			return nil, 0, fmt.Errorf("decode my review actor: %w", err)
 		}
 		row.Document.ID = row.ArtifactID
-		if root != nil && access.ShowsIssueKey(viewer, *root) {
+		if root != nil {
 			row.Root = *root
-		}
-		if parent := row.ParentIssueKey; parent != nil && !access.ShowsIssueKey(viewer, *parent) {
-			row.ParentIssueKey = nil
 		}
 		if issue != nil {
 			row.Project = row.Document.Project
