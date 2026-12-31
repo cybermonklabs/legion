@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -504,6 +505,50 @@ var boundedStepNames = [boundedSteps]string{
 	"after the candidates moved away and unlinked before the cut",
 }
 
+type boundedPhaseTiming struct {
+	name    string
+	elapsed time.Duration
+}
+
+type boundedQueryTiming struct {
+	step                     boundedStep
+	form, name               string
+	answer, explain, planLog time.Duration
+	blocks                   float64
+}
+
+type boundedStageTiming struct {
+	step                                                 boundedStep
+	total, open, rollback, compare, progress, firstIndex time.Duration
+}
+
+type boundedReadProfile struct {
+	phases  []boundedPhaseTiming
+	queries []boundedQueryTiming
+	stages  []boundedStageTiming
+}
+
+func (p *boundedReadProfile) phase(name string, start time.Time) {
+	elapsed := time.Since(start)
+	p.phases = append(p.phases, boundedPhaseTiming{name, elapsed})
+}
+
+func (p *boundedReadProfile) log(t *testing.T, body, cleanup time.Duration) {
+	for _, phase := range p.phases {
+		t.Logf("cut-read-profile phase %s ns=%d", phase.name, phase.elapsed)
+	}
+	t.Logf("cut-read-profile phase cleanup ns=%d", cleanup)
+	for _, query := range p.queries {
+		t.Logf("cut-read-profile query %q %q answer_ns=%d explain_ns=%d plan_and_log_ns=%d blocks=%.0f",
+			boundedStepNames[query.step], query.form+" "+query.name, query.answer, query.explain, query.planLog, query.blocks)
+	}
+	for _, stage := range p.stages {
+		t.Logf("cut-read-profile stage %q total_ns=%d open_ns=%d rollback_ns=%d compare_ns=%d progress_ns=%d first_index_ns=%d",
+			boundedStepNames[stage.step], stage.total, stage.open, stage.rollback, stage.compare, stage.progress, stage.firstIndex)
+	}
+	t.Logf("cut-read-profile body ns=%d", body)
+}
+
 type boundedRead struct {
 	name, text string
 	blocks     [boundedSteps]float64
@@ -623,12 +668,15 @@ type boundedIndex struct {
 	pages int64
 }
 
-func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store, settle func()) *boundedRig {
+func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store, settle func(), profile *boundedReadProfile) *boundedRig {
 	t.Helper()
+	started := time.Now()
 	const project, otherProject = "AOBD", "AOBX"
 	for _, key := range []string{project, otherProject, "AOBU", "AOBN"} {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Blocks at a cut " + key}, "alice")
 	}
+	profile.phase("live-projects", started)
+	started = time.Now()
 	rig := &boundedRig{t: t, database: database}
 	rig.subject = apitest.CreateAtCutIssue(t, handler, project, "The subject", nil)
 	child := apitest.CreateAtCutIssue(t, handler, project, "A child with a subtree three levels deep", map[string]any{"parent": rig.subject})
@@ -648,8 +696,13 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 	}
 	rig.children = slices.Sorted(slices.Values([]string{child, second, closed}))
 	rig.blockedBy = slices.Sorted(slices.Values(blocked))
+	profile.phase("live-issues-and-patches", started)
+	started = time.Now()
 	rig.cut = apitest.CutAfterSettling(t, database, settle)
+	profile.phase("settle-and-cut", started)
+	started = time.Now()
 	rig.template = readCutBulkTemplate(t, database)
+	profile.phase("payload-template", started)
 	return rig
 }
 
@@ -686,7 +739,7 @@ func (r *boundedRig) candidateCount(parent bool) int64 {
 		r.subject, r.cut.Time())
 }
 
-func (r *boundedRig) measure(step boundedStep) {
+func (r *boundedRig) measure(step boundedStep, profile *boundedReadProfile) {
 	t := r.t
 	t.Helper()
 	ctx := t.Context()
@@ -701,14 +754,18 @@ func (r *boundedRig) measure(step boundedStep) {
 	}
 	used := []string{}
 	answered := map[*boundedForm]map[string][][]any{}
+	opened := time.Now()
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
+			queryStarted := time.Now()
 			answered[form][read.name] = cutRowsOn(t, tx, read.text, r.subject)
+			answeredAt := time.Now()
 			var raw []byte
 			if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+read.text, r.subject).Scan(&raw); err != nil {
 				t.Fatalf("explain %s %s: %v", form.name, read.name, err)
 			}
+			explainedAt := time.Now()
 			plan := explaintest.OnePlan(t, raw)
 			nodes := explaintest.Nodes(t, plan)
 			blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
@@ -721,11 +778,17 @@ func (r *boundedRig) measure(step boundedStep) {
 					}
 				}
 			}
+			profile.queries = append(profile.queries, boundedQueryTiming{
+				step: step, form: form.name, name: read.name, blocks: blocks,
+				answer: answeredAt.Sub(queryStarted), explain: explainedAt.Sub(answeredAt), planLog: time.Since(explainedAt),
+			})
 		}
 	}
+	queriesEnded := time.Now()
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("end the read measurements: %v", err)
 	}
+	rolledBack := time.Now()
 	for _, form := range []*boundedForm{r.candidates, r.wrong} {
 		for _, read := range form.reads {
 			requireSameAnswers(t, fmt.Sprintf("%s %s read %s", form.name, read.name, boundedStepNames[step]),
@@ -738,14 +801,23 @@ func (r *boundedRig) measure(step boundedStep) {
 	if got := blockedKeys(t, answered[r.candidates][cutBlockedRead]); !slices.Equal(got, r.blockedBy) {
 		t.Errorf("the issues blocked by the subject at the cut %s are %v, want %v", boundedStepNames[step], got, r.blockedBy)
 	}
+	compared := time.Now()
 	_, progress, _ := cutIssueRow(t, r.database, r.candidates.Read(cutRowRead).text, r.subject)
 	if done, total := childrenCount(progress); done != 1 || total != len(r.children) {
 		t.Errorf("the subject's row at the cut %s counts %d of %d children done, want 1 of %d", boundedStepNames[step], done, total, len(r.children))
 	}
+	progressChecked := time.Now()
+	finished := progressChecked
 	if step == beforeTheNoise {
 		r.indexes = r.indexSizes(append(used, boundedIndexes...))
+		finished = time.Now()
 	}
-	t.Logf("measured %s in %s", boundedStepNames[step], time.Since(started))
+	elapsed := finished.Sub(started)
+	t.Logf("measured %s in %s", boundedStepNames[step], elapsed)
+	profile.stages = append(profile.stages, boundedStageTiming{
+		step: step, total: elapsed, open: opened.Sub(started), rollback: rolledBack.Sub(queriesEnded),
+		compare: compared.Sub(rolledBack), progress: progressChecked.Sub(compared), firstIndex: finished.Sub(progressChecked),
+	})
 }
 
 func (r *boundedRig) indexSizes(names []string) map[string]boundedIndex {
@@ -842,9 +914,27 @@ func (r *boundedRig) requireTwoLevels() {
 // If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()
+	bodyStarted := time.Now()
+	var bodyEnded time.Time
+	profile := boundedReadProfile{
+		phases:  make([]boundedPhaseTiming, 0, 27),
+		queries: make([]boundedQueryTiming, 0, 7*boundedSteps),
+		stages:  make([]boundedStageTiming, 0, boundedSteps),
+	}
+	testcleanup.Add(t, func() {
+		cleanup := time.Since(bodyEnded)
+		profile.log(t, bodyEnded.Sub(bodyStarted), cleanup)
+	})
+	defer func() { bodyEnded = time.Now() }()
+
+	started := time.Now()
 	requireTheRowAtCutArguments(t)
+	profile.phase("row-arguments", started)
+	started = time.Now()
 	handler, database, settle := newIssueAtCutServer(t)
-	rig := writeBoundedWorld(t, handler, database, settle)
+	profile.phase("server-start", started)
+	rig := writeBoundedWorld(t, handler, database, settle, &profile)
+	started = time.Now()
 	cut := rig.cut
 	subject := store.QuoteLiteral(rig.subject)
 	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
@@ -853,14 +943,19 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	rig.wrong = &boundedForm{name: "the wrong variant's", reads: []*boundedRead{
 		{name: cutBlockedRead, text: apitest.BoundAtCut(t, issueBlocksStatementAtCutKeepingLaterMatches(t), cut)},
 	}}
+	profile.phase("bind-statements", started)
 
 	cutBulk{project: "AOBU", first: 1, count: boundedSeedIssues, title: `'An unrelated issue ' || n`, states: []cutBulkState{
 		{at: before(3), parent: groupParent("AOBU", 1), blocked: nextBlocker("AOBU", 1, boundedSeedIssues)},
 	}}.Write(t, database, rig.template)
+	started = time.Now()
 	rig.settleTables()
+	profile.phase("vacuum-before-noise", started)
+	started = time.Now()
 	issues, events := apitest.CountRows(t, database, `select count(*) from issues`), apitest.CountRows(t, database, `select count(*) from events`)
 	t.Logf("before the noise the database holds %d issues and %d events", issues, events)
-	rig.measure(beforeTheNoise)
+	profile.phase("counts-before-noise", started)
+	rig.measure(beforeTheNoise, &profile)
 
 	noiseIssues, noiseEvents := int(10*issues), int(10*events)
 	otherProjects, otherTrees := noiseIssues/3, noiseIssues/3
@@ -889,23 +984,32 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		{at: before(2), parent: `null::text`, blocked: `null::text[]`},
 		{at: `now()`, parent: subject, blocked: `null::text[]`},
 	}}.Write(t, database, rig.template)
+	started = time.Now()
 	rig.settleTables()
+	profile.phase("vacuum-after-noise", started)
+	started = time.Now()
 	issuesAfter, eventsAfter := apitest.CountRows(t, database, `select count(*) from issues`), apitest.CountRows(t, database, `select count(*) from events`)
 	t.Logf("the noise added %d issues and %d events, for ten times %d and %d", issuesAfter-issues, eventsAfter-events, issues, events)
 	if issuesAfter-issues < 10*issues || eventsAfter-events < 10*events {
 		t.Fatalf("the noise added %d issues and %d events, fewer than ten times the %d issues and %d events before it",
 			issuesAfter-issues, eventsAfter-events, issues, events)
 	}
-	rig.measure(afterTheNoise)
+	profile.phase("counts-and-noise-check", started)
+	rig.measure(afterTheNoise, &profile)
 
 	limits := boundedLimits{n: 10 * len(rig.blockedBy)}
 	limits.m = limits.n
+	started = time.Now()
 	toastBefore := rig.toastRows()
+	profile.phase("toast-before-inline", started)
 	inline := cutBulk{project: "AOBD", first: 400001, count: limits.n, title: `'Blocked by the subject after the cut ' || n`, states: []cutBulkState{
 		{at: `now()`, parent: `null::text`, blocked: `array[` + subject + `]`},
 	}}
 	inline.Write(t, database, rig.template)
+	started = time.Now()
 	rig.settleTables()
+	profile.phase("vacuum-after-inline", started)
+	started = time.Now()
 	if least, most := rig.payloadSizes(inline.Keys()); most >= 1500 {
 		t.Fatalf("the N payloads take %d to %d bytes (pg_column_size), want each well under 2,000, kept in its row", least, most)
 	} else if toast := rig.toastRows(); toast != toastBefore {
@@ -913,30 +1017,43 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	} else {
 		t.Logf("N = %d issues, payloads of %d to %d bytes (pg_column_size), the TOAST table still %d rows", limits.n, least, most, toast)
 	}
-	rig.measure(afterTheInline)
+	profile.phase("inline-payload-and-toast-check", started)
+	rig.measure(afterTheInline, &profile)
 
 	toasted := cutBulk{project: "AOBD", first: 500001, count: limits.m,
 		title:  `'Blocked by the subject after the cut, padded ' || n || ' ' || (select string_agg(md5(n::text || ':' || g::text), ' ') from generate_series(1, 250) g)`,
 		states: []cutBulkState{{at: `now()`, parent: `null::text`, blocked: `array[` + subject + `]`}}}
+	started = time.Now()
 	inlineToast := rig.toastRows()
+	profile.phase("toast-before-toasted", started)
 	toasted.Write(t, database, rig.template)
+	started = time.Now()
 	rig.settleTables()
+	profile.phase("vacuum-after-toasted", started)
+	started = time.Now()
 	least, most := rig.payloadSizes(toasted.Keys())
 	toastAfter := rig.toastRows()
 	if least <= 2000 || toastAfter <= inlineToast {
 		t.Fatalf("the M payloads take %d to %d bytes (pg_column_size) and the TOAST table %d rows after them, %d before: want each payload TOASTed",
 			least, most, toastAfter, inlineToast)
 	}
+	profile.phase("toasted-payload-and-toast-check", started)
+	started = time.Now()
 	var ids []int64
 	if err := database.Pool.QueryRow(t.Context(), `select array_agg(id order by id) from events where issue_key = any($1)`, toasted.Keys()).Scan(&ids); err != nil {
 		t.Fatalf("read the M events' ids: %v", err)
 	}
+	profile.phase("toasted-event-ids", started)
+	started = time.Now()
 	limits.toast, _ = apitest.SharedBlocks(t, database, `select sum(length(payload::text)) from events where id = any($1)`, ids)
 	t.Logf("M = %d issues, payloads of %d to %d bytes (pg_column_size), the TOAST table %d rows after them and %d before; T = %.0f shared blocks",
 		limits.m, least, most, toastAfter, inlineToast, limits.toast)
-	rig.measure(afterTheToasted)
+	profile.phase("detoast-block-control", started)
+	rig.measure(afterTheToasted, &profile)
 
+	started = time.Now()
 	limits.childCandidates[0], limits.blockedCandidates[0] = rig.candidateCount(true), rig.candidateCount(false)
+	profile.phase("candidate-counts-before", started)
 	cutBulk{project: "AOBD", first: 600001, count: len(rig.children), title: `'Moved away from the subject before the cut ' || n`, states: []cutBulkState{
 		{at: before(2), parent: subject, blocked: `null::text[]`},
 		{at: before(1), parent: store.QuoteLiteral(rig.otherRoot), blocked: `null::text[]`},
@@ -945,7 +1062,10 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		{at: before(2), parent: `null::text`, blocked: `array[` + subject + `]`},
 		{at: before(1), parent: `null::text`, blocked: `null::text[]`},
 	}}.Write(t, database, rig.template)
+	started = time.Now()
 	rig.settleTables()
+	profile.phase("vacuum-after-candidates", started)
+	started = time.Now()
 	limits.childCandidates[1], limits.blockedCandidates[1] = rig.candidateCount(true), rig.candidateCount(false)
 	if limits.childCandidates[1] != limits.childCandidates[0]+int64(len(rig.children)) ||
 		limits.blockedCandidates[1] != limits.blockedCandidates[0]+int64(len(rig.blockedBy)) {
@@ -953,20 +1073,30 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 			limits.childCandidates[0], limits.childCandidates[1], limits.blockedCandidates[0], limits.blockedCandidates[1],
 			len(rig.children), len(rig.blockedBy))
 	}
-	rig.measure(afterTheCandidates)
+	profile.phase("candidate-counts-after-and-check", started)
+	rig.measure(afterTheCandidates, &profile)
+	started = time.Now()
 	rig.requireTwoLevels()
+	profile.phase("final-index-check", started)
+	started = time.Now()
 	requireLastEventsCurrent(t, database)
+	profile.phase("last-event-check", started)
 
+	started = time.Now()
 	every := []boundedBound{noiseBound, inlineBound, toastedBound, proportionalBound}
 	for _, read := range rig.candidates.reads {
 		limits.Hold(t, rig.candidates.name, read, every...)
 	}
+	profile.phase("live-bounds", started)
+	started = time.Now()
 	for _, read := range rig.main.reads {
 		explaintest.RequireControlFails(t, "main's "+read.name+" read at the cut", "a control",
 			"a read whose blocks grow with its candidates from one that builds the state of every issue",
 			fmt.Appendf(nil, "%s %s read: %v", rig.main.name, read.name, read.blocks),
 			func(tb testing.TB) { limits.Hold(tb, rig.main.name, read, every...) })
 	}
+	profile.phase("main-controls", started)
+	started = time.Now()
 	wrong := rig.wrong.Read(cutBlockedRead)
 	for _, bound := range []boundedBound{inlineBound, toastedBound} {
 		explaintest.RequireControlFails(t, "the blocked-by read whose candidates keep the matches after the cut", "the control",
@@ -975,4 +1105,5 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 			func(tb testing.TB) { limits.Hold(tb, rig.wrong.name, wrong, bound) })
 	}
 	limits.Hold(t, rig.wrong.name, wrong, noiseBound, proportionalBound)
+	profile.phase("late-blocked-by-controls", started)
 }
