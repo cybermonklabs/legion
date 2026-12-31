@@ -228,52 +228,62 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.beginDeliverySettlement(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
-		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
-		return false, err
-	}
-	failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
-		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
-		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
-		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	receipt, err := s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	var settled bool
+	var receipt model.Event
+	err = s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, comment.Author,
+		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt},
+	), func(ctx context.Context, tx pgx.Tx) error {
+		failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
+			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		settled = true
+		receipt, err = s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
+		return err
+	})
+	if err != nil || !settled {
 		return false, err
 	}
 	s.Publish(ctx, receipt)
 	return true, nil
 }
 
-func (s *Server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
-	cutoff := apiMoveCore.SweepCutoffFrom(ctx)
-	if cutoff.Clock == nil {
-		return s.Begin(ctx)
-	}
-	if apiMoveCore.SweepStopped(ctx) {
-		return nil, apiMoveCore.ErrSweepCutoff
-	}
-	tx, err := s.Begin(ctx)
+func (s *Server) runDeliverySettlement(
+	ctx context.Context, commentID string, receipt model.Event, settle func(ctx context.Context, tx pgx.Tx) error,
+) error {
+	pool, err := s.ReadyPool()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &settlementTx{Tx: tx, cutoff: cutoff}, nil
+	cutoff := apiMoveCore.SweepCutoffFrom(ctx)
+	if cutoff.Clock != nil && apiMoveCore.SweepStopped(ctx) {
+		return apiMoveCore.ErrSweepCutoff
+	}
+	return pool.InBackground(ctx, store.BackgroundStep{
+		Name: "delivery-sweep", Subject: commentID, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return s.Deps.Events.LockOwners(ctx, tx, receipt)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if cutoff.Clock != nil {
+				tx = &settlementTx{Tx: tx, cutoff: cutoff}
+			}
+			defer tx.Rollback(ctx)
+			if err := settle(ctx, tx); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+	})
 }
 
 func settlementBoundHit(ctx context.Context, err error) bool {
@@ -290,6 +300,8 @@ type settlementTx struct {
 	pgx.Tx
 	cutoff apiMoveCore.SweepCutoff
 }
+
+func (t *settlementTx) Unwrap() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())

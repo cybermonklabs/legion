@@ -20,10 +20,7 @@ internal/dispatch/api/checks.(*Server).putArchitectureSourceFrom
 internal/dispatch/api/checks.(*Server).putSpecSource
 internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
-internal/dispatch/api/conversations.(*Server).SettleRelayIntent
-internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
 internal/dispatch/api/core.(*Server).CreateIssueFrom
-internal/dispatch/api/core.(*Server).RepairIssueAsksOf
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
@@ -35,7 +32,6 @@ internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
 internal/dispatch/api/inbox.(*Server).dismissInboxThreads
@@ -88,7 +84,6 @@ internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).indexOwedDocument
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
-internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
