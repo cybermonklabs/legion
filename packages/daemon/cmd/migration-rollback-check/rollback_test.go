@@ -651,6 +651,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const otherChangedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-2 changed after this transaction read its copy"`
 	const notice1 = "INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"
 	const notice2 = "INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801"
+	const unclean = "WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool "
 	passed := func(name string, lines ...string) string {
 		return output(name, lines...) + finished(name, "pass", "0.01s")
 	}
@@ -788,6 +789,33 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			oldNames:   []string{"outbox_1111111111111111"},
 			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=outbox_1111111111111111 issue=LEGION-801"},
 				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=outbox_2222222222222222 issue=LEGION-801"}),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111 does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222 does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database as a quoted identifier",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="relation \"legion_record_test_1111111111111111\" does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="relation \"legion_record_test_2222222222222222\" does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value names a database the run did not draw",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111 does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222 does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + unclean + `error="database legion_record_test_1111111111111111 does not exist"`},
+				[]string{"2026/12/31 01:14:17 " + unclean + `error="database legion_record_test_2222222222222222 does not exist"`}),
 		},
 		{
 			name:       "tree lock retry records whose number differs",
