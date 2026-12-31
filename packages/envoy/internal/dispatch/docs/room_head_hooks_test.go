@@ -179,7 +179,10 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 			t.Fatalf("load the document's room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
-		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
+		var row RoomHead
+		if sent := statements.during(func() { row = roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row") }); sent != 1 {
+			t.Fatalf("reading the stored room head made %d statements, want 1", sent)
+		}
 		if !row.Recorded || row.Removed {
 			t.Fatalf("the seeded document's room head = %+v, want a recorded, present row", row)
 		}
@@ -193,6 +196,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if made != 0 {
 			t.Fatalf("reading the kept value made %d statements, want none", made)
 		}
+		t.Log("reading the stored room head made 1 statement, and reading the kept one made none")
 		if !ok {
 			t.Fatal("the resident room answered no kept value")
 		}

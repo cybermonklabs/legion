@@ -197,6 +197,10 @@ var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&conversations.Server{Server: apiMoveServer.Server}).KeptRoleHolder(arg0, arg1)
 }
 
+var ServerKeepUnchangedGoingUndoForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveCore.GoingRouteMutation) error {
+	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepUnchangedGoingUndo(arg0, arg1)
+}
+
 var ServerKeyLeaseForTest = (*server).keyLease
 
 var ServerLateBodyAskForTest = (*server).lateBodyAsk

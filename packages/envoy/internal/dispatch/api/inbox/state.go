@@ -121,15 +121,16 @@ type userStateStale struct {
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
 func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
-	tx, err := s.Begin(ctx)
+	var value model.UserIssueState
+	var event model.Event
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
+		return err
+	})
 	if err != nil {
 		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
-	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
-	if err != nil {
-		return model.UserIssueState{}, err
-	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
 		return model.UserIssueState{}, err
 	}

@@ -17183,7 +17183,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestNewIssueRankGoesAfterItsProjectsLastIssue"]	300	-
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects"]	300	-
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestRankKeysAreTakenOnceEachInKeyOrder"]	300	-
-//packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestWaitKeyWaitsForTheKeyAloneAndReleasesIt"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensAskAgainForAGrantOnceItEnds"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensClientKeepsEachTunnelToItsGrant"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensClientSpeaksHTTP1Alone"]	300	-
