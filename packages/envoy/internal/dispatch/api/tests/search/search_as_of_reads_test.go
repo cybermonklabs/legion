@@ -528,6 +528,7 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 			}
 			return cutRoutedPageCheck(0)(answer)
 		})
+	t.Logf("PHASE plan begins %s", time.Now().Format("15:04:05.000"))
 	plan := searchPlanAtTheCut(t, w.database, statement, scan, "analyze, buffers")
 	var whole struct {
 		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
@@ -555,30 +556,46 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 // group.
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	mark := func(what string) {
+		t.Logf("PHASE %6.2fs %s %s", time.Since(began).Seconds(), time.Now().Format("15:04:05.000"), what)
+	}
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
+	mark("world")
 	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
 	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
+	mark("embedded")
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
 	cut := w.Cut(t)
+	mark("cut")
 	w.Fill(t, cut)
+	mark("fill")
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	mark("await past")
 	const added = 1000
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
+		mark("read begins " + target)
+		defer mark("read ends")
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
+		mark("lengthen begins")
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			mark("asks")
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			mark("messages")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		mark("vacuum analyze")
 	})
+	mark("end")
 }
 
 const changedDocuments = `
