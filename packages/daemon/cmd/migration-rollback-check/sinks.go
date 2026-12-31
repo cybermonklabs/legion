@@ -3579,8 +3579,16 @@ func (flow *goFlow) item(expr ast.Expr) originSet {
 	if typed, ok := flow.program.infoAt(expr.Pos()).Types[expr]; ok && typed.Value != nil {
 		return flow.eval(expr, nil)
 	}
+	if debugItemOpen[expr] && !debugItemSeen[expr] {
+		debugItemSeen[expr] = true
+		fmt.Printf("ITEMCYCLE %s %s\n", flow.program.position(expr.Pos()), types.ExprString(expr))
+	}
+	debugItemOpen[expr] = true
+	defer delete(debugItemOpen, expr)
 	return flow.node(flowNode{what: nodeItem, key: expr, pos: expr.Pos()}, func() originSet { return flow.eval(expr, nil) })
 }
+
+var debugItemOpen, debugItemSeen = map[ast.Expr]bool{}, map[ast.Expr]bool{}
 
 func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, pos token.Pos) originSet {
 	at := -1
