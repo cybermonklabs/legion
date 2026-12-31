@@ -225,7 +225,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 const (
 	unconfirmedSend = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
 	unreadSend      = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
-	holderLacksMode = "session s-role-holder does not advertise steer"
+	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
 )
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
