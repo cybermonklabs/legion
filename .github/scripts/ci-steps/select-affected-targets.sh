@@ -55,9 +55,10 @@ elif [[ -n "$shared" ]]; then
 else
   bazel_bin=${BAZEL:-$(command -v bazel)}
   fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
-  base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
-  head_module=$(git show "$TESTED_SHA:MODULE.bazel")
-  if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+  # A comment or layout edit can change this spelling without changing the module statements.
+  release_modules=$(git grep -lF 'name = "legion_release_modules"' "$LEGION_BASE_SHA" "$TESTED_SHA" -- MODULE.bazel ||
+                    [[ $? == 1 ]])
+  if [[ "$release_modules" == "$LEGION_BASE_SHA:MODULE.bazel"$'\n'"$TESTED_SHA:MODULE.bazel" ]]; then
     fine_grained_repos+=,@legion_release_modules
   fi
   base_hashes() {
