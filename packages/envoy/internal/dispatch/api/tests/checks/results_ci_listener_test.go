@@ -618,6 +618,21 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 						from check_results where id = $1::uuid`, original.ID, refs.BlockTextSum(markedText)); err != nil {
 						t.Fatal(err)
 					}
+					if !row.changed {
+						return
+					}
+					// The words went back since, and the index holds the newest version.
+					if _, err := database.Pool.Exec(ctx, `with version as (
+						insert into artifact_versions (artifact_id, number, markdown)
+						select artifact_id, 4, markdown from artifact_versions where artifact_id = $1::uuid and number = 2 returning id
+					) insert into artifact_version_forms (version_id, schema_version) select id, $2 from version`,
+						current.ArtifactID, pmdoc.SchemaVersion()); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = 4 where artifact_id = $1::uuid`,
+						current.ArtifactID); err != nil {
+						t.Fatal(err)
+					}
 				})
 			}
 			if row.afterLoad {
@@ -641,7 +656,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 				if response.Code != http.StatusCreated {
 					t.Errorf("different historical words refused a fresh fallback: %d %s", response.Code, response.Body.String())
 				}
-			} else if response.Code != http.StatusConflict {
+			} else if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "BLOCK_INDEX_OWED") {
 				t.Errorf("equivalent historical marker allowed a fresh fallback: %d %s", response.Code, response.Body.String())
 			}
 		})
