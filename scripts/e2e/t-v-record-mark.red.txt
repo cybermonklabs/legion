@@ -21,16 +21,16 @@ go packages/envoy/internal/cistore ^TestAnUpdateWithNoAppOfAKeptVerificationRunI
 go packages/envoy/internal/cistore ^TestAPendingMarkedVerificationRunHoldsNoSettlement$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestANewConclusionOfAnAppsVerificationRunSettlesAgain$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUnfinishedMarkedVerificationRunHoldsNoReader$ packages/envoy/internal/cistore/verification_run_test.go
-go packages/envoy/internal/cistore ^TestADropIsLoggedOnlyForAWriteThatLanded$ packages/envoy/internal/cistore/verification_run_test.go
-go packages/envoy/internal/cistore ^TestACallerThatLeavesABatchLogsNoDrop$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestADropIsLoggedOnlyForAWriteThatLanded$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
+go packages/envoy/internal/cistore ^TestACallerThatLeavesABatchLogsNoDrop$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
 go packages/envoy/internal/cistore ^TestACallerCancelledInAHandedOverBatchSharesNothingWithIt$ packages/envoy/internal/cistore/verification_run_test.go
-go packages/envoy/internal/cistore ^TestAHeldDeliveryLogsEachDropThatLanded$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAHeldDeliveryLogsEachDropThatLanded$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
 go packages/envoy/internal/cistore ^TestAMarkedRunOfAnAppTheWriterDoesNotListStaysByApp$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestMergeStatesKeepsEachAppsNewestRunInAnyOrder$ packages/envoy/internal/cistore/record_apps_test.go
 go packages/envoy/internal/webhook ^TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt$ packages/envoy/internal/webhook/github_held_line_test.go
 go packages/envoy/internal/webhook ^TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder$ packages/envoy/internal/webhook/github_log_lines_test.go
 go packages/envoy/cmd/dispatch ^TestTheCIReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/cireconcile_test.go
-go packages/envoy/cmd/dispatch ^TestSettingsReachTheirReaders$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/settings_github_test.go
+go packages/envoy/cmd/dispatch ^TestSettingsReachTheirReaders$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/settings_checks_test.go
 go packages/envoy/cmd/dispatch ^TestConfigCheckNamesEachInvalidSettingWithoutItsValue$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/config_check_test.go
 go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesEveryVerificationAppIdBootRefuses$ packages/envoy/infra/gcp/dispatch_merge_window_test.go

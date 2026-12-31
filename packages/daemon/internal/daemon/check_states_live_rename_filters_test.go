@@ -40,12 +40,16 @@ var statesDispatchWritten = []string{
 
 var statesReservedStatuses = []string{statesDispatchVerification, "Legion verification", "legion-verdict", "tester", "architect"}
 
+const statesOtherCIJob = "acme-lint"
+
 const statesRenameFiltersStack = "rename-filters"
 
 var statesRenameFiltersIssues = []statesIssueSpec{
 	{row: "filter", title: "Dispatch's run and the window's run of a head pass the listener's filter as their own"},
 	{row: "filter", title: "The window's run under its old name gets the verdict its new name gets"},
+	{row: "other-first", title: "Another App's run of Dispatch's check that comes before Dispatch's own run is dropped"},
 	{row: "reconcile-mark", title: "Runs only Dispatch's CI reconcile recovers keep their marks"},
+	{row: "reconcile-running", title: "Dispatch's run in progress that only Dispatch's CI reconcile finds holds no head"},
 	{row: "status-name", title: "Commit statuses of the reserved names supply no check run",
 		verification: func(*statesIssue) string { return statesDoneCheck("k3", "before_merge", "", "tester") }},
 }
@@ -74,8 +78,11 @@ func (r *statesProof) renameFilters() {
 	statesRunIDs = max(statesRunIDs, int64(r.issues["filter"][0].number)*100)
 	r.rows(statesRenameFiltersGroup, started,
 		statesRow{"filter", r.renameFilter},
+		statesRow{"other-first", r.otherFirst},
 		statesRow{"reconcile-mark", r.reconcileMark},
+		statesRow{"reconcile-running", r.reconcileRunning},
 		statesRow{"cyclic", r.cyclic},
+		statesRow{"cyclic-edit", r.cyclicEdit},
 		statesRow{"status-name", r.statusName},
 	)
 }
@@ -253,24 +260,7 @@ func (r *statesProof) renameFilter() {
 	r.github.holds(head, unit, running, untrusted)
 	untrustedPosted := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, untrusted))
-	read := false
-	if testwait.Holds(statesHold, 200*time.Millisecond, func() bool {
-		rec, held := r.ciRecord(pull.number, head)
-		read = read || held
-		return len(rec.holding(untrusted.id)) > 0
-	}) {
-		rec, _ := r.ciRecord(pull.number, head)
-		r.fail("untrusted-dropped", "the listener's record keeps App %d's %s run %d at %s: %s", statesOtherAppID, statesDispatchVerification, untrusted.id, rec.holding(untrusted.id), rec)
-	}
-	if !read {
-		r.fail("untrusted-dropped", "UNKNOWN: for %s no read of the CI record of #%d at %.12s succeeded, so the row cannot show App %d's run dropped", statesHold, pull.number, head, statesOtherAppID)
-	}
-	for _, settlement := range r.bus.settlementsOf(pull.number, untrustedPosted) {
-		if slices.Contains(settlement.failed, statesDispatchVerification) || slices.ContainsFunc(settlement.runs, func(run statesSettledRun) bool { return run.ID == untrusted.id }) {
-			r.fail("untrusted-dropped", "a settlement after App %d's run reddens the head with it or names it: %s", statesOtherAppID, settlement)
-		}
-	}
-	r.note("read back: for %s the listener's record holds no run of App %d's %s run %d", statesHold, statesOtherAppID, statesDispatchVerification, untrusted.id)
+	r.awaitDropped(pull, head, untrusted, untrustedPosted, "untrusted-dropped")
 
 	order := r.windowSubRows(pull, head, statesMergeOrderCheck, first, unit, running, untrusted)
 
@@ -359,6 +349,66 @@ func (r *statesProof) windowSubRows(pull statesPull, head, name string, first st
 	return statesWindowVerdict{failed: windowPlaced(verdict.failed, name), failing: windowPlaced(verdict.failing, name)}
 }
 
+func (r *statesProof) awaitDropped(pull statesPull, head string, run statesRun, posted time.Time, assertion string) {
+	r.t.Helper()
+	read := false
+	if testwait.Holds(statesHold, 200*time.Millisecond, func() bool {
+		rec, held := r.ciRecord(pull.number, head)
+		read = read || held
+		return len(rec.holding(run.id)) > 0
+	}) {
+		rec, _ := r.ciRecord(pull.number, head)
+		r.fail(assertion, "the listener's record keeps App %d's %s run %d at %s: %s", run.app, run.name, run.id, rec.holding(run.id), rec)
+	}
+	if !read {
+		r.fail(assertion, "UNKNOWN: for %s no read of the CI record of #%d at %.12s succeeded, so the row cannot show App %d's run dropped", statesHold, pull.number, head, run.app)
+	}
+	for _, settlement := range r.bus.settlementsOf(pull.number, posted) {
+		if slices.Contains(settlement.failed, run.name) || slices.ContainsFunc(settlement.runs, func(settled statesSettledRun) bool { return settled.ID == run.id }) {
+			r.fail(assertion, "a settlement after App %d's run reddens the head with it or names it: %s", run.app, settlement)
+		}
+	}
+	r.note("read back: for %s the listener's record holds no run of App %d's %s run %d", statesHold, run.app, run.name, run.id)
+}
+
+func (r *statesProof) otherFirst() {
+	issue := r.issues["other-first"][0]
+	from := time.Now()
+	head := issue.head("opened")
+	pull := r.open(issue, head, time.Now())
+	unit := nextRun("completed", "success", time.Now().Add(-time.Minute))
+	r.github.holds(head, unit)
+	unitPosted := time.Now()
+	r.listener.post("check_run", checkRunHook("completed", pull, head, unit))
+	r.completeSuite(pull, head, unit)
+	first := r.awaitSettlement(pull.number, head, unitPosted, "head-settles", "acme-unit's success", holdsRun(unit.id, "success"))
+	r.note("opened #%d at %.12s, which acme-unit's success (run %d) settled before any %s run reached it: %s", pull.number, head, unit.id, statesDispatchVerification, first)
+
+	other := ownRun(statesDispatchVerification, "completed", "failure", statesOtherAppID, time.Now().Add(-time.Minute))
+	r.github.holds(head, unit, other)
+	otherPosted := time.Now()
+	r.listener.post("check_run", checkRunHook("completed", pull, head, other))
+	r.awaitDropped(pull, head, other, otherPosted, "other-first-dropped")
+
+	own := ownRun(statesDispatchVerification, "completed", "failure", statesVerificationAppID, time.Now().Add(-time.Minute))
+	r.github.holds(head, unit, other, own)
+	ownPosted := time.Now()
+	r.listener.post("check_run", checkRunHook("completed", pull, head, own))
+	woken := r.awaitSettlement(pull.number, head, ownPosted, "own-after-other-rearms", "Dispatch's run's failure after the other App's", holdsRun(own.id, "failure"))
+	if slices.Contains(woken.failed, statesDispatchVerification) || slices.Contains(woken.failing, statesDispatchVerification) ||
+		slices.ContainsFunc(woken.runs, func(run statesSettledRun) bool { return run.ID == other.id }) {
+		r.fail("own-after-other-reddens-nothing", "the settlement after Dispatch's run failed reddens the head with %s or names App %d's run %d: %s",
+			statesDispatchVerification, statesOtherAppID, other.id, woken)
+	}
+	rec := r.awaitRecord(pull.number, head, "own-after-other-marked", "Dispatch's run marked as Dispatch's own and the other App's run in no place", func(rec statesRecord) bool {
+		check, held := rec.Checks[statesDispatchVerification]
+		return held && check.Verification && recordRunID(check) == strconv.FormatInt(own.id, 10) && len(rec.holding(other.id)) == 0
+	})
+	r.note("read back: Dispatch's %s failure of App %d (run %d), after App %d's run %d, re-armed the head with nothing failed, and the record marks it as Dispatch's own: %s; %s",
+		statesDispatchVerification, statesVerificationAppID, own.id, statesOtherAppID, other.id, woken, rec)
+	r.noSettlerRequests(from)
+}
+
 func (r *statesProof) setCIServing(event bool) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -385,18 +435,7 @@ func (r *statesProof) reconcileMark() {
 		pull.number, head, unit.id, statesDispatchVerification, statesVerificationAppID, trusted.id, statesOtherAppID, statesDispatchVerification, untrusted.id,
 		statesMergeWindowCheck, statesWindowAppID, window.id)
 
-	ctx := context.Background()
-	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
-		tag, err := r.dispatchDB.Exec(ctx, `update pull_request_heads set event_at = now() - interval '1 hour'
-			where lower(repo) = lower($1) and number = $2 and head_sha = $3`, liveRepo, pull.number, head)
-		return err == nil && tag.RowsAffected() == 1
-	}) {
-		r.fail("head-known", "within %s Dispatch's pull_request_heads held no row of #%d at %.12s", statesWait, pull.number, head)
-	}
-	r.note("dated #%d's last event an hour back in Dispatch's pull_request_heads, past the reconcile's grace before it reads a head", pull.number)
-	if _, held := r.ciRecord(pull.number, head); held {
-		r.fail("no-listener-record", "UNKNOWN: the listener's record of #%d at %.12s exists before the reconcile ran, so the row cannot show what only the reconcile records", pull.number, head)
-	}
+	r.pastReconcileGrace(pull, head)
 
 	listed := time.Now()
 	r.setCIServing(false)
@@ -437,13 +476,64 @@ func (r *statesProof) reconcileMark() {
 	r.noSettlerRequests(from)
 }
 
-func (r *statesProof) postVerification(key, content string) (int, string) {
+func (r *statesProof) pastReconcileGrace(pull statesPull, head string) {
 	r.t.Helper()
-	body, err := json.Marshal(map[string]any{"name": "verification.md", "content": content})
+	ctx := context.Background()
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		tag, err := r.dispatchDB.Exec(ctx, `update pull_request_heads set event_at = now() - interval '1 hour'
+			where lower(repo) = lower($1) and number = $2 and head_sha = $3`, liveRepo, pull.number, head)
+		return err == nil && tag.RowsAffected() == 1
+	}) {
+		r.fail("head-known", "within %s Dispatch's pull_request_heads held no row of #%d at %.12s", statesWait, pull.number, head)
+	}
+	r.note("dated #%d's last event an hour back in Dispatch's pull_request_heads, past the reconcile's grace before it reads a head", pull.number)
+	if _, held := r.ciRecord(pull.number, head); held {
+		r.fail("no-listener-record", "UNKNOWN: the listener's record of #%d at %.12s exists before the reconcile ran, so the row cannot show what only the reconcile records", pull.number, head)
+	}
+}
+
+func (r *statesProof) reconcileRunning() {
+	issue := r.issues["reconcile-running"][0]
+	from := time.Now()
+	head := issue.head("opened")
+	unit := nextRun("completed", "success", time.Now().Add(-2*time.Minute))
+	running := ownRun(statesDispatchVerification, "in_progress", "", statesVerificationAppID, time.Now().Add(-time.Minute))
+	r.github.holds(head, unit, running)
+	pull := r.open(issue, head, time.Now())
+	r.note("opened #%d at %.12s; GitHub holds acme-unit's success (run %d) and Dispatch's %s run of App %d (run %d) in progress, and no check_run delivery of them reaches the listener",
+		pull.number, head, unit.id, statesDispatchVerification, statesVerificationAppID, running.id)
+	r.pastReconcileGrace(pull, head)
+
+	listed := time.Now()
+	r.setCIServing(false)
+	defer r.setCIServing(true)
+	r.note("selected legacy CI serving, which starts Dispatch's CI reconcile")
+	rec := r.awaitRecord(pull.number, head, "reconcile-records-running", "Dispatch's run in progress", func(rec statesRecord) bool {
+		check, held := rec.Checks[statesDispatchVerification]
+		return held && recordRunID(check) == strconv.FormatInt(running.id, 10)
+	})
+	own := rec.Checks[statesDispatchVerification]
+	if own.Status != "in_progress" || !own.Verification {
+		r.fail("reconcile-marks-running", "the reconcile recorded Dispatch's run %d as %s/%s, verification %t; want it in progress and marked as Dispatch's own: %s",
+			running.id, own.Status, own.Conclusion, own.Verification, rec)
+	}
+	r.note("Dispatch's CI reconcile recorded Dispatch's run %d in progress and marked it as Dispatch's own: %s", running.id, rec)
+	settled := r.awaitSettlement(pull.number, head, listed, "reconcile-running-holds-nothing", "the reconcile's record", holdsRun(running.id, ""))
+	if slices.Contains(settled.running, statesDispatchVerification) || slices.Contains(settled.failed, statesDispatchVerification) ||
+		slices.Contains(settled.failing, statesDispatchVerification) {
+		r.fail("reconcile-running-holds-nothing", "the settlement of the reconcile's record groups Dispatch's run in progress: %s", settled)
+	}
+	r.note("read back: the reconcile's record settled #%d at %.12s with Dispatch's run in progress in no group: %s", pull.number, head, settled)
+	r.noSettlerRequests(from)
+}
+
+func (r *statesProof) userCall(method, path string, body any) (int, string) {
+	r.t.Helper()
+	encoded, err := json.Marshal(body)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, r.dispatch.base+"/api/v1/issues/"+key+"/artifacts", bytes.NewReader(body))
+	request, err := http.NewRequest(method, r.dispatch.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -453,27 +543,82 @@ func (r *statesProof) postVerification(key, content string) (int, string) {
 	return status, string(answer)
 }
 
-func (r *statesProof) cyclic() {
+func (r *statesProof) postVerification(key, content string) (int, string) {
+	r.t.Helper()
+	return r.userCall(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md", "content": content})
+}
+
+func (r *statesProof) bareIssue(assertion, title string) string {
+	r.t.Helper()
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A check whose ci_check names an own check is refused",
-		"force": true, "repo": liveRepo}, http.StatusCreated, &created)
+	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title, "force": true, "repo": liveRepo}, http.StatusCreated, &created)
 	if created.Key == "" {
-		r.fail("cyclic-issue", "Dispatch created the cyclic row's issue with no key")
+		r.fail(assertion, "Dispatch created the issue %q with no key", title)
 	}
+	return created.Key
+}
+
+func (r *statesProof) cyclic() {
+	from := time.Now()
+	key := r.bareIssue("cyclic-issue", "A check whose ci_check names an own check is refused")
 	for _, name := range statesDispatchWritten {
-		status, answer := r.postVerification(created.Key, statesDoneCheck("k9", "before_merge", "", name))
+		status, answer := r.postVerification(key, statesDoneCheck("k9", "before_merge", "", name))
 		if status != http.StatusBadRequest || !strings.Contains(answer, "INVALID_CI_CHECK") {
 			r.fail("cyclic-refused", "Dispatch answered a Verification check whose ci_check names %q %d %s, want 400 INVALID_CI_CHECK", name, status, answer)
 		}
 		r.note("Dispatch refused a Verification check whose ci_check names %q: %d %s", name, status, strings.TrimSpace(answer))
 	}
-	status, answer := r.postVerification(created.Key, statesDoneCheck("k9", "before_merge", "", statesCIJob))
+	status, answer := r.postVerification(key, statesDoneCheck("k9", "before_merge", "", statesCIJob))
 	if status != http.StatusCreated {
 		r.fail("cyclic-control", "Dispatch answered the same document with ci_check %q %d %s, want 201, so the refusals above may not come from the names", statesCIJob, status, answer)
 	}
-	r.note("control: Dispatch took the same document with ci_check %q (%d) on %s", statesCIJob, status, created.Key)
+	r.note("control: Dispatch took the same document with ci_check %q (%d) on %s", statesCIJob, status, key)
+	r.noSettlerRequests(from)
+}
+
+func (r *statesProof) cyclicEdit() {
+	from := time.Now()
+	key := r.bareIssue("edit-issue", "An edit whose ci_check names an own check is refused")
+	status, answer := r.postVerification(key, statesDoneCheck("k9", "before_merge", "", statesCIJob))
+	var stored struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(answer), &stored) != nil || stored.Artifact.ID == "" {
+		r.fail("edit-stored", "Dispatch answered a Verification document whose k9 has ci_check %q %d %s, want 201 with the document's id", statesCIJob, status, answer)
+	}
+	r.note("stored %s's Verification document %s, whose k9 has ci_check %q", key, stored.Artifact.ID, statesCIJob)
+	refused := func(what string, status int, answer string) {
+		if status != http.StatusBadRequest || !strings.Contains(answer, "INVALID_CI_CHECK") {
+			r.fail("edit-refused", "Dispatch answered %s %d %s, want 400 INVALID_CI_CHECK", what, status, answer)
+		}
+		r.note("Dispatch refused %s: %d %s", what, status, strings.TrimSpace(answer))
+	}
+	taken := func(what string, status, want int, answer string) {
+		if status != want {
+			r.fail("edit-control", "Dispatch answered %s %d %s, want %d, so the refusal before it may not come from the name", what, status, answer, want)
+		}
+		r.note("control: Dispatch took %s (%d)", what, status)
+	}
+
+	status, answer = r.postVerification(key, statesDoneCheck("k9", "before_merge", "", statesDispatchVerification))
+	refused(fmt.Sprintf("a next version of the stored document whose k9 has ci_check %q", statesDispatchVerification), status, answer)
+	status, answer = r.postVerification(key, statesDoneCheck("k9", "before_merge", "", statesOtherCIJob))
+	taken(fmt.Sprintf("a next version whose k9 has ci_check %q", statesOtherCIJob), status, http.StatusCreated, answer)
+
+	insert := func(job string) (int, string) {
+		return r.userCall(http.MethodPost, "/api/v1/artifacts/"+stored.Artifact.ID+"/edits", map[string]any{
+			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": statesDoneCheck("k10", "before_merge", "", job)}},
+		})
+	}
+	status, answer = insert(statesDispatchVerification)
+	refused(fmt.Sprintf("an edit that inserts a check k10 whose ci_check names %q", statesDispatchVerification), status, answer)
+	status, answer = insert(statesOtherCIJob)
+	taken(fmt.Sprintf("an edit that inserts a check k10 whose ci_check names %q", statesOtherCIJob), status, http.StatusOK, answer)
+	r.noSettlerRequests(from)
 }
 
 func (r *statesProof) statusName() {
