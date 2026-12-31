@@ -110,7 +110,7 @@ func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string][]string, 
 			unheld[issue] = append(unheld[issue], at.root)
 		}
 		if need.newRoot && !covers(t.held[at.ownID], need.mode) {
-			unheld[issue] = append(unheld[issue], issue)
+			unheld[issue] = append(unheld[issue], at.root)
 		}
 		if len(unheld[issue]) == 0 {
 			t.read[issue] = struct{}{}
