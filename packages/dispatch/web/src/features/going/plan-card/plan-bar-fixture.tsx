@@ -268,7 +268,7 @@ export async function flush(): Promise<void> {
   await tick(200, 10);
 }
 
-const BOX_NAMES = /^(Search|Say what to change|Answer, or say what to change)$/u;
+const BOX_NAMES = /^(Search|Ask a follow-up|Say what to change|Answer)$/u;
 
 export function box(): HTMLTextAreaElement {
   const found = screen.getByRole("combobox", { name: BOX_NAMES });

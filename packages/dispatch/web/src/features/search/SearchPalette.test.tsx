@@ -2942,7 +2942,7 @@ test("the box says what it takes, and Shift+Enter writes a new line where Enter 
 
   try {
     const box = await searchFor(user, "astrolabe");
-    expect(box).toHaveAttribute("placeholder", "Search");
+    expect(box).toHaveAttribute("placeholder", "Search…");
     await user.keyboard("{Shift>}{Enter}{/Shift}diagram");
     expect(box.value).toBe("astrolabe\ndiagram");
     expect(screen.getByTestId("current-route").textContent).toBe("/");

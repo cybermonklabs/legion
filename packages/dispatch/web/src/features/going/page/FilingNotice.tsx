@@ -66,7 +66,7 @@ function Notice({
           : `Dispatch filed no issue: ${reason}`
         : undone
           ? `Filed ${issue} and closed it again.`
-          : filedWords(issue, filedTitle(run), leftOut(live.local.steps));
+          : filedWords(issue, filedTitle(run), leftOut(live.local.steps.map((step) => step.label)));
   useEffect(() => {
     if (said !== "") speak(said);
   }, [said, speak]);

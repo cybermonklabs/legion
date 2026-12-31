@@ -211,7 +211,7 @@ test("the steps fold to one line once the answer's words start, and a click open
     await give(bar, "run-1", "text", { text: FIRST });
     const shown = steps();
     if (shown === null) throw new Error("the card shows no steps");
-    const fold = within(shown).getByRole("button", { name: "2 steps" });
+    const fold = within(shown).getByRole("button", { name: "read 2 items" });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(shown.querySelector("ul")).toBeNull();
     expect(runView().querySelector("[data-plan-working]")).toBeNull();

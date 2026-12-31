@@ -75,8 +75,8 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     ]);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
-    expect(runView().textContent).toContain("Working…");
-    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(runView().textContent).toContain("Thinking… 0 s");
+    expect(box().placeholder).toBe("Ask a follow-up…");
     expect(screen.getByTestId("plan-run").compareDocumentPosition(box())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
@@ -100,7 +100,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     ]);
     expect(planRowElement(2).textContent).toContain("after 2");
     expect(within(runView()).getByRole("status").textContent).toBe("Plan: 3 changes on 2 issues");
-    expect(screen.queryByText("Working…")).toBeNull();
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
   } finally {
     bar.restore();
   }
@@ -267,7 +267,7 @@ test("a question puts Ask on top with answers and the first hit without them, an
   }
 });
 
-test("the card has a head with the request and its issue, a You bubble, folded steps and a Close", async () => {
+test("the card has a head with the request on one line, a You bubble, folded steps and a Close", async () => {
   const bar = openBar();
   try {
     await startRun(bar);
@@ -277,13 +277,12 @@ test("the card has a head with the request and its issue, a You bubble, folded s
     const head = document.querySelector("[data-plan-head]");
     if (head === null) throw new Error("the card has no head");
     expect(head.querySelector("h2")?.textContent).toBe(ASKED);
-    expect(head.querySelector("h2 span")?.className).toContain("line-clamp-2");
-    expect(head.querySelector("h2")?.className).toContain("md:flex");
+    expect(head.querySelector("h2")?.className.split(" ")).toContain("truncate");
     const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
     if (steps === null) throw new Error("the card shows no steps");
-    const fold = within(steps).getByRole("button", { name: "1 step" });
+    const fold = within(steps).getByRole("button", { name: "read 1 item, proposed a plan" });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(steps.querySelector("ul")).toBeNull();
     await bar.user.click(fold);
@@ -767,7 +766,7 @@ test("a question shows its sentence under the words, and the answer continues th
       expect.objectContaining({ continues: "run-1", line: "do", words: "DEMO-24" }),
     ]);
     expect(runView().textContent).toContain("DEMO-24");
-    expect(runView().textContent).toContain("Working…");
+    expect(runView().textContent).toContain("Thinking…");
   } finally {
     bar.restore();
   }
@@ -1050,24 +1049,26 @@ test("the request is the run's heading in its own words, and a moving mark shows
     expect(heading.className).not.toMatch(/font-(medium|semibold|bold)/u);
     expect(working()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     await give(bar, "run-1", "call", { label: "Read DEMO-15" });
-    expect(working()?.textContent).toBe("Working…");
+    expect(working()?.textContent).toBe("Thinking… 0 s");
     await showPlan(bar, changePlan(threeRows));
     expect(working()).toBeNull();
-    expect(runView().querySelector("[data-plan-steps] button")?.textContent).toBe("1 step");
+    expect(runView().querySelector("[data-plan-steps] button")?.textContent).toBe(
+      "read 1 item, proposed a plan"
+    );
     expect(within(runView()).getByRole("heading").textContent).toBe(ASKED);
   } finally {
     bar.restore();
   }
 });
 
-test("a step shows while it runs, with its seconds, and joins the done steps when it ends", async () => {
+test("a step shows while it runs, with the run's seconds, and joins the done steps when it ends", async () => {
   const bar = openBar();
   const running = () => runView().querySelector<HTMLElement>("[data-plan-step-running]");
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "running", step: 1 });
-    expect(running()?.textContent).toBe("Read DEMO-15…");
+    expect(running()?.textContent).toBe("Read DEMO-15… 0 s");
     expect(running()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(working()).toBeNull();
     await tick(5_000, 500);
@@ -1084,14 +1085,14 @@ test("a step shows while it runs, with its seconds, and joins the done steps whe
   }
 });
 
-test("the working line counts the seconds the run has worked", async () => {
+test("the Thinking line counts the seconds the run has worked from 0 s", async () => {
   const bar = openBar();
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
-    expect(working()?.textContent).toBe("Working…");
+    expect(working()?.textContent).toBe("Thinking… 0 s");
     await tick(3_000, 500);
-    expect(working()?.textContent).toBe("Working… 3 s");
+    expect(working()?.textContent).toBe("Thinking… 3 s");
   } finally {
     bar.restore();
   }
@@ -1388,8 +1389,8 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
   try {
     await startRun(bar, "close this");
     await ended("run-1", "Two are open: DEMO-15 and DEMO-16.");
-    expect(box().placeholder).toBe("Follow up, or say what to change…");
-    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+    expect(box().placeholder).toBe("Ask a follow-up…");
+    expect(screen.getByRole("combobox", { name: "Ask a follow-up" })).toBe(box());
   } finally {
     bar.restore();
   }
@@ -1401,10 +1402,36 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
     });
     asking.runs.set("run-1", { ...runOf(asking, "run-1"), state: "done" });
     await give(asking, "run-1", "end", { offers: [], state: "done" });
-    expect(box().placeholder).toBe("Answer, or say what to change…");
-    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+    expect(box().placeholder).toBe("Answer…");
+    expect(screen.getByRole("combobox", { name: "Answer" })).toBe(box());
   } finally {
     asking.restore();
+  }
+});
+
+test("an answer that only quotes a question asks for a follow-up, not an answer", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar, "close this");
+    await give(bar, "run-1", "reply", {
+      text: "DEMO-7 waits on one ask.\n\nThe ask “Saved per person?” is still open, and ben@example.com holds it.",
+    });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(box().placeholder).toBe("Ask a follow-up…");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("while a plan waits the box says what it takes: the change to make", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    expect(box().placeholder).toBe("Say what to change…");
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
   }
 });
 
@@ -1415,7 +1442,7 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
     await give(bar, "run-1", "reply", { text: "Which issue do you mean?" });
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect(box().placeholder).toBe("Answer, or say what to change…");
+    expect(box().placeholder).toBe("Answer…");
     const said = within(runView()).getByText("Which issue do you mean?", {
       selector: "p:not([role])",
     });

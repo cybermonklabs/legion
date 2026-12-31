@@ -28,6 +28,7 @@ type shownFrame struct {
 type fakeRun struct {
 	judged     []int
 	reads      map[string]string
+	cut        map[string]bool
 	statuses   map[string]int
 	yes        map[string]bool
 	written    []string
@@ -106,13 +107,13 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	}
 	if r.holding {
 		r.held = append(r.held, shownFrame{label, path})
-		return Read{Status: status, Body: []byte(body)}, nil
+		return Read{Status: status, Body: []byte(body), Cut: r.cut[path]}, nil
 	}
 	r.save(label, path)
 	if why, held := r.refused[path]; held {
 		return Read{Step: r.step, Unread: why}, nil
 	}
-	return Read{Step: r.step, Status: status, Body: []byte(body)}, nil
+	return Read{Step: r.step, Status: status, Body: []byte(body), Cut: r.cut[path]}, nil
 }
 
 func (r *fakeRun) GetEach(ctx context.Context, labels, paths []string) ([]Read, error) {
