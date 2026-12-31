@@ -10,6 +10,8 @@ use common::{Scratch, engine_program};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::Duration;
 
 /// What became of `a` and `b` in a run with these orders: `ran`, `kept` or `restored`.
 fn run(scratch: &Scratch, orders: &str) -> BTreeMap<String, String> {
@@ -153,6 +155,53 @@ fn a_unit_is_not_kept_where_a_link_on_its_way_was_turned_and_turned_back() {
         ],
         20,
     );
+}
+
+/// Takes away what is at this path, once anything is.
+fn takes(at: &std::path::Path) -> bool {
+    std::fs::remove_file(at).or_else(|_| std::fs::remove_dir_all(at)).is_ok()
+}
+
+/// Somebody outside the run takes away what `a` made, and `a` finds nothing there. From nothing it would find it. The control: with
+/// nobody who takes it away, `a` is kept.
+#[test]
+fn a_unit_that_misses_what_it_made_itself_is_not_kept() {
+    let cases = [
+        ("a write r/n mine", "a stat r/n", "r/n"),
+        ("a write r/m mine; a rename r/m r/n", "a stat r/n", "r/n"),
+        ("a symlink k r/n", "a stat r/n", "r/n"),
+        ("a mkdir r/n; a write r/n/f mine", "a stat r/n/f", "r/n"),
+        ("a mkdir r/m; a write r/m/f mine; a rename r/m r/n", "a stat r/n/f", "r/n/f"),
+    ];
+    let is_ran = |(makes, looks, gone): (&str, &str, &str)| {
+        let orders = format!("{makes}; nobody works; nobody works; {looks}; b stat r/k");
+        let scratch = project();
+        run(&scratch, &orders);
+        assert!(takes(&scratch.path("r/n")), "{orders}");
+        assert_eq!(run(&scratch, &orders)["a"], "kept", "the control: {orders}");
+        let (scratch, is_over) = (project(), AtomicBool::new(false));
+        let at = scratch.path(gone);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_over.load(SeqCst) && !takes(&at) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            run(&scratch, &orders);
+            is_over.store(true, SeqCst);
+        });
+        let had = saw(&scratch);
+        if had.last().is_none_or(|last| last != "entity not found") {
+            println!("not what this is about: {orders}: {had:?}");
+            return false;
+        }
+        takes(&scratch.path("r/n")); // all as before the run, so that only the gap can start it
+        assert_eq!(run(&scratch, &orders)["a"], "ran", "it is kept with what it does not see again: {orders}: {had:?}");
+        true
+    };
+    for case in cases {
+        assert!((0..20).any(|_| is_ran(case)), "it always found what it had made, so this shows nothing: {case:?}");
+    }
 }
 
 /// Both make a file and take it away while the other one is there. Side by side again they would race again, in each run. So the next run

@@ -1157,11 +1157,22 @@ fn age_ms(t: (i64, i64)) -> i64 {
 /// Whether whatever changes from now on gets a later time than this one of a file. The kernel gives files the time of its last
 /// tick, and `CLOCK_REALTIME_COARSE` is that clock.
 pub fn tick_is_over(t: (i64, i64)) -> bool {
-    let mut now: timespec = unsafe { std::mem::zeroed() };
-    unsafe { clock_gettime(CLOCK_REALTIME_COARSE, &mut now) };
     // As in `age_ms`: FAT has the longest steps, of two seconds.
     let end = if t.1 == 0 { t.0 + 2 } else { t.0 };
-    (now.tv_sec, now.tv_nsec) > (end, t.1)
+    file_tick() > (end, t.1)
+}
+
+/// The time that a file gets which changes now.
+pub fn file_tick() -> (i64, i64) {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_REALTIME_COARSE, &mut now) };
+    (now.tv_sec, now.tv_nsec)
+}
+
+/// Whether a file with this time can have got it since that tick.
+pub fn is_since(t: (i64, i64), tick: (i64, i64)) -> bool {
+    let end = if t.1 == 0 { t.0 + 2 } else { t.0 };
+    (end, t.1) >= tick
 }
 
 /// The same for what is at a path. Where the times may come from another clock, it has to be older than any tick on top of that.
