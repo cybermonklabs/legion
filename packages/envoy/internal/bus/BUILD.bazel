@@ -325,6 +325,7 @@ go_test(
         "owner_lookup_test.go",
         "privacy_answer_leader_test.go",
         "privacy_answer_test.go",
+        "private_projects_unopened_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
         "publish_cancel_reconnect_test.go",

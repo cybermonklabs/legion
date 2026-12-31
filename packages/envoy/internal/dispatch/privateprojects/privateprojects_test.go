@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -168,6 +169,42 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r.setVisibility(t, "PRIV", "public")
 	r.awaitKeys(t)
 	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project from the private-projects bucket", "project=PRIV")
+}
+
+func TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	r.writer(time.Hour, nil).pass(t.Context())
+	r.awaitKeys(t, "PRIV")
+	r.setVisibility(t, "PRIV", "public")
+	r.writer(time.Hour, nil).pass(t.Context())
+	r.awaitKeys(t)
+	unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
+	r.server = unread.URL()
+	r.bucket = r.connect(t, "beside an unread deletion")
+	r.writer(time.Hour, nil).pass(t.Context())
+	require.Contains(t, r.logs.Lines("wrote a project's entry"), "project=PRIV")
+}
+
+func TestARefusedEntryIsNamedOnceWhileItLasts(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	writer := &Writer{Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	for _, synced := range []envoybus.PrivateProjectsSync{
+		{Compared: true, Refused: []string{"PRIV"}},
+		{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}},
+		{},
+		{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}},
+		{Compared: true},
+		{Compared: true, Refused: []string{"PRIV"}},
+	} {
+		writer.logKeys(synced)
+	}
+	lines := logs.Lines("refused a write")
+	require.Equal(t, 2, strings.Count(lines, "key=PRIV"), lines)
+	require.Equal(t, 1, strings.Count(lines, "key="+envoybustest.PrivateProjectsSyncedKey), lines)
+	require.Equal(t, 3, strings.Count(lines, "level=WARN"), lines)
 }
 
 // A wake brings a switch to the bucket at once: with the timed pass an hour away, a project made

@@ -83,8 +83,6 @@ func DecodeSession(body []byte) (Session, error) {
 	return value, nil
 }
 
-// checkNotedLost reads the raw ranges, since encoding/json fills a short pair with 0 and drops the
-// surplus of a long one without an error.
 func checkNotedLost(raw json.RawMessage) error {
 	if raw == nil {
 		return nil

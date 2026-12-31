@@ -17,6 +17,8 @@ body: |-
   A read that a server without a leader answers first is asked again for up to a second.
   Dispatch writes the key of a private project again, over its own number, where the stream's leader
   lists it and cannot read it, so the listener and session mail can read the whole list again.
+  Dispatch also answers a deletion of such a key that it did not write itself: with its own deletion where the
+  project is public, and with the key again where the database does not have the project.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-8632
