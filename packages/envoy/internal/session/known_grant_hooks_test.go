@@ -297,15 +297,24 @@ func (c *countedOpening) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue
 	return c.JetStreamContext.CreateKeyValue(cfg)
 }
 
+func embeddedJetStream(v reflect.Value) reflect.Value {
+	for _, field := range reflect.VisibleFields(v.Type()) {
+		if field.Anonymous && field.Type.Kind() == reflect.Interface && field.Type.Implements(reflect.TypeFor[nats.JetStreamContext]()) {
+			return v.FieldByIndex(field.Index).Elem()
+		}
+	}
+	return reflect.Value{}
+}
+
 func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
 	t.Helper()
 	v := reflect.ValueOf(js)
 	for v.Kind() == reflect.Struct {
-		wrapped := v.FieldByName("JetStreamContext")
-		if wrapped.Kind() != reflect.Interface {
+		wrapped := embeddedJetStream(v)
+		if !wrapped.IsValid() {
 			t.Fatalf("%s embeds no JetStreamContext: no nats.go context to read the wait of", v.Type())
 		}
-		v = wrapped.Elem()
+		v = wrapped
 	}
 	var wait reflect.Value
 	if v.Kind() == reflect.Pointer && v.Type().Elem().PkgPath() == "github.com/nats-io/nats.go" && v.Type().Elem().Name() == "js" {
