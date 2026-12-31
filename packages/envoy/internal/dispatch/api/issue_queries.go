@@ -869,8 +869,7 @@ type issueReadParts struct {
 
 	blocks, openAsks, children, commentCount, conversationNodes, designGates, referencedByCount, pullRequest, approvalGate bool
 
-	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
-	planNeeds bool
+	planNeeds, planNeedLinks bool
 }
 
 type issueArtifactsRead int
@@ -883,7 +882,7 @@ const (
 )
 
 var everyIssueReadPart = issueReadParts{
-	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
 	commentCount: true, conversationNodes: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
@@ -913,9 +912,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return core.IssueDetail{}, err
 	}
 	read := core.IssueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
+		Issue: parts.issue, Blocks: parts.blocks,
 		Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, ConversationNodes: parts.conversationNodes, Children: parts.children, DesignGates: parts.designGates,
+		CommentCount: parts.commentCount, ConversationNodes: parts.conversationNodes, Children: issueChildrenForDetail(parts.children), DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
@@ -933,6 +932,21 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader.Resolve()
 	return read, nil
+}
+
+func issueChildrenForDetail(children []model.IssueChild) []core.IssueChild {
+	if children == nil {
+		return nil
+	}
+	rows := make([]core.IssueChild, len(children))
+	for index, child := range children {
+		rows[index] = core.IssueChild{
+			Key: child.Key, Title: child.Title, Status: child.Status,
+			SubtreeDone: child.SubtreeDone, SubtreeTotal: child.SubtreeTotal, ActiveAt: child.ActiveAt,
+			ExternalLinks: child.ExternalLinks, Needs: child.Needs, Blockers: child.Blockers, Claim: child.Claim,
+		}
+	}
+	return rows
 }
 
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
@@ -960,7 +974,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return err
 	})
 	switch {
-	case parts.blocks && !atCut:
+	case parts.blocks && parts.planNeedLinks && !atCut:
 		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.planNeeds).QueryRow(func(row pgx.Row) error {
 			var needs, neededBy []workflowstore.QualifiedNeedEdge
 			if err := row.Scan(&read.blocks, &needs, &neededBy); err != nil {
@@ -975,7 +989,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return nil
 		})
 	case parts.blocks:
-		first.Queue(issueBlocksStatementAtCut, key).QueryRow(func(row pgx.Row) error {
+		statement := issueBlocksStatement
+		if atCut {
+			statement = issueBlocksStatementAtCut
+		}
+		first.Queue(statement, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.blocks)
 		})
 	case parts.planNeeds && !atCut:
@@ -1078,7 +1096,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, err
 	}
 
-	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && !atCut); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && parts.planNeedLinks && !atCut); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
