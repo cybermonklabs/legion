@@ -296,6 +296,51 @@ stub_legion_tokens_apply() {
     die "up: kubectl could not apply Secret stub-legion-tokens"
 }
 
+ATTRIBUTION_ISSUE_GIVE_SQL="with given as (update issues set repo = null where key = (
+    select i.key from issues i join projects p on p.key = i.project_key
+    where i.project_key not in ('PROBEA', 'PROBEB') and i.parent_key is null and p.default_repo is null
+    order by i.project_key, i.number limit 1)
+  returning key) select key from given"
+ATTRIBUTION_STAGE_ISSUE_SQL="	with recursive subjects as (select key from issues), repo_chain as (
+		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
+		from subjects s join issues i on i.key = s.key
+		union all
+		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
+		from repo_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
+		where c.repo is null and c.depth < 32
+	), repo as (
+		select c.start as key,
+		       max(c.repo) as owned,
+		       bool_or(c.depth = 32 and c.repo is null and c.parent_key is not null) as too_deep
+		from repo_chain c
+		group by c.start
+	)
+	select i.key from issues i left join repo on repo.key = i.key
+	left join projects repo_default on repo_default.key = i.project_key
+	where not coalesce(repo.too_deep, false) and coalesce(repo.owned, repo_default.default_repo) is null and coalesce(i.project_key, '') not in ('PROBEA', 'PROBEB')
+	order by i.project_key, i.number
+	limit 1"
+
+attribution_issue_give() {
+  local kind issue
+  kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
+  [ "$kind" = seed ] || return 0
+  issue=$(psql_write dispatch "$ATTRIBUTION_ISSUE_GIVE_SQL") || die "copy: taking the repository from one issue of the seed's copy failed"
+  [[ $issue =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "copy: the seed's copy holds no issue whose repository can be taken ('$issue'), so a window on it would hold no attribution pass"
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.attribution_issue = $i' --arg i "$issue"
+  note "copy: $issue, the first issue by project and number that has no parent, names no repository from here on, so the pull requests the replay stages for it as its window opens move in one attribution pass"
+}
+
+attribution_issue_check() {
+  local issue given
+  given=$(state '.attribution_issue // empty')
+  issue=$(psql_at dispatch "$ATTRIBUTION_STAGE_ISSUE_SQL") || die "$1: reading the issue that the staged pull requests credit failed; no load was started"
+  [ -n "$issue" ] || die "$1: the copy holds no issue of no repository, so the run could stage no attribution pass; no load was started"
+  [ -z "$given" ] || [ "$issue" = "$given" ] || die "$1: loadgen would stage its pull requests for $issue, not for $given, the issue that the copy gave them; no load was started"
+  note "$1: loadgen stages its pull requests for $issue, an issue of no repository"
+}
+
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
   local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
@@ -303,6 +348,7 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
+  attribution_issue_give
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
