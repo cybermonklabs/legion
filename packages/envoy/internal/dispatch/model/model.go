@@ -84,9 +84,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
-
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
 // name a personal token. Scopes snapshots the credential's scopes that an approval reader
@@ -177,8 +174,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
