@@ -174,6 +174,7 @@ func (s *Server) discoverIssueChecks(
 			defer release()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
 			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
 		})

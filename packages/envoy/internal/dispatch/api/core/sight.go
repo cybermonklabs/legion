@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,6 +96,14 @@ func ListedCredential(ctx context.Context, caller string) access.Credential {
 func ViewerHidesRows(ctx context.Context) bool {
 	viewer, held := ViewerFrom(ctx)
 	return held && !access.SeesEveryRow(viewer)
+}
+
+func HeldStatement(ctx context.Context, every, held string, args ...any) (string, []any) {
+	viewer, named := ViewerFrom(ctx)
+	if !named || access.SeesEveryRow(viewer) {
+		return every, args
+	}
+	return held, append(args, access.VisibilityArgument(viewer))
 }
 
 func ProjectSeen(ctx context.Context) func(project string) bool {
@@ -412,6 +421,7 @@ var (
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
+	sightDefinitionQuery   = `select ` + DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
@@ -434,6 +444,15 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 		}
 	}
 	return code, message
+}
+
+func ReadSightDefinition(ctx context.Context, q Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
+		return false, false, nil
+	}
+	return ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
 }
 
 func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
@@ -475,4 +494,15 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
+}
+
+// ReadsRow reports whether the request's viewer may read the row that path names. While no project
+// is private, a full member may, whether or not the row exists.
+func (s *Server) ReadsRow(ctx context.Context, of ProjectPathForAPI, path PathValues) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return err == nil, err
+	}
+	_, reads, err := ReadSightRow(asof.WithoutCut(ctx), s.Deps.Store.Pool, of, path, viewer)
+	return reads, err
 }
