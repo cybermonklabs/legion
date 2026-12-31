@@ -73,7 +73,7 @@ func newOrigin(t *testing.T) *origin {
 		o.seen = append(o.seen, presented{method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"), proof: r.Header.Get("DPoP")})
 		o.mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "served "+r.Header.Get("Authorization")+"\n")
+		_, _ = io.WriteString(w, "served\n")
 	}))
 	t.Cleanup(o.server.Close)
 	return o
@@ -330,26 +330,23 @@ func TestADeviceLoginTradesForTheOriginWithAndWithoutASession(t *testing.T) {
 
 	t.Run("with a session", func(t *testing.T) {
 		const session = "e2e-device-session"
-		if err := o.get(t, env, ""); err != nil {
+		if err := o.get(t, env, session); err != nil {
 			t.Fatalf("the request: %v", err)
 		}
 		o.presentedOnce(t, rig, wantToken{session: session, person: rig.Operator, jkt: thumbprint})
 	})
 
 	t.Run("without a session", func(t *testing.T) {
-		if err := o.get(t, env.with("AGENT_SECRETS_SESSION", "e2e-env-session"), ""); err != nil {
+		if err := o.get(t, env, ""); err != nil {
 			t.Fatalf("the request: %v", err)
 		}
 		o.presentedOnce(t, rig, wantToken{session: "device-login-" + thumbprint[:12], person: rig.Operator, jkt: thumbprint})
 	})
 
 	t.Run("once the login is revoked", func(t *testing.T) {
-		const revoke = false
-		if revoke {
-			status, body := rig.UI(t, http.MethodPost, "/v1/launcher-credentials/"+login.credentialID+"/revoke-by-approver", map[string]any{"approver": rig.Operator})
-			if status != http.StatusOK {
-				t.Fatalf("revoke the machine login = %d %s, want 200", status, body)
-			}
+		status, body := rig.UI(t, http.MethodPost, "/v1/launcher-credentials/"+login.credentialID+"/revoke-by-approver", map[string]any{"approver": rig.Operator})
+		if status != http.StatusOK {
+			t.Fatalf("revoke the machine login = %d %s, want 200", status, body)
 		}
 		err := o.get(t, env, "e2e-device-session")
 		if err == nil {
@@ -405,8 +402,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 	t.Run("an entry that fixes no session, with a session", func(t *testing.T) {
 		const session = "e2e-pod-session"
 		registerPodSession(t, rig, pod, session, thumbprint)
-		other := newOrigin(t)
-		if err := other.get(t, env, session); err != nil {
+		if err := o.get(t, env, session); err != nil {
 			t.Fatalf("the request: %v", err)
 		}
 		o.presentedOnce(t, rig, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: thumbprint})
@@ -414,7 +410,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 
 	t.Run("an entry that fixes no session, without a session", func(t *testing.T) {
 		before := counter.trades.Load()
-		err := o.get(t, env.with("AGENT_SECRETS_MACHINE_TOKEN_FILE", writeSecretFile(t, "worker-token", rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString()))), "")
+		err := o.get(t, env, "")
 		var refused *cipherclient.RefusedError
 		if !errors.As(err, &refused) || refused.Status != http.StatusBadRequest || refused.Code != "invalid_request" || !cipherclient.IsFinalRefusal(err) {
 			t.Fatalf("the request with no session for an entry that fixes none ended with %v, want the broker's final 400 invalid_request", err)
@@ -430,8 +426,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 	t.Run("an entry that fixes a session, without a session", func(t *testing.T) {
 		fixed := env.with("AGENT_SECRETS_MACHINE_TOKEN_FILE",
 			writeSecretFile(t, "worker-token", rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString())))
-		_ = fixed
-		if err := o.get(t, env, ""); err != nil {
+		if err := o.get(t, fixed, ""); err != nil {
 			t.Fatalf("the request: %v", err)
 		}
 		o.presentedOnce(t, rig, wantToken{session: ciphertest.ExchangeSession, person: ciphertest.ExchangePerson, jkt: thumbprint})
@@ -478,8 +473,7 @@ func TestAPaneTradesForTheOriginUnderItsRegisteredSession(t *testing.T) {
 	env := pane.environment(t, rig)
 
 	t.Run("with its session", func(t *testing.T) {
-		otherDir, _, _ := writeKeyDir(t)
-		if err := o.get(t, env.with("AGENT_SECRETS_KEY_DIR", otherDir), pane.session); err != nil {
+		if err := o.get(t, env, pane.session); err != nil {
 			t.Fatalf("the request: %v", err)
 		}
 		o.presentedOnce(t, rig, wantToken{session: pane.session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, pane.key)})
@@ -487,7 +481,7 @@ func TestAPaneTradesForTheOriginUnderItsRegisteredSession(t *testing.T) {
 
 	t.Run("without a session", func(t *testing.T) {
 		before := counter.trades.Load()
-		err := o.get(t, env.with("AGENT_SECRETS_SESSION", pane.session), "")
+		err := o.get(t, env, "")
 		var refused *cipherclient.RefusedError
 		if !errors.As(err, &refused) || refused.Status != http.StatusBadRequest || refused.Code != "invalid_grant" || !cipherclient.IsFinalRefusal(err) {
 			t.Fatalf("the pane's request with no session ended with %v, want the broker's final 400 invalid_grant", err)
