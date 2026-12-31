@@ -238,23 +238,29 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	}
 }
 
-func TestAnUploadKeepsACommentBesideAnOldBlockThatHasItsOwnUploadedBlock(t *testing.T) {
+func TestAnOldBlockWithItsOwnUploadedBlockRefusesFromThreeQuartersOfTheWords(t *testing.T) {
 	t.Parallel()
-	const own, rival = "One two three four five six seven eight nine ten.", "Two two three four five six seven red."
-	const ownNow, rivalNow = "One two three four five six seven.", "Two two three four five six seven blue."
+	const uploadedOwn = "One two three four five six seven eight nine ten eleven."
+	const own = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty more."
+	const drawnOwn = "[One two three] four five six seven eight nine ten eleven."
+	const eight, eightNow = "Red blue green grey five six seven eight nine ten eleven.", "Rose blue green grey five six seven eight nine ten eleven."
+	const nine, nineNow = "Red blue green four five six seven eight nine ten eleven.", "Rose blue green four five six seven eight nine ten eleven."
+	live := func(rival string) string {
+		return "Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n"
+	}
+	next := func(rival string) string {
+		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nKept.\n\n" + rival + "End.\n"
+	}
+	want := func(place, rival string) string {
+		return "Start. | " + place + " | Another text. | Kept. | " + rival + "End."
+	}
 	for _, row := range []struct{ name, live, uploaded, want string }{
-		{"the rival is changed in its own place",
-			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
-			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\n" + rivalNow + "\n\nEnd.\n",
-			"Start. | [One two three] four five six seven. | Another text. | Kept. | " + rivalNow + " | End."},
-		{"the rival is unchanged",
-			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
-			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
-			"Start. | [One two three] four five six seven. | Another text. | Kept. | " + rival + " | End."},
-		{"no rival",
-			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\nEnd.\n",
-			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\nEnd.\n",
-			"Start. | [One two three] four five six seven. | Another text. | Kept. | End."},
+		{"8 of 12 words shared, changed in its own place", live(eight), next(eightNow + "\n\n"), want(drawnOwn, eightNow+" | ")},
+		{"8 of 12 words shared, unchanged", live(eight), next(eight + "\n\n"), want(drawnOwn, eight+" | ")},
+		{"9 of 12 words shared, changed in its own place", live(nine), next(nineNow + "\n\n"), want(uploadedOwn, nineNow+" | ")},
+		{"9 of 12 words shared, unchanged", live(nine), next(nine + "\n\n"), want(uploadedOwn, nine+" | ")},
+		{"8 of 12 words shared, with no uploaded block of its own", live(eight), next(""), want(uploadedOwn, "")},
+		{"no other block shares words", live("Nothing here."), next("Nothing here.\n\n"), want(drawnOwn, "Nothing here. | ")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := newOnePlaceDocument(t, newOnePlaceService(t), row.live, "One two three", onePlaceOpenComment)
