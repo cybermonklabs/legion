@@ -468,7 +468,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 	readController := func(t *testing.T) apitest.ControllerAPIRecord {
 		t.Helper()
-		read := rig.AsPerson(t, http.MethodGet, path, nil)
+		read := rig.AsPerson(t, http.MethodGet, apitest.ControllerReadPath(project), nil)
 		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
 		return apitest.ControllerAPIRecord(apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, read))
 	}
