@@ -31,7 +31,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
-  Artifact,
+  ArtifactV2,
   Ask,
   AskRead,
   ChangedReference,
@@ -178,7 +178,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+    ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
 
@@ -1196,7 +1196,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     { queryKey: ["project", event.project, "artifacts"] },
     {
       queryKey: ["artifact-ref"],
-      when: (data) => data === undefined || (data as Artifact).id === id,
+      when: (data) => data === undefined || (data as ArtifactV2).id === id,
     },
   ];
   if (

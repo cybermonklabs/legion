@@ -315,7 +315,10 @@ export type {
 } from "@legion/contracts";
 export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type ShownArtifact = Artifact | ArtifactV2;
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;

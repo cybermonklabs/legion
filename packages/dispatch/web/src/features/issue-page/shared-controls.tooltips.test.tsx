@@ -4,6 +4,7 @@ import { Button, IconButton } from "@legion/design/ui";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { documentRow } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
@@ -208,7 +209,7 @@ function answerDefaults(stalledSeen?: number): void {
   stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
-    id === specDocument.id ? specDocument : notes
+    documentRow(id === specDocument.id ? specDocument : notes)
   );
   stubs.getArtifactBlocks.mockResolvedValue([
     {

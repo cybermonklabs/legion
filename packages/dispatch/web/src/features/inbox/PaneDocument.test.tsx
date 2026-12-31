@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
@@ -33,7 +34,7 @@ let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => documentRow(spec(id)));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",

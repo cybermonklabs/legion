@@ -62,7 +62,7 @@ export function DeletedDocumentRoute({
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
-  const documents = useQuery<readonly (Artifact | ArtifactV2)[]>({
+  const documents = useQuery<readonly ArtifactV2[]>({
     queryKey:
       "issue" in owner
         ? ["artifacts", owner.issue, "include_deleted"]

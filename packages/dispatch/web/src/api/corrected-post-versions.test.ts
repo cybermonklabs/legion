@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
-import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
+import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails, Version } from "./types";
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const DOCUMENT = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
@@ -9,7 +9,7 @@ const WORDS = "zarquonversionbody";
 const NAMED_AFTER_THE_BODY = `Say it slower, ${WORDS}.`;
 const RENAMED = 'Accepted suggestion: "quick" → "slow"';
 
-function documentRead(more: Partial<Artifact> = {}): Artifact {
+function documentRead(): Artifact {
   return {
     created_at: "2026-11-19T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -32,7 +32,6 @@ function documentRead(more: Partial<Artifact> = {}): Artifact {
         summary: NAMED_AFTER_THE_BODY,
       },
     ],
-    ...more,
   } as Artifact;
 }
 
@@ -51,8 +50,8 @@ function deleteEvent(payload: Record<string, unknown> = {}): DispatchEvent {
   });
 }
 
-const versionNames = (document: Pick<Artifact, "versions"> | undefined) =>
-  document?.versions?.map((version) => version.summary);
+const versionNames = (versions: readonly Version[] | null | undefined) =>
+  versions?.map((version) => version.summary);
 
 test("a version a comment's delete renamed takes its new name in the issue's details, whose refetch fails", async () => {
   const issue = {
@@ -61,7 +60,7 @@ test("a version a comment's delete renamed takes its new name in the issue's det
     updated_at: "2026-11-19T01:00:00Z",
   } as unknown as IssueDetails;
   const read = await readAroundAFailedRefetch(["issue", "CORE-1"], issue, deleteEvent(), (cached) =>
-    versionNames(cached?.artifacts?.[0])
+    versionNames(cached?.artifacts?.[0]?.versions)
   );
   expect({ after: read.after, before: read.before }).toEqual({
     after: [null, RENAMED],
@@ -70,10 +69,10 @@ test("a version a comment's delete renamed takes its new name in the issue's det
   expect(read.kept).not.toContain(WORDS);
 });
 
-test("a version a comment's delete renamed takes its new name in the document's own read, whose refetch fails", async () => {
+test("a version a comment's delete renamed takes its new name in the document's version list, whose refetch fails", async () => {
   const read = await readAroundAFailedRefetch(
-    ["artifact", DOCUMENT],
-    documentRead(),
+    ["artifact", DOCUMENT, "every-version"],
+    documentRead().versions,
     deleteEvent(),
     versionNames
   );
@@ -84,21 +83,15 @@ test("a version a comment's delete renamed takes its new name in the document's 
   expect(read.kept).not.toContain(WORDS);
 });
 
-test("a version a comment's delete renamed takes its new name in a project document's read by its slug, whose refetch fails", async () => {
-  const project = documentRead({
-    issue_key: null,
-    name: "notes.md",
-    ref_key: "CORE/notes",
-    slug: "notes",
-  });
+test("a version a comment's delete renamed takes its new name in a project document's version list, whose refetch fails", async () => {
   const event = {
     ...deleteEvent({ artifact_id: DOCUMENT, issue_key: null }),
     artifact_id: DOCUMENT,
     issue_key: null,
   } as unknown as DispatchEvent;
   const read = await readAroundAFailedRefetch(
-    ["artifact-ref", "CORE/notes"],
-    project,
+    ["artifact", DOCUMENT, "every-version"],
+    documentRead().versions,
     event,
     versionNames
   );

@@ -86,10 +86,11 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
   ),
   artifact: ofKind("comment", (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
-      return withRenamedVersion(answer as Artifact, post);
-    }
     switch (queryKey[2]) {
+      case "every-version":
+        return queryKey[1] === post.renamedVersion?.artifact_id
+          ? markEach(answer as Version[], (version) => withRenamedSummary(version, post))
+          : undefined;
       case "comments":
         return markedComments(answer, post);
       case "asks":
@@ -98,7 +99,6 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
     }
   }),
-  "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
   comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentRead, post)),
   comments: ofKind("comment", markedComments),
   events: (answer, post) => {
@@ -180,6 +180,7 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
+  "artifact-ref": "a document's row by its address, which holds no version name; no comment",
   "artifact-reviews": "a document's review steps and who approved them",
   artifacts: "an issue's documents by name, which prints no version name (census C.15); no comment",
   broadcast:
@@ -593,11 +594,18 @@ function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
     return undefined;
   }
   const versions = markEach<Version>(document.versions, (version) =>
-    version.number === renamed.number && version.summary !== renamed.summary
-      ? { ...version, summary: renamed.summary }
-      : undefined
+    withRenamedSummary(version, post)
   );
   return versions === undefined ? undefined : { ...document, versions };
+}
+
+function withRenamedSummary(version: Version, post: CorrectedPost): Version | undefined {
+  const renamed = post.renamedVersion;
+  return renamed !== undefined &&
+    version.number === renamed.number &&
+    version.summary !== renamed.summary
+    ? { ...version, summary: renamed.summary }
+    : undefined;
 }
 
 function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueDetails | undefined {

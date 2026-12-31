@@ -11,6 +11,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { documentRow } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -98,7 +99,9 @@ function spyReads() {
     } as never),
     getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
     getMessage: spyOn(api, "getMessage").mockResolvedValue({} as never),
-    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
+    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue(
+      documentRow({} as never)
+    ),
     getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "doc-9",
       kind: "doc",
@@ -966,13 +969,20 @@ test("watchPicturePath reports an image's latest version and follows its summary
     (path) => reported.push(path)
   );
 
-  expect(reported).toEqual(["/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"]);
+  expect(reported).toEqual(["/api/v2/artifacts/shot/versions/2"]);
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 3));
-  await waitFor(() =>
-    expect(reported.at(-1)).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3")
-  );
+  await waitFor(() => expect(reported.at(-1)).toBe("/api/v2/artifacts/shot/versions/3"));
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("doc", 4));
   await waitFor(() => expect(reported.at(-1)).toBeUndefined());
+
+  const pinned: (string | undefined)[] = [];
+  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 4));
+  watchPicturePath(
+    queryClient,
+    { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 2 },
+    (path) => pinned.push(path)
+  )();
+  expect(pinned).toEqual(["/api/v2/artifacts/shot/versions/2"]);
 
   const query = queryClient
     .getQueryCache()
@@ -1045,7 +1055,7 @@ test("a mounted target follows issue, document, agent artifact and message route
     ],
   };
   const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation((_session, slug) =>
-    slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)
+    (slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)).then(documentRow)
   );
   const message: MessageRead = {
     message: {
@@ -1146,7 +1156,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       expect(shown()).toEqual({
         href: "/agents/ses-1/artifacts/face-png",
         missing: false,
-        picture: "/api/v1/agents/ses-1/artifacts/face-png/versions/7",
+        picture: "/api/v2/artifacts/picture-1/versions/7",
         refused: false,
         status: undefined,
         title: "face.png",
@@ -1169,9 +1179,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       )
     );
     expect(hook.result.current.target.title).toBe("face.png");
-    expect(hook.result.current.target.picture).toBe(
-      "/api/v1/agents/ses-1/artifacts/face-png/versions/7"
-    );
+    expect(hook.result.current.target.picture).toBe("/api/v2/artifacts/picture-1/versions/7");
 
     hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "old-png" } });
     expect(hook.result.current.target.picture).toBeUndefined();

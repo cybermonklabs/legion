@@ -8,6 +8,7 @@ import type {
   IssueCoverage,
   IssueReferences,
 } from "../api/types";
+import { pageOf, versionsHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
@@ -27,7 +28,10 @@ export function answerIssuePageReads(
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
+    versionsHandler(recordOf),
+    http.get("/api/v2/issues/:key/artifacts", ({ request }) =>
+      Response.json(pageOf([], request.url))
+    ),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],
@@ -43,7 +47,6 @@ export function answerIssuePageReads(
         node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
       } satisfies GraphReferences);
     }),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
       Response.json({
         markdown: "",
@@ -52,7 +55,7 @@ export function answerIssuePageReads(
         unsettled: true,
       } satisfies ArtifactText)
     ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
+    http.get("/api/v2/artifacts/:id/versions/:version", ({ params }) =>
       Response.json({
         authors: [],
         created_at: "2026-09-09T00:00:00Z",

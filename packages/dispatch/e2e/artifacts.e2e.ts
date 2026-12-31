@@ -27,6 +27,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { readsIssueDocument } from "./document-reads";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
@@ -503,7 +504,7 @@ async function seedRoleFile(
 }
 
 function versionPath(id: string, number: number): string {
-  return `/api/v1/artifacts/${id}/versions/${number}`;
+  return `/api/v2/artifacts/${id}/versions/${number}`;
 }
 
 async function openPlanVersion(
@@ -1074,14 +1075,16 @@ test("an image read leaves a mounted Conversation draft intact", async ({ page }
     contentType: "image/png",
     name: "diagram.png",
   });
-  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
   const release = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
-  await page.route(`**/api/v1${path}`, async (route) => {
-    requested.resolve();
-    await release.promise;
-    await route.continue();
-  });
+  await page.route(
+    (url) => readsIssueDocument(url, issue.key, artifact.slug),
+    async (route) => {
+      requested.resolve();
+      await release.promise;
+      await route.continue();
+    }
+  );
   await page.goto(`/issues/${issue.key}/conversation`);
   await page.getByLabel("Comment", { exact: true }).fill("Draft still here");
   await page.getByRole("tab", { name: "Artifacts 2" }).click();
@@ -1106,13 +1109,14 @@ test("an existing image whose artifact read fails can be retried", async ({ page
     name: "diagram.png",
   });
   const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
-  await page.route(`**/api/v1${path}`, (route) =>
+  const documentRead = (url: URL) => readsIssueDocument(url, issue.key, artifact.slug);
+  await page.route(documentRead, (route) =>
     route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
   );
   await page.goto(path);
   await expect(page.getByText("Could not load this artifact.")).toBeVisible();
   await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
-  await page.unroute(`**/api/v1${path}`);
+  await page.unroute(documentRead);
   await page
     .getByRole("tabpanel", { name: "Artifacts 2" })
     .getByRole("button", { name: "Retry" })

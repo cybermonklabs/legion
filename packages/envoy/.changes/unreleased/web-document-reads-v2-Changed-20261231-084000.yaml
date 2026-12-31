@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's web app reads documents, their versions, reviews, comments, asks and document lists
+  from `/api/v2`. What a person sees stays the same. The page of an issue's document sends one more
+  request, because a `/api/v2` document does not carry its list of versions.
+time: 2026-12-31T08:40:00Z
+custom:
+    Issue: INFRA-10464

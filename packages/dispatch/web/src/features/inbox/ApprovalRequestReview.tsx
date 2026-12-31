@@ -2,7 +2,14 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type {
+  ArtifactV2,
+  Ask,
+  AskApproval,
+  AskApprovalDocument,
+  InboxRow,
+  ShownArtifact,
+} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -148,11 +155,15 @@ function invalidateRequestDocuments(
   }
 }
 
-function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
+function invalidateRequestReviewReads(
+  queryClient: QueryClient,
+  ask: Ask,
+  lead: ShownArtifact
+): void {
   const keys = ownerReadKeys(ask);
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
-      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      queryClient.getQueryData<ArtifactV2>(["artifact", id]) ??
       (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
     keys.push(...reviewReadKeys(document));
   }
@@ -172,7 +183,7 @@ export function ApprovalRequestReview({
   documents,
   onAnswered,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   onAnswered: (askId: string) => void;

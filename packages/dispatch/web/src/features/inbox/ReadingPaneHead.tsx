@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 
 import type {
   ApprovalGateLine,
-  Artifact,
   AskBlockArtifact,
   InboxRow,
   MyReplyRow,
+  ShownArtifact,
 } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
 import { approvalPillClassName } from "../../components/Pill";
@@ -154,7 +154,7 @@ export interface HeadReviews {
 export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
 
 export interface ReadingPaneHeadProps {
-  artifact: Artifact | undefined;
+  artifact: ShownArtifact | undefined;
   ask: InboxRow;
   onAnswered: (askId: string) => void;
   onNextChange: (() => void) | undefined;

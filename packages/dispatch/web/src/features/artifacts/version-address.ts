@@ -1,8 +1,13 @@
+import { routeUrl } from "../../api/paths";
+
 export function artifactVersionUrl(
   artifactID: string,
   version: number,
   options: { download?: boolean } = {}
 ): string {
-  const url = `/api/v1/artifacts/${encodeURIComponent(artifactID)}/versions/${version}`;
-  return options.download === true ? `${url}?download=true` : url;
+  return routeUrl(
+    "/api/v2/artifacts/{id}/versions/{number}",
+    { id: artifactID, number: version },
+    options.download === true ? { download: true } : undefined
+  );
 }

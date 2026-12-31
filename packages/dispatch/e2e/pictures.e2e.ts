@@ -13,9 +13,10 @@ import {
   createProject,
   dashboardOrigin,
   editArtifact,
-  getArtifact,
   getIssueArtifactText,
+  listArtifactVersions,
 } from "./api";
+import { versionPath } from "./document-reads";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
@@ -62,6 +63,11 @@ async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
   return response;
 }
 
+async function storedPicture(answer: Promise<Response>): Promise<string> {
+  const { artifact } = (await (await expectSucceeded(answer)).json()) as ArtifactUploadResponse;
+  return versionPath(artifact.id, 1);
+}
+
 test("a picture pasted into an issue message shows inline in the conversation", async ({
   browser,
 }) => {
@@ -77,7 +83,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
 
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(`The broken layout: ${syntax}`);
 
@@ -92,10 +98,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
-    await expectDrawn(
-      link.locator("img"),
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expectDrawn(link.locator("img"), src);
 
     await link.click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -125,7 +128,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
 
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(answer, "screen.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![screen.png](dispatch://${issue.key}/artifact/screen-png@v1)`;
     await expect(answer).toHaveValue(syntax);
 
@@ -139,7 +142,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     const picture = page
       .locator("#issue-conversation-panel")
       .getByRole("img", { name: "screen.png" });
-    await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
+    await expectDrawn(picture, src);
   } finally {
     await alice.close();
   }
@@ -167,7 +170,7 @@ test("a picture pasted into a direct message on the Agents page shows inline and
 
     const uploaded = posted(page, `/api/v1/agents/${planner.session_id}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://agent/${planner.session_id}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(syntax);
 
@@ -177,17 +180,10 @@ test("a picture pasted into a direct message on the Agents page shows inline and
 
     const conversation = row.getByRole("list", { name: "Conversation with Planner" });
     const picture = conversation.getByRole("img", { name: "shot.png" });
-    await expectDrawn(
-      picture,
-      `/api/v1/agents/${planner.session_id}/artifacts/shot-png/versions/1`
-    );
+    await expectDrawn(picture, src);
 
     await picture.click();
-    const lightbox = await expectFullSize(
-      page,
-      "shot.png",
-      `/api/v1/agents/${planner.session_id}/artifacts/shot-png/versions/1`
-    );
+    const lightbox = await expectFullSize(page, "shot.png", src);
     await lightbox.click();
     await expect(lightbox).toHaveCount(0);
     await expect(page).not.toHaveURL(/\/artifacts\//);
@@ -214,7 +210,6 @@ test("a picture written into a spec draws in the editor and in a past version, w
     title: "Pictures in specs",
   });
   const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
-  const src = `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -224,7 +219,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
       .getByRole("textbox", { name: "Comment" });
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     await expect(field).toHaveValue(syntax);
     const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
@@ -246,9 +241,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     );
     const newestVersion = async () =>
       Math.max(
-        ...((await getArtifact(issue.primary_artifact_id)).versions ?? []).map(
-          ({ number }) => number
-        )
+        ...(await listArtifactVersions(issue.primary_artifact_id)).map(({ number }) => number)
       );
     await expect.poll(newestVersion).toBeGreaterThan(1);
     const pictured = await newestVersion();
@@ -379,7 +372,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const pictureSlug = ((await upload.json()) as ArtifactUploadResponse).artifact.slug;
+    const { id: pictureId, slug: pictureSlug } = ((await upload.json()) as ArtifactUploadResponse)
+      .artifact;
     const design = await createIssueArtifact(issue.key, {
       content: "# Design\n\nThe long-named design.\n",
       name: `${"design ".repeat(372)}.md`,
@@ -403,7 +397,7 @@ test("a long-named picture in a comment draws, its link to a long-named document
     const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
     await thread.getByRole("button", { name: "Expand thread" }).click();
 
-    const src = `/api/v1/issues/${issue.key}/artifacts/${pictureSlug}/versions/1`;
+    const src = versionPath(pictureId, 1);
     const shot = thread.getByRole("img", { name: "shot" });
     await expect(shot).toHaveAttribute("src", src);
     await expectDrawn(shot, src);

@@ -20,7 +20,6 @@ import { useContext } from "react";
 import {
   ApiError,
   api,
-  artifactVersionPath,
   isArtifactDeleted,
   isNoRoute,
   isNotOfferedYet,
@@ -37,10 +36,8 @@ import {
 import { owesRefresh } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
-  Artifact,
   ArtifactText,
   ArtifactVersionContent,
-  ArtifactWithTrees,
   AskRead,
   CommentRead,
   DisplayTree,
@@ -50,7 +47,9 @@ import type {
   IssueReferenceSummaryDocument,
   MessageRead,
   ReferenceQuestions,
+  ShownArtifact,
 } from "../../api/types";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
@@ -311,7 +310,7 @@ export const messageQuery = (key: string | undefined, id: string | undefined) =>
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
-    queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
+    queryFn: (): Promise<ShownArtifact> => api.getAgentArtifact(session ?? "", slug ?? ""),
     ...singleRead(
       "/api/v1/agents/{session_id}/artifacts/{slug}",
       { session_id: session, slug },
@@ -461,11 +460,14 @@ export type ReferenceArtifact = Pick<
   "id" | "kind" | "latest_version" | "name"
 >;
 
-function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
+function agentReferenceArtifact(artifact: ShownArtifact): ReferenceArtifact {
   return {
     id: artifact.id,
     kind: artifact.kind,
-    latest_version: (artifact.versions ?? []).at(-1)?.number ?? null,
+    latest_version:
+      "latest_version" in artifact
+        ? artifact.latest_version
+        : ((artifact.versions ?? []).at(-1)?.number ?? null),
     name: artifact.name,
   };
 }
@@ -489,7 +491,7 @@ type FourSlotQueryTypes = {
     key: FourSlotQueryKey;
   };
   sessionArtifact: {
-    raw: ArtifactWithTrees;
+    raw: ShownArtifact;
     data: ReferenceArtifact;
     key: FourSlotQueryKey;
   };
@@ -1210,12 +1212,12 @@ export function useReferenceLabel(
 
 function picturePath(
   named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
+  artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
   const version = named.version ?? artifact?.latest_version;
   return artifact?.kind !== "image" || !version
     ? undefined
-    : artifactVersionPath(named.owner, named.slug, version);
+    : artifactVersionUrl(artifact.id, version);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

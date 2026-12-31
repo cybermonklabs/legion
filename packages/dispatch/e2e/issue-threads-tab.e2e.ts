@@ -2402,7 +2402,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    const documentRead = new RegExp(`/api/v[12]/artifacts/${artifact}`, "u");
     await page.route(documentRead, (route) =>
       route.request().method() === "GET"
         ? route.fulfill({ json: { error: "not found" }, status: 404 })

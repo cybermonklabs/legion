@@ -140,7 +140,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await holdReadMarks(page);
     const reads: string[] = [];
     page.on("request", (request) => {
-      const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
+      const { pathname, search } = new URL(request.url());
+      const read = /^\/api\/v2\/artifacts\/([^/?]+)$/.exec(pathname + search);
       if (request.method() === "GET" && read !== null) reads.push(read[1] ?? "");
     });
     const readsOf = (id: string) => reads.filter((read) => read === id).length;

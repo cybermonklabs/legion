@@ -4,12 +4,12 @@ import type { IssueSummary, IssueSummaryPage } from "./types";
 
 export const ISSUE_PAGE_ROWS = 200;
 
-const ISSUE_PAGES_IN_FLIGHT = 4;
+const PAGES_IN_FLIGHT = 4;
 let pagesOut = 0;
 const waiting: (() => void)[] = [];
 
-async function withPageSlot(read: () => Promise<IssueSummaryPage>): Promise<IssueSummaryPage> {
-  if (pagesOut < ISSUE_PAGES_IN_FLIGHT) {
+export async function withPageSlot<P>(read: () => Promise<P>): Promise<P> {
+  if (pagesOut < PAGES_IN_FLIGHT) {
     pagesOut += 1;
   } else {
     const place = Promise.withResolvers<void>();

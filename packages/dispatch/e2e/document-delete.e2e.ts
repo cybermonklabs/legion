@@ -87,7 +87,7 @@ test("an untouched document of an open issue is deleted from its page, which say
     code: "404 ARTIFACT_TEXT_NOT_FOUND",
     said: REMOVED_TEXT,
   });
-  expect((await answerOf(await page.request.get(`${origin}/api/v1/artifacts/${id}`))).code).toBe(
+  expect((await answerOf(await page.request.get(`${origin}/api/v2/artifacts/${id}`))).code).toBe(
     "404 ARTIFACT_NOT_FOUND"
   );
   expect((await listIssueArtifacts(issue.key)).map((artifact) => artifact.id)).not.toContain(id);

@@ -2,9 +2,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { documentRow, pageOf } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Artifact, ArtifactVersionContent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -50,7 +53,20 @@ const artifact = {
   ],
 } satisfies Artifact;
 
+function answerVersions(target: Artifact) {
+  answerRequests(
+    http.get(`/api/v2/artifacts/${target.id}/versions`, ({ request }) =>
+      Response.json(pageOf(target.versions ?? [], request.url))
+    )
+  );
+}
+
 function renderDetails(target: Artifact) {
+  answerVersions(target);
+  return mountDetails(target);
+}
+
+function mountDetails(target: Artifact) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -88,16 +104,18 @@ async function pickCompared(user: UserEvent, side: string, version: string): Pro
 
 test("ArtifactDetails compares selected blob versions side by side", async () => {
   const user = userEvent.setup();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
-    ...artifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...artifact,
+    })
+  );
   const getReferences = noReferences(artifact);
 
   try {
     const view = renderDetails(artifact);
 
     expect(screen.queryByLabelText("Compare diagram.png from")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    await user.click(await screen.findByRole("button", { name: "Show comparison" }));
     await pickCompared(user, "Compare diagram.png from", "Version 1");
     await pickCompared(user, "Compare diagram.png to", "Version 2");
 
@@ -123,7 +141,7 @@ test("the compare's From and To lists each hold a text box that narrows their ve
   const view = renderDetails(artifact);
 
   try {
-    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    await user.click(await screen.findByRole("button", { name: "Show comparison" }));
     const sides = [
       { side: "Compare diagram.png from", word: "2", kept: "Version 2", gone: "Version 1" },
       { side: "Compare diagram.png to", word: "1", kept: "Version 1", gone: "Version 2" },
@@ -174,7 +192,7 @@ test("ArtifactDetails names each document version's stored size", async () => {
   const getReferences = noReferences(doc);
   const view = renderDetails(doc);
   try {
-    await user.click(screen.getByRole("button", { name: "Show all versions" }));
+    await user.click(await screen.findByRole("button", { name: "Show all versions" }));
     const versions = screen.getByRole("region", { name: "Versions for spec.md" });
     expect(versions.textContent).toContain("512 B");
     expect(versions.textContent).toContain("1023.9 KB");
@@ -331,7 +349,7 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
       ({ mime: _mime, sha256: _sha256, size: _size, ...version }) => version
     ),
   };
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(doc);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(doc));
   const getReferences = noReferences(doc);
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_id, version) => ({
@@ -350,7 +368,7 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
     expect(getArtifactVersion).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Compare spec.md from")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    await user.click(await screen.findByRole("button", { name: "Show comparison" }));
     expect(await screen.findByLabelText("Compare spec.md from")).not.toBeNull();
     await screen.findByText("After", { exact: false });
     expect(getArtifactVersion).toHaveBeenCalledTimes(2);
@@ -399,7 +417,7 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
 
   try {
     const view = renderDetails(doc);
-    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    await user.click(await screen.findByRole("button", { name: "Show comparison" }));
     expect(await screen.findByTestId("change-view")).toHaveTextContent("After");
 
     await pickCompared(user, "Compare plan.md from", "Version 1");
@@ -457,6 +475,36 @@ test("ArtifactDetails encodes an author-set block id in the source deep link", a
     expect(source.getAttribute("href")).toContain("#b-two%20words%25");
     view.unmount();
   } finally {
+    getReferences.mockRestore();
+  }
+});
+
+test("ArtifactDetails says its versions are loading, then that they failed, and Retry reads them", async () => {
+  const user = userEvent.setup();
+  const getReferences = noReferences(artifact);
+  const answer = Promise.withResolvers<void>();
+  answerRequests(
+    http.get(`/api/v2/artifacts/${artifact.id}/versions`, async () => {
+      await answer.promise;
+      return Response.json({ code: "INVALID", error: "refused" }, { status: 400 });
+    })
+  );
+  const view = mountDetails(artifact);
+
+  try {
+    const versions = screen.getByRole("region", { name: "Versions for diagram.png" });
+    expect(within(versions).getByRole("status")).toHaveTextContent("Loading versions…");
+    expect(versions).not.toHaveTextContent("No named versions yet.");
+
+    await act(async () => answer.resolve());
+    expect(await within(versions).findByText("Could not load the versions.")).toBeInTheDocument();
+    expect(versions).not.toHaveTextContent("No named versions yet.");
+
+    answerVersions(artifact);
+    await user.click(within(versions).getByRole("button", { name: "Retry" }));
+    expect(await within(versions).findByText("No named versions yet.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
     getReferences.mockRestore();
   }
 });

@@ -181,7 +181,11 @@ interface DocumentRead {
 }
 
 async function readDocumentOnA(open: OpenDocument, part: DocumentPart): Promise<DocumentRead> {
-  const answer = await fetch(new URL(`/api/v1/artifacts/${open.id}/${part}`, baseUrl), {
+  const path =
+    part === "text"
+      ? `/api/v1/artifacts/${open.id}/text`
+      : `/api/v2/artifacts/${open.id}?include=blocks`;
+  const answer = await fetch(new URL(path, baseUrl), {
     headers: { ...(await userHeaders("alice", "a")), ...pinnedTo("a") },
   });
   const body = await answer.clone().text();

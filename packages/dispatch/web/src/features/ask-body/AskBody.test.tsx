@@ -3,10 +3,11 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { precedes } from "../../__tests__/document-order";
+import { pictureReads } from "../../__tests__/document-rows";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import {
   answerAskAnswers,
   answerAskHandOns,
@@ -79,6 +80,7 @@ const NO_TOOLTIPS: PageWords = {
 };
 
 test("the question is drawn whole, with its picture", async () => {
+  answerRequests(...pictureReads("rollout-png"));
   const view = draw(
     <Body
       ask={openAsk({

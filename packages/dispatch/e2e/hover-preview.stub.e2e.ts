@@ -31,7 +31,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/6463c186-ffff-4aa0-b3e0-78c757874301/blocks",
+    request: "GET //stub/api/v2/artifacts/6463c186-ffff-4aa0-b3e0-78c757874301?include=blocks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {

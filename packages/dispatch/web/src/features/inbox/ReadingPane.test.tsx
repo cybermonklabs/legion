@@ -7,9 +7,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -151,7 +151,7 @@ function seedDocument(
   artifact: Artifact,
   versions: Readonly<Record<number, string>> = {}
 ): void {
-  client.setQueryData(["artifact", artifact.id], artifact);
+  client.setQueryData(["artifact", artifact.id], documentRow(artifact));
   client.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "",
     version: null,
@@ -874,7 +874,7 @@ function expectUnknownSecondDocument(menu: HTMLElement): void {
 
 test("on a phone the item shows no approval state until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, menu, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -947,7 +947,7 @@ test("on a phone the item shows no approval state while the second document is s
     approval: { carries_version: null, latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
@@ -975,7 +975,7 @@ test("on a phone the item shows no approval state while the second document is s
 
 test("on a phone the item names the waiting lead document while the second is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
@@ -1092,7 +1092,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
   const spec = Promise.withResolvers<Artifact>();
   const verification = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation((id) =>
-    id === "artifact-1" ? spec.promise : verification.promise
+    (id === "artifact-1" ? spec.promise : verification.promise).then(documentRow)
   );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")

@@ -34,7 +34,7 @@ function inboxAt(askId: string): string {
 }
 
 function documentRead(artifactId: string): RegExp {
-  return new RegExp(`/api/v1/artifacts/${artifactId}$`, "u");
+  return new RegExp(`/api/v2/artifacts/${artifactId}$`, "u");
 }
 
 const WORDS_BEFORE = "The retry budget is three attempts per lease.";
@@ -231,7 +231,7 @@ test("an approval whose document cannot be read falls back to the card, which dr
     const pane = inboxPane(page);
 
     let refused = 0;
-    await page.route(`**/api/v1/artifacts/${seed.artifactId}`, async (route) => {
+    await page.route(`**/api/v2/artifacts/${seed.artifactId}`, async (route) => {
       refused += 1;
       await route.fulfill({
         body: JSON.stringify({

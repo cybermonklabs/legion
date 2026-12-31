@@ -29,6 +29,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { pageOf } from "./document-rows";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -1370,7 +1371,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
+    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
   ]);
 });
 
@@ -1437,11 +1438,12 @@ test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/sea
   ]);
 });
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
-  const stub = stubFetch((request) =>
-    request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
-      ? Response.json([])
-      : Response.json({})
-  );
+  const row = { blocks: [], id: "artifact-1", slug: "design-notes" };
+  const stub = stubFetch((request) => {
+    if (request.path.includes("slug=")) return Response.json(pageOf([row], request.path));
+    if (request.path.endsWith("?include=blocks")) return Response.json(row);
+    return Response.json(request.init?.method === undefined ? pageOf([], request.path) : {});
+  });
   const api = createApiClient(stub.fetch);
 
   await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 0 });
@@ -1472,14 +1474,14 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
-    ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
+    ["GET", "/api/v2/projects/CORE/artifacts?include_deleted=true&issue=none&slug=design-notes"],
+    ["GET", "/api/v2/projects/CORE/artifacts?include_deleted=true&issue=none&slug=design+notes.md"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
-    ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
+    ["GET", "/api/v2/artifacts/artifact-1/asks?limit=200&offset=0&state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
-    ["GET", "/api/v1/artifacts/artifact-1/comments"],
+    ["GET", "/api/v2/artifacts/artifact-1/comments?limit=200&offset=0"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
-    ["GET", "/api/v1/artifacts/artifact-1/blocks"],
+    ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
   expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
@@ -1489,7 +1491,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
 });
 
 test("API client reads an owner's deleted documents and deletes a document", async () => {
-  const stub = stubFetch(() => Response.json({}));
+  const stub = stubFetch((request) => Response.json(pageOf([], request.path)));
   const api = createApiClient(stub.fetch);
 
   await api.listArtifacts("CORE-1");
@@ -1497,14 +1499,16 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/issues/CORE-1/artifacts"],
-    ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
+    ["GET", "/api/v2/issues/CORE-1/artifacts?limit=200&offset=0"],
+    ["GET", "/api/v2/issues/CORE-1/artifacts?include_deleted=true&limit=200&offset=0"],
     ["DELETE", "/api/v1/artifacts/artifact-1"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
-  const stub = stubFetch(() => Response.json({}));
+  const stub = stubFetch((request) =>
+    Response.json(pageOf([{ id: "artifact-1", slug: "shot-png" }], request.path))
+  );
   const api = createApiClient(stub.fetch);
 
   await api.uploadArtifact(
@@ -1516,7 +1520,7 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
-    ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+    ["GET", "/api/v2/agents/ses%2F1/artifacts?slug=shot-png"],
   ]);
 });
 
@@ -1813,6 +1817,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
+    if (request.path.startsWith("/api/v2/") && request.path.includes("offset=")) {
+      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
@@ -1933,15 +1940,15 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues/CORE-1/messages"],
     ["POST", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/agents/planner-session/messages"],
-    ["GET", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v2/issues/CORE-1/artifacts?limit=200&offset=0"],
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
-    ["GET", "/api/v1/artifacts/artifact-1"],
+    ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
-    ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
+    ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v1/artifacts/artifact-1/versions"],
-    ["GET", "/api/v1/artifacts/artifact-1/reviews"],
+    ["GET", "/api/v2/artifacts/artifact-1/reviews?limit=200&offset=0"],
     ["POST", "/api/v1/artifacts/artifact-1/reviews"],
     ["GET", "/api/v1/me/state"],
     ["PUT", "/api/v1/me/issues/CORE-1/state"],

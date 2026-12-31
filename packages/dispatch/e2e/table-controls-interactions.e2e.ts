@@ -19,8 +19,8 @@ import {
   createPriority,
   createProject,
   editArtifact,
-  getArtifact,
   getMyState,
+  listArtifactVersions,
   patchIssue,
   putIssueState,
   putProjectDefaultRepository,
@@ -1889,7 +1889,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
           { as: "agent" }
         );
         await expect
-          .poll(async () => ((await getArtifact(id)).versions ?? []).length)
+          .poll(async () => (await listArtifactVersions(id)).length)
           .toBeGreaterThanOrEqual(2);
       }
       return { ...seed, documented: documented.key };

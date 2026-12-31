@@ -174,7 +174,6 @@ function serve(store: Store): void {
   );
   answerRequests(
     artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],

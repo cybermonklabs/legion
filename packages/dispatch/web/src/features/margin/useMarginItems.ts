@@ -10,13 +10,13 @@ import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
   Anchor,
-  Artifact,
   Ask,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
+  ShownArtifact,
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -347,7 +347,7 @@ async function readIssueMarginComments(
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: Artifact | undefined,
+  visibleArtifact: ShownArtifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,

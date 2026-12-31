@@ -12,10 +12,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
+import { pictureReads } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { shortCommit } from "../../../lib/commits";
@@ -593,6 +594,7 @@ test("a statement that a child's check covers draws one line of the checks drawn
 });
 
 test("a check's facts open where the reader's focus is: when as words, the run as a command", async () => {
+  answerRequests(...pictureReads("screenshot-png"));
   const user = userEvent.setup();
   const shot = "dispatch://CORE-1/artifact/screenshot-png@v1";
   const seeded = check({
@@ -623,7 +625,9 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(
       view.container.querySelectorAll(`[aria-label="${CONTROL_LABELS.copy_command}"]`).length
     ).toBe(commands.length);
-    expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0)
+    );
 
     act(() => words?.blur());
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);

@@ -997,7 +997,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await expect(row).toBeVisible();
     const documentRead = await holdFirstRequest(
       page,
-      new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
+      new RegExp(`/api/v2/artifacts/${documentId}$`),
       { method: "GET" }
     );
     const textRead = page.waitForResponse((response) =>

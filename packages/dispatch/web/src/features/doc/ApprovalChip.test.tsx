@@ -4,6 +4,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -251,8 +252,8 @@ test("Approve hands the focus on once its write lands", async () => {
   const save = Promise.withResolvers<void>();
   const reread = Promise.withResolvers<Artifact>();
   const read = spyOn(api, "getArtifact")
-    .mockResolvedValueOnce(awaiting)
-    .mockReturnValue(reread.promise);
+    .mockResolvedValueOnce(documentRow(awaiting))
+    .mockReturnValue(reread.promise.then(documentRow));
   const review = answerArtifactReviews().mockImplementation(async () => {
     await save.promise;
     return {} as ArtifactReview;
@@ -1195,8 +1196,8 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
   const save = Promise.withResolvers<ArtifactReview>();
   const review = answerArtifactReviews().mockReturnValue(save.promise);
   const read = spyOn(api, "getArtifact")
-    .mockResolvedValueOnce(awaiting)
-    .mockResolvedValue(approved);
+    .mockResolvedValueOnce(documentRow(awaiting))
+    .mockResolvedValue(documentRow(approved));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Host(): ReactNode {
     const [reviewed, setReviewed] = useState(false);
@@ -1290,7 +1291,7 @@ test("a late read after Approve leaves the Request changes that the reader has o
     const words = within(screen.getByRole("dialog")).getByRole("textbox");
     await user.type(words, "One more point");
 
-    read.mockResolvedValue(awaiting);
+    read.mockResolvedValue(documentRow(awaiting));
     await act(() => client.invalidateQueries({ queryKey: key }));
     await tick(1_000, 100);
     expect(words).toBeInTheDocument();
@@ -1316,7 +1317,7 @@ test.each([
   const user = userEvent.setup();
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
-  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const read = spyOn(api, "getArtifact").mockResolvedValue(documentRow(awaiting));
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = ["artifact", awaiting.id];
@@ -1342,7 +1343,7 @@ test.each([
     const button = await screen.findByRole("button", { name: "Approve" });
     act(() => button.focus());
     if (paused) {
-      read.mockResolvedValue(approved);
+      read.mockResolvedValue(documentRow(approved));
       await pauseRead(client, key);
     } else read.mockRejectedValue(new ApiError(503, { error: "down" }));
     await user.keyboard("{Enter}");
@@ -1355,7 +1356,7 @@ test.each([
 
     if (paused) resumeReads();
     else {
-      read.mockResolvedValue(approved);
+      read.mockResolvedValue(documentRow(approved));
       await act(async () => client.invalidateQueries({ queryKey: key }));
     }
     await waitFor(() => expect(button).not.toBeInTheDocument());

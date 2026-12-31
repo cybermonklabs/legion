@@ -19,6 +19,7 @@ import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
+import { documentRow, pageOf } from "./document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
 
@@ -74,14 +75,14 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
 export function artifactRecordHandler(
   recordOf: (id: string) => Artifact | undefined
 ): RequestHandler {
-  return http.get("/api/v1/artifacts/:id", ({ params }) => {
+  return http.get("/api/v2/artifacts/:id", ({ params }) => {
     const record = recordOf(String(params.id));
     return record === undefined
       ? Response.json(
           { code: "ARTIFACT_NOT_FOUND", error: `no artifact ${String(params.id)}` },
           { status: 404 }
         )
-      : Response.json(record);
+      : Response.json({ ...documentRow(record), blocks: [] });
   });
 }
 
@@ -92,7 +93,9 @@ export function documentSurfaceHandlers({
 } = {}): RequestHandler[] {
   return [
     artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v2/artifacts/:id/versions", ({ request }) =>
+      Response.json(pageOf(artifact.versions ?? [], request.url))
+    ),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];

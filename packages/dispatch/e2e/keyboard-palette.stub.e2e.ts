@@ -39,7 +39,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff/blocks",
+    request: "GET //stub/api/v2/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff?include=blocks",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -81,7 +81,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51/blocks",
+    request: "GET //stub/api/v2/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51?include=blocks",
     row: "a board card's row runs on the card that opened the palette",
   },
   {

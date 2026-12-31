@@ -1,12 +1,15 @@
 import { Button } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, Version } from "../../api/types";
+import { artifactVersionsQuery } from "../../api/queries";
+import type { ShownArtifact, Version } from "../../api/types";
 import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
+import { QueryError } from "../../components/QueryError";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -34,8 +37,9 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { FileLine } from "./FileLine";
 import { FileView } from "./FileView";
-import { formatArtifactBytes } from "./file-words";
+import { formatArtifactBytes, loading } from "./file-words";
 import { useVersionPages } from "./useVersionPages";
 import { artifactVersionUrl } from "./version-address";
 
@@ -43,7 +47,7 @@ export function versionLabel(version: Version): string {
   return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
 }
 
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+export function versionsNewestFirst(versions: readonly Version[] | null | undefined): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 
@@ -59,7 +63,7 @@ export function ArtifactHeader({
   toolbar,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   children: ReactNode;
   highlight: boolean;
   nameTiming?: string | undefined;
@@ -72,14 +76,19 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
+  const history = useQuery({
+    ...artifactVersionsQuery(artifact.id),
+    enabled: artifact.kind !== "doc",
+  }).data;
+  const carriedVersions = "versions" in artifact ? artifact.versions : undefined;
   const seed = useMemo(
-    () => toolbar?.versions ?? versionsNewestFirst(artifact.versions),
-    [toolbar?.versions, artifact.versions]
+    () => toolbar?.versions ?? versionsNewestFirst(history ?? carriedVersions),
+    [toolbar?.versions, history, carriedVersions]
   );
   const [versionsOpen, setVersionsOpen] = useState(false);
   const { afterOptions, onScrollEnd, versions } = useVersionPages(
     artifact.id,
-    toolbar?.versionCount,
+    toolbar?.versionCount ?? ("version_count" in artifact ? artifact.version_count : undefined),
     seed,
     versionsOpen
   );
@@ -272,16 +281,27 @@ export function ArtifactBlobView({
   elementTiming,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   elementTiming?: string;
   version: number | undefined;
 }): ReactNode {
   const timing = { elementtiming: elementTiming };
-  const latest = versionsNewestFirst(artifact.versions)[0];
+  const history = useQuery(artifactVersionsQuery(artifact.id));
+  if (history.isPending) return <FileLine words={loading(artifact.name)} />;
+  if (history.data === undefined) {
+    return (
+      <QueryError
+        error={history.error}
+        message={`Could not load ${artifact.name}.`}
+        onRetry={() => void history.refetch()}
+        retrying={history.isFetching}
+      />
+    );
+  }
   const selected =
     version === undefined
-      ? latest
-      : (artifact.versions ?? []).find((item) => item.number === version);
+      ? versionsNewestFirst(history.data)[0]
+      : history.data.find((item) => item.number === version);
 
   if (selected === undefined) {
     return version === undefined ? (

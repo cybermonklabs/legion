@@ -628,7 +628,7 @@ async function uncachedQuestionMaps(page: Page): Promise<void> {
 async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) {
   const removed = { fields: 0 };
   if (kinds.length === 0) return removed;
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route(/\/api\/v[12]\//, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const selected =

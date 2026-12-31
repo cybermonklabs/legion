@@ -15,6 +15,7 @@ import {
   editArtifact,
   getArtifact,
   getAsk,
+  listArtifactVersions,
   listIssueAsks,
   patchIssue,
   requestApproval,
@@ -447,12 +448,15 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     expect.objectContaining({ selected: ["Approve"] }),
   ]);
   expect((await getAsk(ask.id, alice)).ask.state).toBe("open");
-  const specReviews = await page.request.get(`/api/v1/artifacts/${specId}/reviews`);
+  const specReviews = await page.request.get(`/api/v2/artifacts/${specId}/reviews`);
   await expect(specReviews).toBeOK();
-  expect(await specReviews.json()).toEqual([expect.objectContaining({ id: priorReview.id })]);
-  const verificationReviews = await page.request.get(`/api/v1/artifacts/${verificationId}/reviews`);
+  expect(await specReviews.json()).toMatchObject({
+    items: [{ id: priorReview.id }],
+    total: 1,
+  });
+  const verificationReviews = await page.request.get(`/api/v2/artifacts/${verificationId}/reviews`);
   await expect(verificationReviews).toBeOK();
-  expect(await verificationReviews.json()).toEqual([]);
+  expect(await verificationReviews.json()).toMatchObject({ items: [], total: 0 });
 });
 
 // SLOW(>=2s): six cold `bun` starts of the real `dispatch` command, a close and a reopen, then the Inbox.
@@ -556,7 +560,7 @@ test("spec-form --terms lists only what the person approved: the agent's later v
       },
       agent
     );
-    await expect.poll(async () => ((await getArtifact(terms)).versions ?? []).length).toBe(2);
+    await expect.poll(async () => (await listArtifactVersions(terms)).length).toBe(2);
     const change = await createIssue({
       parent: ROOT,
       project: "STE",

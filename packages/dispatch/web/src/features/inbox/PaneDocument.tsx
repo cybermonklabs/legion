@@ -4,7 +4,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 
 import { api } from "../../api/client";
 import { issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -159,7 +159,7 @@ export function PaneFrame({
 }
 
 interface DocumentAtBlock {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
@@ -308,7 +308,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ShownArtifact;
   document: DocumentAtBlock;
   onAskAnswered?: AskAnswered;
   user: SignedInUser;

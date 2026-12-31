@@ -6,9 +6,9 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   createIssue,
   createProject,
-  getArtifact,
   getArtifactVersion,
   getProjectArtifact,
+  listArtifactVersions,
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
@@ -73,14 +73,14 @@ test("a title typed on an issue's Documents tab makes an empty document and open
   await page.keyboard.type("The first line.");
   const document = await issueDocument(issue.key, "launch-notes");
   await expect
-    .poll(async () => (await getArtifact(document.id)).versions?.length ?? 0)
+    .poll(async () => (await listArtifactVersions(document.id)).length)
     .toBeGreaterThan(1);
 
   await page.reload();
   await expect(documentEditor(page)).toBeAttached();
   await expect(documentEditor(page)).toContainText("The first line.");
 
-  const versions = (await getArtifact(document.id)).versions ?? [];
+  const versions = await listArtifactVersions(document.id);
   expect(versions[0]?.number).toBe(1);
   expect((await getArtifactVersion(document.id, 1)).markdown).toBe("");
   const written = versions[versions.length - 1]?.number;
@@ -133,6 +133,6 @@ test("the project document list makes a document the same way, holding nothing",
 
   const document = await getProjectArtifact("CORE", "launch-notes");
   expect(document.name).toBe("Launch notes");
-  expect(document.versions ?? []).toHaveLength(1);
+  expect(document.version_count).toBe(1);
   expect((await getArtifactVersion(document.id, 1)).markdown).toBe("");
 });

@@ -17,7 +17,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72",
+    request: "GET //stub/api/v2/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
   },
   {

@@ -28,6 +28,7 @@ const DEFAULT_RATE = 5;
 const IN_FLIGHT = 8;
 const ATTEMPTS = 5;
 const MIN_STORED_PARAGRAPH = 64;
+const LIST_PAGE_ROWS = 200;
 
 const GROUPS = [
   "comment",
@@ -163,7 +164,6 @@ interface ApiAsk {
 interface ApiArtifact {
   readonly id: string;
   readonly kind?: string;
-  readonly versions?: readonly { number: number }[] | null;
   readonly approval?: { reason?: string | null } | null;
 }
 
@@ -214,17 +214,6 @@ function componentTexts(tree: ApiComponentTree, project: string): StoredText[] {
   return (tree.components ?? []).flatMap((component, index) =>
     text(`component/${project}/${component.id ?? index}`, "component-prose", component.prose)
   );
-}
-
-function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[] {
-  return artifacts
-    .filter((artifact) => artifact.kind === "doc")
-    .flatMap((artifact) =>
-      (artifact.versions ?? []).map((version) => ({
-        artifact: artifact.id,
-        number: version.number,
-      }))
-    );
 }
 
 class Rate {
@@ -292,6 +281,52 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
+async function everyListed<T>(
+  config: DispatchConfig,
+  path: string,
+  rate: Rate,
+  spend: Spend
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (;;) {
+    const page = await get<{ items: T[] | null; total: number }>(
+      config,
+      `${path}?limit=${LIST_PAGE_ROWS}&offset=${rows.length}`,
+      rate,
+      spend
+    );
+    const items = page.items ?? [];
+    rows.push(...items);
+    if (items.length === 0 || rows.length >= page.total) return rows;
+  }
+}
+
+async function documentsUnder(
+  owner: string,
+  config: DispatchConfig,
+  rate: Rate,
+  spend: Spend
+): Promise<{ texts: StoredText[]; versions: VersionRef[] }> {
+  const artifacts = await everyListed<ApiArtifact>(
+    config,
+    `/api/v2/${owner}/artifacts`,
+    rate,
+    spend
+  );
+  const versions: VersionRef[] = [];
+  for (const { id, kind } of artifacts) {
+    if (kind !== "doc") continue;
+    const listed = await everyListed<{ number: number }>(
+      config,
+      `/api/v2/artifacts/${id}/versions`,
+      rate,
+      spend
+    );
+    versions.push(...listed.map(({ number }) => ({ artifact: id, number })));
+  }
+  return { texts: approvalTexts(artifacts), versions };
+}
+
 let requests = 0;
 
 interface Unit {
@@ -337,15 +372,7 @@ function projectUnits(project: string): Unit[] {
     },
     {
       unit: `project-artifacts/${project}`,
-      async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[]>(
-          config,
-          `/api/v1/projects/${encoded}/artifacts`,
-          rate,
-          spend
-        );
-        return { texts: approvalTexts(artifacts), versions: artifactVersions(artifacts) };
-      },
+      read: (config, rate, spend) => documentsUnder(`projects/${encoded}`, config, rate, spend),
     },
   ];
 }
@@ -391,18 +418,7 @@ function issueUnits(key: string): Unit[] {
     },
     {
       unit: `issue-artifacts/${key}`,
-      async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/artifacts`,
-          rate,
-          spend
-        );
-        return {
-          texts: approvalTexts(artifacts ?? []),
-          versions: artifactVersions(artifacts ?? []),
-        };
-      },
+      read: (config, rate, spend) => documentsUnder(`issues/${encoded}`, config, rate, spend),
     },
   ];
 }
@@ -415,7 +431,7 @@ function versionUnit(version: VersionRef): Unit {
       try {
         const read = await get<{ markdown?: string }>(
           config,
-          `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
+          `/api/v2/artifacts/${version.artifact}/versions/${version.number}`,
           rate,
           spend
         );

@@ -22,9 +22,9 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
@@ -619,8 +619,8 @@ test("a project document read that answers after the reader's first act leaves t
   const user = userEvent.setup();
   const artifact = { ...specArtifact, issue_key: null, primary: false };
   const documentRead = Promise.withResolvers<Artifact>();
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(
-    () => documentRead.promise
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(() =>
+    documentRead.promise.then(documentRow)
   );
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const client = landingClient([]);

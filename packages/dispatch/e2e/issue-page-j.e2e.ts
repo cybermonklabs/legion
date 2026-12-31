@@ -41,6 +41,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -1733,12 +1734,10 @@ test("the Spec view opened at its address with its statements' reads refused put
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const refused = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
     await page.route(
-      (url) => refused.has(url.pathname),
+      (url) =>
+        readsBlocks(url, seeded.specArtifactId) ||
+        url.pathname === `/api/v1/issues/${seeded.key}/coverage`,
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -1762,8 +1761,7 @@ test("a failed read's Retry says it is unavailable while its read is out, keeps 
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const blocks = (url: URL) =>
-      url.pathname === `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
+    const blocks = (url: URL) => readsBlocks(url, seeded.specArtifactId);
     const refuse = (route: Route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
     await page.route(blocks, refuse);
@@ -1842,11 +1840,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     await expectOnScreen(statement, "the last statement's fragment");
 
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -1929,11 +1925,9 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const body = issuePage(page).locator("[data-spec-body]");
     const statements = body.locator("[data-spec-statement]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {

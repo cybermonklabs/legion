@@ -82,9 +82,13 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactV2,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
+  AskWithTrees,
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
@@ -102,7 +106,9 @@ import type {
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
+  Version,
 } from "./types";
+import { everyRow } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -740,27 +746,50 @@ export function commentBodyRequest(
   };
 }
 
-export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
-  const number = String(version);
-  if ("issue" in owner) {
-    return readUrl("/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.issue,
-      number,
-      slug,
+function artifactAt(rows: readonly ArtifactV2[] | null, address: string): ArtifactV2 {
+  const listed = rows ?? [];
+  const row = listed.find(({ slug }) => slug === address) ?? listed[0];
+  if (row === undefined) {
+    throw new ApiError(404, {
+      code: "ARTIFACT_NOT_FOUND",
+      error: `document "${address}" not found`,
     });
   }
-  if ("project" in owner) {
-    return readUrl("/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.project,
-      number,
-      slug,
+  if (row.slug !== address && listed.length > 1) {
+    const slugs = listed.map(({ name, slug }) => `${slug} (${name})`).join(", ");
+    throw new ApiError(400, {
+      code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+      error: `"${address}" names ${listed.length} documents; use a slug: ${slugs}`,
     });
   }
-  return readUrl("/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", {
-    number,
-    session_id: owner.session,
-    slug,
-  });
+  if (row.deleted_at !== undefined) {
+    throw new ApiError(410, {
+      code: "ARTIFACT_DELETED",
+      deleted_at: row.deleted_at,
+      deleted_by: row.deleted_by,
+      error: `artifact ${row.slug} (${row.name}) was deleted`,
+    });
+  }
+  return row;
+}
+
+export type DocumentTextWithBlocks = Pick<ArtifactText, "markdown"> & {
+  readonly blocks: readonly ArtifactBlock[];
+};
+
+function blocksNow({ blocks }: ArtifactV2): ArtifactBlock[] {
+  if (blocks === undefined) throw notDocument();
+  return blocks as ArtifactBlock[];
+}
+
+function textWithBlocks(row: ArtifactV2): DocumentTextWithBlocks {
+  const blocks = blocksNow(row);
+  if (row.markdown === undefined) throw notDocument();
+  return { blocks, markdown: row.markdown };
+}
+
+function notDocument(): ApiError {
+  return new ApiError(400, { code: "NOT_DOCUMENT", error: "artifact is not a document" });
 }
 
 type BrowserArtifactUploadInput = CreateArtifactInput &
@@ -2044,12 +2073,38 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
+  listArtifacts(
+    key: string,
+    query?: Pick<Query<"/api/v2/issues/{key}/artifacts", "get">, "include_deleted">
+  ): Promise<ArtifactV2[]> {
+    return everyRow(
+      (page) => this.read("/api/v2/issues/{key}/artifacts", { key }, { ...query, ...page }),
+      ({ id }) => id
+    );
   }
 
-  getIssueArtifact(key: string, slug: string) {
-    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  async #issueArtifactAt(
+    key: string,
+    slug: string,
+    include?: ("text" | "blocks")[]
+  ): Promise<ArtifactV2> {
+    const { items } = await this.read(
+      "/api/v2/issues/{key}/artifacts",
+      { key },
+      { include, include_deleted: true, slug }
+    );
+    return artifactAt(items, slug);
+  }
+
+  getIssueArtifact(key: string, slug: string): Promise<ArtifactV2> {
+    return this.#issueArtifactAt(key, slug);
+  }
+
+  listEveryArtifactVersion(id: string): Promise<Version[]> {
+    return everyRow(
+      (page) => this.read("/api/v2/artifacts/{id}/versions", { id }, { ...page, sort: "number" }),
+      ({ number }) => number
+    );
   }
 
   listArtifactVersions(id: string, offset: number) {
@@ -2088,23 +2143,33 @@ export class DispatchApiClient {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
   }
 
-  getArtifact(id: string) {
-    return this.read("/api/v1/artifacts/{id}", { id });
+  getArtifact(id: string): Promise<ArtifactV2> {
+    return this.read("/api/v2/artifacts/{id}", { id });
   }
 
-  getProjectArtifact(key: string, slug: string) {
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}", { key, slug });
-  }
-
-  getProjectDocumentSummary(key: string, slug: string) {
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}/summary", { key, slug });
-  }
-
-  getAgentArtifact(sessionId: string, slug: string) {
-    return this.read("/api/v1/agents/{session_id}/artifacts/{slug}", {
-      session_id: sessionId,
+  async getProjectArtifact(key: string, slug: string): Promise<ArtifactV2> {
+    const { items } = await this.listProjectArtifacts(key, {
+      include_deleted: true,
+      issue: "none",
       slug,
     });
+    return artifactAt(items, slug);
+  }
+
+  getProjectDocumentSummary(
+    key: string,
+    slug: string
+  ): Promise<Pick<ArtifactV2, "id" | "kind" | "latest_version" | "name" | "project" | "slug">> {
+    return this.getProjectArtifact(key, slug);
+  }
+
+  async getAgentArtifact(sessionId: string, slug: string): Promise<ArtifactV2> {
+    const { items } = await this.read(
+      "/api/v2/agents/{session_id}/artifacts",
+      { session_id: sessionId },
+      { slug }
+    );
+    return artifactAt(items, slug);
   }
 
   listAgentArtifacts(sessionId: string) {
@@ -2115,12 +2180,14 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
-  getIssueArtifactTextWithBlocks(key: string, slug: string) {
-    return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key, slug }, { blocks: true });
+  async getIssueArtifactTextWithBlocks(key: string, slug: string): Promise<DocumentTextWithBlocks> {
+    return textWithBlocks(await this.#issueArtifactAt(key, slug, ["text", "blocks"]));
   }
 
-  getArtifactTextWithBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+  async getArtifactTextWithBlocks(id: string): Promise<DocumentTextWithBlocks> {
+    return textWithBlocks(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text", "blocks"] })
+    );
   }
 
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
@@ -2153,8 +2220,8 @@ export class DispatchApiClient {
     );
   }
 
-  getArtifactBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/blocks", { id });
+  async getArtifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    return blocksNow(await this.read("/api/v2/artifacts/{id}", { id }, { include: ["blocks"] }));
   }
 
   getIssueDecisions(key: string, view?: "spec-marks") {
@@ -2180,7 +2247,7 @@ export class DispatchApiClient {
 
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
     const response = await this.response(
-      routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
+      routeUrl("/api/v2/artifacts/{id}/versions/{number}", { id, number: String(version) }),
       {},
       null
     );
@@ -2203,15 +2270,24 @@ export class DispatchApiClient {
   }
 
   listArtifactReviews(id: string) {
-    return this.read("/api/v1/artifacts/{id}/reviews", { id });
+    return everyRow(
+      (page) => this.read("/api/v2/artifacts/{id}/reviews", { id }, page),
+      (review) => review.id
+    );
   }
 
   createArtifactReview(id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) {
     return this.send(createArtifactReviewRequest(id, input), bounds);
   }
 
-  listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
-    return this.read("/api/v1/artifacts/{id}/asks", { id }, { state });
+  listArtifactAsks(
+    id: string,
+    state: "all" | "open" | "answered" = "all"
+  ): Promise<AskWithTrees[]> {
+    return everyRow(
+      (page) => this.read("/api/v2/artifacts/{id}/asks", { id }, { ...page, state }),
+      (ask) => ask.id
+    );
   }
 
   createArtifactAsk(
@@ -2222,8 +2298,11 @@ export class DispatchApiClient {
     return this.post("/api/v1/artifacts/{id}/asks", { id }, input, bounds);
   }
 
-  listArtifactComments(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, { id }, undefined, press);
+  listArtifactComments(id: string) {
+    return everyRow(
+      (page) => this.read("/api/v2/artifacts/{id}/comments", { id }, page),
+      (comment) => comment.id
+    );
   }
 
   createArtifactComment(
@@ -2235,7 +2314,10 @@ export class DispatchApiClient {
   }
 
   getArtifactSubscribers(id: string) {
-    return this.read("/api/v1/artifacts/{id}/subscribers", { id });
+    return everyRow(
+      (page) => this.read("/api/v2/artifacts/{id}/subscribers", { id }, page),
+      (subscriber) => subscriber.session_id
+    );
   }
 
   async unsubscribeArtifactSession(

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { Artifact, Version } from "../../api/types";
+import type { ShownArtifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
 import { FileLine } from "./FileLine";
 import { TEXT_FILE_BYTES } from "./file-bounds";
@@ -22,7 +22,7 @@ export function FileText({
   lead,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   lead?: string;
   version: Version;
 }): ReactNode {

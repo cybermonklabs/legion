@@ -6,7 +6,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
@@ -31,11 +30,13 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
+import { pictureReads } from "./document-rows";
 import { realClock, tick } from "./fake-clock";
 import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
 import { heldNotDisabled, pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
+import { answerRequests } from "./network";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
   answerArtifactComments,
@@ -737,6 +738,7 @@ function png(name: string): File {
 }
 
 test("AskCard writes a picture pasted into its answer as an inline picture, and waits for it", async () => {
+  answerRequests(...pictureReads("shot-png"));
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const submitted: AnswerAskInput[] = [];
@@ -1121,6 +1123,7 @@ test("AskCard dismisses the question-shaped guard when the response becomes an a
 });
 
 test("the question-shaped pair waits for a picture still uploading", async () => {
+  answerRequests(...pictureReads("shot-png"));
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
   const replyCalls: CreateCommentInput[] = [];
@@ -3533,6 +3536,7 @@ test("while one of the card's writes is out, its other sends are held and send n
 });
 
 test("the compact card's Answer waits for a picture its box is still taking, with exactly one Answer", async () => {
+  answerRequests(...pictureReads("shot-png"));
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();

@@ -4,7 +4,7 @@ import {
   createAsk,
   createComment,
   editArtifact,
-  getArtifact,
+  listArtifactVersions,
   listMyAnswers,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
@@ -91,7 +91,7 @@ async function seedTitles(): Promise<Seeded> {
     referenceAgent
   );
   await expect
-    .poll(async () => ((await getArtifact(world.host.primary_artifact_id)).versions ?? []).length)
+    .poll(async () => (await listArtifactVersions(world.host.primary_artifact_id)).length)
     .toBeGreaterThan(2);
 
   const body = [

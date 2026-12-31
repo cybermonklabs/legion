@@ -18,7 +18,6 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
@@ -254,8 +253,7 @@ function ApprovalBody({
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const latestVersion =
-    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
+  const latestVersion = artifact?.latest_version ?? undefined;
   const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
   const versionQuery = useQuery({
     enabled: settled && latestVersion !== undefined,
@@ -373,10 +371,7 @@ function ApprovalBody({
                 artifactId={artifact.id}
                 asks={[]}
                 changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
+                createdAt={artifact.latest_version_at ?? undefined}
                 definePlace={documentPlace(artifact)}
                 highlight={undefined}
                 issueKey={artifact.issue_key}

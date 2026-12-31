@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { documentRow } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -166,7 +167,7 @@ beforeEach(() => {
   ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
-    getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
+    getArtifact: spyOn(api, "getArtifact").mockResolvedValue(documentRow(specDocument)),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockResolvedValue([
       {
         from: 0,
@@ -1753,7 +1754,7 @@ test("Approve pressed by Enter keeps the focus until the approval is read, then 
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const header = <ReadApprovalChip id={SPEC_ID} />;
@@ -1781,7 +1782,7 @@ test("Approve pressed by Enter keeps the focus until the approval is read, then 
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expectRefusedHoldingFocus(approve);
 
-      answerReread(approved);
+      answerReread(documentRow(approved));
       const chip = await scope.findByRole("button", { name: "Approved v2" });
       await settleReads();
       expect(approve.isConnected).toBe(false);
@@ -1802,7 +1803,7 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
@@ -1840,7 +1841,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -1863,7 +1864,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
         written.resolve(specReview("approved"))
       );
       expect(document.activeElement).toBe(elsewhere);
-      answerReread(approved);
+      answerReread(documentRow(approved));
       await scope.findByRole("button", { name: "Approved v2" });
       await settleReads();
       expect(approve.isConnected).toBe(false);
@@ -1887,7 +1888,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
   });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -1960,7 +1961,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       expect(submit.textContent).toBe("Submitting…");
       expectRefusedHoldingFocus(submit);
 
-      answerReread(changesRequested);
+      answerReread(documentRow(changesRequested));
       await scope.findByRole("button", { name: "Changes requested" });
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
       await settleReads();
@@ -2015,7 +2016,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
   });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -2060,7 +2061,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
-      answerReread(changesRequested);
+      answerReread(documentRow(changesRequested));
       await scope.findByRole("button", { name: "Changes requested" });
       await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
       await settleReads();
@@ -2087,7 +2088,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
   });
   for (const press of ["Enter", "click", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -2149,7 +2150,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
-      answerReread(changesRequested);
+      answerReread(documentRow(changesRequested));
       await scope.findByRole("button", { name: "Changes requested" });
       await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
       await settleReads();
@@ -2179,7 +2180,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
   const reason = "The plan names no owner";
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const refuse: ((error: Error) => void)[] = [];
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
       const written = Promise.withResolvers<ArtifactReview>();
@@ -2235,7 +2236,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -2289,7 +2290,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
@@ -2318,7 +2319,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expect(scope.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
 
-      answerReread(approved);
+      answerReread(documentRow(approved));
       await scope.findByRole("button", { name: "Approved v2" });
       await settleReads();
       expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
@@ -2354,7 +2355,7 @@ test("a change request whose read removes Request changes hands the focus to the
   });
   for (const surface of ["inside", "outside"] as const) {
     let read = awaitingSpec();
-    stubs.getArtifact.mockImplementation(async () => read);
+    stubs.getArtifact.mockImplementation(async () => documentRow(read));
     const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
       read = changesRequested;
       return specReview("changes_requested", "The plan names no owner");
@@ -2394,7 +2395,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
   });
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
+    stubs.getArtifact.mockResolvedValue(documentRow(awaitingSpec()));
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
@@ -2414,7 +2415,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
       const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
-      answerReread(changesRequested);
+      answerReread(documentRow(changesRequested));
       const chip = await scope.findByRole("button", { name: "Changes requested" });
       await waitFor(() => expect(requestChanges.isConnected).toBe(false));
       await settleReads();

@@ -1,4 +1,4 @@
-import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import type { Artifact, DocumentRole, IssueDetails, ShownArtifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { issueDocuments } from "../issue/issue-documents";
 import {
@@ -44,10 +44,10 @@ const issue = {
   "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
 >;
 
-function drawnDocument(route: IssueRoute): Artifact | undefined {
+function drawnDocument(route: IssueRoute): ShownArtifact | undefined {
   if (route.kind === "steps") return undefined;
   const { activeTab, drawn } = issueDocuments(route, issue);
-  const byTab: Partial<Record<IssueTab, Artifact | undefined>> = drawn;
+  const byTab: Partial<Record<IssueTab, ShownArtifact | undefined>> = drawn;
   return byTab[activeTab];
 }
 
