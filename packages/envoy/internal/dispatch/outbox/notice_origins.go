@@ -9,8 +9,8 @@ import (
 )
 
 type placedNotices struct {
-	events []*batchEvent
-	agents []contracts.DispatchAgents
+	events  []*batchEvent
+	notices []access.Notice
 }
 
 func (n *placedNotices) add(event *batchEvent) error {
@@ -22,13 +22,14 @@ func (n *placedNotices) add(event *batchEvent) error {
 		return fmt.Errorf("read the agents that the event names: %w", err)
 	}
 	if len(agents.Placed()) > 0 {
-		n.events, n.agents = append(n.events, event), append(n.agents, agents)
+		n.events = append(n.events, event)
+		n.notices = append(n.notices, access.Notice{Agents: agents, Project: event.project()})
 	}
 	return nil
 }
 
 func (n *placedNotices) hideOrigins(ctx context.Context, deps Deps) {
-	frames, err := access.NoticesWithoutHiddenOrigins(ctx, deps.Store.Pool, n.agents)
+	frames, err := access.NoticesWithoutHiddenOrigins(ctx, deps.Store.Pool, n.notices)
 	if err != nil {
 		deps.log().Warn("dispatch outbox: notices leave without the origins of their agents, since it could not be read which of them work in a private project",
 			"events", len(n.events), "error", err)

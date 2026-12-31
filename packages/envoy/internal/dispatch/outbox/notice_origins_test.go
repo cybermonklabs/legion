@@ -74,8 +74,8 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 		hidden           []string
 		questions        int
 	}{
-		{name: "while a project is private", visibility: "private", hidden: []string{"several", "none"}, questions: 1},
-		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"several", "none", "elsewhere"}, questions: 1},
+		{name: "while a project is private", visibility: "private", hidden: []string{"several", "none", "visitor"}, questions: 1},
+		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"several", "none", "elsewhere", "visitor", "member"}, questions: 1},
 		{name: "while no project is private", visibility: "public"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -84,16 +84,18 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 			seedIssue(t, database, "TT-1", nil)
 			seedOtherProject(t, database, test.visibility,
 				`insert into agent_sessions (id, target_project_keys) values ('several', '{TT,OTHER}')`,
-				`insert into session_projects (session_id, project_key) values ('none', 'OTHER'), ('named', 'OTHER'), ('elsewhere', 'TT')`)
+				`insert into session_projects (session_id, project_key) values ('none', 'OTHER'), ('visitor', 'OTHER'), ('member', 'OTHER'), ('member', 'TT'), ('elsewhere', 'TT')`,
+				`insert into issues (key, project_key, number, title, created_by, rank)
+				 values ('OTHER-1', 'OTHER', 1, 'Other issue', '{"kind":"user","id":"alice"}', 'U')`)
 			several, none, elsewhere := placedAgent("several", nil), placedAgent("none", nil), placedAgent("elsewhere", nil)
-			named := placedAgent("named", new("TT"))
-			message := func(id string, author model.Actor) model.Event {
-				return model.Event{IssueKey: new("TT-1"), Type: "message.created", Actor: author, Payload: model.MessageEventPayload{
-					Message: model.Message{ID: id, IssueKey: new("TT-1"), Author: author, Body: "from " + author.ID},
+			visitor, member := placedAgent("visitor", new("TT")), placedAgent("member", new("OTHER"))
+			message := func(id, issue string, author model.Actor) model.Event {
+				return model.Event{IssueKey: &issue, Type: "message.created", Actor: author, Payload: model.MessageEventPayload{
+					Message: model.Message{ID: id, IssueKey: &issue, Author: author, Body: "from " + author.ID},
 				}}
 			}
 			written := appendEvents(t, database, events.NewBroker(),
-				message("8f14e45f-ceea-467a-9c1e-000000000001", several),
+				message("8f14e45f-ceea-467a-9c1e-000000000001", "TT-1", several),
 				model.Event{IssueKey: new("TT-1"), Type: "comment.created", Actor: none, Payload: model.CommentEventPayload{
 					Comment: model.Comment{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("TT-1"), Author: none, Body: "from none"},
 				}},
@@ -102,10 +104,12 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 					Claim:    &model.IssueClaim{Actor: none, At: fixtureTime},
 					Previous: &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
 				}},
-				message("8f14e45f-ceea-467a-9c1e-000000000003", elsewhere),
-				message("8f14e45f-ceea-467a-9c1e-000000000004", named),
+				message("8f14e45f-ceea-467a-9c1e-000000000003", "TT-1", elsewhere),
+				message("8f14e45f-ceea-467a-9c1e-000000000004", "TT-1", visitor),
+				message("8f14e45f-ceea-467a-9c1e-000000000005", "TT-1", member),
+				message("8f14e45f-ceea-467a-9c1e-000000000006", "OTHER-1", none),
 			)
-			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"named"}}
+			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}}
 
 			questions := &originQuestions{fail: test.fail}
 			publisher := &recordingPublisher{}
@@ -144,7 +148,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				}
 				cut := false
 				for _, session := range agents[index] {
-					hidden := slices.Contains(test.hidden, session)
+					hidden := slices.Contains(test.hidden, session) && (test.fail || event.event.Project != "OTHER")
 					cut = cut || hidden
 					for _, frame := range sent {
 						checkOrigin(t, frame, session, hidden)

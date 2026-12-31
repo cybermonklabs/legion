@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-func (s *Server) agentFrame(ctx context.Context, frame []byte, session string, anyPrivate bool) ([]byte, error) {
+func (s *Server) agentFrame(ctx context.Context, frame []byte, session, project string, anyPrivate bool) ([]byte, error) {
 	frame, err := s.sessionAudienceFrame(ctx, frame, session)
 	if err != nil || !anyPrivate {
 		return frame, err
@@ -28,7 +28,7 @@ func (s *Server) agentFrame(ctx context.Context, frame []byte, session string, a
 	if err != nil {
 		return nil, fmt.Errorf("find the agents of a delivery: %w", err)
 	}
-	cut, err := access.NoticesWithoutHiddenOrigins(ctx, s.Deps.Store.Pool, []contracts.DispatchAgents{agents})
+	cut, err := access.NoticesWithoutHiddenOrigins(ctx, s.Deps.Store.Pool, []access.Notice{{Agents: agents, Project: project}})
 	if err != nil {
 		slog.Warn("dispatch: a delivery goes out without the origins of its agents", apirefusal.LogFields(err)...)
 	}

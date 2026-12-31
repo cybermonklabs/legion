@@ -23,7 +23,7 @@ type relayOriginQuestions struct {
 }
 
 func (q *relayOriginQuestions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "select named.id from unnest($1::text[]) as named (id)") {
+	if !strings.Contains(data.SQL, "with ordinality as named (id, viewer, place)") {
 		return ctx
 	}
 	q.asked.Add(1)
@@ -41,11 +41,13 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 	t.Parallel()
 	for _, test := range []struct {
 		name, visibility string
+		ownPrivate       bool
 		fail             bool
 		hidden           []string
 	}{
 		{name: "while a project is private", visibility: "private", hidden: []string{"placed"}},
 		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"placed", "elsewhere"}},
+		{name: "while only the project of the posts is private", visibility: "public", ownPrivate: true},
 		{name: "while no project is private", visibility: "public"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -59,6 +61,9 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 				`insert into session_projects (session_id, project_key) values ('placed', 'OTHER')`,
 			} {
 				apitest.SeedExec(t, database, "place an agent in the other project", statement)
+			}
+			if test.ownPrivate {
+				apitest.SeedExec(t, database, "make the project of the posts private", `update projects set visibility = 'private' where key = 'OPEN'`)
 			}
 			post := func(author, path string, body map[string]any) string {
 				t.Helper()
@@ -111,7 +116,7 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 				}
 				check("the queued message", author, published[turn].Payload)
 			}
-			if asked := questions.asked.Load(); (asked > 0) != (test.visibility == "private") {
+			if asked := questions.asked.Load(); (asked > 0) != (test.visibility == "private" || test.ownPrivate) {
 				t.Errorf("the relay asked %d times which agents work in a private project", asked)
 			}
 		})
