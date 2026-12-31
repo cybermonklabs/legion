@@ -94,6 +94,7 @@ export interface AskRecipientsProps {
   claimant: string | null;
   disclosure?: boolean;
   followers: readonly AskFollower[];
+  followersUnread?: boolean;
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
   route: string | null;
@@ -197,6 +198,7 @@ export function AskReaches({
       claimant={thread?.claimant ?? null}
       disclosure
       followers={thread?.followers ?? []}
+      followersUnread={thread === undefined}
       owner={ask}
       route={thread?.route ?? null}
       routeHolder={thread?.route_holder ?? null}
@@ -210,6 +212,7 @@ export function AskRecipients({
   claimant,
   disclosure = false,
   followers,
+  followersUnread = false,
   owner,
   removeFollower = removeAskFollower,
   route,
@@ -243,7 +246,9 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted =
+    !followersUnread &&
+    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
@@ -337,7 +342,11 @@ export function AskRecipients({
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
-              text={subscribersQuery.isError ? heading : reachLabel({ count, unknownRoute })}
+              text={
+                subscribersQuery.isError || followersUnread
+                  ? heading
+                  : reachLabel({ count, unknownRoute })
+              }
             />
           </span>
           <ChevronIcon expanded={opened} />

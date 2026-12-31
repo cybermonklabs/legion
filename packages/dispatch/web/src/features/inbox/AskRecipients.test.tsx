@@ -21,11 +21,18 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import type { Agent, AskFollower, AskRead, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
+import {
+  AskReaches,
+  AskRecipients,
+  type AskRecipientsProps,
+  reachLabel,
+  reachRows,
+} from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { issueAsk } from "./inbox-fixture";
 
 function agent(sessionId: string, title: string): Agent {
   return {
@@ -841,6 +848,65 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
+  }
+});
+
+test("the card's closed Reaches names no number while the ask's own read is out or failed, though the subscribers are read, and counts once both are read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
+    subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
+  ]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const ask = issueAsk({ id: "ask-1" });
+  const read: AskRead = {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers,
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+  const card = (thread: AskRead | undefined) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskReaches ask={ask} thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const sizes = (control: HTMLElement) =>
+    [...control.querySelectorAll("[data-strip-size]")].map((copy) =>
+      copy.getAttribute("data-strip-size")
+    );
+  const view = render(card(undefined));
+  try {
+    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
+    const control = view.container.querySelector<HTMLElement>("[data-ask-reaches]");
+    if (control === null) throw new Error("the card drew no closed Reaches control");
+    expect(control.textContent, "the ask's read out, the subscribers read").toBe("Recipients");
+    expect(sizes(control), "the hidden copies that size the closed control").toEqual([
+      "Recipients",
+      "Recipients",
+    ]);
+
+    view.rerender(card(read));
+    expect(
+      within(view.container).getByRole("button", { expanded: false, name: "Reaches 3" }),
+      "both reads in"
+    ).toBe(control);
+    expect(sizes(control)).toEqual(["Recipients", "Reaches 3"]);
+
+    view.rerender(card(undefined));
+    expect(control.textContent, "the ask's read failed, the subscribers read").toBe("Recipients");
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
   }
 });
 
