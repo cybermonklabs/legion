@@ -361,7 +361,7 @@ Where a listener serves the role, its answer becomes the send's answer:
 | --- | --- |
 | `200` | `delivered`, with the stored message's `event_id`, and the session that the listener names: the role's holder, or the stopped agent whose Legion daemon took the message. The listener names none that the caller may not see |
 | `202` | `stored`, with the stored message's `event_id`: the message is kept for the role's next holder |
-| `200` or `202` for another sender's message under the same id | `refused`, `key_taken` |
+| `200` or `202` for another message under the same id: another sender's, or one of the same session or daemon with other words | `refused`, `key_taken` |
 | `404` with the code `role_not_kept` | `refused`, `no_source_session`: the listener kept nothing, because the message names no session that could hear that it expired |
 | Any other `404` | `refused`: `unclaimed`, or `holder_lapsed` with the holder. The holder has no `process` where the listener's `client_instance_id` is longer than 64 bytes |
 | `409` to a `connected_only` send | `refused`, `session_stopped` |
@@ -380,6 +380,8 @@ So the second is answered as a repeat of the first, and not with `key_taken`.
 The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
 The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
+A session that names itself as the source is known by its name and by the same fields, so other words under an id that it used before get `key_taken`, and nothing of them is stored.
+On the listener's own route it hears `duplicate: true` with its first message instead.
 A message of Dispatch is known by its source event, and not by these fields.
 A kept copy can later meet another message under a caller-chosen key whose minted-looking form the host deduplicates by key.
 The listener ends that copy with a `key_conflict` letter, identifying it and telling its sender to use a new key, rather than letting the host discard it without a word.
@@ -532,7 +534,7 @@ One line has none: a listener that answers `role_pass_unavailable` has not prove
 | `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |
 | `refused`, `forbidden_mode` | The holder does not take the delivery mode that the message asks for, or that mode cannot be read. | Nothing here. |
 | `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
-| `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
+| `refused`, `key_taken` | Another message has this id: another sender's, or one of the same session or daemon with other words. | Nothing here. The caller uses a new id. |
 
 The engine has these series, and each replica reports its own:
 

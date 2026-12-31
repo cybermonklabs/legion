@@ -62,6 +62,11 @@ func pauseBeforeRetry(ctx context.Context) bool {
 }
 
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+	if role := roleframe.RoleOf(item); role != "" {
+		if err := cfg.sides.serves(role); err != nil {
+			return bus.StoredAck{}, err
+		}
+	}
 	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
@@ -312,6 +317,11 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := s.keepForNextHolder()
+		if _, away := awayOf(err); away {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
+			return
+		}
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
@@ -575,12 +585,17 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
-	record.writeRoleSend()
+func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
+	if side := d.sides.of(role); !side.listener() {
+		send.pass(r, request, side)
+		return
+	}
+	record.writeRoleSend()
+	send.countTooLarge(r)
 	if vouched == nil {
 		named := item.SourceSession
 		if record.handedOver() && sender.daemon {
@@ -727,6 +742,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
+				return
+			}
+			if _, away := awayOf(err); away {
+				send.refused(err)
 				return
 			}
 			if forwardRefused(err) && !leavesStoreUnsettled(err) {
