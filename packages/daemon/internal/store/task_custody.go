@@ -753,9 +753,10 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 			  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
 			  and l.ended_at is null and (l.process_generation in (0, $5) or (l.process_generation < $5
 			    and l.process_locator is null and l.session <> '' and l.session = c.session
-			    and exists (select 1 from task_workflow_imports m where m.issue = l.issue and m.imported_at is not null
+			    and exists (select 1 from task_workflow_recovery m where m.issue = l.issue and m.imported_at is not null
 			      and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text,
-			        'launches', jsonb_build_array(jsonb_build_object('number', l.launch)))))))
+			        'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'binding_id', l.binding_id::text,
+			          'session', l.session, 'retired', false)))))))
 			  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
 			  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 			    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
