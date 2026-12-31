@@ -74,6 +74,9 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.Db.Pool.Exec(ctx, `drop index issues_project_rank_order`); err != nil {
+		t.Fatal(err)
+	}
 	everyProject, oneProject := []string{"issues_rank_order", "issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	var v1Pages []string
 	for _, texts := range []api.ListingTextsForTest{api.RankListingsV1ForTest, api.RankProjectListingsV1ForTest} {
