@@ -1105,10 +1105,23 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		if got := answer(""); got.Visible {
 			t.Errorf("%s: PRIV's answer for no person = %+v, want not visible, since PRIV is private", version, got)
 		}
-		person := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account)
-		apitest.WantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
-		if got := apitest.DecodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
-			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
+		for _, row := range []struct{ person, kind string }{
+			{apitest.AccessRestricted, "restricted"},
+			{apitest.AccessFull, "full"},
+			{"unlisted@example.com", "none"},
+		} {
+			person := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person?person="+row.person, nil, account)
+			apitest.WantAccess(t, version+" the member-kind answer for "+row.person, person, http.StatusOK, apicode.Code{})
+			got := apitest.DecodeBody[struct {
+				model.PersonAnswer
+				MemberReadAt time.Time `json:"member_kind_as_of"`
+			}](t, person)
+			if got.MemberKind != row.kind || got.Held == nil || *got.Held {
+				t.Errorf("%s: the answer for %s = %+v, want %s and held false", version, row.person, got, row.kind)
+			}
+			if got.MemberReadAt.IsZero() || !got.MemberReadAt.Equal(got.AsOf) {
+				t.Errorf("%s: member_kind_as_of for %s = %v, want the database read time %v in as_of", version, row.person, got.MemberReadAt, got.AsOf)
+			}
 		}
 		apitest.WantAccess(t, version+" a person answer naming nobody", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person", nil, account),
 			http.StatusBadRequest, apicode.InvalidQuery)
