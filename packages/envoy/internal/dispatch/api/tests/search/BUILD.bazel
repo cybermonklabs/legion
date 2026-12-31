@@ -226,6 +226,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@org_golang_x_sync//semaphore",

@@ -5,7 +5,9 @@ body: |-
   between the two connections, in one snapshot and with the rights of the same reader, and
   PostgreSQL plans the statements of the page while the query's embedding is still on its way.
   Without a free connection, and for a search that names a status, an author or a start time, the
-  search reads on one connection, as before. The answer is the same in each case.
+  search reads on one connection, as before. The answer is the same in each case. The record of a
+  search has a step `second_connection`: its outcome is `ok` where the search got one, and
+  `timed_out` where none was free.
 time: 2026-12-30T22:00:00Z
 custom:
   Issue: INFRA-7377

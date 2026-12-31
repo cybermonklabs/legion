@@ -31,6 +31,7 @@ const (
 	searchStepEmbed           = "embed"
 	SearchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
+	searchStepSecondConn      = "second_connection"
 	searchStepWordsRead       = "words_read"
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
@@ -162,7 +163,7 @@ type SearchTrace struct {
 }
 
 func NewSearchTrace() *SearchTrace {
-	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]SearchStep, 0, 9),
+	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]SearchStep, 0, 10),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
