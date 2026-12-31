@@ -55,7 +55,7 @@ cleanup() {
   local code=$?
   local key
   for key in "${keys[@]}"; do
-    send PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
+    send PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$key" "$status" "$(body)" >&2
   done
@@ -118,7 +118,7 @@ upload() {
 }
 
 create_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg t "$3" --rawfile s "$4" --argjson a "$(actor)" \
+  send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg t "$3" --rawfile s "$4" --argjson a "$(actor)" \
     '{project: $p, title: $t, spec: $s, force: true, actor: $a}')"
   want_status 201 "$1" "$2"
   key="$(jq -er '.key' "$work/body")" || fail "$1" "$2" "no key: $(body)"

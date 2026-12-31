@@ -10,11 +10,13 @@ export async function refuseLabelSave(
   issue: { key: string; title: string },
   options: { process?: DispatchProcess } = {}
 ) {
-  const path = `/api/v1/issues/${issue.key}`;
+  const pathInEitherBuild = new RegExp(`^/api/v[12]/issues/${issue.key}$`);
   const label = "kept-through-retire";
-  const saves = watchWrites(page, "PATCH", path);
-  const answers = watchAnswers(page, "PATCH", path);
-  const { held } = await holdFirstRequest(page, new RegExp(`${path}$`), { method: "PATCH" });
+  const saves = watchWrites(page, "PATCH", pathInEitherBuild);
+  const answers = watchAnswers(page, "PATCH", pathInEitherBuild);
+  const { held } = await holdFirstRequest(page, new RegExp(`/api/v[12]/issues/${issue.key}$`), {
+    method: "PATCH",
+  });
   await navigateInApp(page, `/issues/${issue.key}`);
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
   const editLabels = page.getByRole("button", { name: "Edit labels" });

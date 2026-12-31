@@ -49,11 +49,11 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(seeding.unwritten).toEqual([]);
     expect(seen.every((request) => request.cookie === "dsession=seeder")).toBe(true);
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "POST /api/v1/issues/ACME-90/comments",
       "POST /api/v1/issues/ACMEPRIV-1/artifacts",
       "POST /api/v1/issues/ACME-12/artifacts",
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "POST /api/v1/issues/ACME-90/messages",
       "POST /api/v1/issues/ACME-12/artifacts",
       "POST /api/v1/issues/ACME-90/asks",
@@ -87,7 +87,7 @@ describe("the seeder's writes to a stand-in preview", () => {
 
   test("makes a new stand-in whose spec holds as many blocks as production's spec, none of them a link", async () => {
     const standIn = await createStandIn(stand(), 1, 3);
-    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/v1/issues"]);
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/v2/issues"]);
     expect(standIn).toBe(`ACME-${made}`);
     const { spec, ...rest } = seen[0]?.body ?? {};
     expect(rest).toEqual({
@@ -172,7 +172,7 @@ describe("the seeder's writes to a stand-in preview", () => {
     ).rejects.toThrow(
       `answered 200, not 404, for 300 s: the preview Job makes ${PRIVATE_STAND_IN} private`
     );
-    const made = await stand().send("POST", "issues", {
+    const made = await stand().createIssue({
       project: PRIVATE_STAND_IN,
       title: "first",
     });

@@ -927,7 +927,10 @@ test("Enter on a button of a dialog that opens by itself while the document is g
   page,
 }) => {
   const answered = Promise.withResolvers<void>();
-  await page.route(/\/api\/v\d+\/issues\/[^/]+\/status-change$/u, async (route) => {
+  let held = 0;
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/u, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    held += 1;
     await answered.promise;
     await route.continue();
   });
@@ -938,6 +941,7 @@ test("Enter on a button of a dialog that opens by itself while the document is g
   await page.getByRole("button", { exact: true, name: "Close issue" }).click();
   await typeInTheText(page, artifactId, "Last line. Typed.");
   await loseTheEditor(page, transport);
+  expect(held).toBe(1);
   answered.resolve();
   const dialog = page.getByRole("dialog", { name: `Move ${key} to` });
   await expect(dialog.getByRole("button", { name: "Keep as it is" })).toBeFocused();
