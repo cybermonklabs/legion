@@ -18,8 +18,6 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 	resumeTheChild(rig)
 	wantAdmittedChild(rig)
 	wantSlot(rig, doorChild, true)
-	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 1 {
-		t.Fatalf("the child's architect starts once its tree runs again = %+v, want one start queued", starts)
-	}
+	wantQueuedReadmittedChildArchitect(rig)
 	wantTheWaitingStartToAct(rig, token, called)
 }

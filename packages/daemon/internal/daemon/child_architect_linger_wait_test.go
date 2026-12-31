@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -97,11 +98,10 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 
 		resumeTheChild(rig)
 		wantSlot(rig, doorChild, false)
-		before := architectStartAttempts(rig)
-		testwait.Eventually(t, "another attempt of the waiting start of the child's architect while the child waits for a slot", func() bool {
-			rig.drain()
-			return architectStartAttempts(rig) > before
-		})
+		rig.drain()
+		if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 0 {
+			t.Fatalf("the slotless child has %+v architect starts, want none until admission grants the child a slot", starts)
+		}
 		if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
 			t.Fatalf("the child's architect was launched %+v while the child waits for a slot, want no launch", launches)
 		}
@@ -109,6 +109,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		closeRigRoot(rig, others[1], others[1], "X")
 		wantAdmittedChild(rig)
 		wantSlot(rig, doorChild, true)
+		wantQueuedReadmittedChildArchitect(rig)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 }
@@ -270,17 +271,51 @@ func reopenTheRoot(rig *childArchitectRig, architect claim.Token) {
 }
 
 // resumeTheChild has a person move the child to todo, which ends the root's stop of it (R36). The
-// child comes back as a fresh admission at a new generation; Dispatch's admission rule and a free
-// slot decide when it runs (R48, R58).
+// child comes back as a fresh admission at a new generation once the root has registered its
+// approved spec and the child has its own slot (R48, R58).
 func resumeTheChild(rig *childArchitectRig) {
 	rig.t.Helper()
 	stopped := readIssue(rig.t, rig.pool, doorChild)
+	if status := rig.board.statusOf(doorChild); status != "in_progress" {
+		rig.t.Fatalf("Dispatch shows the stopped child at %q, want in_progress so the person's todo changes its status", status)
+	}
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
 		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
 		PersonActor: "a-person"})
-	rig.drain()
-	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation <= stopped.Generation {
-		rig.t.Fatalf("the child after a person's todo = %+v, want the root's stop ended at a generation past %d", got, stopped.Generation)
+	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.Status != "todo" {
+		rig.t.Fatalf("the child before the reopened root registers its gate = %+v, want todo at generation %d without a stop", got, stopped.Generation+1)
+	}
+	wantSlot(rig, doorChild, false)
+	registerReopenedRootGate(rig)
+}
+
+func registerReopenedRootGate(rig *childArchitectRig) {
+	rig.t.Helper()
+	wantSlot(rig, doorRoot, true)
+	root := readIssue(rig.t, rig.pool, doorRoot)
+	approval := dispatch.Approval{
+		IssueKey: doorRoot, State: "approved", LatestVersion: 1, Version: new(1),
+		At: time.Now().UTC(), Seq: 1, By: dispatch.Actor{Kind: "user", ID: "a-person"},
+	}
+	rig.dispatch.approval = approval
+	seq := rig.board.revision(doorRoot)
+	read := intake.ReadApproval(approval, seq, time.Now().UTC(), false)
+	rig.apply("register-reopened-root-gate", intake.GateRegistered{
+		Issue: doorRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+		Generation: root.Generation, By: mustClaimToken(rig.t, doorRoot, claim.RoleArchitect),
+		Version: 1, DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: seq},
+		ApprovedVersion: read.Version, ApprovedMark: read.Mark, ReviewedBy: read.Actor,
+	})
+}
+
+func wantQueuedReadmittedChildArchitect(rig *childArchitectRig) {
+	rig.t.Helper()
+	child := readIssue(rig.t, rig.pool, doorChild)
+	starts := roleStartRows(rig.t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].request.Generation != child.Generation || starts[0].request.Readmission == nil ||
+		starts[0].request.Readmission.Issue != doorChild || starts[0].request.Readmission.Seq != child.ReadmittedSeq {
+		rig.t.Fatalf("the child's architect starts after readmission = %+v, want one for generation %d at Dispatch revision %d",
+			starts, child.Generation, child.ReadmittedSeq)
 	}
 }
 
@@ -288,17 +323,7 @@ func wantAdmittedChild(rig *childArchitectRig) {
 	rig.t.Helper()
 	if got := readIssue(rig.t, rig.pool, doorChild); got == nil || got.Phase != phase.Admitted || got.Status != "in_progress" ||
 		got.Tree != doorRoot || got.StoppedBy != "" {
-		root := readIssue(rig.t, rig.pool, doorRoot)
-		var slots []string
-		var lifecycles, gates string
-		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(issue order by issue), '{}'),
-			(select coalesce(json_agg(l)::text, '[]') from tree_lifecycles l where l::text like '%' || $1::text || '%'),
-			(select coalesce(json_agg(g)::text, '[]') from design_gates g where g.issue = $1::text) from slots`, doorRoot).Scan(&slots, &lifecycles, &gates); err != nil {
-			rig.t.Fatalf("read the slots: %v", err)
-		}
-		view, err := rig.board.WorkflowSnapshot(rig.ctx, doorChild)
-		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop (the root stands %s/%s at generation %d, lingers until %v, stopped by %q, members owed %t; slots %v; lifecycles %s; gates %s; Dispatch's workflow of the child %+v, %v)",
-			got, doorRoot, root.Phase, root.Status, root.Generation, root.LingerUntil, root.StoppedBy, root.MembersOwed, slots, lifecycles, gates, view.Admission, err)
+		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop", got, doorRoot)
 	}
 }
 

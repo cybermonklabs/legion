@@ -22,9 +22,7 @@ func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *te
 	resumeTheChild(rig)
 	wantAdmittedChild(rig)
 	wantSlot(rig, doorChild, true)
-	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 1 {
-		t.Fatalf("the child's architect starts after its re-admission = %+v, want one start waiting", starts)
-	}
+	wantQueuedReadmittedChildArchitect(rig)
 	wantTheWaitingStartToAct(rig, token, called)
 
 	if got := gh.created(); len(got) != 0 {
