@@ -57,6 +57,8 @@ done
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 work=''
 cleanup() {
@@ -109,7 +111,7 @@ run_subtest() {
   local tree=$1 listener=$2 log=$3 status=0
   (
     cd "$tree/packages/daemon"
-    LEGION_E2E_REPO_ROOT=$listener go test -v -count=1 -timeout 30m \
+    LEGION_E2E_REPO_ROOT=$listener go test $(nats_server_stamp "$tree/packages/envoy") -v -count=1 -timeout 30m \
       -run "^TestIdleReleaseAndWake\$/^$subtest\$" ./internal/daemon/
   ) >"$log" 2>&1 || status=$?
   if grep -q -E -- "^[[:blank:]]*--- SKIP: TestIdleReleaseAndWake( |/$subtest )" "$log"; then
