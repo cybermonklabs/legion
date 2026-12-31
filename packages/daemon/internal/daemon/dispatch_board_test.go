@@ -361,8 +361,12 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	var parentKey any
+	if parent != "" {
+		parentKey = parent
+	}
 	payload := map[string]any{
-		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
+		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "U", "labels": liveDispatchLabels(issue.handed),
 		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
 	}
 	if len(changed) > 0 {
@@ -736,14 +740,16 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	statuses := req.URL.Query()["status"]
+	query := req.URL.Query()
+	statuses := query["status"]
+	parent, children := query.Get("parent"), query.Has("parent")
 	for key, issue := range b.issues {
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
 				listed = append(listed, b.issueBody(key))
 			}
-		case b.lists:
+		case b.lists && (!children || issue.parent == parent):
 			listed = append(listed, b.issueBody(key))
 		}
 	}
