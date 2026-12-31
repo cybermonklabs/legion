@@ -727,22 +727,25 @@ func bazelrcFileNames(workspace string) ([]string, error) {
 				if strings.HasPrefix(field, "#") {
 					break
 				}
-				value := field
-				if strings.HasPrefix(value, "-") {
-					_, v, ok := strings.Cut(value, "=")
-					if !ok {
+				var values []string
+				if !strings.HasPrefix(field, "-") {
+					values = append(values, field)
+				}
+				for rest, ok := field, true; ok; {
+					if _, rest, ok = strings.Cut(rest, "="); ok {
+						values = append(values, rest)
+					}
+				}
+				for _, value := range values {
+					p, ok := checkoutFileNamed(workspace, strings.Trim(value, `"'`))
+					if !ok || seen[p] {
 						continue
 					}
-					value = v
-				}
-				p, ok := checkoutFileNamed(workspace, strings.Trim(value, `"'`))
-				if !ok || seen[p] {
-					continue
-				}
-				seen[p] = true
-				names = append(names, path.Base(p))
-				if fields[0] == "import" || fields[0] == "try-import" {
-					queue = append(queue, p)
+					seen[p] = true
+					names = append(names, path.Base(p))
+					if fields[0] == "import" || fields[0] == "try-import" {
+						queue = append(queue, p)
+					}
 				}
 			}
 		}
