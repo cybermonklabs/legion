@@ -58,25 +58,24 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
 				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 			})
-			// A planner a stop left queued keeps its session and holds no task launch. The earlier release's stop
-			// cleared its locator and process end and kept its session, and the in-place upgrade's import binds a task
-			// launch only to an open, counted run the claim serves (convertTaskWorkflow, legacyTaskWorkflow.processes):
-			// those runs come from step_starts, which holds step, retro and merge runs, so a planning planner has none.
 			seedWorkflowTreeIn(t, st, "legion", planning(stopped), supervise.Claim{
 				Token: stoppedPlanner, Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RolePlanner,
 				Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped",
 			})
-			// The previous daemon took each planner's task in Dispatch before it stopped.
 			boards := map[string]*pacedLaunchDispatch{
 				unfinished: launchReadyAtBoot(t, st, unfinished, claim.RolePlanner),
 				stopped:    launchReadyAtBoot(t, st, stopped, claim.RolePlanner),
 			}
-			// The previous daemon reserved the unfinished planner's first task launch before it began the launch the
-			// boot finds unfinished, as runSelectedTask reserves a launch before it starts the process.
 			taken := boards[unfinished].snapshot.Attempts[0]
-			if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: unfinished, Task: taken.TaskKey, Attempt: taken.ID, Launch: 1},
-				taken.TeamRun, relaunched); err != nil {
+			reserved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: unfinished, Task: taken.TaskKey, Attempt: taken.ID, Launch: 1},
+				taken.TeamRun, relaunched)
+			if err != nil {
 				t.Fatalf("reserve the previous daemon's task launch of %s: %v", relaunched, err)
+			}
+			snapshot := *boards[unfinished].snapshot
+			binding := taskLaunchBinding(snapshot, taken, snapshot.Tasks[0], reserved, taskAgentKey(snapshot, taken))
+			if _, err := confirmTaskLaunch(ctx, boards[unfinished], reserved.TaskLaunch, binding); err != nil {
+				t.Fatalf("confirm the previous daemon's task launch of %s in Dispatch: %v", relaunched, err)
 			}
 
 			rt := fake.NewRuntime()
@@ -88,8 +87,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				PluginContract: api.DaemonAPIVersion(),
 				RefreshGate:    supervise.NewRefreshGate(0),
 				Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-				// The task custody gates production wires (daemon_supervision.go).
-				TaskClaim: st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld, TaskSessionOwed: st.TaskSessionOwed,
+				TaskClaim:      st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld, TaskSessionOwed: st.TaskSessionOwed,
 			}
 			t.Cleanup(sup.stop)
 			stored, err := sup.LiveClaims(ctx)
@@ -101,9 +99,10 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				t.Fatalf("restore = %v, %v; want the planner's launch of %s restored as unfinished", restored, err, unfinished)
 			}
 			machine, _ := sup.Machine(relaunched)
-			// The boot's relaunch is production's own: relaunchUnfinished runs launchUnfinished (boot_relaunch.go), which
-			// recovers a claim that holds a task launch and relaunches only a claim it released to queued.
 			s := &supervision{log: quietLogger(), supervisor: sup, runtime: rt}
+			if _, err := s.recoverUnfinishedTaskProcess(ctx, machine); err != nil {
+				t.Fatalf("recover the unfinished task launch of %s before the boot's fact: %v", relaunched, err)
+			}
 			runner := &outbox{supervisor: sup}
 			records := record.NewStore()
 			w := &workflowRuntime{pool: pool, records: records, bootStore: st, dispatchProject: "LEGION", projectID: "legion",
@@ -158,15 +157,21 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				}
 				m, _ := sup.Machine(token)
 				c := m.Claim()
-				if live := liveTaskLaunches(t, pool, token, c.Generation); live != 1 {
-					t.Errorf("%s runs process generation %d under %d live task launches, want its one task launch", token, c.Generation, live)
+				launches, err := st.TaskClaimLaunches(ctx, token)
+				if err != nil {
+					t.Fatalf("read the unended task launches of %s: %v", token, err)
 				}
-				if open := openTaskLaunches(t, pool, token); open != 1 {
-					t.Errorf("%s holds %d unended task launches, want its one task launch", token, open)
+				if len(launches) != 1 || launches[0].ProcessGeneration != c.Generation {
+					t.Errorf("%s runs process generation %d under the unended task launches %+v, want its one task launch bound to it", token, c.Generation, launches)
+				}
+				if held, err := st.TaskProcessHeld(ctx, c); err != nil || !held {
+					t.Errorf("the task launch of %s holds its process at generation %d, %v: %t, %v; want it held", token, c.Generation, c.Locator, held, err)
 				}
 			}
-			if starts := startRowsOf(t, pool, stopped); len(starts) != 0 {
-				t.Errorf("the native task pass left the start rows %v for the stopped planner, want its task launch alone", starts)
+			for _, key := range []string{unfinished, stopped} {
+				if starts := startRowsOf(t, pool, key); len(starts) != 0 {
+					t.Errorf("the boot left the start rows %v for the planner of %s, want its task launch alone", starts, key)
+				}
 			}
 		})
 	}
@@ -247,8 +252,6 @@ func TestABootQueuesARuleResumeForAReleaseStoppedArchitectAndNoneForTheOneItsRel
 	}
 }
 
-// launchReadyAtBoot records the previous daemon's take of issue's one task for role, and returns a Dispatch
-// board that shows the attempt ready to launch.
 func launchReadyAtBoot(t *testing.T, st *store.Store, issue string, role claim.Role) *pacedLaunchDispatch {
 	t.Helper()
 	const task, revision = "work", 6
@@ -275,7 +278,6 @@ func launchReadyAtBoot(t *testing.T, st *store.Store, issue string, role claim.R
 	}}
 }
 
-// reconcileBootLaunch runs the task roster's production reconcile of issue against board.
 func reconcileBootLaunch(ctx context.Context, w *workflowRuntime, board *pacedLaunchDispatch, issue string) error {
 	snapshot, err := board.WorkflowSnapshot(ctx, issue)
 	if err != nil {
@@ -283,28 +285,6 @@ func reconcileBootLaunch(ctx context.Context, w *workflowRuntime, board *pacedLa
 	}
 	w.dispatch = board
 	return w.applyTaskSnapshot(ctx, snapshot, board, nil)
-}
-
-// liveTaskLaunches counts the unended task launches that bind token's process generation.
-func liveTaskLaunches(t *testing.T, pool *store.Pool, token claim.Token, generation uint64) int {
-	t.Helper()
-	var live int
-	if err := pool.QueryRow(context.Background(), `select count(*) from task_agent_launches
-		where claim_token = $1 and process_generation = $2 and ended_at is null`, string(token), int64(generation)).Scan(&live); err != nil {
-		t.Fatalf("read the live task launches of %s: %v", token, err)
-	}
-	return live
-}
-
-// openTaskLaunches counts the unended task launches of token at any process generation.
-func openTaskLaunches(t *testing.T, pool *store.Pool, token claim.Token) int {
-	t.Helper()
-	var open int
-	if err := pool.QueryRow(context.Background(), `select count(*) from task_agent_launches
-		where claim_token = $1 and ended_at is null`, string(token)).Scan(&open); err != nil {
-		t.Fatalf("read the unended task launches of %s: %v", token, err)
-	}
-	return open
 }
 
 func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, string) {
