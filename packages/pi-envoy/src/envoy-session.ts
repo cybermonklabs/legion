@@ -28,6 +28,7 @@ export interface SubagentTopicTarget {
     direct?: SubagentDirectRender,
     writtenLate?: () => Promise<void>
   ) => void | Promise<void>;
+  readonly notice?: (text: string) => void;
 }
 
 export interface SubagentTopicRelay {

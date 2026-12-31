@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http";
 import { type FollowPayload, hostRecord } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
+  bootSubagent,
   ConfirmedJournal,
   type JournalRow,
   RECORDED_AGENT,
@@ -20,6 +23,7 @@ import { followChangesIn, followsIn, removalsIn } from "../test/stored-records";
 
 useRecordedRows();
 
+const workDirectory = temporaryDirectories("unsubscribe-");
 const ISSUE = "notifications.dispatch.issue.ACME-7";
 const TOPIC = `${ISSUE}.>`;
 const FORMS = [ISSUE, TOPIC];
@@ -314,6 +318,26 @@ describe("a person's unsubscribe", () => {
       await host.follow(TEAM);
       expect(topicsOf(host, "ses_other")).toEqual(expect.arrayContaining([TEAM, ...FORMS]));
       expect(host.releases).toEqual([]);
+    })
+  );
+
+  test(
+    "is told to the task subagent whose follow it ends",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("told", new ConfirmedJournal(), {
+        dispatch,
+        sessionDirectory,
+      });
+      const child = await bootSubagent("told", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      expect(FORMS.map(host.listed)).toEqual([true, true]);
+
+      host.relay(1, NOTICE);
+      await reported(host, reports);
+      expect(child.shown(ISSUE)).toHaveLength(1);
     })
   );
 

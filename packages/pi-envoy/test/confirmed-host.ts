@@ -311,6 +311,7 @@ export async function bootSubagent(label: string, sessionDirectory: string) {
   return {
     use: (name: string, parameters: Record<string, unknown>, signal?: AbortSignal) =>
       useTool(child, context, name, parameters, signal),
+    shown: (text: string) => child.deliveries.filter(({ content }) => content.includes(text)),
   };
 }
 

@@ -5289,6 +5289,11 @@ function installDelivery(
             error: messageFor(error),
           });
         });
+        if (!target.open()) continue;
+        const ended = held.filter((topic) => !held.includes(`${topic}.>`)).join(", ");
+        target.notice?.(
+          envoyNoticeText({ notice: `A person ended your subscription to ${ended}.` })
+        );
       }
       await ledgerFollowedChanged(topics);
       void Promise.resolve()
@@ -9424,6 +9429,7 @@ function installSubagentRelays(
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !vars.shuttingDown,
+    notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;

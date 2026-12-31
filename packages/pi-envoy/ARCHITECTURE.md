@@ -35,6 +35,7 @@ claude-envoy is the same design for Claude Code.
   A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
+  A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   A Stop ends this wait too: the tool then answers that it changed nothing.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
