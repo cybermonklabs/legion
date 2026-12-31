@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8e521228cf3..2e31bd490fb 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3973,7 +3973,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
+ 	}
+ 	// The end stands only while the issue is still in the tree the row read: an issue that moved back to payload.Tree
+ 	// since keeps its claim's run there, and the row runs again on what it reads then.
+-	still, stopped, err := r.stopCarried(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), machine, issue, supervise.RequestEnd{Reason: payload.Reason,
++	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
+ 		CutsTurn: payload.CutsTurn, Release: payload.Release})
+ 	if errors.Is(err, supervise.ErrStepLeft) {
+ 		return wait.Routine(wait.Errorf("%s of tree %s: %s left tree %s after the row read it; the row runs again on where it is then: %w",

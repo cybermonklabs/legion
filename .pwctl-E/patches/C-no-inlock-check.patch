@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index db8498d5607..81ad18157be 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1000,7 +1000,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
+ 		m.startMu.Lock()
+ 		replaced := m.replacedRun(m.startWrote)
+ 		m.startMu.Unlock()
+-		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, endCut, replaced); err != nil {
++		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, endCut, replaced); err != nil && false {
+ 			m.log.Info("supervise: this end was decided on a run the claim no longer holds; it ends nothing", "error", err)
+ 			return err
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index db8498d5607..d77b8bf8ada 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2954,7 +2954,7 @@ func (m *Machine) startRun() uint64 {
+ 	if m.startGeneration != 0 {
+ 		return m.startGeneration
+ 	}
+-	return m.startBase + 1
++	return m.startBase
+ }
+ 
+ func (m *Machine) stoppedAStart() bool {

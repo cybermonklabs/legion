@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index ca0377e58d4..15a4bcbb889 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -93,7 +93,7 @@ func (r *replacedRun) carries(run endRun, generation uint64) bool {
+ // run's: a start in flight that an end cut can write it after the cut, and that start was the end's run when the end
+ // cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on.
+ func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool, replaced *replacedRun) error {
+-	if run.kind != runOf && run.kind != runInTree {
++	if run.kind != runOf && run.kind != runInTree || true {
+ 		return nil
+ 	}
+ 	var why string

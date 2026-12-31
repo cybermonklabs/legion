@@ -1,0 +1,55 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8e521228cf3..f467da896fa 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3753,19 +3753,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
+ 			return nil
+ 		}
+-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+-			if errors.Is(err, supervise.ErrEndOutdated) {
+-				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
+-			}
+-			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+-		}
+-		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+ 		if r.releaseOutsideForTeam != nil {
+ 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+ 				return err
+ 			}
+ 			releasedOutside = true
+ 		}
++		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
++			if errors.Is(err, supervise.ErrEndOutdated) {
++				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
++			}
++			return fmt.Errorf("close the tree of claim %s: %w", token, err)
++		}
+ 		r.forgetIssuePods(ctx, row.Issue)
+ 		return nil
+ 	default:
+@@ -4027,6 +4026,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 	if !reserved {
+ 		return false, nil
+ 	}
++	if r.releaseOutsideForTeam != nil {
++		if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
++			return true, err
++		}
++	}
+ 	left := false
+ 	if machine, found := r.supervisor.Machine(token); found {
+ 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+@@ -4040,12 +4044,6 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 		}
+ 	}
+ 	if !left {
+-		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+-		if r.releaseOutsideForTeam != nil {
+-			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+-				return true, err
+-			}
+-		}
+ 		r.forgetIssuePods(ctx, row.Issue)
+ 	}
+ 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
