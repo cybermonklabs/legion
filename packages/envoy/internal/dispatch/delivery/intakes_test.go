@@ -307,7 +307,7 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	var connected []string
 	connect := func(name string) (*envoybustest.Client, error) {
 		connected = append(connected, name)
-		if name != ciRecordWatchConnectionName {
+		if name != CIRecordWatchConnectionName {
 			return nil, fmt.Errorf("unexpected intake connection %q", name)
 		}
 		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
@@ -357,8 +357,8 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 		holds := held()
 		return holds, holds == ciRecordWatchHoldName
 	})
-	if !slices.Equal(connected, []string{ciRecordWatchConnectionName}) {
-		t.Errorf("without the app: connections %v; want only %q", connected, ciRecordWatchConnectionName)
+	if !slices.Equal(connected, []string{CIRecordWatchConnectionName}) {
+		t.Errorf("without the app: connections %v; want only %q", connected, CIRecordWatchConnectionName)
 	}
 	cancel()
 	testwait.Returns(t, "the stop of the CI record watch", stop)

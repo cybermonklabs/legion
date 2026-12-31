@@ -55,7 +55,7 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 
 func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(CIIntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}

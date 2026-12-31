@@ -17,9 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// IntakeConnectionName and CIRecordWatchConnectionName are the names StartIntakes asks connect for:
+// the delivery intake's connection and the CI record watch's, which the NATS server's connection
+// listings show.
 const (
-	intakeConnectionName        = "dispatch-intake"
-	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
+	IntakeConnectionName        = "dispatch-intake"
+	CIRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
 const IntakeWriteDeadline = 5 * time.Second
@@ -118,7 +121,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	if missing := deps.missing(true); missing != nil {
 		return nil, fmt.Errorf("%w: the intakes need %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
 	}
-	intakeClient, err := deps.Connect(intakeConnectionName)
+	intakeClient, err := deps.Connect(IntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
@@ -139,7 +142,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 }
 
 func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
-	client, err := connect(ciRecordWatchConnectionName)
+	client, err := connect(CIRecordWatchConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI record watch: %w", err)
 	}

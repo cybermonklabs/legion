@@ -374,6 +374,9 @@ const healthPoolSize = 1
 // HealthPoolName is the name that Pool.Stats gives the health probe's pool.
 const HealthPoolName = "health"
 
+// RegistryPoolName is the name that the pool metrics give the process registry's pool.
+const RegistryPoolName = "registry"
+
 // healthRetirementAllowance is how many failed health connections may finish closing on Postgres
 // outside the health pool while the pool opens a replacement on its one slot. A probe whose round
 // trip fails closes the failed connection's underlying transport socket synchronously before
@@ -1911,27 +1914,30 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 17), "requests"
+	row := func(kind poolKind, pool *pgxpool.Pool) entry {
+		return entry{poolTable[kind].gauge, poolTable[kind].Name, pool}
+	}
+	entries, own := make([]entry, 0, 17), poolTable[sharedPool].gauge
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
+		entries, own = append(entries, entry{poolTable[sharedPool].gauge, requestPoolName, request.pool}), "system"
 	}
 	entries = append(entries, []entry{
 		{own, poolTable[sharedPool].Name, p.pool},
-		{"rooms", poolTable[roomsPool].Name, p.rooms},
-		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
-		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
-		{HealthPoolName, poolTable[healthPool].Name, p.health},
-		{"listen", "", p.listen},
-		{"leases", poolTable[leasesPool].Name, p.leases},
-		{"outbox", poolTable[outboxPool].Name, p.outbox},
-		{"relay", poolTable[relayPool].Name, p.relay.Load()},
-		{"compaction", poolTable[compactionPool].Name, p.compaction},
-		{"horizon", poolTable[horizonPool].Name, p.horizon},
-		{"event-wakes", poolTable[eventWakesPool].Name, p.eventWakes},
-		{"text-trees", poolTable[textTreesPool].Name, p.textTrees},
-		{"index-builds", poolTable[indexBuildsPool].Name, p.indexBuilds},
-		{"github-graphql-bulk", poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
-		{"github-graphql-targeted", poolTable[githubGraphQLTargetedPool].Name, p.githubGraphQLTargeted},
+		row(roomsPool, p.rooms),
+		row(documentChecksPool, p.documentChecks),
+		row(roomAppendsPool, p.roomAppends),
+		row(healthPool, p.health),
+		{poolTable[hubListener].gauge, "", p.listen},
+		row(leasesPool, p.leases),
+		row(outboxPool, p.outbox),
+		row(relayPool, p.relay.Load()),
+		row(compactionPool, p.compaction),
+		row(horizonPool, p.horizon),
+		row(eventWakesPool, p.eventWakes),
+		row(textTreesPool, p.textTrees),
+		row(indexBuildsPool, p.indexBuilds),
+		row(githubGraphQLBulkPool, p.githubGraphQLBulk),
+		row(githubGraphQLTargetedPool, p.githubGraphQLTargeted),
 	}...)
 	p.mu.Unlock()
 

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -156,25 +157,13 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	body, got := scrape()
 
-	wantPools := []string{
-		"compaction",
-		"document-checks",
-		"event-wakes",
-		"github-graphql-bulk",
-		"github-graphql-targeted",
-		"health",
-		"horizon",
-		"index-builds",
-		"leases",
-		"listen",
-		"outbox",
-		"registry",
-		"relay",
-		"requests",
-		"room-appends",
-		"rooms",
-		"text-trees",
+	var wantPools []string
+	for _, row := range store.PoolTable() {
+		if gauge := row.Gauge(); gauge != "" && !slices.Contains(wantPools, gauge) {
+			wantPools = append(wantPools, gauge)
+		}
 	}
+	slices.Sort(wantPools)
 	for _, metricName := range []string{
 		"dispatch_db_pool_in_use_conns",
 		"dispatch_db_pool_open_conns",
@@ -275,23 +264,35 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 			got = append(got, strings.TrimSpace(line))
 		}
 	}
-	want := []string{
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_refused"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_undelivered"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="kept"} 1`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="past_bound"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_refused"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_undelivered"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="kept"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="past_bound"} 0`,
-		`dispatch_db_foreign_cancels_total{pool="requests"} 0`,
-		`dispatch_db_foreign_cancels_total{pool="rooms"} 1`,
+	requests, roomsGauge := poolRow(t, "pool").Gauge(), poolRow(t, "rooms").Gauge()
+	var want []string
+	for _, pool := range []string{requests, roomsGauge} {
+		for i := range len(store.StatementCancels{}.Dropped) {
+			outcome, n := store.DroppedStatementOutcome(i), 0
+			if pool == requests && outcome == store.DroppedKept {
+				n = 1
+			}
+			want = append(want, fmt.Sprintf(`dispatch_db_dropped_statements_total{pool=%q,outcome=%q} %d`, pool, outcome.String(), n))
+		}
 	}
+	want = append(want,
+		fmt.Sprintf(`dispatch_db_foreign_cancels_total{pool=%q} 0`, requests),
+		fmt.Sprintf(`dispatch_db_foreign_cancels_total{pool=%q} 1`, roomsGauge))
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("/metrics holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+func poolRow(t *testing.T, field string) store.PoolRow {
+	t.Helper()
+	for _, row := range store.PoolTable() {
+		if row.Field == field {
+			return row
+		}
+	}
+	t.Fatalf("the pool table has no row of the field %q", field)
+	return store.PoolRow{}
 }
 
 func TestOnlyTheTestsOwnSessionsSitIdleWithoutALimit(t *testing.T) {

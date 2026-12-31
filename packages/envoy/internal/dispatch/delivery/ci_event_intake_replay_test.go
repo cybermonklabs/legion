@@ -309,7 +309,7 @@ func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	if err := os.WriteFile(keyFile, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
 		t.Fatalf("write the message id key: %v", err)
 	}
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName), envoybustest.WithEnvironment(func(name string) (string, bool) {
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(CIIntakeConnectionName), envoybustest.WithEnvironment(func(name string) (string, bool) {
 		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
 			return keyFile, true
 		}

@@ -30,6 +30,7 @@ type PoolRow struct {
 	logKey          string
 	applicationName string
 	throughConn     bool
+	gauge           string
 }
 
 type poolKind int
@@ -60,30 +61,39 @@ const (
 )
 
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: 3, Field: "pool", logKey: "shared"},
-	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName},
+	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: 3, Field: "pool", logKey: "shared", gauge: "requests"},
+	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName, gauge: HealthPoolName},
 	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
-	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry"},
-	horizonPool:               {Name: "event horizon", Roles: roles.Set(roles.API | roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: horizonPoolSize, Floor: 1, Field: "horizon", logKey: "event_horizon", applicationName: "dispatch-horizon"},
-	eventWakesPool:            {Name: "event wakes", Roles: roles.All, Default: eventWakesPoolSize, Field: "eventWakes", applicationName: "dispatch-event-wakes"},
-	roomsPool:                 {Name: "rooms", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOMS", Default: RoomsPoolSize, Floor: 1, Field: "rooms", logKey: "rooms", applicationName: roomsApplicationName},
-	roomAppendsPool:           {Name: "room appends", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: roomAppendsPoolSize, Floor: 1, Field: "roomAppends", logKey: "room_appends", applicationName: roomAppendsApplicationName},
-	compactionPool:            {Name: "compaction", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_COMPACTION", Default: compactionPoolSize, Floor: 1, Field: "compaction", logKey: "compaction", applicationName: compactionApplicationName},
-	leasesPool:                {Name: "lease", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_LEASES", Default: LeasePoolSize, Field: "leases", logKey: "leases", applicationName: "dispatch-leases"},
-	outboxPool:                {Name: "outbox", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_OUTBOX", Default: outboxPoolSize, Floor: 2, Field: "outbox", logKey: "outbox", applicationName: "dispatch-outbox", throughConn: true},
-	relayPool:                 {Name: "delivery relay", Roles: roles.Set(roles.Worker), Default: relayPoolSize, Field: "relay", applicationName: relayApplicationName, throughConn: true},
-	textTreesPool:             {Name: "display tree fill", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: textTreePoolSize, Floor: 1, Field: "textTrees", logKey: "text_trees", applicationName: "dispatch-text-trees", throughConn: true},
-	githubGraphQLBulkPool:     {Name: "GitHub bulk GraphQL", Roles: roles.Set(roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLBulk", applicationName: "dispatch-github-graphql-bulk"},
-	githubGraphQLTargetedPool: {Name: "GitHub targeted GraphQL", Roles: roles.Set(roles.API | roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLTargeted", applicationName: "dispatch-github-graphql-targeted"},
-	documentChecksPool:        {Name: "document checks", Roles: roles.All, Default: DocumentChecksPoolSize, Field: "documentChecks", applicationName: documentChecksApplicationName},
+	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry", gauge: RegistryPoolName},
+	horizonPool:               {Name: "event horizon", Roles: roles.Set(roles.API | roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: horizonPoolSize, Floor: 1, Field: "horizon", logKey: "event_horizon", applicationName: "dispatch-horizon", gauge: "horizon"},
+	eventWakesPool:            {Name: "event wakes", Roles: roles.All, Default: eventWakesPoolSize, Field: "eventWakes", applicationName: "dispatch-event-wakes", gauge: "event-wakes"},
+	roomsPool:                 {Name: "rooms", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOMS", Default: RoomsPoolSize, Floor: 1, Field: "rooms", logKey: "rooms", applicationName: roomsApplicationName, gauge: "rooms"},
+	roomAppendsPool:           {Name: "room appends", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: roomAppendsPoolSize, Floor: 1, Field: "roomAppends", logKey: "room_appends", applicationName: roomAppendsApplicationName, gauge: "room-appends"},
+	compactionPool:            {Name: "compaction", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_COMPACTION", Default: compactionPoolSize, Floor: 1, Field: "compaction", logKey: "compaction", applicationName: compactionApplicationName, gauge: "compaction"},
+	leasesPool:                {Name: "lease", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_LEASES", Default: LeasePoolSize, Field: "leases", logKey: "leases", applicationName: "dispatch-leases", gauge: "leases"},
+	outboxPool:                {Name: "outbox", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_OUTBOX", Default: outboxPoolSize, Floor: 2, Field: "outbox", logKey: "outbox", applicationName: "dispatch-outbox", throughConn: true, gauge: "outbox"},
+	relayPool:                 {Name: "delivery relay", Roles: roles.Set(roles.Worker), Default: relayPoolSize, Field: "relay", applicationName: relayApplicationName, throughConn: true, gauge: "relay"},
+	textTreesPool:             {Name: "display tree fill", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: textTreePoolSize, Floor: 1, Field: "textTrees", logKey: "text_trees", applicationName: "dispatch-text-trees", throughConn: true, gauge: "text-trees"},
+	githubGraphQLBulkPool:     {Name: "GitHub bulk GraphQL", Roles: roles.Set(roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLBulk", applicationName: "dispatch-github-graphql-bulk", gauge: "github-graphql-bulk"},
+	githubGraphQLTargetedPool: {Name: "GitHub targeted GraphQL", Roles: roles.Set(roles.API | roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLTargeted", applicationName: "dispatch-github-graphql-targeted", gauge: "github-graphql-targeted"},
+	documentChecksPool:        {Name: "document checks", Roles: roles.All, Default: DocumentChecksPoolSize, Field: "documentChecks", applicationName: documentChecksApplicationName, gauge: "document-checks"},
 	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
-	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
-	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
-	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
-	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
+	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds", gauge: "index-builds"},
+	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix, gauge: "listen"},
+	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName, gauge: "listen"},
+	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName, gauge: "listen"},
 }
 
 func PoolTable() []PoolRow { return slices.Clone(poolTable[:]) }
+
+// ApplicationName is the name the row's connections give Postgres in application_name, after the
+// shared pool's own name and before the process's identity (separateConfig): a listener's is the
+// prefix its listener's ID follows, and "" keeps the shared pool's name.
+func (r PoolRow) ApplicationName() string { return r.applicationName }
+
+// Gauge is the name that Pool.Stats and the pool metrics give the row's pool, or "" for a row that
+// they do not report.
+func (r PoolRow) Gauge() string { return r.gauge }
 
 func (r PoolRow) checkRoles(set roles.Set) error {
 	if set&r.Roles == 0 {

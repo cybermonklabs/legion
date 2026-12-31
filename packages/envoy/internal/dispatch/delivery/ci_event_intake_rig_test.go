@@ -197,7 +197,7 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 
 func (r *ciRig) connectIntake() *envoybustest.Client {
 	r.t.Helper()
-	options := []envoybustest.ConnectOption{envoybustest.WithName(ciIntakeConnectionName)}
+	options := []envoybustest.ConnectOption{envoybustest.WithName(CIIntakeConnectionName)}
 	if r.options.clientLogs {
 		options = append(options, envoybustest.WithLogger(r.tuning.log))
 	}

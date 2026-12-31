@@ -289,7 +289,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)
-	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
-	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}

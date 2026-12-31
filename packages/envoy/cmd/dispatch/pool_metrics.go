@@ -85,7 +85,7 @@ func registerIdleSessionMetric(registry *metrics.Registry, logger *slog.Logger) 
 func collectPoolStats(pool *store.Pool, registration *processes.Registration) []store.PoolStats {
 	stats := pool.Stats()
 	if stat := registration.PoolStat(); stat != nil {
-		stats = append(stats, store.PoolStats{Name: "registry", Stat: stat})
+		stats = append(stats, store.PoolStats{Name: store.RegistryPoolName, Stat: stat})
 	}
 	return stats
 }

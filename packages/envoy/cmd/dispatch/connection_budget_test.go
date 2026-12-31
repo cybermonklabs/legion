@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +21,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -31,6 +30,14 @@ import (
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
+
+func jobDuties() []string {
+	var duties []string
+	for _, job := range jobs {
+		duties = append(duties, job.duties...)
+	}
+	return duties
+}
 
 const budgetTakeOverWithin = 15 * time.Second
 
@@ -101,7 +108,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	for _, durable := range append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable) {
+	for _, durable := range heldDurablesOf(jobDuties()) {
 		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
@@ -204,10 +211,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	<-processes[0].Exited
 	holderExited := time.Now()
-	holds := make([]string, len(deliveryDurables))
-	for i, durable := range deliveryDurables {
-		holds[i] = "delivery-intake-" + durable
-	}
+	holds := intakeHoldsOf(delivery.IntakeDuties())
 	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
 		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
 		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)

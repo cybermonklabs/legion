@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -63,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -160,12 +162,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			t.Errorf("DISPATCH_ROLES=%q jobs %q, want %q", setting.value, gotJobs, want)
 		}
 		id := roleProcessID(t, p)
-		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
+		for _, name := range rolePoolNames(setting.set, tags[i], id) {
 			allowed[sessionName(t, p, name)] = true
 		}
-		needed := []string{tags[i], tags[i] + "/dispatch-health", tags[i] + "/dispatch-registry", tags[i] + "/dispatch-event-wakes", store.ListenerApplicationPrefix + id}
-		if setting.set&workerRole != 0 {
-			needed = append(needed, tags[i]+"/dispatch-relay")
+		needed := []string{tags[i], store.ListenerApplicationPrefix + id}
+		for _, field := range []string{"health", "registry", "eventWakes", "relay"} {
+			if row := poolRow(t, field); row.Roles&setting.set != 0 {
+				needed = append(needed, rolePoolName(row, tags[i], id))
+			}
 		}
 		for _, name := range needed {
 			required = append(required, sessionName(t, p, name))
@@ -233,67 +237,27 @@ func rolesBootJobs(set roles.Set) []string {
 	return want
 }
 
-func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
-	t.Helper()
+func rolePoolNames(set roles.Set, tag, id string) []string {
 	var names []string
 	for _, row := range store.PoolTable() {
-		if row.Roles&set == 0 {
-			continue
+		if row.Roles&set != 0 && row.DefaultFor(set) != 0 {
+			names = append(names, rolePoolName(row, tag, id))
 		}
-		var name string
-		switch row.Name {
-		case "shared":
-			names = append(names, tag)
-			continue
-		case "health":
-			name = "dispatch-health"
-		case "health retirement":
-			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
-			continue
-		case "registry":
-			name = "dispatch-registry"
-		case "event horizon":
-			name = "dispatch-horizon"
-		case "event wakes":
-			name = "dispatch-event-wakes"
-		case "rooms":
-			name = "dispatch-rooms"
-		case "document checks":
-			name = "dispatch-document-checks"
-		case "room appends":
-			name = "dispatch-room-appends"
-		case "compaction":
-			name = "dispatch-compaction"
-		case "lease":
-			if store.LeaseCallersFor(set) == 0 {
-				continue
-			}
-			name = "dispatch-leases"
-		case "outbox":
-			name = "dispatch-outbox"
-		case "delivery relay":
-			name = "dispatch-relay"
-		case "display tree fill":
-			name = "dispatch-text-trees"
-		case "background index builds":
-			name = "dispatch-background-builds"
-		case "HNSW freeze":
-			names = append(names, hnswfreeze.ApplicationName)
-			continue
-		case "listener: hub":
-			names = append(names, store.ListenerApplicationPrefix+id)
-			continue
-		case "listener: event relay":
-			name = store.RelayListenerApplicationName
-		case "listener: outbox LISTEN":
-			name = store.OutboxListenerApplicationName
-		default:
-			t.Fatalf("pool %q has no application-name expectation", row.Name)
-		}
-		names = append(names, tag+"/"+name)
 	}
 	return names
+}
+
+func rolePoolName(row store.PoolRow, tag, id string) string {
+	switch name := row.ApplicationName(); name {
+	case "":
+		return tag
+	case store.ListenerApplicationPrefix:
+		return name + id
+	case hnswfreeze.ApplicationName:
+		return name
+	default:
+		return tag + "/" + name
+	}
 }
 
 func roleConnectionCounts(t *testing.T, database *store.Store) map[string]int {
@@ -435,35 +399,36 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		}
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
-	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
-		"GET /api/github/rest/", "GET /auth/_dev/signin",
-		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-		"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-		"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"POST /api/v1/artifacts/{id}/_test/newer-content",
-		"POST /api/v1/artifacts/{id}/_test/outside-schema",
-		"GET /api/v1/artifacts/{id}/_test/room-counters",
-		"POST /api/v1/artifacts/_test/quiesce",
-		"GET /api/v1/artifacts/_test/rooms",
-		"POST /api/v1/live/_test/disconnect",
-		"POST /api/v1/live/_test/rotate",
-		"GET /api/v1/messages/_test/queued",
-		"POST /api/v1/settings/new-issue/_test",
-		"POST /api/v1/writes/_test/slow",
-	} {
-		method, path, _ := strings.Cut(spec, " ")
-		routes = append(routes, roleRoute{method, path})
-		if strings.HasPrefix(path, "/api/v1/") {
-			v2 := strings.Replace(path, "/_test", "", 1)
-			v2 = strings.Replace(v2, "/api/v1", "/api/v2/_test", 1)
-			routes = append(routes, roleRoute{method, v2})
+	for _, row := range routing.All() {
+		if row.Mux != routing.RouterMux || slices.Contains(roleRoutesProbedApart, row.Pattern) {
+			continue
+		}
+		method := row.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		routes = append(routes, roleRoute{method, row.Pattern})
+	}
+	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	if len(faults) != 0 {
+		t.Fatalf("compose the routes with the test hooks on: %v", faults)
+	}
+	for _, route := range composed {
+		if route.Route.Route.TestHook {
+			routes = append(routes, roleRoute{route.Method(), route.Pattern()})
 		}
 	}
 	return routes
+}
+
+var roleRoutesProbedApart = []string{"/", "/ws/live", "/ws/doc/{room}", "/auth/logout"}
+
+var roleRoutesAnsweredOnlyWhereTheWorkerRuns = []roleRoute{{http.MethodPut, "/api/v1/issues/_test/task-progress-worker/pause"}}
+
+func roleRouteAnsweredOnlyWhereTheWorkerRuns(route roleRoute) bool {
+	return slices.ContainsFunc(roleRoutesAnsweredOnlyWhereTheWorkerRuns, func(waits roleRoute) bool {
+		return route.Method == waits.Method && (route.Path == waits.Path || route.Path == core.TestHookV2Pattern(waits.Path))
+	})
 }
 
 const roleRouteOrigin = "http://127.0.0.1"
@@ -542,6 +507,9 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 			}
 			var wantedLogs []lineWant
 			for _, route := range routes {
+				if hasAPI && !set.Has(roles.Worker) && roleRouteAnsweredOnlyWhereTheWorkerRuns(route) {
+					continue
+				}
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
 					path += "user"
@@ -722,29 +690,18 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 	want := make(map[string]int)
 	lanes := make(map[string]int)
 	for _, row := range store.PoolTable() {
-		if workerRole&row.Roles == 0 {
+		label := row.Gauge()
+		if workerRole&row.Roles == 0 || label == "" {
 			continue
 		}
-		label, size := row.Field, row.DefaultFor(workerRole)
+		size := row.DefaultFor(workerRole)
 		switch row.Field {
 		case "pool":
-			label, size = "requests", shared
+			size = shared
 		case "rooms", "documentChecks", "roomAppends":
 			continue
-		case "hnswFreeze", "":
-			continue
-		case "textTrees":
-			label = "text-trees"
-		case "eventWakes":
-			label = "event-wakes"
-		case "githubGraphQLBulk":
-			lanes["github-graphql-bulk"] = size
-			continue
-		case "githubGraphQLTargeted":
-			lanes["github-graphql-targeted"] = size
-			continue
-		case "indexBuilds":
-			lanes["index-builds"] = size
+		case "githubGraphQLBulk", "githubGraphQLTargeted", "indexBuilds":
+			lanes[label] = size
 			continue
 		}
 		want[label] = size

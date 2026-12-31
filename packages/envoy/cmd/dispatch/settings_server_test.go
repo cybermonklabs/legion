@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,18 +202,53 @@ var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
 	return cases
 }())
 
-var poolSizeFields = [...]struct {
+type poolSizeField struct {
 	setting string
 	field   func(*store.PoolSizes) **int
-}{
-	{"DISPATCH_POOL_SIZE_SHARED", func(s *store.PoolSizes) **int { return &s.Shared }},
-	{"DISPATCH_POOL_SIZE_ROOMS", func(s *store.PoolSizes) **int { return &s.Rooms }},
-	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *store.PoolSizes) **int { return &s.RoomAppends }},
-	{"DISPATCH_POOL_SIZE_COMPACTION", func(s *store.PoolSizes) **int { return &s.Compaction }},
-	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *store.PoolSizes) **int { return &s.EventHorizon }},
-	{"DISPATCH_POOL_SIZE_OUTBOX", func(s *store.PoolSizes) **int { return &s.Outbox }},
-	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *store.PoolSizes) **int { return &s.TextTrees }},
-	{"DISPATCH_POOL_SIZE_LEASES", func(s *store.PoolSizes) **int { return &s.Leases }},
+}
+
+var poolSizeFields = func() []poolSizeField {
+	settings := (&store.PoolSizes{}).Settings()
+	fields := make([]poolSizeField, len(settings))
+	for i, setting := range settings {
+		fields[i] = poolSizeField{setting.Setting, func(s *store.PoolSizes) **int { return s.Settings()[i].Size }}
+	}
+	return fields
+}()
+
+func TestEachPoolSizeSettingReachesTheFieldOfItsName(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{}
+	values := map[string]int{}
+	for i, setting := range (&store.PoolSizes{}).Settings() {
+		values[setting.LogKey] = 81 + i
+		env[setting.Setting] = strconv.Itoa(81 + i)
+	}
+	sizes := reflect.ValueOf(resolveWith(t, env).PoolSizes)
+	if sizes.NumField() != len(values) {
+		t.Fatalf("store.PoolSizes has %d fields for %d settings", sizes.NumField(), len(values))
+	}
+	for i := range sizes.NumField() {
+		name := sizes.Type().Field(i).Name
+		var key strings.Builder
+		for j, r := range name {
+			if j > 0 && unicode.IsUpper(r) {
+				key.WriteByte('_')
+			}
+			key.WriteRune(unicode.ToLower(r))
+		}
+		want, found := values[key.String()]
+		if !found {
+			t.Errorf("store.PoolSizes.%s has no setting whose log key is %s", name, key.String())
+			continue
+		}
+		got, _ := sizes.Field(i).Interface().(*int)
+		if got == nil {
+			t.Errorf("store.PoolSizes.%s holds no size, want %d, the value of the setting whose log key is %s", name, want, key.String())
+		} else if *got != want {
+			t.Errorf("store.PoolSizes.%s holds %d, want %d, the value of the setting whose log key is %s", name, *got, want, key.String())
+		}
+	}
 }
 
 func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {

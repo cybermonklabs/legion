@@ -31,7 +31,11 @@ const (
 	intakeHoldMargin = 2 * time.Second
 )
 
-func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
+// IntakeHoldPrefix begins the name of the hold (duty_holds) that a delivery intake takes for each
+// durable it reads; the durable's name follows it.
+const IntakeHoldPrefix = "delivery-intake-"
+
+func intakeHoldName(durable string) string { return IntakeHoldPrefix + durable }
 
 const intakeFallbackRetry = 15 * time.Minute
 

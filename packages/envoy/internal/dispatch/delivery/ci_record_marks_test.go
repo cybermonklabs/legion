@@ -249,7 +249,7 @@ func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 
 func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}

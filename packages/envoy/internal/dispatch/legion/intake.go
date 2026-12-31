@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
+// IntakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
 // listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
-const intakeConnectionName = "dispatch-legion-intake"
+const IntakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
@@ -282,7 +282,7 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 }
 
 // StartIntake runs an Intake until ctx is cancelled, on a bus client of its own that connect opens
-// under intakeConnectionName, and returns the error of a connect that fails with nothing started.
+// under IntakeConnectionName, and returns the error of a connect that fails with nothing started.
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
 // NewIntake reads the settings again on, and readers the read-only bearers its whole reads present
 // and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS).
@@ -294,7 +294,7 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
 func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
-	client, err := connect(intakeConnectionName)
+	client, err := connect(IntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}

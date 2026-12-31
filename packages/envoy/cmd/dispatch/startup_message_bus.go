@@ -20,6 +20,12 @@ import (
 
 const outboxDialFailedMessage = "dispatch: connect the outbox's reply path"
 
+const (
+	clientConnectionName      = "dispatch"
+	outboxConnectionName      = "dispatch-outbox"
+	agentStreamConnectionName = "dispatch-agent-stream"
+)
+
 var outboxSendBuckets = func() []float64 {
 	var bounds []float64
 	for bound := 0.001; bound < 0.05; bound *= 1.25 {
@@ -51,7 +57,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			outboxDialed = state.startOutboxDial()
 		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
+		natsClient, err = state.connectNATS(clientConnectionName, bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -167,7 +173,7 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 }
 
 func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
-	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
+	options, err := serverClient(outboxConnectionName, lookup, credential, extra...)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +185,7 @@ func dialAgentStream(urls []string, lookup func(string) (string, bool), credenti
 	if err != nil {
 		return nil, err
 	}
-	return bus.Dial("dispatch-agent-stream", urls, lookup, append(options, extra...)...)
+	return bus.Dial(agentStreamConnectionName, urls, lookup, append(options, extra...)...)
 }
 
 func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {

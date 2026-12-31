@@ -40,7 +40,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -2513,7 +2512,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		}
 	}
 
-	dying := holders["delivery-events"]
+	dying := holders[consumernames.DispatchDeliveryDurable]
 	survivor := pair.other(dying)
 	dying.kill(t)
 	handedOver := time.Now()
@@ -3305,18 +3304,11 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
-	want := make([]string, 0, len(deliveryDurables)+4)
-	for _, durable := range deliveryDurables {
-		want = append(want, "delivery-intake-"+durable)
-	}
-	for _, durable := range []string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable, envoybustest.DispatchLegionStateDurable} {
-		want = append(want, "delivery-intake-"+durable)
-	}
-	slices.Sort(want)
+	want := slices.Sorted(slices.Values(intakeHoldsOf(jobDuties())))
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (withOutput[string], bool) {
 		rows, err := pair.database.Pool.Query(reading,
-			`select name from duty_holds where name like 'delivery-intake-%' and expires_at > now() order by name`)
+			`select name from duty_holds where starts_with(name, $1) and expires_at > now() order by name`, delivery.IntakeHoldPrefix)
 		var held []string
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
@@ -4415,8 +4407,8 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
+	emits := model.RecordEventTypes
+	fields := model.RecordEventFields
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -4426,11 +4418,11 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.kinds, want)
 		}
 		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, model.RecordEventTypes, the list main wires into its announcer",
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, model.RecordEventFields, the list main wires into its announcer",
 				i, row.commit, row.fields, fields)
 		}
 	}

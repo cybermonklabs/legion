@@ -548,7 +548,28 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events"}
+var deliveryDurables = heldDurablesOf(delivery.IntakeDuties())
+
+func intakeHoldsOf(duties []string) []string {
+	var holds []string
+	for _, duty := range duties {
+		if strings.HasPrefix(duty, delivery.IntakeHoldPrefix) {
+			holds = append(holds, duty)
+		}
+	}
+	return holds
+}
+
+func heldDurablesOf(duties []string) []string {
+	var durables []string
+	for _, hold := range intakeHoldsOf(duties) {
+		durable := strings.TrimPrefix(hold, delivery.IntakeHoldPrefix)
+		if !slices.ContainsFunc(delivery.DurableDuties(durable), func(duty string) bool { return !slices.Contains(duties, duty) }) {
+			durables = append(durables, durable)
+		}
+	}
+	return durables
+}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()

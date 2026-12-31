@@ -123,7 +123,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatal(err)
 	}
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(CIIntakeConnectionName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 				}
 				return nil
 			})
-			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(ciIntakeConnectionName))
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(CIIntakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}

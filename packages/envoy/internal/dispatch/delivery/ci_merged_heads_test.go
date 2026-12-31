@@ -330,7 +330,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 		t.Fatalf("connect the client the row closes: %v", err)
 	}
 	closed.Close()
-	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the intake: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(intakeConnectionName))
+			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(IntakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -471,7 +471,7 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(intakeConnectionName))
+			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(IntakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}
