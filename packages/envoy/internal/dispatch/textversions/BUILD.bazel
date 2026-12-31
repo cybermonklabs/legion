@@ -11,10 +11,11 @@ ALONE = [
 go_library(
     name = "textversions",
     srcs = [
-        "ask_opened.go",
         "bodies.go",
         "entries.go",
         "fill.go",
+        "fill_nohooks.go",
+        "fill_testhooks.go",
         "loadsignal.go",
         "nohooks.go",
         "pause.go",
@@ -47,12 +48,13 @@ go_library(
 go_test(
     name = "textversions_test",
     srcs = [
-        "ask_opened_test.go",
         "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",
         "entries_test.go",
         "entry_count_lexemes_test.go",
+        "fill_hooks_test.go",
+        "fill_nohooks_test.go",
         "fill_test.go",
         "hold_test.go",
         "inventory_test.go",
@@ -70,6 +72,7 @@ go_test(
         "specvectors_test.go",
         "sweep_plan_test.go",
         "templates_test.go",
+        "to_horizon_test.go",
     ],
     args = [
         "-test.skip",
