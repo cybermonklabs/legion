@@ -564,8 +564,6 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
-
 // CommittedMetric is the counter of the events this process committed, by type.
 const CommittedMetric = "envoy_dispatch_events_committed_total"
 
@@ -607,5 +605,3 @@ func (b *Broker) Publish(e model.Event) {
 	b.Committed(e)
 	b.stream.Publish(e)
 }
-
-func (b *Broker) CloseAll() { b.stream.CloseAll() }
