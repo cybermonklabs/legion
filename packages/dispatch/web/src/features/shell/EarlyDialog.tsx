@@ -18,7 +18,8 @@ const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
 const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";
 
 export function EarlyDialog({
-  bar,
+  bar = false,
+  children,
   field,
   maxLength,
   name,
@@ -29,7 +30,8 @@ export function EarlyDialog({
   type,
   words,
 }: {
-  bar?: ReactNode;
+  bar?: boolean;
+  children?: ReactNode;
   field: string;
   maxLength?: number;
   name: string;
@@ -76,15 +78,13 @@ export function EarlyDialog({
       <form
         aria-label={name}
         aria-modal="true"
-        className={`fixed inset-x-0 z-(--layer-modal) mx-auto space-y-3 overflow-y-auto border shadow-2xl xl:top-20 xl:rounded-lg ${bar === undefined ? DIALOG_FRAME : BAR_FRAME} ${card} ${borderDefault}`}
+        className={`fixed inset-x-0 z-(--layer-modal) mx-auto space-y-3 overflow-y-auto border shadow-2xl xl:top-20 xl:rounded-lg ${bar ? BAR_FRAME : DIALOG_FRAME} ${card} ${borderDefault}`}
         onSubmit={submit}
         ref={containerRef}
         role="dialog"
       >
-        {bar === undefined ? (
-          <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
-        ) : null}
-        {bar == null ? null : <div className="invisible -mx-3 -mt-3">{bar}</div>}
+        {bar ? null : <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>}
+        {children == null ? null : <div className="invisible -mx-3 -mt-3">{children}</div>}
         <Field label={field} labelHidden>
           <Input
             aria-disabled={held || undefined}

@@ -74,7 +74,7 @@ function WaitingSearch({
   const { header } = useBarScope("", words.openedAt);
   return (
     <EarlyDialog
-      bar={header}
+      bar
       field="Search"
       name="Search"
       onClose={onClose}
@@ -83,7 +83,9 @@ function WaitingSearch({
       say={say}
       type="search"
       words={words}
-    />
+    >
+      {header}
+    </EarlyDialog>
   );
 }
 
