@@ -387,6 +387,8 @@ Each goes as a batch on the pool, and on a connection that has not prepared its 
 What is left is counted before such a read waits for a free connection, so on a full pool it can end later than the search's deadline by the length of that wait.
 The reads that complete a found page have at least `searchAfterPageBound` of their own, so that a page found at the last moment is still answered.
 They read the caller's access again in their own snapshot: an item that the caller lost during the search stays on the page as it was found and gets nothing newer.
+The second connection of a search at a past time can sit idle for as long as its stage by meaning may take, which is 9 s (`SearchBoundsAtACut`), and PostgreSQL ends a transaction that sits idle for 15 s (`store.IdleTransactionTimeout`).
+Whoever raises that limit to near 15 s must give this connection `store.AllowIdleSetting` too, as the first one has it (`BeginMeaningRead`).
 
 ### Ranking and paging
 
