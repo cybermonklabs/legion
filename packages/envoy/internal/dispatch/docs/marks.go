@@ -360,8 +360,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		case !found:
 			return ErrAnchorOrphaned
 		case place.Torn:
-			return &ErrInvalidOp{Field: "anchor", Reason: "words that the suggestion does not mark stand between the words that it marks, and accepting it " +
-				"would remove them; reject the suggestion, or reply asking for one over the text as it reads now"}
+			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+				"and accepting it would remove that; reject the suggestion, or make it again without it"}
 		}
 		with := pmdoc.LineFeeds(replaceWith)
 		next, err := acceptedSuggestionTree(valid, place.Range, id, with)

@@ -20,7 +20,8 @@ type PlaceRow struct {
 
 // OwnPlace is the one text of a document on which a comment, a suggestion or an ask stands.
 // Range runs from its first character to its last, and Quote is the text a quote of it reads.
-// Torn says that words without the mark stand between the marked ones, where the whole is not the row's quote.
+// Torn says that words without the mark stand between the marked ones, where the whole is not the row's quote, or that a
+// picture, a footnote reference or HTML does, which no quote shows.
 // Parts holds the text of each textblock where the marked text of several textblocks is one place only because
 // nothing tells one part from another; it is nil for every other place.
 type OwnPlace struct {
@@ -44,10 +45,11 @@ type PlacePart struct {
 // that does not contain the quote stands for the stretch of the document that is the quote, where the stretch holds it,
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
 type PlaceFinder struct {
-	text  *QuoteFinder
-	marks map[MarkRef][]MarkFound
-	named map[string]struct{}
-	spans map[string][]BlockSpan
+	text   *QuoteFinder
+	marks  map[MarkRef][]MarkFound
+	named  map[string]struct{}
+	spans  map[string][]BlockSpan
+	unread []Range
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.
@@ -98,7 +100,21 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			return OwnPlace{}, false, err
 		}
 	}
+	place.Torn = place.Torn || f.holdsUnread(place.Range)
 	return place.OwnPlace, true, nil
+}
+
+func (f *PlaceFinder) holdsUnread(place Range) bool {
+	if f.unread == nil {
+		f.unread = []Range{}
+		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
+			if isInlineNodeType(node.Type) && node.Type != "text" && node.Type != "hardbreak" {
+				f.unread = append(f.unread, Range{From: pos, To: end})
+			}
+			return true
+		})
+	}
+	return slices.ContainsFunc(f.unread, func(node Range) bool { return overlap(node, place) })
 }
 
 func (f *PlaceFinder) quoteLeftBehind(row PlaceRow, place Range) (bool, error) {
