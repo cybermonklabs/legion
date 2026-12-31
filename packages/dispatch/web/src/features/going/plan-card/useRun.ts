@@ -65,6 +65,7 @@ export interface RunLocal {
   readonly steps: readonly string[];
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
+  readonly writing: string | undefined;
 }
 
 function freshLocal(id: string | undefined): RunLocal {
@@ -80,6 +81,7 @@ function freshLocal(id: string | undefined): RunLocal {
     steps: [],
     stuck: undefined,
     undo: undefined,
+    writing: undefined,
   };
 }
 
@@ -406,13 +408,23 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             );
             return;
           case "reply":
-            update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
+            update(() => ({
+              ...(event.beforePlan ? { answer: event.text } : { reply: event.text }),
+              writing: undefined,
+            }));
+            return;
+          case "text":
+            update((current) => ({ writing: `${current.writing ?? ""}${event.text}` }));
             return;
           case "block":
             update((current) => ({ blocks: [...current.blocks, event.block] }));
             return;
           case "replace":
-            if (event.blocks) update(() => ({ blocks: [] }));
+            update(() =>
+              event.blocks
+                ? { answer: undefined, blocks: [], reply: undefined, writing: undefined }
+                : { writing: undefined }
+            );
             return;
           case "end":
             reread();
@@ -612,6 +624,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     });
   };
 
+  const reply = local.reply ?? (run?.reply === "" ? undefined : run?.reply);
+
   return {
     ...phase,
     approve,
@@ -636,7 +650,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     readable,
     reading,
     reject,
-    reply: local.reply ?? (run?.reply === "" ? undefined : run?.reply),
+    reply: reply === local.answer ? undefined : reply,
     reread,
     run,
     stop,
