@@ -163,14 +163,15 @@ test("T5 keeps the running byte total exact through 2,000 seeded operations", as
   };
   start(withOrder, [image]);
   withOrder.record(SUBJECT, image, false);
-  expectRetainedBytes(withOrder, 3, "before the picture commits", 1);
+  const pictureLayout = agentStream.ROW_ARRAY_BYTES + agentStream.ROW_PICTURE_STATE_BYTES + 1;
+  expectRetainedBytes(withOrder, 3, "before the picture commits", pictureLayout);
   expect(typeof ROW_FIXED_BYTES).toBe("number");
   journal(withOrder, image);
   const pictured = withOrder.replay(SESSION).frames.find((frame) => frame.kind === "message");
   const cursor = pictured?.kind === "message" ? pictured.message.images?.[0]?.cursor : undefined;
   if (cursor === undefined) throw new Error("The journalled picture has no cursor");
   expect(await withOrder.history(SESSION, cursor)).toBeDefined();
-  expectRetainedBytes(withOrder, 0, "after the picture is verified", 1);
+  expectRetainedBytes(withOrder, 0, "after the picture is verified", pictureLayout);
   withOrder.replaceConversation(SUBJECT, undefined, undefined, false);
   expectRetainedBytes(withOrder, 0, "after clearing the pictured row");
 

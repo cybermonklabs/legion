@@ -228,6 +228,10 @@ class RestorePicturePlans {
 
 export const AGENT_STREAM_RING_BYTES = 4 * AGENT_STREAM_LIMITS.historyBytes;
 export const ROW_FIXED_BYTES = 448;
+export const ROW_ARRAY_BYTES = 96;
+export const ROW_PICTURE_STATE_BYTES = 144;
+const TOOL_ID_ENTRY_BYTES = 72;
+const COVERAGE_ENTRY_BYTES = 512;
 const TOOL_ID_MAX_CHARS = 256;
 const MAX_DEFERRED_REPLIES = 8;
 
@@ -249,8 +253,10 @@ export function storedAgentStreamRow(
     ROW_FIXED_BYTES +
     2 * (key.length + tie.length + (body?.noteSource?.length ?? 0) + liveId + liveIds) +
     bodyBytes(body) +
+    ROW_ARRAY_BYTES *
+      ((body?.described === undefined ? 0 : 1) + (body?.pictures === undefined ? 0 : 1)) +
     8 * (body?.markers?.texts.length ?? 0) +
-    (row.pictures?.state.byteLength ?? 0);
+    (row.pictures === undefined ? 0 : ROW_PICTURE_STATE_BYTES + row.pictures.state.byteLength);
   return { ...row, key, historyTie: tie, charge, token: row.token ?? {} };
 }
 
@@ -616,16 +622,16 @@ export class AgentStreamPublisher {
   }
 
   retained() {
-    const ids = new Set([...this.#toolStarts.keys(), ...this.#toolEnds]);
     let toolBytes = 0;
-    for (const id of ids) toolBytes += id.length * 2;
+    for (const id of [...this.#toolStarts.keys(), ...this.#toolEnds])
+      toolBytes += 2 * id.length + TOOL_ID_ENTRY_BYTES;
     let coverageBytes = 0;
     for (const key of this.#coverage?.found.keys() ?? [])
-      coverageBytes += 2 * key.length + 3 * Float64Array.BYTES_PER_ELEMENT;
+      coverageBytes += 2 * key.length + COVERAGE_ENTRY_BYTES;
     return {
       rows: { count: this.#history.size, bytes: this.#ringBytes },
       pictures: this.#pictures.retained(),
-      toolIds: { count: ids.size, bytes: toolBytes },
+      toolIds: { count: this.#toolStarts.size + this.#toolEnds.size, bytes: toolBytes },
       pageIndex: this.#pageIndex?.rows.retained() ?? { rows: 0, bytes: 0 },
       coverage: { rows: this.#coverage?.found.size ?? 0, bytes: coverageBytes },
     };

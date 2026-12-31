@@ -1,19 +1,29 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
-import type { HeapMeasurement, HeapProbeMode } from "../test/agent-stream-heap-probe";
-import { AGENT_STREAM_RING_BYTES, ROW_FIXED_BYTES } from "./agent-stream";
+import {
+  type HeapMeasurement,
+  type HeapProbeMode,
+  type LayoutMeasurement,
+  type OwnerMeasurement,
+  ROW_LAYOUTS,
+} from "../test/agent-stream-heap-probe";
+import { AGENT_STREAM_RING_BYTES } from "./agent-stream";
 
 const PROBE = fileURLToPath(new URL("../test/agent-stream-heap-probe.ts", import.meta.url));
+const MAP_STEP_ROWS = 16_385;
 
-function runProbe(mode: HeapProbeMode | "row"): string {
-  const child = Bun.spawnSync([process.execPath, "--no-install", PROBE, mode], {
-    env: mode === "row" ? process.env : { ...process.env, BUN_JSC_useJIT: "false" },
+function runProbe(...args: string[]): string {
+  const replies = !["row", "tools", "unstarted-tools", "page-index", "coverage"].includes(
+    args[0] ?? ""
+  );
+  const child = Bun.spawnSync([process.execPath, "--no-install", PROBE, ...args], {
+    env: replies ? { ...process.env, BUN_JSC_useJIT: "false" } : process.env,
     stderr: "pipe",
     stdout: "pipe",
   });
   if (child.exitCode !== 0) {
-    throw new Error(`${mode} heap probe exited ${child.exitCode}\n${child.stderr.toString()}`);
+    throw new Error(`${args.join(" ")} heap probe exited ${child.exitCode}\n${child.stderr}`);
   }
   return child.stdout.toString().trim();
 }
@@ -26,7 +36,11 @@ function measureReplies(mode: HeapProbeMode): HeapMeasurement {
   return sample;
 }
 
-test("T6 charges the heap kept after committing cold replies", () => {
+function covers(measured: number, charged: number, slack = 1.25): boolean {
+  return measured > 0 && measured <= charged && charged <= slack * measured;
+}
+
+test("T6 charges the heap kept after committing cold replies, pictures and tool calls", () => {
   const baseline = Array.from({ length: 5 }, () => measureReplies("baseline").heapChange);
   const spread = Math.max(...baseline) - Math.min(...baseline);
   const controls = (["raw", "substring", "bytes"] as const).map((mode) => ({
@@ -41,6 +55,8 @@ test("T6 charges the heap kept after committing cold replies", () => {
   }
   const threshold = retainedBytes + spread;
   console.log("T6", { baseline, controls, heapChange, retainedBytes, owners, spread, threshold });
+  expect(owners.pictures.entries).toBeGreaterThan(0);
+  expect(owners.toolIds.count).toBeGreaterThan(0);
   for (const control of controls) {
     expect(control.retainedBytes, `${control.mode} control changed the charge`).toBe(retainedBytes);
     expect(
@@ -50,22 +66,52 @@ test("T6 charges the heap kept after committing cold replies", () => {
   }
   expect(retainedBytes).toBeGreaterThan(0);
   expect(retainedBytes).toBeLessThanOrEqual(
-    AGENT_STREAM_RING_BYTES + 12 * AGENT_STREAM_LIMITS.historyBytes
+    AGENT_STREAM_RING_BYTES + 12 * AGENT_STREAM_LIMITS.historyBytes + owners.toolIds.bytes
   );
   expect(
     heapChange,
     `charged ${retainedBytes} bytes, matched baseline spread ${spread} bytes`
   ).toBeLessThanOrEqual(threshold);
-}, 30_000);
+}, 60_000);
 
-test("T7 charges between one and 1.25 times measured fixed row overhead", () => {
-  const measured = Number(runProbe("row"));
-  console.log("T7", { measured, ROW_FIXED_BYTES });
-  expect(measured).toBeGreaterThan(0);
-  const coversMeasuredOverhead = (bytes: number) => measured <= bytes && bytes <= 1.25 * measured;
-  expect(coversMeasuredOverhead(0), "a zero charge must fail the row-overhead bound").toBe(false);
-  expect(
-    coversMeasuredOverhead(ROW_FIXED_BYTES),
-    `ROW_FIXED_BYTES is ${ROW_FIXED_BYTES}, measured interval is [${measured}, ${1.25 * measured}]`
-  ).toBe(true);
+test.each(ROW_LAYOUTS)(
+  "T7 charges a %s row between one and 1.25 times its measured fixed bytes",
+  (layout) => {
+    const { measured, charged } = JSON.parse(runProbe("row", layout)) as LayoutMeasurement;
+    console.log("T7", { layout, measured, charged });
+    expect(covers(measured, 0), "a zero charge must fail the row-overhead bound").toBe(false);
+    expect(
+      covers(measured, charged),
+      `a ${layout} row is charged ${charged} fixed bytes, measured ${measured}`
+    ).toBe(true);
+  }
+);
+
+test("T8 charges each started and ended tool call id what it keeps", () => {
+  const started = JSON.parse(runProbe("tools")) as OwnerMeasurement;
+  const unstarted = JSON.parse(runProbe("unstarted-tools")) as OwnerMeasurement;
+  const measured = (started.heapChange - unstarted.heapChange) / started.count;
+  const charged = started.charged / started.count;
+  console.log("T8 tools", { started, unstarted, measured, charged });
+  expect(unstarted.count).toBe(0);
+  expect(covers(measured, charged), `charged ${charged} per id entry, measured ${measured}`).toBe(
+    true
+  );
 });
+
+test.each(["page-index", "coverage"] as const)(
+  "T8 charges each %s row at least what it keeps, and at most 1.25 times past the map's step",
+  (layout) => {
+    for (const rows of [4_000, MAP_STEP_ROWS, 50_000]) {
+      const sample = JSON.parse(runProbe(layout, String(rows))) as OwnerMeasurement;
+      const measured = sample.heapChange / sample.count;
+      const charged = sample.charged / sample.count;
+      console.log("T8", { layout, rows, measured, charged });
+      expect(sample.count).toBe(rows);
+      expect(charged, `${layout} at ${rows} rows`).toBeGreaterThanOrEqual(measured);
+      if (rows === MAP_STEP_ROWS)
+        expect(covers(measured, charged), `${layout} at ${rows} rows`).toBe(true);
+    }
+  },
+  60_000
+);

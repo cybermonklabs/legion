@@ -14,6 +14,8 @@ import {
 } from "@legion/contracts";
 import type { DescribedFrame, FrameResult } from "./agent-stream-render";
 
+const INDEX_ROW_BYTES = 288;
+
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
 export interface AgentStreamHistoryRead<M, Body = M> {
@@ -436,10 +438,7 @@ export class TranscriptRows {
   readonly #byTie = new Map<string, TranscriptRow>();
 
   retained(): { rows: number; bytes: number } {
-    const bytes = this.#rows.reduce(
-      (sum, { tie }) => sum + 2 * tie.length + 2 * Float64Array.BYTES_PER_ELEMENT,
-      0
-    );
+    const bytes = this.#rows.reduce((sum, { tie }) => sum + 2 * tie.length + INDEX_ROW_BYTES, 0);
     return { rows: this.#rows.length, bytes };
   }
 
