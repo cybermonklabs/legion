@@ -4,7 +4,7 @@ import type {
   SessionListChange,
   SessionListResult,
 } from "@legion/contracts/envoy-native";
-import { type Pace, sent } from "./session-waits";
+import { repeatPause } from "./wait";
 
 const BRAKE_MS = 10 * 60_000;
 
@@ -17,7 +17,7 @@ type OtherList = Omit<Extract<SessionListResult, { readonly status: "changed" }>
 
 export interface HeardList extends OtherList {
   readonly heardAt: number;
-  readonly needsSignIn: boolean;
+  readonly own?: SessionUnder;
 }
 
 export interface ListRights {
@@ -30,7 +30,7 @@ export interface ListRights {
   readonly signingIn?: { readonly at: SessionListBase; readonly since: number };
   readonly stored: ReadonlyMap<string, number>;
   readonly lapsed?: string;
-  readonly retry?: { readonly context_id: string; readonly pace: Pace };
+  readonly retry?: { readonly context_id: string; readonly tries: number; readonly until: number };
 }
 
 export interface ListSending {
@@ -49,8 +49,9 @@ export function isForeign({ own, list }: ListRights): boolean {
 
 export function holdOtherList(
   state: ListRights,
-  { list: { log_id, list_seq }, context_id, needsSignIn }: HeardList
+  { list: { log_id, list_seq }, context_id, own }: HeardList
 ): ListRights {
+  const needsSignIn = context_id !== own?.context_id;
   return { ...state, list: { at: { log_id, list_seq }, context_id, needsSignIn } };
 }
 
@@ -69,8 +70,8 @@ export function heardChanged(
   const own = state.own?.context_id;
   if (context_id === own) return state;
   if (over === undefined || over === own) return before;
-  const pace = sent(retry?.pace ?? {}, 0, now, random);
-  return { ...before, retry: { context_id: over, pace } };
+  const tries = (retry?.tries ?? 0) + 1;
+  return { ...before, retry: { context_id: over, tries, until: now + repeatPause(tries, random) } };
 }
 
 export function holdOwnList(
@@ -111,5 +112,5 @@ export function pausedUntil({ own, list, stored, lapsed, retry }: ListRights): n
   if (own === undefined || list === undefined) return -Infinity;
   const last = stored.get(pair(own.context_id, list.context_id)) ?? -Infinity;
   const since = lapsed === list.context_id ? -Infinity : last;
-  return Math.max(since + BRAKE_MS, retry?.pace.wait?.until ?? -Infinity);
+  return Math.max(since + BRAKE_MS, retry?.until ?? -Infinity);
 }

@@ -57,7 +57,11 @@ test("HB8: ten minutes of missed live copies retain each read's reason and last 
     const at = n * 120_000;
     rig
       .advance(at)
-      .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(BigInt(n)) })
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state, rig.now),
+        mail: known(BigInt(n)),
+      })
       .run();
     expect(status(rig.state).reads).toEqual({ "from-place": 1, reach: n });
     rig.answer("mail", page([copy(n)]));
@@ -88,7 +92,7 @@ test("LO10: a late answer from the old log cannot raise the new log's lower firs
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), log_id: "l2", list_seq: 3n },
     })
     .run();
@@ -125,7 +129,7 @@ test("LO13: two passive programs adopt a newer list once and do not alternate wr
   for (const rig of programs) {
     saveAll(rig);
     const mail = { ...known(), list_seq: 20n };
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     const call = rig.last("list");
     rig.answer("list", { status: "changed", context_id: "c", list: newer });
     saveAll(rig);
@@ -143,7 +147,7 @@ test("LO13: two passive programs adopt a newer list once and do not alternate wr
     for (let now = 90_000; now <= 900_000; now += 90_000)
       rig
         .advance(now)
-        .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail })
+        .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail })
         .run();
     expect(rig.calls("list")).toHaveLength(count);
     expect(rig.acts.flatMap((act) => (act.kind === "save" ? act.news.takenOn : []))).toEqual([

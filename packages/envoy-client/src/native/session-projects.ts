@@ -14,7 +14,7 @@ import {
   type SessionNews,
   type SessionWord,
 } from "./session-news";
-import { type HeardList, holdOtherList, isForeign, type ListRights } from "./session-rights";
+import type { HeardList, SessionUnder } from "./session-rights";
 
 const LOSS_KEPT_MS = 72 * 60 * 60_000;
 
@@ -28,7 +28,6 @@ export interface SessionProjects {
 }
 
 interface ListLosses extends NewsQueue {
-  readonly under: ListRights;
   readonly projects: SessionProjects;
 }
 
@@ -65,13 +64,20 @@ export function takeLacks<S extends ListLosses>(state: S, lacks: SessionListLack
   return { ...state, projects: { ...projects, record, isUnsaved: true } };
 }
 
-export function takeOtherList<S extends ListLosses>(state: S, other: HeardList): S {
-  const next = takeLacks({ ...state, under: holdOtherList(state.under, other) }, other.lacks);
-  return isForeign(next.under) ? next : projectsBack(next, other.heardAt);
+export function takeOtherList<S extends ListLosses>(
+  state: S,
+  { lacks, context_id, own, heardAt }: HeardList
+): S {
+  const next = takeLacks(state, lacks);
+  return context_id === own?.context_id ? projectsBack(next, own, heardAt) : next;
 }
 
-export function projectsBack<S extends ListLosses>(state: S, now: number): S {
-  const rights = state.under.own?.rights;
+export function projectsBack<S extends ListLosses>(
+  state: S,
+  own: SessionUnder | undefined,
+  now: number
+): S {
+  const rights = own?.rights;
   const { record, notices } = state.projects;
   const isBack = ({ project, until }: ProjectLoss): boolean =>
     rights !== undefined &&

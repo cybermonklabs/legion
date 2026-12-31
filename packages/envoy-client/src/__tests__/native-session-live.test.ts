@@ -54,7 +54,9 @@ test("LV2: a hole drops live text, names reach, and honors the page wait", () =>
 
 test("LV3: a lost last live message is recovered from heartbeat reach", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { reach: 1n } });
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
@@ -239,7 +241,7 @@ test("LV12: other_mailbox discards the old read and sends an unnumbered one", ()
 
 test("LV12: a stale page of the new mailbox still names the wait before its reset read", () => {
   const rig = new Rig().start();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known() }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known() }).run();
   const older = rig.last("mail");
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m2", copy: copy(1) } }).run();
   const count = rig.calls("mail").length;
@@ -262,12 +264,14 @@ test("LV12: a stale page of the new mailbox still names the wait before its rese
 
 test("LV12: a mailbox restore waits for the one in-flight read then replaces its stale page", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   const old = rig.last("mail");
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -287,11 +291,13 @@ test("LV12: a mailbox restore waits for the one in-flight read then replaces its
 
 test("LV12: a lost answer after a reset repeats at the original five-second bound", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -308,7 +314,7 @@ test("LV12: a page-specific wait ends with its mailbox identity", () => {
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();

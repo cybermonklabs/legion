@@ -59,7 +59,7 @@ test("FO5: the completed whole-list save keeps its mark until the restarted page
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), list_seq: 12n, gaps: true },
     })
     .run();
@@ -123,7 +123,7 @@ test("FO16: lost new-session whole answer repeats new_session until stored and n
     .advance(3_600_000)
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), list_seq: null },
     })
     .run();
@@ -138,7 +138,7 @@ test("FO16: lost new-session whole answer repeats new_session until stored and n
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), list_seq: 3n, gaps: true },
     })
     .run();
@@ -184,7 +184,7 @@ test("FO12.1: after the heartbeat removes T1, the later follow stores only T2 an
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), taken_off: new Map([["closed", ["T1"]]]) },
     })
     .run();

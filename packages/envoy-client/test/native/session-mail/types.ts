@@ -111,6 +111,8 @@ export interface CopyEntry extends SessionPlace {
   readonly context: string;
   readonly storedAt: number;
   lost: boolean;
+  /** @internal Whether no page shows the copy now. It is neither lost nor read. */
+  hidden?: boolean;
 }
 export interface GapEntry extends SessionPlace {
   readonly type: "gap";

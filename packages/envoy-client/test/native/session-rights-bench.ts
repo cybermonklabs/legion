@@ -39,7 +39,7 @@ export function hear(
   rest: Partial<Extract<HeartbeatMail, { readonly state: "known" }>> = {}
 ): Rig {
   const mail = { ...known(), list_seq, ...rest };
-  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 }
 
 export function contended(second = other, topics: readonly string[] = []): Rig {

@@ -1,4 +1,4 @@
-import { ask } from "./wait";
+import { repeatPause } from "./wait";
 
 export interface Naming {
   readonly kind: "mail" | "receipt" | "refuse";
@@ -27,13 +27,12 @@ export function heardElsewhere(
 ): Elsewheres {
   const before = state.find(isOf({ kind, store }));
   const isAgain = before !== undefined && call <= before.calls;
-  const tries = (before?.tries ?? 0) - (isAgain ? 1 : 0);
-  const wait = ask(call, now, random, { since: now, missingSince: now, tries, until: now }, 30_000);
+  const tries = (before?.tries ?? 0) + (isAgain ? 0 : 1);
   const next: Elsewhere = {
     kind,
     store,
-    tries: wait.tries,
-    until: wait.until,
+    tries,
+    until: now + repeatPause(tries, random),
     calls: isAgain ? before.calls : calls,
   };
   return [...state.filter((one) => one !== before), next];

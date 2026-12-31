@@ -33,11 +33,15 @@ import {
 } from "./session-news";
 import { newProjects, type SessionProjects } from "./session-projects";
 import {
+  askSignIn,
   type HeardList,
   type ListRights,
   type ListSending,
   lapse,
+  needsSignIn,
   pausedUntil,
+  type SessionUnder,
+  signedIn,
 } from "./session-rights";
 
 export interface SessionMailOptions {
@@ -175,6 +179,28 @@ export function reconnect(state: Follows): Follows {
   const { open, ...rest } = state;
   return { ...rest, version: state.version + 1, trying: new Set() };
 }
+
+export const standUnder = (state: Follows, own: SessionUnder): Follows => ({
+  ...state,
+  under: { ...state.under, own },
+});
+
+export function signInFirst(state: Follows, now: number): Follows | undefined {
+  if (!needsSignIn(state.under, isPassive(state, now))) return undefined;
+  return state.under.signingIn === undefined
+    ? { ...state, under: askSignIn(state.under, now) }
+    : state;
+}
+
+export const signedInAgain = (state: Follows): Follows => ({
+  ...state,
+  under: signedIn(state.under),
+});
+
+export const confirmedAt = (state: Follows, at: number): Follows => ({
+  ...state,
+  projects: { ...state.projects, since: at },
+});
 
 export function retryList(state: Follows): Follows {
   const { open, ...rest } = state;

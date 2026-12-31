@@ -187,6 +187,12 @@ export class SessionService {
     entry.lost = false;
   }
 
+  hide(session: string, seq: bigint, isHidden: boolean): void {
+    const entry = this.#state.mailboxes.entries.get(session)?.find((entry) => entry.seq === seq);
+    if (entry?.type !== "copy") throw new Error("no copy to hide");
+    entry.hidden = isHidden;
+  }
+
   noteGap(
     session: string,
     options: {

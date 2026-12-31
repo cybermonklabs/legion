@@ -46,13 +46,13 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   saveAll(b);
   b.event({
     kind: "heartbeat",
-    fence: heartbeatFence(b.state),
+    fence: heartbeatFence(b.state, b.now),
     mail: { ...known(), list_seq: 90180n },
   }).run();
   expect(b.calls("list")).toHaveLength(1);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 90180n },
   }).run();
   expect(a.last("list").request).toMatchObject({
@@ -67,7 +67,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   for (const list_seq of [90180n, null, 90212n])
     a.event({
       kind: "heartbeat",
-      fence: heartbeatFence(a.state),
+      fence: heartbeatFence(a.state, a.now),
       mail: { ...known(), list_seq },
     }).run();
   expect(a.calls("list")).toHaveLength(count);
@@ -75,7 +75,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   saveAll(a);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 90212n, gaps: true },
   }).run();
   a.answer("mail", page([], 0n, { gaps: [gap()] }));
@@ -92,7 +92,7 @@ test("LO13.3: a saved-only request retries the acknowledgement on changed's retu
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), taken_off },
     })
     .run();
@@ -139,7 +139,7 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), log_id: "l2", list_seq },
       })
       .run();
@@ -176,7 +176,7 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
   expect(both.topics).toEqual(["T", "U"]);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 3n },
   }).run();
   serve(a, both);
@@ -296,7 +296,7 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     saveAll(rig);
     for (let n = 0; n < 4; n++) {
       const mail = { ...known(), list_seq: seq + 1n };
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
       expect(changed(rig)).toBe(n + 2);
     }
     const sent = follows(rig, "T").calls("list").length;

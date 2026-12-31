@@ -20,7 +20,7 @@ const marked = { id: "t", topic: "T", kind: "follow", wasFollowed: true } as con
 const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
 const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>): SessionEvent => ({
   kind: "heartbeat",
-  fence: heartbeatFence(rig.state),
+  fence: heartbeatFence(rig.state, rig.now),
   mail: { ...known(), ...word },
 });
 
@@ -38,7 +38,7 @@ for (const [request, kind, context_id, tokens] of [
     else
       rig.event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), list_seq: 2n },
       });
     rig.run().answer("list", {
@@ -83,7 +83,7 @@ test("new rights during the lower-list callback are stored before its pending fo
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), list_seq: 9n },
     })
     .run()
@@ -114,7 +114,7 @@ for (const isHeard of [false, true]) {
       rig
         .event({
           kind: "heartbeat",
-          fence: heartbeatFence(rig.state),
+          fence: heartbeatFence(rig.state, rig.now),
           mail: { ...known(), taken_off },
         })
         .run();
@@ -144,7 +144,7 @@ test("a same-rights sign-in leaves an otherwise eligible live copy on the live p
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), replaces_wanted: true },
     })
     .run();
@@ -159,7 +159,7 @@ test("LO10: a live copy of another log waits for the own stored there, though ch
   const rig = idle();
   saveAll(rig);
   const mail = { ...known(), list_seq: 2n };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   const other = { ...list, log_id: "l2", list_seq: 8n };
   rig.answer("list", { status: "changed", context_id: "c", list: other });
   saveAll(rig);
