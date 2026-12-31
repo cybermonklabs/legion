@@ -25,8 +25,8 @@ export async function answersCommand(
   const cut = reading.cut;
   const client = dispatchClient();
   const response = await (cut === undefined
-    ? client.allSessionAnswers(sessionId)
-    : client.sessionAnswers(sessionId, { commandOutcomes: true }, cut)
+    ? client.sessionAnswers(sessionId)
+    : client.sessionAnswersAtCut(sessionId, {}, cut)
   ).catch((error: unknown) => {
     if (answeredByOlderBuild(error)) {
       throw new Error(

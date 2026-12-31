@@ -200,6 +200,18 @@ function ownSessionRead(
   return jsonRead(body);
 }
 
+const ANSWERS_PAGE_QUERY = ["command_outcomes", "from", "limit", "max_chars", "offset"];
+
+function ownAnswersPage(session: string, asked: URL, now: bigint): ServedRead | undefined {
+  if (asked.pathname !== `/api/v2/agents/${encodeURIComponent(session)}/answers`) return undefined;
+  const query = asked.searchParams;
+  if ([...query.keys()].some((key) => !ANSWERS_PAGE_QUERY.includes(key))) return undefined;
+  const start = query.get("from");
+  const from = start === null ? now - SESSION_ANSWERS_WINDOW_NS : parseInstant(start);
+  if (from === undefined) return undefined;
+  return jsonPage([], query, { session_id: session, from: goTime(from), to: null });
+}
+
 type MarkedRead = ServedRead & {
   marks?: Pick<DispatchReadLine, "from" | "approvalPaths">;
 };
@@ -220,7 +232,9 @@ function servedByTheRun(replay: DispatchReplay, asked: URL, now: bigint): Marked
   const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
   for (const session of [replay.session, ...(replay.sessions ?? [])]) {
-    const own = ownSessionRead(session, asked.pathname, asked.searchParams, now);
+    const own =
+      ownSessionRead(session, asked.pathname, asked.searchParams, now) ??
+      ownAnswersPage(session, asked, now);
     if (own !== undefined) return { ...own, marks: { from: "session" } };
   }
   return undefined;

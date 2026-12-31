@@ -178,10 +178,13 @@ function serveDispatch(
       if (url.pathname === "/api/v1/asks/open") {
         return Response.json(snapshot)
       }
-      if (url.pathname === `/api/v1/agents/${snapshot.session_id}/answers`) {
+      if (url.pathname === `/api/v2/agents/${snapshot.session_id}/answers`) {
         return Response.json({
           session_id: snapshot.session_id,
-          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          to: null,
+          limit: 200,
+          offset: 0,
           total: 0,
           items: [],
         })
@@ -386,7 +389,7 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
       .find(({ command }) => command.endsWith(" answers --host codex"))
     if (answersEntry === undefined) throw new Error("expected an answers command in SessionStart")
     const config = join(xdgConfigHome, "legion", "envoy.json")
-    const answersPath = `/api/v1/agents/${codexSession}/answers`
+    const answersPath = `/api/v2/agents/${codexSession}/answers`
     await writeFile(join(checkout, ".env"), `DISPATCH_URL=${claudeStandin.base}\n`)
     await writeFile(
       config,

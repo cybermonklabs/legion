@@ -355,10 +355,13 @@ test("the open-asks hook takes no open asks a reader read before the hook starte
       if (pathname === "/api/v1/asks/open") {
         return Response.json(openAsksOf("Asked after the hook started?"))
       }
-      if (pathname === "/api/v1/agents/s-1/answers") {
+      if (pathname === "/api/v2/agents/s-1/answers") {
         return Response.json({
           session_id: "s-1",
-          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          to: null,
+          limit: 200,
+          offset: 0,
           total: 0,
           items: [],
         })
