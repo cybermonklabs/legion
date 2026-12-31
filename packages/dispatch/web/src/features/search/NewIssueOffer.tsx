@@ -3,17 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useEffect } from "react";
 
 import { newSendKey } from "../../lib/send-key";
-import type { RunContext } from "../going/plan-card/run-api";
+import { keepFiling } from "../going/page/filing-store";
+import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
 import { buildIssuePath } from "../refs/page-routes";
-import {
-  filedIssue,
-  filedTitle,
-  fileNewIssue,
-  leftOut,
-  reasonParts,
-  unfiledReason,
-} from "./new-issue";
+import { filedIssue, fileNewIssue, reasonParts, unfiledReason } from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -36,21 +30,23 @@ export type FileNewIssue = typeof fileNewIssue;
 export function useNewIssueOffer({
   context,
   file = fileNewIssue,
-  listed = [],
   login,
   offered,
+  onFiled,
   onOpen,
   onPlan,
+  place,
   project,
   words,
 }: {
   readonly context: RunContext;
   readonly file?: FileNewIssue;
-  readonly listed?: readonly string[];
   readonly login: string | undefined;
   readonly offered: boolean;
+  readonly onFiled?: () => void;
   readonly onOpen: (key: string) => void;
   readonly onPlan?: (run: string) => void;
+  readonly place: RunPlace;
   readonly project: string | undefined;
   readonly words: string;
 }): Offer | undefined {
@@ -59,62 +55,61 @@ export function useNewIssueOffer({
   const run = here?.kind === "filing" ? here.run : undefined;
   const live = useRun(run, login);
   const issue = filedIssue(live.run);
-  const undone = live.local.undo !== undefined;
   const plan = live.run?.state === "waiting" ? live.run.plan : undefined;
+  const waiting = plan?.state === "waiting" ? (plan.rows ?? []).length : undefined;
+  const working =
+    here?.kind === "making" || (run !== undefined && !live.ended && waiting === undefined);
+  const filed = run !== undefined && live.ended && issue !== "" && waiting === undefined;
   useEffect(() => {
     if (issue === "") return;
     void queryClient.invalidateQueries({ queryKey: ["issues"] });
   }, [issue, queryClient]);
-  const said = (
-    <FilingSaid
-      issue={issue}
-      notes={leftOut(live.local.steps)}
-      onOpen={onOpen}
-      onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
-      onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
-      reason={unfiledReason(live.run)}
-      state={here}
-      title={filedTitle(live.run)}
-      undone={undone}
-      waiting={plan?.state === "waiting" ? (plan.rows ?? []).length : undefined}
-      working={run !== undefined && !live.ended}
-    />
-  );
-  if (!offered || project === undefined) {
-    return here === undefined ? undefined : { row: undefined, said };
-  }
+  useEffect(() => {
+    if (filed) onFiled?.();
+  }, [filed, onFiled]);
   const accept = () => {
     setState({ kind: "making", words });
     file({ context, key: newSendKey(), login, words }).then(
-      (started) => setState({ kind: "filing", run: started.id, words }),
+      (started) => {
+        setState({ kind: "filing", run: started.id, words });
+        keepFiling({ context, login, place, project: project ?? "", run: started.id, words });
+      },
       (error: unknown) => {
         setState(unconfirmedPress(error, words, "the request did not reach Dispatch."));
       }
     );
   };
-  const openRow: OfferRow | undefined =
-    issue === "" || undone || listed.includes(issue)
-      ? undefined
-      : {
-          doing: "to open",
+  const said = filed ? null : (
+    <FilingSaid
+      onOpen={onOpen}
+      onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
+      onRetry={offered && project !== undefined ? accept : undefined}
+      reason={unfiledReason(live.run)}
+      state={working ? undefined : here}
+      waiting={waiting}
+    />
+  );
+  if (!offered || project === undefined) {
+    return here === undefined ? undefined : { row: undefined, said };
+  }
+  const row: OfferRow | undefined = working
+    ? {
+        busy: true,
+        id: NEW_ISSUE_OPTION_ID,
+        kind: "offer",
+        label: `Filing in ${project}…`,
+        select: () => undefined,
+      }
+    : here === undefined || here.kind === "refused" || here.kind === "stopped"
+      ? {
           id: NEW_ISSUE_OPTION_ID,
           kind: "offer",
-          label: `Open ${issue}`,
-          select: () => onOpen(issue),
-        };
-  return {
-    row:
-      here === undefined || here.kind === "refused" || here.kind === "stopped"
-        ? {
-            id: NEW_ISSUE_OPTION_ID,
-            kind: "offer",
-            label: `File as a new issue in ${project}: ${words}`,
-            select: accept,
-            step: { verb: `File as a new issue in ${project}`, words },
-          }
-        : openRow,
-    said,
-  };
+          label: `File as a new issue in ${project}: ${words}`,
+          select: accept,
+          step: { verb: `File as a new issue in ${project}`, words },
+        }
+      : undefined;
+  return { row, said };
 }
 
 function KeyedReason({
@@ -147,40 +142,47 @@ function KeyedReason({
   );
 }
 
+function Failed({
+  children,
+  onRetry,
+}: {
+  readonly children: ReactNode;
+  readonly onRetry: (() => void) | undefined;
+}): ReactNode {
+  return (
+    <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
+      <p data-testid="search-new-issue-said" role="alert">
+        {children}
+      </p>
+      {onRetry === undefined ? null : (
+        <Button onClick={onRetry} variant="secondary">
+          Try again
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function FilingSaid({
-  issue,
-  notes = [],
   onOpen,
   onPlan,
-  onUndo,
+  onRetry,
   reason,
   state,
-  title = "",
-  undone = false,
   waiting,
-  working = false,
 }: {
-  readonly issue: string;
-  readonly notes?: readonly string[];
   readonly onOpen: (key: string) => void;
   readonly onPlan?: (() => void) | undefined;
-  readonly onUndo?: (() => void) | undefined;
+  readonly onRetry: (() => void) | undefined;
   readonly reason?: string | undefined;
   readonly state: OfferState | undefined;
-  readonly title?: string;
-  readonly undone?: boolean;
   readonly waiting?: number | undefined;
-  readonly working?: boolean;
 }): ReactNode {
-  if (state === undefined) {
+  if (state === undefined || state.kind === "making") {
     return null;
   }
   if (state.kind === "refused") {
-    return (
-      <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        Could not make the issue: {state.refusal}
-      </p>
-    );
+    return <Failed onRetry={onRetry}>Could not make the issue: {state.refusal}</Failed>;
   }
   if (state.kind === "stopped") {
     return (
@@ -190,7 +192,7 @@ function FilingSaid({
       </p>
     );
   }
-  if (state.kind === "filing" && waiting !== undefined) {
+  if (waiting !== undefined) {
     return (
       <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
         <span data-testid="search-new-issue-said" role="status">
@@ -204,46 +206,15 @@ function FilingSaid({
       </div>
     );
   }
-  if (state.kind === "making" || (working && issue === "")) {
-    return (
-      <p className={barNoteClassName} role="status">
-        Making the issue…
-      </p>
-    );
-  }
-  if (working) {
-    return (
-      <p className={barNoteClassName} role="status">
-        Filing {title === "" ? issue : `“${title}” ${issue}`}…
-      </p>
-    );
-  }
-  if (issue === "") {
-    return (
-      <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        {reason === undefined || reason === "" ? (
-          "Dispatch filed no issue."
-        ) : (
-          <>
-            Dispatch filed no issue: <KeyedReason onOpen={onOpen} reason={reason} />
-          </>
-        )}
-      </p>
-    );
-  }
   return (
-    <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
-      <span data-testid="search-new-issue-said" role="status">
-        {undone
-          ? `Filed ${issue} and closed it again.`
-          : `Filed ${title === "" ? issue : `“${title}” ${issue}`}.`}
-        {notes.map((note) => ` ${note}`).join("")}
-      </span>
-      {onUndo === undefined ? null : (
-        <Button onClick={onUndo} variant="secondary">
-          Undo
-        </Button>
+    <Failed onRetry={onRetry}>
+      {reason === undefined || reason === "" ? (
+        "Dispatch filed no issue."
+      ) : (
+        <>
+          Dispatch filed no issue: <KeyedReason onOpen={onOpen} reason={reason} />
+        </>
       )}
-    </div>
+    </Failed>
   );
 }

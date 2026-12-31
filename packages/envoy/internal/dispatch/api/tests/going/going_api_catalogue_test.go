@@ -216,6 +216,24 @@ func TestTheGoingCatalogueLeavesOutWhatAPersonsSignInCannotCall(t *testing.T) {
 	}
 }
 
+func TestTheGoingCatalogueOffersTheSubscriptionRemovalsAPersonMakesInThePage(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, name := range []string{"DELETE /api/v2/issues/{key}/subscribers/{session_id}", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"} {
+		if _, offered := catalogue.Named(name); !offered {
+			left := slices.IndexFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return out.Name == name })
+			reason := "no reason"
+			if left >= 0 {
+				reason = catalogue.LeftOut()[left].Reason
+			}
+			t.Errorf("the catalogue does not offer %s, which a person sends from the page: %s", name, reason)
+		}
+	}
+}
+
 func TestTheGoingCatalogueOffersTheJSONFormOfAnUpload(t *testing.T) {
 	t.Parallel()
 	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())

@@ -401,7 +401,7 @@ test("a chip on a page that draws no row says how the run stands, and opens it",
 
   for (const [state, word] of [
     ["working", "Working"],
-    ["review", "Needs approval"],
+    ["review", "Needs you"],
     ["done", "Done"],
     ["failed", "Failed"],
     ["stopped", "Stopped"],

@@ -630,11 +630,15 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 }
 
 func (s *Server) confirmGoingApproval(ctx context.Context, q Queryer, run string, plan int, login string) error {
+	return s.goingApprovalStands(ctx, q, run, plan, login, true, CurrentGoingMembership)
+}
+
+func (s *Server) goingApprovalStands(ctx context.Context, q Queryer, run string, plan int, login string, hold bool, check goingMembershipCheck) error {
 	approval, err := readGoingApproval(ctx, q, run, plan, login, nil)
 	if err != nil || approval.Kind != GoingGrantSignIn {
 		return err
 	}
-	err = s.GoingSignInStands(ctx, q, approval, true, CurrentGoingMembership)
+	err = s.GoingSignInStands(ctx, q, approval, hold, check)
 	if GoingApprovalDenied(err) {
 		return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
 	}
@@ -692,7 +696,7 @@ func readGoingApproval(ctx context.Context, q Queryer, run string, plan int, log
 }
 
 func (s *Server) ServeGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	return s.sendGoingWrite(withGoingMutation(ctx, mutation), caller, call, nil)
+	return s.sendGoingWrite(withGoingMutation(ctx, mutation), caller, call, nil, nil)
 }
 
 func (s *Server) ServeGoingReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) (agentwire.CallAnswer, apicode.Code, error) {

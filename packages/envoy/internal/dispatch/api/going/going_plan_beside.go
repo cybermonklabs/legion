@@ -2,6 +2,7 @@ package going
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,6 +16,18 @@ import (
 )
 
 func (s *Server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+	left, err := s.goingBesideOf(ctx, tx, effect, line)
+	return goingMarkedBeside(left), err
+}
+
+func goingMarkedBeside(fields []goingplan.UndoField) []goingplan.UndoField {
+	for i := range fields {
+		fields[i].Beside = true
+	}
+	return fields
+}
+
+func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
 	reversed := func(name string) bool {
 		return slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK && (name == "" || field.Field == name) })
 	}
@@ -60,12 +73,28 @@ func (s *Server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingpl
 const goingDetachedStatement = `select
 	(select count(*) from comments c where c.deleted_at is null and c.anchor->>'artifact_id' = $1
 		and coalesce((c.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
-			where e.issue_key = c.issue_key and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
-			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2)),
+			where (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id) and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
+			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2
+			and (e.payload->>'cleared_block_id' = any($3::text[]) or e.payload->'anchor'->>'block_id' = any($3::text[])))),
 	(select count(*) from asks a where a.anchor->>'artifact_id' = $1
 		and coalesce((a.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
 			where e.issue_key = a.issue_key and e.type = 'ask.anchor_refreshed' and e.payload->>'id' = a.id::text
-			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2))`
+			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2
+			and (e.payload->>'cleared_block_id' = any($3::text[]) or e.payload->'anchor'->>'block_id' = any($3::text[]))))`
+
+func goingEditedBlocks(called json.RawMessage) []string {
+	var edits []struct {
+		Block string `json:"block"`
+	}
+	if json.Unmarshal(called, &edits) != nil {
+		return nil
+	}
+	blocks := make([]string, 0, len(edits))
+	for _, edit := range edits {
+		blocks = append(blocks, edit.Block)
+	}
+	return blocks
+}
 
 const goingReopenedStatement = `select exists (select 1 from comments c join comments root on root.id = c.reply_to
 	join events e on (e.issue_key = root.issue_key or e.artifact_id = root.artifact_id) and e.type = 'comment.reopened' and e.payload->>'id' = root.id::text
@@ -82,6 +111,11 @@ func goingDetachedField(field string, count int) []goingplan.UndoField {
 }
 
 func (s *Server) goingCallLeft(ctx context.Context, run string, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+	left, err := s.goingCallBesideOf(ctx, run, effect, line)
+	return goingMarkedBeside(left), err
+}
+
+func (s *Server) goingCallBesideOf(ctx context.Context, run string, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
 	if effect.Undo == nil || !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) {
 		return nil, nil
 	}
@@ -105,7 +139,7 @@ func (s *Server) goingCallLeft(ctx context.Context, run string, effect *goingpla
 		return []goingplan.UndoField{{Field: "comment", Message: "rejected; the suggestion stays in the conversation as rejected"}}, nil
 	case undo.Method == http.MethodPost && onArtifact && strings.HasSuffix(artifact, "/block-edits"):
 		var comments, questions int
-		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run).Scan(&comments, &questions); err != nil {
+		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run, goingEditedBlocks(effect.After["edits"])).Scan(&comments, &questions); err != nil {
 			return nil, err
 		}
 		return append(goingDetachedField("comments", comments), goingDetachedField("questions", questions)...), nil

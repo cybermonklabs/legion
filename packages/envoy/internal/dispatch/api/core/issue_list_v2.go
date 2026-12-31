@@ -1563,8 +1563,30 @@ func readPageSummaries(ctx context.Context, q Queryer, viewer []byte, moved bool
 		pageKeys,
 		len(pageKeys), 0,
 	}
-	items, _, err := scanIssuePageV2(ctx, q, text, arguments)
+	var items []issueListItemV2
+	err = inGenericPlan(ctx, q, func() error {
+		var err error
+		items, _, err = scanIssuePageV2(ctx, q, text, arguments)
+		return err
+	})
 	return items, err
+}
+
+var pageSummariesPlan = newKeyStatementSettings(keyStatementSetting{"plan_cache_mode", "force_generic_plan"})
+
+func inGenericPlan(ctx context.Context, q Queryer, read func() error) error {
+	tx, inTransaction := q.(pgx.Tx)
+	if !inTransaction {
+		return read()
+	}
+	if _, err := tx.Exec(ctx, pageSummariesPlan.set); err != nil {
+		return err
+	}
+	if err := read(); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, pageSummariesPlan.restore)
+	return err
 }
 
 func (s *Server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed []v2IssueRouteCandidate, viewer []byte, moved bool, order v2Order) ([]issueListItemV2, error) {

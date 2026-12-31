@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
+		Going:    goingapi.Declared{Of: "/artifacts/{id}/subscribers/{session_id}", Noun: "agent session", Label: "title"},
 		Resource: "subscribers", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query:       artifactSubscribersV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},

@@ -338,6 +338,13 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 		if answered, err = run.Write(t.Context(), "rules", given, nil); err != nil {
 			t.Fatalf("the chat model on what bob read: %v", err)
 		}
+		// The agent shows bob the answer and saves it, as a run does, so the replay holds it.
+		if err := run.Work.Reply(t.Context(), answered); err != nil {
+			if asker.sees {
+				t.Errorf("control: show bob, on the list of VAULT, the answer: %v", err)
+			}
+			t.Logf("the answer is not shown to %s: %v", asker.name, err)
+		}
 		reached.Add(1)
 		mu.Lock()
 		judge(stageDecision, "the decision model's request", strings.Join(decisions, " "), slices.Concat(secrets, names))

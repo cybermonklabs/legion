@@ -40,7 +40,7 @@ func withMount(served *core.Mount, handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		chosen := served.Policy
-		if core.GoingMutation(ctx) != nil {
+		if _, sent := core.GoingWriteCheck(ctx); sent || core.GoingMutation(ctx) != nil {
 			chosen = served.PlanWrite
 		}
 		handler(w, r.WithContext(apirefusal.WithRoutePolicy(ctx, chosen)))

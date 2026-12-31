@@ -3866,7 +3866,7 @@
   {
     "id": "document-02",
     "kind": "document",
-    "words": "step 4 of the cert runbook has the old path, suggest /etc/certs/current/server.pem instead",
+    "words": "step 4 of the cert runbook has the old path, it should be /etc/certs/current/server.pem",
     "page": "/projects/OPS/documents/cert-rotation-runbook",
     "mode": "ask",
     "level": "standard",
@@ -3952,7 +3952,7 @@
   {
     "id": "document-05",
     "kind": "document",
-    "words": "suggest an edit of DEMO-28's spec: the digest goes out at 08:00 in each person's own time zone, not 07:00 UTC",
+    "words": "in DEMO-28's spec, the digest goes out at 08:00 in each person's own time zone, not 07:00 UTC",
     "page": "/issues/DEMO-28",
     "mode": "ask",
     "level": "standard",
@@ -4041,7 +4041,7 @@
   {
     "id": "document-08",
     "kind": "document",
-    "words": "suggest adding to the api guidelines that every 429 carries a Retry-After header",
+    "words": "add to the api guidelines that every 429 carries a Retry-After header",
     "page": "/projects/DEMO/documents/api-guidelines",
     "mode": "ask",
     "level": "standard",
@@ -4096,7 +4096,7 @@
   {
     "id": "document-10",
     "kind": "document",
-    "words": "suggest an edit so highlights cover titles too, not just the body",
+    "words": "make highlights cover titles too, not just the body",
     "page": "/issues/DEMO-9/spec",
     "mode": "ask",
     "level": "standard",
@@ -4177,7 +4177,7 @@
   {
     "id": "document-13",
     "kind": "document",
-    "words": "suggest moving the changelog step before the version bump",
+    "words": "move the changelog step before the version bump",
     "page": "/projects/DEMO/documents/release-checklist",
     "mode": "ask",
     "level": "standard",
@@ -4232,7 +4232,7 @@
   {
     "id": "document-15",
     "kind": "document",
-    "words": "suggest in the spec that the column order is saved for each person",
+    "words": "in the spec, add that the column order is saved for each person",
     "page": "/issues/DEMO-7/spec",
     "mode": "ask",
     "level": "standard",

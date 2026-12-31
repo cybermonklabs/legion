@@ -65,6 +65,7 @@ type Work struct {
 
 	holding bool
 	held    []heldRead
+	looked  map[string]agentloop.Decision
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
@@ -179,13 +180,13 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	case w.run.Line == agentwire.LineFile:
 		return agentwire.StateDone, w.Reply(ctx, onlyReply)
 	}
-	answered := false
+	asks := false
 	if w.run.Line == agentwire.LineDo {
-		if answered, err = w.answerFirst(ctx); err != nil {
+		if asks, err = w.asksToo(ctx); err != nil {
 			return "", err
 		}
 	}
-	return w.propose(ctx, answered)
+	return w.planThenAnswer(ctx, asks)
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
@@ -289,28 +290,32 @@ func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 	return asked, nil
 }
 
-func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
+func (w *Work) plan(ctx context.Context) (changeplan.Outcome, error) {
 	asked, err := w.asked(ctx)
 	if err != nil {
-		return "", err
+		return changeplan.Outcome{}, err
+	}
+	if len(w.run.Earlier) == 0 {
+		asked.Line = w.run.LineAnswers
 	}
 	var catalogue goingapi.Catalogue
 	if w.a.Catalogue != nil {
 		catalogue = *w.a.Catalogue
 	}
-	outcome, err := changeplan.PlanChosen(ctx, w, asked, catalogue)
+	return changeplan.PlanChosen(ctx, w, asked, catalogue)
+}
+
+func (w *Work) propose(ctx context.Context) (string, error) {
+	outcome, err := w.plan(ctx)
 	if err != nil {
 		return "", err
-	}
-	if outcome.Proposal == nil && outcome.NoChange && answered {
-		return agentwire.StateDone, nil
 	}
 	return w.keep(ctx, outcome)
 }
 
 func (w *Work) file(ctx context.Context) (string, error) {
 	if w.filesAsPlan(ctx) {
-		return w.propose(ctx, false)
+		return w.propose(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -330,22 +335,11 @@ func (w *Work) file(ctx context.Context) (string, error) {
 }
 
 func (w *Work) filesAsPlan(ctx context.Context) bool {
-	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if page := w.run.Page; page != nil {
-		request.Issue, request.Project = page.Issue, page.Project
+	reading, err := w.lineReading(ctx)
+	if err != nil {
+		return false
 	}
-	ask := changeplan.AskLine(request)
-	var found map[string]agentloop.Decision
-	if len(ask.Questions) > 0 {
-		state, err := json.Marshal(ask.State)
-		if err != nil {
-			return false
-		}
-		if found, err = w.Decide(ctx, state, ask.Questions); err != nil {
-			return false
-		}
-	}
-	first, decided := question.FirstLine(ask.Read(found))
+	first, decided := question.FirstLine(reading)
 	return decided && first == question.LineDo
 }
 

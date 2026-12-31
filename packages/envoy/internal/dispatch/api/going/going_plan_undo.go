@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
@@ -232,7 +233,9 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	if !requireAbsentReversalBody(w, r) {
 		return
 	}
-	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn, func(ctx context.Context, tx pgx.Tx) error {
+		return s.CredentialStandsOn(ctx, tx, r)
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -243,7 +246,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) (goingplan.Undo, error) {
+func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, atCommit store.BeforeCommit) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
 	login := model.CanonicalLogin(person.ID)
@@ -265,7 +268,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 			continue
 		}
 		if goingCallEffect(l.Effect) {
-			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l)
+			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l, atCommit)
 			if err != nil {
 				return out, err
 			}
@@ -561,7 +564,7 @@ func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 }
 
 func keptGoingReason(line goingplan.UndoLine) string {
-	for _, field := range line.Fields {
+	for _, field := range goingplan.Own(line.Fields) {
 		if !field.OK {
 			return field.Message
 		}

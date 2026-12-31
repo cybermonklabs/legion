@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "beside": {
+      "type": "boolean"
+    },
     "by": {
       "$ref": "#/components/schemas/UndoWriter"
     },

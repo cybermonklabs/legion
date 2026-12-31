@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -357,5 +358,71 @@ func TestAnUndoWhoseReadIsRefusedSaysItCouldNotCheckTheChangeAndTakesItBackWhenA
 				t.Errorf("Undo asked again answers %+v, want the comment taken back", again.Fields)
 			}
 		})
+	}
+}
+
+func TestANewIssueUndoneIsPlannedAgainWhenTheConversationAsksForItAgain(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+	words := "File an issue to paint the hull"
+	first, client := w.ParkProposal(t, words, walkCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Paint the hull"}))
+	path := apitest.CommandBarRuns + "/" + first
+	apitest.RequireCommandStatus(t, "approve the new issue", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, first, []int{0})
+	line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+	if len(line.Fields) != 2 || line.Fields[0].Field != "status" || !line.Fields[0].OK || line.Fields[1].Field != "issue" || line.Fields[1].OK {
+		t.Fatalf("control: the Undo of the new issue answers %+v, want its status taken back and the issue named as staying beside it", line.Fields)
+	}
+	again := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Continues: first,
+		Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + apitest.CommandWitnessProject + "-1", Project: apitest.CommandWitnessProject}}, "")
+	apitest.RequireCommandStatus(t, "ask for the issue again", again, http.StatusCreated)
+	id := apitest.DecodeBody[struct{ ID string }](t, again).ID
+	_, listener := testserver.AgentOf(w.Server, t.Context())
+	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "asked-again"})
+	if refusal != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("the planner claims %+v (%v), want the request asked again, %s", claim.Run, refusal, id)
+	}
+	if earlier := claim.Run.Earlier; len(earlier) != 1 || earlier[0].Words != words || earlier[0].Done || !earlier[0].Dropped {
+		t.Errorf("the planner of the request asked again reads the earlier turns as %+v, want the first dropped and not done: its Undo took back the change it made, so already_done leaves it out and the request is planned again", earlier)
+	}
+}
+
+func twoBlockEditsUndone(t *testing.T) (testserver.CommandDocumentFixture, goingplan.Undo) {
+	t.Helper()
+	w := testserver.NewCommandWitness(t)
+	f := testserver.SeedCommandDocument(t, w)
+	walkComment(t, w, f.Issue, map[string]any{"body": "Is eight right?", "anchor": map[string]string{"artifact": f.Artifact, "quote": "North gate opens at eight."}})
+	walkComment(t, w, f.Issue, map[string]any{"body": "Which map is current?", "anchor": map[string]string{"artifact": f.Artifact, "quote": "See the old ferry map."}})
+	path := "/api/v2/artifacts/" + f.Artifact + "/block-edits"
+	run := w.CarryOutAll(t, "Give the updated time and map",
+		apitest.CommandCall(t, http.MethodPost, path, map[string]any{"version": 1, "edits": []map[string]string{{"block": f.Blocks[1].ID, "markdown": "North gate opens at nine."}}}),
+		apitest.CommandCall(t, http.MethodPost, path, map[string]any{"version": 2, "edits": []map[string]string{{"block": f.Blocks[2].ID, "markdown": "See the current ferry map."}}}))
+	return f, w.Undo(t, run, http.StatusOK)
+}
+
+func TestEachBlockEditOfOneDocumentInARunNamesOnlyTheAnchorsItsOwnEditDetached(t *testing.T) {
+	t.Parallel()
+	_, undone := twoBlockEditsUndone(t)
+	line := undoLineOf(t, undone, 1)
+	detached := slices.IndexFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "comments" })
+	if !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) || detached < 0 ||
+		line.Fields[detached].Message != "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again" {
+		t.Errorf("the Undo of edit %d answered %+v, want the edit taken back and the 1 comment its own edit detached named: the other edit's comment is in a block this edit did not touch", line.Row+1, line.Fields)
+	}
+}
+
+func TestEveryBlockEditOfOneDocumentInARunIsTakenBack(t *testing.T) {
+	t.Parallel()
+	f, undone := twoBlockEditsUndone(t)
+	line := undoLineOf(t, undone, 0)
+	detached := slices.IndexFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "comments" })
+	if !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) || detached < 0 ||
+		line.Fields[detached].Message != "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again" {
+		t.Errorf("the Undo of edit 1 answered %+v, want it taken back with the 1 comment it detached named: every version of the document after it is the run's own, edit 2 and edit 2's Undo", line.Fields)
+	}
+	if text := f.Document(t).Markdown; text != testserver.CommandDocumentBefore {
+		t.Errorf("after the Undo the document reads %q, want %q", text, testserver.CommandDocumentBefore)
 	}
 }

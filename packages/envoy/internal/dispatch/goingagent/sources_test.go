@@ -156,7 +156,9 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 				if err := json.Unmarshal(request.Decision.State, &state); err != nil {
 					t.Error(err)
 				}
-				intent = append(intent, state.Request)
+				if _, line := request.Decision.Questions["wants"]; !line {
+					intent = append(intent, state.Request)
+				}
 			}
 			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 		case request.Kind == agentwire.KindPlan:

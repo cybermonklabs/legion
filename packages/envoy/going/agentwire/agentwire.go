@@ -274,6 +274,10 @@ type ClaimedRun struct {
 	Plan         string          `json:"plan,omitempty"`
 	Page         *RunPage        `json:"page,omitempty"`
 	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
+	// LineAnswers are the answers of the first line's typed decision that the command bar's line
+	// route read for the run's words on its page, by question, where the server still holds them:
+	// the run takes them as its own first line and asks that decision no more.
+	LineAnswers map[string]agentloop.Decision `json:"line_answers,omitempty"`
 	// LastClaim says that this claim of a run's approved changes is its last: a change not
 	// written now ends the run, so each change gets its own share of the turn and a final try.
 	LastClaim bool `json:"last_claim,omitempty"`

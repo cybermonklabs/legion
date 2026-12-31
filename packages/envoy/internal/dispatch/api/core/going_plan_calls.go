@@ -38,9 +38,43 @@ func goingActs(ctx context.Context) bool {
 
 type goingWriteKey struct{}
 
-// GoingWrite reports whether ctx is that of a write the command bar sends through GoingWrites: the
-// run's grant admits it, and the request carries no credential of its own.
-func GoingWrite(ctx context.Context) bool { return ctx.Value(goingWriteKey{}) != nil }
+type goingWriteCheck struct{ atCommit store.BeforeCommit }
+
+// GoingWriteCheck reports whether ctx is that of a write the command bar sends through GoingWrites,
+// which carries no credential of its own, and gives the check its sender handed over. The write takes
+// the check on its own transaction just before it commits, since the credential it stands on can end
+// while it waits for a lock. A sender that handed over none gives nil, and such a write is refused.
+func GoingWriteCheck(ctx context.Context) (atCommit store.BeforeCommit, sent bool) {
+	held, sent := ctx.Value(goingWriteKey{}).(goingWriteCheck)
+	return held.atCommit, sent
+}
+
+func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		ctx = store.WithOwnerRules(ctx, "check a command-bar run's grant at the commit of its write", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
+		grant, err := ReadGoingGrant(ctx, tx, run, true)
+		if err == nil {
+			switch grant.Kind {
+			case GoingGrantSignIn:
+				err = s.GoingSignInStands(ctx, tx, grant, false, membershipNotEnded)
+			case goingGrantIAP:
+				err = s.goingMembershipStands(ctx, tx, grant.Login, membershipNotEnded)
+			case goingGrantToken:
+				_, err = s.goingTokenCaller(ctx, tx, grant, run, goingShareLock(true))
+			}
+		}
+		if GoingApprovalDenied(err) {
+			return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
+		}
+		return err
+	}
+}
+
+func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
+	}
+}
 
 func goingDispatchWrite(tool string, arguments json.RawMessage) bool {
 	if tool != agentwire.ToolDispatch {
@@ -55,13 +89,13 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }
 
-func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, time.Duration) {
+func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
 	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
 		header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	return s.sendGoingWrite(ctx, caller, call, header)
+	return s.sendGoingWrite(ctx, caller, call, header, atCommit)
 }
 
 const (
@@ -74,7 +108,7 @@ const (
 // (GoingRefusalPasses). Such a refusal wrote nothing, and a keyed route keeps it under its key, so
 // the Undo goes again under the next key: at once past a refusal the key replays, and after the
 // Retry-After the route answers, a few times, past one it answers now.
-func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, bool, error) {
+func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
 	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	retries := 0
 	for attempt := 0; attempt < goingReversalKeys; {
@@ -82,7 +116,7 @@ func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCall
 		if call.Keyed {
 			header.Set(contracts.IdempotencyKeyHeader, goingReversalKey(key, attempt))
 		}
-		answer, code, got := s.serveGoingWrite(ctx, caller, call, header)
+		answer, code, got := s.serveGoingWrite(ctx, caller, call, header, atCommit)
 		if busy := goingQueueWait(answer, code, got); busy > 0 {
 			if err := s.Clock().Sleep(ctx, busy); err != nil {
 				return answer, code, false, err
@@ -143,13 +177,13 @@ func goingQueueWait(answer agentwire.CallAnswer, code apicode.Code, header http.
 	return max(goingRetryAfter(header), time.Second)
 }
 
-func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	answer, code, got := s.serveGoingWrite(ctx, caller, call, header)
+func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
+	answer, code, got := s.serveGoingWrite(ctx, caller, call, header, atCommit)
 	return answer, code, goingQueueWait(answer, code, got)
 }
 
-func (s *Server) serveGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, http.Header) {
-	ctx = withGoingCaller(context.WithValue(context.WithValue(ctx, RequestViewerKey{}, nil), goingWriteKey{}, true), caller)
+func (s *Server) serveGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, http.Header) {
+	ctx = withGoingCaller(context.WithValue(context.WithValue(ctx, RequestViewerKey{}, nil), goingWriteKey{}, goingWriteCheck{atCommit}), caller)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
@@ -193,7 +227,7 @@ func (a *AgentListener) carryOutCall(
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
-	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row))
+	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row), a.S.goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
 			return a.finishUnknownCall(ctx, request, landing)

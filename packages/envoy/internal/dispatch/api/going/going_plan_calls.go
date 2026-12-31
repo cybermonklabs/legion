@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func goingCallEffect(effect *goingplan.Effect) bool {
@@ -42,7 +45,37 @@ func goingUnchecked(line goingplan.UndoLine) bool {
 	})
 }
 
-func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
+const goingOwnVersionsStatement = `select coalesce((select max(v.number) from artifact_versions v where v.artifact_id = $1::text::uuid), 0),
+	(select count(*) from artifact_versions v where v.artifact_id = $1::text::uuid and v.number > $3) = (select count(distinct e.payload->'version'->>'number')
+		from artifacts a join events e on e.issue_key = a.issue_key or e.artifact_id = a.id
+		where a.id = $1::text::uuid and e.type = 'artifact.version' and e.payload->>'artifact_id' = $1
+		and (e.payload->'version'->>'number')::int > $3 and e.actor->'act'->>'run' = $2)
+	and not exists (select from going_plan_landings l where l.run_id = $2::text::uuid and (l.plan, l.row) > ($4, $5)
+		and l.effect->'undo'->>'path' like '/api/v2/artifacts/' || $1 || '/%'
+		and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))')))`
+
+func (s *Server) goingUndoBody(ctx context.Context, run string, l goingplan.Landing) (map[string]any, error) {
+	undo := l.Effect.Undo
+	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
+	artifact, edits := strings.CutSuffix(artifact, "/block-edits")
+	read, numbered := undo.Body["version"].(float64)
+	if _, err := uuid.Parse(artifact); undo.Method != http.MethodPost || !onArtifact || !edits || err != nil || !numbered {
+		return undo.Body, nil
+	}
+	var stands int
+	var own bool
+	if err := s.Deps.Store.Pool.QueryRow(ctx, goingOwnVersionsStatement, artifact, run, int(read), l.Plan, l.Row).Scan(&stands, &own); err != nil {
+		return nil, err
+	}
+	if !own || stands <= int(read) {
+		return undo.Body, nil
+	}
+	body := maps.Clone(undo.Body)
+	body["version"] = stands
+	return body, nil
+}
+
+func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, atCommit store.BeforeCommit) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	effect := l.Effect
 	if l.Reversal != nil {
@@ -70,8 +103,12 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
 		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
 	}
-	undo, err := json.Marshal(effect.Undo.Body)
-	if effect.Undo.Body == nil {
+	body, err := s.goingUndoBody(ctx, id, l)
+	if err != nil {
+		return line, false, err
+	}
+	undo, err := json.Marshal(body)
+	if body == nil {
 		undo = nil
 	}
 	if err != nil {
@@ -97,7 +134,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
-	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
 	if err != nil {
 		return line, false, err
 	}

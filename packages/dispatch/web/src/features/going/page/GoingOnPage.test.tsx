@@ -8,6 +8,7 @@ import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openRunAsked } from "../open-ask";
+import { keepAtSide, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
@@ -25,6 +26,7 @@ interface Page {
   readonly reads: string[];
   readonly sent: { readonly method: string; readonly path: string; readonly body: unknown }[];
   closeBar(): void;
+  end(next: ChangeRun): Promise<void>;
   stop(): void;
 }
 
@@ -37,6 +39,7 @@ afterEach(() => {
     resetKeptRun();
     resetPagePlan();
     forgetOpenAsk();
+    resetPanel();
   });
   jest.useRealTimers();
 });
@@ -54,11 +57,12 @@ function showPage({
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const reads: string[] = [];
+  let current = run;
   const spies = [
     spyOn(api, "get").mockImplementation(((pattern: string) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
-      return Promise.resolve(structuredClone(run));
+      return Promise.resolve(structuredClone(current));
     }) as unknown as typeof api.get),
     spyOn(api, "send").mockImplementation(((request: {
       readonly body: unknown;
@@ -96,6 +100,23 @@ function showPage({
   );
   return {
     closeBar: () => act(() => setBar?.(false)),
+    end: async (next) => {
+      current = next;
+      const before = reads.length;
+      const stream = held.reads
+        .filter((one) => one.path === `/api/v2/going-runs/${run.id}/events`)
+        .at(-1);
+      await act(async () => {
+        stream?.give("id: 9\nevent: row\ndata: {}\n\n");
+        await new Promise((settled) => setTimeout(settled, 30));
+      });
+      await waitFor(() => {
+        expect(reads.length).toBeGreaterThan(before);
+      });
+      await act(async () => {
+        await new Promise((settled) => setTimeout(settled, 30));
+      });
+    },
     onOpen,
     reads,
     sent,
@@ -153,7 +174,8 @@ test("with no run kept, the page takes no update when the network drops", () => 
   );
   try {
     onlineManager.setOnline(false);
-    expect(view.container.childElementCount).toBe(0);
+    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelectorAll("*")).toHaveLength(1);
   } finally {
     act(() => onlineManager.setOnline(online));
     view.unmount();
@@ -200,14 +222,11 @@ test("the open bar holds the run, so the page draws no chip of its own", async (
   expect(screen.queryByTestId("going-chip")).toBeNull();
 });
 
-test("a run whose end the open bar showed leaves no chip once the bar closes", async () => {
-  open = showPage({ barOpen: true, run: changeRun({ state: "done" }) });
+test("a run that failed while the bar was open on a search, which did not show it, keeps its chip once the bar closes", async () => {
+  open = showPage({ barOpen: true, run: changeRun({ state: "failed" }) });
   await runRead(open);
   open.closeBar();
-  await act(async () => {
-    await new Promise((settled) => setTimeout(settled, 200));
-  });
-  expect(screen.queryByTestId("going-chip")).toBeNull();
+  expect(await chip()).toHaveAttribute("data-state", "failed");
 });
 
 test("a run that still works when the bar closes shows its chip", async () => {
@@ -328,4 +347,65 @@ test("the chip stands in the page's status corner, at its foot on the right", as
   } finally {
     corner.current.remove();
   }
+});
+
+test("a run that ends while the bar and the panel are closed shows Done with Open for 6 s, then the chip alone", async () => {
+  open = showPage({ run: changeRun({}) });
+  await chip();
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+  await open.end(changeRun({ state: "done" }));
+  const shown = screen.getByTestId("going-chip");
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Done · set this to P1");
+  expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+  const user = userEvent.setup({ delay: null });
+  await user.hover(shown);
+  jest.useFakeTimers();
+  await user.unhover(shown);
+  act(() => jest.advanceTimersByTime(5_000));
+  expect(screen.queryByRole("button", { name: "Open" })).not.toBeNull();
+  act(() => jest.advanceTimersByTime(1_500));
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Done · set this to P1");
+});
+
+test("a plan that comes to wait while the bar is closed says Needs you, with Review", async () => {
+  open = showPage({ run: changeRun({}) });
+  await chip();
+  await open.end(changeRun({ plan: waitingPlan(), state: "waiting" }));
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · set this to P1");
+  await userEvent.setup().click(screen.getByRole("button", { name: "Review" }));
+  expect(open.onOpen).toHaveBeenCalled();
+});
+
+test("a run that ends while the docked panel shows another conversation shows no notice, only the chip", async () => {
+  const before = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  try {
+    open = showPage({ run: changeRun({}) });
+    await chip();
+    act(() => {
+      keepAtSide({ draft: "", earlier: [], id: "run-9", login: LOGIN, typed: "another question" });
+    });
+    await open.end(changeRun({ state: "done" }));
+    expect(screen.getByTestId("going-chip").getAttribute("data-state")).toBe("done");
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+  } finally {
+    window.matchMedia = before;
+  }
+});
+
+test("a run that had already ended when the page came shows the chip, with no notice", async () => {
+  open = showPage({ run: changeRun({ state: "done" }) });
+  await chip();
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
 });
