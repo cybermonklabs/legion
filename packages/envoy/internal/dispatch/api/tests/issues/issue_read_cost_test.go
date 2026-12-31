@@ -349,6 +349,12 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
 		statements := countIssueReadStatements(t, sent, mark)
+		if path == "/api/v2/artifacts/"+byName["deep"].deepestID+"/versions/990" {
+			var scanned int
+			if err := single.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1::uuid`, byName["deep"].deepestID).Scan(&scanned); err != nil {
+				t.Fatal(err)
+			}
+		}
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
 		return response.Header(), response.Body.Bytes(), statements, delta
 	}
