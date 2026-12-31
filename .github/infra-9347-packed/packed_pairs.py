@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""INFRA-9347: three alternating packed pairs for cybermonklabs/legion#15272 on rocq/legion-ci.
+"""INFRA-9347: three alternating packed pairs on rocq/legion-ci, main before the split against the
+split with the settled Dispatch memory fixture.
 
-Brief: Dispatch artifact INFRA-9347 `full-margin-larger-packed-md`. The two label lists are the
-Dispatch artifacts `full-margin-larger-labels-txt` v1 (parent) and `full-margin-15272-coverage-txt`
-v1 (head), held here byte for byte and checked by SHA-256.
+Brief: CULLLG's Envoy brief of 2026-12-31 (INFRA-9347), on the protocol of Dispatch artifact
+`full-margin-larger-packed-md` v1 with the common snapshot of v2. Arm "parent" is arm A, main before
+the split; arm "head" is arm B, the split plus the settled fixture. The two label lists are the
+Dispatch artifacts `full-margin-larger-labels-txt` v2 (arm A) and `full-margin-15272-coverage-txt` v2
+(arm B), held here byte for byte and checked by SHA-256.
 
 Order: pair 1 parent then head, pair 2 head then parent, pair 3 parent then head. Each arm gets a
 fresh output base and a fresh repository cache. The comparison clock starts immediately before the
@@ -33,10 +36,12 @@ import urllib.parse
 from pathlib import Path
 
 REPO_URL = "https://github.com/cybermonklabs/legion"
-# full-margin-larger-packed-md v2 (INFRA-9347, token sha256:137e8293…): the update-branch merge's head
-# and its second parent, with LEGION_BASE_SNAPSHOTS staged from the parent's first parent.
+# Arm A: main before the split. Arm B: the split plus the settled fixture, whose first parent is
+# #15272's update-branch merge, whose second parent is arm A. LEGION_BASE_SNAPSHOTS is staged from
+# arm A's first parent.
 PARENT = "92451087c514bb92c0cb676206800bc73ef78b21"
-HEAD = "6860244cccc19184164fbbfff6ed2bd24e942148"
+HEAD = "b096d691eaab4e279d2f3de953123b3163ed6510"
+SPLIT_MERGE = "6860244cccc19184164fbbfff6ed2bd24e942148"
 BASE = "12fcc0b488b065c2243fc3776135201f7dfc75d0"
 SHAS = {"parent": PARENT, "head": HEAD}
 LABEL_FILES = {"parent": "parent-labels.txt", "head": "head-labels.txt"}
@@ -132,7 +137,8 @@ def cmd_checkout(args):
     git(repo, "remote", "add", "origin", REPO_URL + ".git")
     git(repo, "config", "remote.origin.promisor", "true")
     git(repo, "config", "remote.origin.partialclonefilter", "blob:none")
-    git(repo, "-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--filter=blob:none", "--depth=2",
+    # Depth 3 holds arm B, the split merge and the merge's parents, so preflight can read the lineage.
+    git(repo, "-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--filter=blob:none", "--depth=3",
         "origin", PARENT, HEAD)
     for arm, sha in SHAS.items():
         git(repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", str(root / "arms" / arm), sha)
@@ -163,8 +169,12 @@ def cmd_preflight(args):
         report[f"{arm}_labels"] = {"count": len(names), "sha256": digest}
     parents = git(root / "arms" / "head", "show", "-s", "--format=%P", HEAD).split()
     report["head_parents"] = parents
-    if PARENT not in parents:
-        p.append(f"{PARENT} is not a parent of {HEAD}: {parents}")
+    if parents != [SPLIT_MERGE]:
+        p.append(f"{HEAD}'s parents are {parents}, want [{SPLIT_MERGE}]")
+    merge_parents = git(root / "arms" / "head", "show", "-s", "--format=%P", SPLIT_MERGE).split()
+    report["split_merge_parents"] = merge_parents
+    if PARENT not in merge_parents:
+        p.append(f"{PARENT} is not a parent of {SPLIT_MERGE}: {merge_parents}")
     report["comparison_base"] = base_of(root)
     pins = {arm: (root / "arms" / arm / ".bazelversion").read_text().strip() for arm in SHAS}
     report["bazel_pins"] = pins

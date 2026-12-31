@@ -1,16 +1,18 @@
-name: INFRA-9347 packed pairs for 15272
-run-name: INFRA-9347 packed pairs for 15272 (${{ github.ref_name }})
+name: INFRA-9347 packed pairs, settled fixture on the split
+run-name: INFRA-9347 packed pairs, settled fixture on the split (${{ github.ref_name }})
 
-# Dispatch INFRA-9347, artifact full-margin-larger-packed-md. Three alternating packed pairs of
-# cybermonklabs/legion#15272 against its parent on the Buildbarn instance rocq/legion-ci, signed in as
-# CI's Larger package tests sign in (build-service.sh, environment build-service). A push to the
-# -dryrun branch runs every step with `bazel test --nobuild`, so no action reaches the executor. A push
-# to infra-9347/packed-pairs-15272 runs the measurement. No other event starts this workflow.
+# Dispatch INFRA-9347: CULLLG's brief "Measure the settled Dispatch memory fixture on the split
+# targets", on the protocol of full-margin-larger-packed-md v1 with v2's common snapshot. Three
+# alternating packed pairs, main before the split (92451087) against the split plus the settled fixture
+# (b096d691), on the Buildbarn instance rocq/legion-ci, signed in as CI's Larger package tests sign in
+# (build-service.sh, environment build-service). A push to the -dryrun branch runs every step with
+# `bazel test --nobuild`. A push to infra-9347/packed-fixture-15272 runs the measurement. The
+# concurrency group is the one #15272's own packed pairs use, so the two runs never overlap.
 on:
   push:
     branches:
-      - infra-9347/packed-pairs-15272
-      - infra-9347/packed-pairs-15272-dryrun
+      - infra-9347/packed-fixture-15272
+      - infra-9347/packed-fixture-15272-dryrun
 
 permissions:
   contents: read
@@ -29,9 +31,9 @@ jobs:
       name: build-service
       deployment: false
     env:
-      PACKED_MODE: ${{ github.ref_name == 'infra-9347/packed-pairs-15272' && 'measure' || 'dryrun' }}
+      PACKED_MODE: ${{ github.ref_name == 'infra-9347/packed-fixture-15272' && 'measure' || 'dryrun' }}
       PARENT_SHA: 92451087c514bb92c0cb676206800bc73ef78b21
-      HEAD_SHA: 6860244cccc19184164fbbfff6ed2bd24e942148
+      HEAD_SHA: b096d691eaab4e279d2f3de953123b3163ed6510
     steps:
       - name: Name the directories
         run: |
