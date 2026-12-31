@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `approval_gate` of an issue names an agent only to a reader who may see that agent's project. To any other reader, an agent of a private project that reviewed a document, or asked for its approval, reads there as `dispatch`, as it already does in the issue's list of documents. This holds in `GET /api/v1/issues/{key}`, also at a past time, and in the reads of the Inbox: `GET /api/v1/inbox`, `GET /api/v1/me/replies`, `GET /api/v2/me/threads` and `GET /api/v2/me/inbox`.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: INFRA-10468
