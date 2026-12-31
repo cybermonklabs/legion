@@ -352,8 +352,15 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
 func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("cut-askdoc-phase %q %d %d", name, phaseStart.UnixNano(), now.Sub(phaseStart).Nanoseconds())
+		phaseStart = now
+	}
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Tracer: recorder})
+	phase("server")
 	const project, other = "AOLQ", "AOLR"
 	for key, name := range map[string]string{project: "A project with a long list", other: "The project of the other issues"} {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
@@ -367,11 +374,18 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	})
 	template := readCutBulkTemplate(t, database)
+	phase("live-world-and-template")
 	standing := []cutBulkState{{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`}}
 	seed := func(project, title string, first, count int) {
+		scope := "listed"
+		if project == other {
+			scope = fmt.Sprintf("unlisted-%d", first)
+		}
 		cutBulk{project: project, first: first, count: count, title: title, states: standing}.Write(t, database, template)
+		phase(scope + "-issues")
 		apitest.SeedExec(t, database, "a document of each", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, project, first)
+		phase(scope + "-documents")
 		apitest.SeedExec(t, database, "an ask of each", `with asked as (
 				insert into asks (id, issue_key, author, question, created_at, state)
 				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
@@ -381,20 +395,26 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
 				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
 			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+		phase(scope + "-asks-and-events")
 	}
 	seed(project, `'A listed issue ' || n`, 1001, 300)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
 	apitest.RequireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) apitest.RowsRead {
-		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
+		measured := recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
+		phase("read " + target)
+		return measured
 	}, func() {
 		seed(other, `'An unlisted issue ' || n`, next, 4000)
 		next += 4000
 		vacuumCutTables(t, database)
+		phase(fmt.Sprintf("vacuum-cut-%d", next))
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
 			t.Fatal(err)
 		}
+		phase(fmt.Sprintf("vacuum-asks-documents-%d", next))
 	})
+	phase("assertions")
 }
 
 func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
