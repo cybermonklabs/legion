@@ -17,11 +17,15 @@ const unreadCodeOwnersPrefix = "changed files or CODEOWNERS data for #"
 // from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
 // snapshot that carries it without that mark is still unread.
 func QueuePlaceUnread(pr PullRequest) bool {
+	return queuePlaceUnread(&pr)
+}
+
+func queuePlaceUnread(pr *PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
 
-func queuedAndRead(pr PullRequest) bool {
-	return pr.Queued && !QueuePlaceUnread(pr)
+func queuedAndRead(pr *PullRequest) bool {
+	return pr.Queued && !queuePlaceUnread(pr)
 }
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
@@ -68,7 +72,7 @@ func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness 
 // ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness,
 // with apps, the Apps the rules take each required check from alone (BranchRules.CheckApps).
 func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
-	if queuedAndRead(pr) {
+	if queuedAndRead(&pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
