@@ -23,6 +23,7 @@ go_library(
         "slack_channels_testhooks.go",
         "store.go",
         "tokens.go",
+        "writer_mark.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
     visibility = ["//packages/envoy:__subpackages__"],
