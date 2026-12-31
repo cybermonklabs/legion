@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,6 +119,113 @@ func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *w
 		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body})
 	}
 	return messages, nil
+}
+
+// SettleCheckDefectsOf reads the issue's checks as its verified close compares them and settles the
+// notices of their defects (settleCheckDefects). A failed read or write leaves the notices owed: the
+// next settlement, at the issue's next after_merge failure or verified close request, sends them.
+func (s *Server) SettleCheckDefectsOf(ctx context.Context, issue string) {
+	checks, err := s.CheckDefectChecks(ctx, issue)
+	if err != nil {
+		s.Log().Warn("dispatch: read the checks of an issue to settle its check defect notices", "issue", issue, "error", err)
+		return
+	}
+	s.settleCheckDefectsOf(ctx, issue, checks)
+}
+
+func (s *Server) settleCheckDefectsOf(ctx context.Context, issue string, checks []displaymodel.CheckBlock) {
+	if err := s.settleCheckDefects(ctx, issue, checks); err != nil {
+		s.Log().Warn("dispatch: settle the check defect notices of an issue", "issue", issue, "error", err)
+	}
+}
+
+// checkDefectSettleBound bounds the locked part of a check defect settlement, so a close or a result
+// write does not wait long for the issue's owner lock to send a notice. A settlement that runs out
+// leaves the notice owed, and the next settlement sends it.
+const checkDefectSettleBound = 2 * time.Second
+
+// settleCheckDefects tells the issue architect once of each defect that OpenCheckDefectIDs judges
+// from checks. The comparison behind checks reads the pool and GitHub, so it cannot run in the
+// transaction that records a result. This transaction reads under the issue's owner lock which
+// defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
+// Reads without the lock come first, so a settlement that owes nothing or has no architect to
+// tell, as before most closes, does not wait for the issue. With no architect, it sends nothing
+// and the notices stay owed.
+func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []displaymodel.CheckBlock) error {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
+	}
+	if owed, err := owedCheckDefectNotices(ctx, pool, issue, checks); err != nil || len(owed) == 0 {
+		return err
+	}
+	if architect, err := CurrentTaskArchitect(ctx, pool, issue); err != nil || architect == "" {
+		return err
+	}
+	type failure struct{ check, commit string }
+	failures := map[string]failure{}
+	for _, check := range checks {
+		for _, result := range check.Results {
+			failures[result.ID] = failure{check: check.BlockID, commit: result.CommitSHA}
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, checkDefectSettleBound)
+	defer cancel()
+	var owed []string
+	tx, err := s.BeginInTurn(bounded, func(ctx context.Context, tx pgx.Tx) error {
+		owed = nil
+		var open bool
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
+			`select closed_at is null from issues where key = $1`, []any{issue}, &open); err != nil || !open {
+			return err
+		}
+		var read error
+		owed, read = owedCheckDefectNotices(ctx, tx, issue, checks)
+		return read
+	})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if len(owed) == 0 {
+		return nil
+	}
+	architect, err := CurrentTaskArchitect(bounded, tx, issue)
+	if err != nil || architect == "" {
+		return err
+	}
+	notices := make([]TaskNoticeMessage, 0, len(owed))
+	for _, result := range owed {
+		failed := failures[result]
+		notices = append(notices, TaskNoticeMessage{Session: architect, DedupeID: CheckDefectNoticeKeyPrefix + result, Body: fmt.Sprintf(
+			"Dispatch recorded a defect: check `%s` failed after the merge, in result `%s` at commit `%s`. "+
+				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+			failed.check, result, failed.commit, result)})
+	}
+	events, err := AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(bounded); err != nil {
+		return err
+	}
+	s.Publish(ctx, events...)
+	return nil
+}
+
+func owedCheckDefectNotices(ctx context.Context, q Queryer, issue string, checks []displaymodel.CheckBlock) ([]string, error) {
+	defects, err := OpenCheckDefectIDs(ctx, q, issue, checks, nil, false)
+	if err != nil || len(defects) == 0 {
+		return nil, err
+	}
+	var owed []string
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(defect order by position), '{}')
+		from unnest($1::text[]) with ordinality as owed(defect, position)
+		where not exists (select 1 from delivery_intents notice where notice.dedupe_id = $2 || defect)`,
+		defects, CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read the check defects of %s owed a notice: %w", issue, err)
+	}
+	return owed, nil
 }
 
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
