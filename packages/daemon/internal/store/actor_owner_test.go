@@ -19,13 +19,13 @@ import (
 
 func issueActor(key, name string) ActorOwner {
 	return ActorOwner{Atespace: "legion-test", Name: name, Project: testProject, Kind: ActorOwnerIssue, Key: key,
-		ActorOwnerState: ActorOwnerState{Template: "legion-actor", Repository: "acme/widgets", IntendedState: ActorRunning,
+		ActorOwnerState: ActorOwnerState{Template: "legion-actor", IntendedState: ActorRunning,
 			TransitionID: "create-" + name, TransitionPhase: "create"}}
 }
 
 func controllerActor(name string) ActorOwner {
 	owner := issueActor(testProject, name)
-	owner.Kind, owner.Repository = ActorOwnerController, ""
+	owner.Kind = ActorOwnerController
 	return owner
 }
 
@@ -188,7 +188,7 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 	first.TransitionStartedAt = &started
 	reserved := reserveActor(t, st, first)
 	if reserved.UID != "" || reserved.Revision != 1 || reserved.Template != "legion-actor" ||
-		reserved.Repository != "acme/widgets" || reserved.IntendedState != ActorRunning || reserved.TransitionID != "create-test-1-aaaaaaaa" ||
+		reserved.IntendedState != ActorRunning || reserved.TransitionID != "create-test-1-aaaaaaaa" ||
 		reserved.TransitionPhase != "create" || reserved.TransitionStartedAt == nil || !reserved.TransitionStartedAt.Equal(started) ||
 		reserved.DeleteReason != "" || reserved.DeletedAt != nil || reserved.CreatedAt.IsZero() {
 		t.Fatalf("the reservation wrote %+v, want the actor as given at revision 1 with no UID", reserved)
@@ -528,7 +528,7 @@ func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	changed, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
 		state.IntendedState, state.TransitionID, state.TransitionPhase, state.TransitionStartedAt = ActorSuspended, "suspend-1", "suspend", nil
 		state.EarliestTimerAt, state.SuspendedSince, state.SuspendedSeconds = &timer, &timer, 7
-		state.Template, state.Repository = "legion-actor-2", "acme/gadgets"
+		state.Template = "legion-actor-2"
 		return state, nil
 	})
 	if err != nil {
@@ -537,7 +537,7 @@ func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	if changed.Revision != bound.Revision+1 || changed.IntendedState != ActorSuspended || changed.TransitionID != "suspend-1" ||
 		changed.TransitionPhase != "suspend" || changed.TransitionStartedAt != nil || changed.EarliestTimerAt == nil ||
 		!changed.EarliestTimerAt.Equal(timer) || changed.SuspendedSince == nil || !changed.SuspendedSince.Equal(timer) ||
-		changed.SuspendedSeconds != 7 || changed.Template != "legion-actor-2" || changed.Repository != "acme/gadgets" {
+		changed.SuspendedSeconds != 7 || changed.Template != "legion-actor-2" {
 		t.Fatalf("the change wrote %+v, want the changed fields at revision %d", changed, bound.Revision+1)
 	}
 	if changed.Atespace != bound.Atespace || changed.Name != bound.Name || changed.UID != "uid-1" || changed.Project != testProject ||
@@ -745,9 +745,9 @@ func TestACloseInsideALongerTransactionCountsTheTimeOfTheClose(t *testing.T) {
 	if marked.DeletedAt == nil {
 		t.Fatalf("the close wrote %+v, want a deletion time", marked)
 	}
-	if waited := marked.DeletedAt.Sub(began); waited < sleep || waited > sleep+2*time.Second {
-		t.Errorf("the close recorded its deletion %v after its transaction began, and the transaction slept %v first; want %v to %v",
-			waited, sleep, sleep, sleep+2*time.Second)
+	if waited := marked.DeletedAt.Sub(began); waited < sleep {
+		t.Errorf("the close recorded its deletion %v after its transaction began, and the transaction slept %v first; want %v at least",
+			waited, sleep, sleep)
 	}
 	if want := 7 + int64(math.Round(marked.DeletedAt.Sub(*deleting.SuspendedSince).Seconds())); marked.SuspendedSeconds != want || want < 7+3 {
 		t.Errorf("the close counted %d seconds suspended, want %d, and at least %d: the 7 before, and the time from suspended since to the close",

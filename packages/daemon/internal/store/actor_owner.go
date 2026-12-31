@@ -48,8 +48,7 @@ func (r ActorDeleteReason) known() bool { return r == ActorDeleteCleanup || r ==
 // A record is intended deleted exactly when it holds a DeleteReason. EarliestTimerAt is one deadline for the actor:
 // the earliest timer deadline over all of the actor's sessions, which is the time to resume the actor.
 type ActorOwnerState struct {
-	Template   string
-	Repository string
+	Template string
 
 	IntendedState       ActorIntendedState
 	TransitionID        string
@@ -117,7 +116,7 @@ var ErrActorDeleteReason = errors.New("the actor owner record holds another reas
 
 var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion is neither cleanup nor rescued")
 
-const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), project, owner_kind, owner_key, template, repository,
+const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), project, owner_kind, owner_key, template,
 	intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at, suspended_since, suspended_seconds,
 	delete_reason, deleted_at, revision, created_at, updated_at`
 
@@ -133,7 +132,7 @@ func scanActorOwner(row pgx.Row) (ActorOwner, error) {
 	var owner ActorOwner
 	var kind, state, reason string
 	err := row.Scan(&owner.Atespace, &owner.Name, &owner.UID, &owner.Project, &kind, &owner.Key, &owner.Template,
-		&owner.Repository, &state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
+		&state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
 		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
 	owner.Kind, owner.IntendedState, owner.DeleteReason = ActorOwnerKind(kind), ActorIntendedState(state), ActorDeleteReason(reason)
 	return owner, err
@@ -215,12 +214,12 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 		}
 		for range reserveAttempts {
 			rows, err := tx.Query(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template,
-					repository, intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
+					intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
 					suspended_since, suspended_seconds)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 				on conflict do nothing
 				returning `+actorOwnerColumns,
-				owner.Atespace, owner.Name, owner.Project, string(owner.Kind), owner.Key, owner.Template, owner.Repository,
+				owner.Atespace, owner.Name, owner.Project, string(owner.Kind), owner.Key, owner.Template,
 				string(owner.IntendedState), owner.TransitionID, owner.TransitionPhase, owner.TransitionStartedAt,
 				owner.EarliestTimerAt, owner.SuspendedSince, owner.SuspendedSeconds)
 			if err != nil {
@@ -379,13 +378,13 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 		case next.IntendedState != ActorDeleted && next.DeleteReason != "":
 			return fmt.Errorf("%w: the change wants it %s for %q", ErrActorReasonNotDeleted, next.IntendedState, next.DeleteReason)
 		}
-		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set template = $3, repository = $4,
-				intended_state = $5, transition_id = $6, transition_phase = $7, transition_started_at = $8,
-				earliest_timer_at = $9, suspended_since = $10, suspended_seconds = $11, delete_reason = $12,
+		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set template = $3,
+				intended_state = $4, transition_id = $5, transition_phase = $6, transition_started_at = $7,
+				earliest_timer_at = $8, suspended_since = $9, suspended_seconds = $10, delete_reason = $11,
 				revision = revision + 1, updated_at = clock_timestamp()
 			where `+actorOwnerOfUID+`
 			returning `+actorOwnerColumns,
-			project, uid, next.Template, next.Repository, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
+			project, uid, next.Template, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
 			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason)))
 		return err
 	})

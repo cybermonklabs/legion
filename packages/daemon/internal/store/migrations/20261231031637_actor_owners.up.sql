@@ -7,13 +7,14 @@
 -- The constraint actor_owners_live holds that rule: it is unique over the owner and live, a stored
 -- column that is true while deleted_at is null and null after it is set, and two nulls never collide.
 -- So an owner can reserve a new actor only after its old actor is recorded gone, not while the old
--- actor is only intended deleted. A controller's owner_key is its project. A row is intended deleted
+-- actor is only intended deleted. project is in capitals, as issues.project holds it, so that one project
+-- has one spelling here and one live controller. A controller's owner_key is its project. A row is intended deleted
 -- exactly when it holds a delete reason: cleanup or rescued for an actor that the daemon deletes, and
 -- unbound for a row whose actor CreateActor never made. Only a row intended deleted has deleted_at.
 -- earliest_timer_at is one deadline for each actor: the earliest timer deadline over all of the
 -- actor's sessions, which is the time to resume the actor. A row of owner_kind 'issue' names its issue
 -- by owner_key alone. A reader that needs the issue's tree joins issues, because an issue can move to
--- another tree.
+-- another tree. So does a reader that needs its repository, because a repository can be renamed.
 --
 -- The table carries the write fence of the exclusive class (record/fence_test.go): a transaction that
 -- holds tree keys cannot write it, and runs again under the exclusive barrier. Outside a fact, the store
@@ -26,8 +27,7 @@
 -- Delete the actor of each listed row through Agent Substrate: by actor_uid, or, for a row with no
 -- actor_uid, by atespace and actor_name, because CreateActor can have made the actor before the daemon
 -- recorded its UID. An actor that is not deleted stays behind with no owner, and no daemon deletes it.
--- The way back also drops each row's transition, timer and suspended time. No code writes this table
--- yet, so today it holds no row.
+-- The way back also drops each row's transition, timer and suspended time.
 --
 -- begin;
 -- drop table actor_owners;
@@ -37,11 +37,10 @@ create table actor_owners (
     atespace              text        not null,
     actor_name            text        not null,
     actor_uid             text        unique,
-    project               text        not null,
+    project               text        not null check (project ~ '^[A-Z][A-Z0-9]*$'),
     owner_kind            text        not null check (owner_kind in ('issue', 'controller')),
     owner_key             text        not null,
     template              text        not null,
-    repository            text        not null default '',
     intended_state        text        not null check (intended_state in ('running', 'suspended', 'deleted')),
     transition_id         text        not null default '',
     transition_phase      text        not null default '',
