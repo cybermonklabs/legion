@@ -3880,3 +3880,56 @@ func TestCase_E5_TheConnectionBreaksAgainInTheShareOfTheEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestCase_E3_AGoodbyeThatCannotGoHoldsNoReceipt(t *testing.T) {
+	t.Parallel()
+	const bound, share = 4 * time.Second, 2 * time.Second
+	for _, run := range []struct {
+		name       string
+		answers    time.Duration
+		isOnItsWay bool
+	}{
+		{"the host answers after it", share + 10*time.Millisecond, false},
+		{"the receipt has gone before it and has no answer", share - 200*time.Millisecond, true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				r.svc.treat = func(q request, n int) *treatment {
+					return &treatment{loseRequest: run.isOnItsWay && q.Verb == native.RoleCallVerbReceipt && n == 1}
+				}
+				dial, dials := r.config.Dial, 0
+				r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					if dials++; dials > 1 {
+						time.Sleep(250 * time.Millisecond)
+					}
+					return dial(ctx, rights, events)
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(13 * time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), bound)
+				defer cancel()
+				time.AfterFunc(run.answers, func() { r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled) })
+				time.AfterFunc(share-time.Millisecond, func() { r.svc.losesUntold(50 * time.Millisecond) })
+				begun := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end takes", time.Since(begun), share, bound)
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d messages are unread after the end, and the host has handled the one that there was", n)
+				}
+				if n := len(goodbyes(r)); n == 0 {
+					t.Error("no goodbye goes out")
+				}
+			})
+		})
+	}
+}
+
+func (s *service) losesUntold(told time.Duration) {
+	var c *connection
+	s.with(func() { c, s.conn = s.conn, nil })
+	c.Close()
+	time.AfterFunc(told, func() { c.events.Lost(errors.New("the server closed the connection")) })
+}

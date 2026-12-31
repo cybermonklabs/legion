@@ -22,6 +22,7 @@ type lostCheck struct {
 	holder     lostHolder
 	keeps      bool
 	asked      int
+	askedAt    time.Time
 	learned    int
 	stateAsked int
 	read       int
@@ -160,6 +161,7 @@ func (l *lostCheck) learns(c *lostCall, who lostWho, holder lostHolder, keeps bo
 		l.moves()
 	}
 	l.who, l.holder, l.keeps, l.asked, l.learned, l.stateAsked, l.isUnheard = who, holder, keeps, c.order, l.order, c.order, false
+	l.askedAt = c.at
 }
 
 func (l *lostCheck) names(a lostAnswer) lostWho {
@@ -188,7 +190,7 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 		till := now.Add(min(a.wait+a.wait/4, 24*time.Hour))
 		switch c.verb {
 		case "claim":
-			l.claimTill = lostMax(l.claimTill, till)
+			l.claimTill, c.waits = lostMax(l.claimTill, till), true
 		case "read":
 			l.readTill = lostMax(l.readTill, till)
 		case "release":
@@ -328,7 +330,18 @@ func (l *lostCheck) mayEnd() bool {
 	case claim != nil && claim.isHard && claim.epoch != 0:
 		return l.top > claim.epoch
 	}
-	return claim == nil || !l.now.After(l.claimTill)
+	return claim == nil || !l.isClaimOut() && !l.now.After(l.claimTill)
+}
+
+func (l *lostCheck) isTooEarly() bool {
+	claim := l.lastClaim()
+	return claim != nil && !claim.isHard && !claim.answered && !l.isServed && l.isClaimOut()
+}
+
+func (l *lostCheck) isClaimOut() bool {
+	return slices.ContainsFunc(l.calls, func(c *lostCall) bool {
+		return c.verb == "claim" && c.word == l.word && !c.answered && !c.waits && l.askedAt.Before(c.at.Add(lostPlace))
+	})
 }
 
 func lostMax(a, b time.Time) time.Time {
@@ -352,7 +365,7 @@ func (l *lostCheck) hears(now time.Time, word string) {
 		l.last = word
 	case "lost":
 		l.last, l.isTold = word, true
-		if l.isOpen && !l.isEnding && last == "pending" && !l.mayEnd() {
+		if l.isOpen && !l.isEnding && (last == "pending" && !l.mayEnd() || last == "" && l.isTooEarly()) {
 			l.isOpen, l.wrong = false, append(l.wrong, lostAtOnce)
 			return
 		}
