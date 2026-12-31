@@ -290,8 +290,7 @@ function matchContainers(
   let content = at;
   let column = 0;
   let matched = 0;
-  while (matched < stack.length) {
-    const open = stack[matched];
+  for (const open of stack) {
     if (open.quote) {
       indentEnd(text, content, end, column, scan);
       const marker = scan.at;
@@ -410,7 +409,7 @@ function codeBlocks(text: string): Blocks {
     }
 
     let depth = matched;
-    let around = matched > 0 ? stack[matched - 1].nest : 0;
+    let around = stack[matched - 1]?.nest ?? 0;
     let thematic = false;
     let setext = false;
     while (indent < end && reached - column <= 3) {
@@ -450,7 +449,7 @@ function codeBlocks(text: string): Blocks {
         stack.push({
           content: column + 4,
           listType: 0,
-          nest: depth > 0 ? stack[depth - 1].nest : 0,
+          nest: stack[depth - 1]?.nest ?? 0,
           quote: false,
         });
         around = 0;
@@ -570,6 +569,11 @@ const INSTRUCTION_CLOSER = 1;
 const CDATA_CLOSER = 2;
 const DECLARATION_CLOSER = 3;
 const HTML_CLOSERS = ["-->", "?>", "]]>", ">"] as const;
+type CloserKind =
+  | typeof COMMENT_CLOSER
+  | typeof INSTRUCTION_CLOSER
+  | typeof CDATA_CLOSER
+  | typeof DECLARATION_CLOSER;
 
 const EMAIL_SYMBOLS = new Set(Array.from(".!#$%&'*+/=?^_`{|}~-", (symbol) => symbol.charCodeAt(0)));
 
@@ -713,15 +717,16 @@ function tagSpaceEnd(html: HTMLReader, from: number, to: number): number {
   return at;
 }
 
-function closerEnd(html: HTMLReader, kind: number, from: number, to: number): number {
+function closerEnd(html: HTMLReader, kind: CloserKind, from: number, to: number): number {
   const found = closer(html, kind, from);
   const end = found + HTML_CLOSERS[kind].length;
   return found < 0 || end > to ? -1 : end;
 }
 
-function closer(html: HTMLReader, kind: number, from: number): number {
-  const searched = html.searchedFrom[kind];
-  const previous = html.found[kind];
+function closer(html: HTMLReader, kind: CloserKind, from: number): number {
+  // Each kind starts at -1, so a missing entry reads as a kind not searched yet.
+  const searched = html.searchedFrom[kind] ?? -1;
+  const previous = html.found[kind] ?? -1;
   if (searched >= 0 && searched <= from && (previous < 0 || from <= previous)) {
     return previous;
   }
@@ -747,7 +752,8 @@ function quotedLineFrom(quoted: readonly QuotedLine[], offset: number): number {
   let high = quoted.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (quoted[middle].start < offset) {
+    const line = quoted[middle];
+    if (line !== undefined && line.start < offset) {
       low = middle + 1;
     } else {
       high = middle;
@@ -767,7 +773,8 @@ function isQuoteMarker(html: HTMLReader, offset: number): boolean {
   if (html.quoted[index]?.start !== offset) {
     index -= 1;
   }
-  return index >= 0 && offset < html.quoted[index].text;
+  const line = html.quoted[index];
+  return line !== undefined && offset < line.text;
 }
 
 function autolinkEnd(text: string, at: number, to: number): number {
@@ -887,7 +894,8 @@ function breakAfter(breaks: readonly number[], from: number): number {
   let high = breaks.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (breaks[middle] <= from) {
+    const at = breaks[middle];
+    if (at !== undefined && at <= from) {
       low = middle + 1;
     } else {
       high = middle;
@@ -904,9 +912,13 @@ function appendCodeSpans(
   found: CodeRange[]
 ): void {
   let start = from;
-  for (let index = breakAfter(breaks, from); index < breaks.length && breaks[index] < to; index++) {
-    appendParagraphSpans(html, start, breaks[index], found);
-    start = breaks[index];
+  for (let index = breakAfter(breaks, from); ; index++) {
+    const at = breaks[index];
+    if (at === undefined || at >= to) {
+      break;
+    }
+    appendParagraphSpans(html, start, at, found);
+    start = at;
   }
   appendParagraphSpans(html, start, to, found);
 }
@@ -952,6 +964,9 @@ export function isInCode(ranges: readonly CodeRange[], offset: number): boolean 
   while (low <= high) {
     const middle = (low + high) >> 1;
     const range = ranges[middle];
+    if (range === undefined) {
+      break;
+    }
     if (range.end <= offset) {
       low = middle + 1;
     } else if (range.start > offset) {
