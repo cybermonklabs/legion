@@ -896,15 +896,16 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 
 func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 	t.Parallel()
-	const role, origin = "accepted-end-lane", "notifications.github.acme.private.push"
+	const role, origin, text = "accepted-end-lane", "notifications.github.acme.private.push", "the private text"
 	for _, row := range []struct {
-		name, holder, copies, sender string
-		sequence                     uint64
+		name, holder, copies, source, sender string
+		sequence                             uint64
 	}{
-		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), sizedSender, 40},
-		{"role_nobody_holds", "", bus.KeptRoleSubject(role), sizedSender, 40},
-		{"held_role_over_core_NATS", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), sizedSender, 0},
-		{"held_role_from_no_session", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "", 40},
+		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", sizedSender, 40},
+		{"role_nobody_holds", "", bus.KeptRoleSubject(role), "agent", sizedSender, 40},
+		{"held_role_over_core_NATS", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", sizedSender, 0},
+		{"held_role_from_no_session", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", "", 40},
+		{"held_role_under_a_publisher's_source", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "dispatch", sizedSender, 40},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -915,8 +916,8 @@ func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 			followStopped(t, rig.harness, "ses_sized_follower", origin)
 			sub := ackBoundSubscription(t, testnats.URL(t))
 			message := func(length int) contracts.Envelope {
-				item := listenerCopy(role, row.sender, "the message")
-				item.Payload = sizedPayload(length)
+				item := listenerCopy(role, row.sender, text)
+				item.Source, item.Payload = row.source, sizedPayload(length)
 				return item
 			}
 			deliver := func(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, after uint64) {
@@ -950,7 +951,7 @@ func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 				t.Errorf("%s holds %v, want the first message %s and the one behind the large one, %s", row.copies, held, first.EventID, next.EventID)
 			}
 			level, told := "WARN", 1
-			if row.sender == "" {
+			if row.sender == "" || row.source != "agent" {
 				level, told = "ERROR", 0
 			}
 			requireOriginCopiesEnded(t, rig.harness, level, originCopyLane, large.EventID, 2)
@@ -970,7 +971,12 @@ func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 				t.Fatalf("accepted end-and-tell input produced %d letters, want %d: %s", len(letters), told, rig.harness.logs.String())
 			}
 			for _, letter := range letters {
-				requireLetterText(t, letter, letterText{role: true, shorter: true})
+				said := letter.PayloadSummary + letter.Payload
+				if letter.Source != "envoy" || letter.SourceEventID != large.EventID || !strings.Contains(said, large.EventID) || !strings.Contains(said, "role "+role) ||
+					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
+					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
+				}
+				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
 			}
 		})
 	}
