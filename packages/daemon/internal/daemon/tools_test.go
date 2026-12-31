@@ -36,7 +36,7 @@ func binary(t *testing.T, dir, name string) string {
 	return path
 }
 
-const currentJJ = "jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e"
+const currentJJ = "jj 0.48.0-sami.20261231-031217-fbcb98763667c1b49ba4fe5c350150fcc015181c"
 
 func fakeJJ(t *testing.T, dir, version string) string {
 	t.Helper()
