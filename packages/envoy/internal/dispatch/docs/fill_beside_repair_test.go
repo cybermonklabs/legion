@@ -306,6 +306,17 @@ func (r *besideRig) differences(t *testing.T) (lines []string) {
 	return lines
 }
 
+// differencesOf is differences for the windows of one kind: a fill that begins at a later kind leaves the earlier ones out.
+func (r *besideRig) differencesOf(t *testing.T, windows string) (lines []string) {
+	t.Helper()
+	for _, line := range r.differences(t) {
+		if strings.HasPrefix(line, windows+":") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 // leftovers lists what the repair ought to have written back.
 func (r *besideRig) leftovers(t *testing.T) (lines []string) {
 	t.Helper()
@@ -445,9 +456,9 @@ func TestFillBesideRepairOneOwner(t *testing.T) {
 					}
 				}
 				rig.fillToEnd(t)
-				atCommit := rig.differences(t)
+				atCommit := rig.differencesOf(t, owner.windows)
 				rig.embedAll(t)
-				if after := rig.differences(t); len(atCommit)+len(after) != 0 {
+				if after := rig.differencesOf(t, owner.windows); len(atCommit)+len(after) != 0 {
 					t.Errorf("meaning_vectors is not embeddings: %v, then %v", atCommit, after)
 				}
 				if left := rig.leftovers(t); len(left) != 0 {
@@ -491,9 +502,9 @@ func TestFillBesideRepairOneOwner(t *testing.T) {
 					t.Errorf("the fill wrote %d, refused %t, %v; want refused %t", written, refused, filled, carries[change])
 				}
 				rig.fillToEnd(t)
-				atCommit := rig.differences(t)
+				atCommit := rig.differencesOf(t, owner.windows)
 				rig.embedAll(t)
-				if after := rig.differences(t); len(atCommit)+len(after) != 0 {
+				if after := rig.differencesOf(t, owner.windows); len(atCommit)+len(after) != 0 {
 					t.Errorf("meaning_vectors is not embeddings: %v, then %v", atCommit, after)
 				}
 				if left := rig.leftovers(t); len(left) != 0 {
@@ -770,6 +781,69 @@ func TestFillBesideRepairRounds(t *testing.T) {
 	t.Logf("TEST total of %d rounds, %d with differences, deadlocks counted by PostgreSQL %d: %s", rounds, bad, rig.deadlocks(t), besideLine(total))
 	if n := rig.deadlocks(t); n != 0 {
 		t.Errorf("PostgreSQL ended %d deadlocks", n)
+	}
+}
+
+// TestFillBesideRepairGraphBuild keeps the first graph builds waiting on an old snapshot, and runs the repair beside them.
+func TestFillBesideRepairGraphBuild(t *testing.T) {
+	rig := openBeside(t, 2*len(besideChanges), 2*len(besideChanges), 4)
+	rig.reset(t)
+	ctx := t.Context()
+	rig.fillToEnd(t)
+	testwait.Eventually(t, "the project's partition of meaning_vectors to be attached", func() bool {
+		if err := rig.upkeep.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return rig.number(t, `select count(*) from pg_inherits h join pg_class c on c.oid = h.inhrelid
+			where h.inhparent = 'meaning_vectors'::regclass and c.relname = meaning_vectors_partition_name('CORE')`) == 1
+	})
+	old, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Rollback(context.Background())
+	var copies int64
+	if err := old.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		built []string
+		err   error
+	}
+	ended := make(chan outcome, 1)
+	go func() {
+		built, err := rig.upkeep.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		ended <- outcome{built, err}
+	}()
+	testwait.Eventually(t, "a graph build to wait for the old snapshot", func() bool {
+		return rig.number(t, `select count(*) from pg_stat_progress_create_index where phase like 'waiting%' and datname = current_database()`) > 0
+	})
+	slowest := map[string]time.Duration{}
+	for at, change := range besideChanges {
+		for kind, owner := range rig.owners4(at) {
+			rig.plant(t, owner, change)
+			membershipExec(t, rig.database, `insert into embedding_window_membership_owed (kind, id) values ($1, $2) on conflict do nothing`, owner.kind, owner.id)
+			started := time.Now()
+			if settled, err := rig.repair.repairWindowOwner(ctx, owner.kind, owner.id); err != nil || !settled {
+				t.Errorf("the repair of a %s (%s) beside the waiting build: %t, %v", kind, change, settled, err)
+			}
+			slowest[change] = max(slowest[change], time.Since(started))
+		}
+	}
+	waiting := rig.number(t, `select count(*) from pg_stat_progress_create_index where phase like 'waiting%' and datname = current_database()`)
+	t.Logf("TEST graph build: %d copies; the slowest repair of each change beside the build %v; builds still waiting after them %d", copies, slowest, waiting)
+	if waiting == 0 {
+		t.Error("the build did not wait through the repairs")
+	}
+	if err := old.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result := testwait.Receive(t, "the graph builds to end", ended)
+	rig.embedAll(t)
+	differences := rig.differences(t)
+	t.Logf("TEST graph build: built %v, %v; differences %v", result.built, result.err, differences)
+	if result.err != nil || len(result.built) == 0 || len(differences) != 0 {
+		t.Error("the graph builds beside the repair failed or left differences")
 	}
 }
 
