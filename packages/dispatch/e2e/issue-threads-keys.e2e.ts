@@ -1,0 +1,672 @@
+/** @stack real
+ *  Which threads stand in the reader's Inbox and in an issue's Threads tab, their order by last
+ *  activity, and the reply box each thread offers are the server's: its Inbox read, its paged
+ *  thread reads of the issue, and the open ask it lists for the issue's assignee. */
+
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { nextFrames } from "./frames";
+import {
+  asSession,
+  holdReadMarks,
+  OTHER_SESSION,
+  replyRowId,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  seedMessageThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+const ISSUE_TITLE = "Mirror catch-up after a restart";
+
+const WORDS = {
+  question: "Ship the atomic checkpoint writer for the mirror today?",
+  message: "Mirror status: is the ledger copy for the restart test rebuilt?",
+  clock: "Mirror clock: should each mirror keep a clock of its own?",
+  checkpoint: "Mirror checkpoints: is five hundred entries still the right interval?",
+} as const;
+
+type ThreadName = keyof typeof WORDS;
+
+const ORDER: readonly ThreadName[] = ["question", "message", "clock", "checkpoint"];
+
+interface Seeded {
+  readonly ids: Record<ThreadName, string>;
+  readonly key: string;
+  readonly names: Record<string, ThreadName>;
+  readonly rows: Record<ThreadName, string>;
+}
+
+async function seed({ more }: { readonly more: boolean }): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await patchIssue(issue.key, { assignee: "alice", priority: 2 });
+  if (more) {
+    await seedBulkReplyThreads({ count: 48, issueKey: issue.key, olderThan: 10, prefix: "Mirror" });
+  }
+  const checkpoint = await seedCommentThread(
+    issue.key,
+    WORDS.checkpoint,
+    "Keep five hundred until a restart says otherwise.",
+    OTHER_SESSION
+  );
+  const clock = await seedCommentThread(issue.key, WORDS.clock, "A clock of its own, one each.");
+  const message = await seedMessageThread(
+    issue.key,
+    WORDS.message,
+    "Rebuilt, and it matches the live digest."
+  );
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: WORDS.question },
+    asSession()
+  );
+  const ids: Record<ThreadName, string> = { checkpoint, clock, message, question: ask.id };
+  const rows: Record<ThreadName, string> = {
+    checkpoint: replyRowId(checkpoint),
+    clock: replyRowId(clock),
+    message: replyRowId(message),
+    question: ask.id,
+  };
+  const names = Object.fromEntries(ORDER.map((name) => [rows[name], name]));
+  return { ids, key: issue.key, names, rows };
+}
+
+interface Surface {
+  readonly back: string;
+  readonly list: string;
+  readonly more: string;
+  readonly name: string;
+  readonly pane: string;
+  readonly root: string;
+}
+
+const INBOX: Surface = {
+  back: "Back to the Inbox list",
+  list: "[data-testid='inbox-list']",
+  more: "[data-inbox-show-more]",
+  name: "the Inbox",
+  pane: "[data-testid='inbox-reading-view'], [data-testid='inbox-pane']",
+  root: "#main-content",
+};
+
+const THREADS: Surface = {
+  back: "Back to the issue's threads",
+  list: "#issue-threads-panel [data-issue-threads-list]",
+  more: "#issue-threads-panel [data-issue-threads-more]",
+  name: "the Threads tab",
+  pane: "#issue-threads-panel [data-testid='inbox-pane']",
+  root: "#issue-threads-panel",
+};
+
+interface Reading {
+  readonly focus: string;
+  readonly reply: string;
+  readonly search: string;
+  readonly selected: string;
+  readonly shows: string;
+}
+
+function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Reading> {
+  return page.evaluate(
+    ({ list, names, pane, root, texts }) => {
+      const drawn = (element: Element) => element.getClientRects().length > 0;
+      const listBox = document.querySelector(list);
+      const paneBox = document.querySelector(pane);
+      const rootBox = document.querySelector(root) ?? document.body;
+      const nameOf = (row: Element) => {
+        const id = row.getAttribute("data-inbox-row") ?? "";
+        return names[id] ?? id;
+      };
+      const selected =
+        [...(listBox?.querySelectorAll("[data-inbox-row][data-inbox-selected='true']") ?? [])]
+          .filter(drawn)
+          .map(nameOf)
+          .join(" and ") || "none";
+      const active = document.activeElement;
+      const focus = (() => {
+        if (active === null || active === document.body || active === document.documentElement) {
+          return "nothing";
+        }
+        if (active.matches("[data-control='search-box']")) return "search box";
+        if (paneBox?.contains(active) === true) {
+          if (active.closest("[data-ask-answer]") !== null) return "answer box";
+          if (active.matches("textarea")) return "reply box";
+          return "open thread";
+        }
+        const row = active.closest("[data-inbox-row]");
+        if (row !== null && listBox?.contains(row) === true) {
+          return row === active ? `row ${nameOf(row)}` : `inside row ${nameOf(row)}`;
+        }
+        if (listBox?.contains(active) === true) return "the list";
+        const label = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim();
+        return `elsewhere: ${active.tagName.toLowerCase()} ${label.slice(0, 40)}`;
+      })();
+      const paneText = paneBox !== null && drawn(paneBox) ? (paneBox.textContent ?? "") : "";
+      const shows =
+        Object.entries(texts)
+          .filter(([, words]) => paneText.includes(words))
+          .map(([name]) => name)
+          .join(" and ") || "nothing";
+      const reply =
+        paneBox === null
+          ? ""
+          : [...paneBox.querySelectorAll("textarea")]
+              .filter((box) => box.closest("[data-ask-answer]") === null)
+              .map((box) => box.value)
+              .join(" | ");
+      const search =
+        rootBox.querySelector<HTMLInputElement>("[data-control='search-box']")?.value ?? "";
+      return { focus, reply, search, selected, shows };
+    },
+    {
+      list: surface.list,
+      names: seeded.names,
+      pane: surface.pane,
+      root: surface.root,
+      texts: WORDS,
+    }
+  );
+}
+
+const SETTLE_MS = 3_000;
+
+async function settledReading(
+  page: Page,
+  surface: Surface,
+  seeded: Seeded,
+  target: Reading | undefined
+): Promise<Reading> {
+  const deadline = Date.now() + SETTLE_MS;
+  let last = await readingOf(page, surface, seeded);
+  while (Date.now() < deadline) {
+    if (target === undefined || isDeepStrictEqual(last, target)) {
+      await nextFrames(page);
+      await sleep(150);
+      const again = await readingOf(page, surface, seeded);
+      if (isDeepStrictEqual(again, last)) return again;
+      last = again;
+      continue;
+    }
+    await sleep(50);
+    last = await readingOf(page, surface, seeded);
+  }
+  return last;
+}
+
+type Act = (page: Page, surface: Surface, seeded: Seeded) => Promise<void>;
+
+interface Step {
+  readonly act: Act;
+  readonly inbox?: Reading;
+  readonly name: string;
+  readonly threads?: Partial<Reading>;
+}
+
+function press(key: string): Act {
+  return async (page) => {
+    await page.keyboard.press(key);
+  };
+}
+
+function type(text: string): Act {
+  return async (page) => {
+    await page.keyboard.type(text);
+  };
+}
+
+function rowIn(page: Page, surface: Surface, rowId: string): Locator {
+  return page.locator(surface.list).locator(`[data-inbox-row="${rowId}"]`);
+}
+
+function clickRow(name: ThreadName): Act {
+  return async (page, surface, seeded) => {
+    await rowIn(page, surface, seeded.rows[name])
+      .locator('time[data-list-part="age"]')
+      .first()
+      .click();
+  };
+}
+
+function clickWords(name: ThreadName): Act {
+  return async (page, surface) => {
+    await page.locator(surface.pane).first().getByText(WORDS[name]).first().click();
+  };
+}
+
+const clickBack: Act = async (page, surface) => {
+  await page.getByRole("button", { exact: true, name: surface.back }).click();
+};
+
+const showMore: Act = async (page, surface) => {
+  const rows = page.locator(surface.list).locator("[data-inbox-row]");
+  const before = await rows.count();
+  await page.locator(surface.more).first().click();
+  await expect
+    .poll(() => rows.count(), `${surface.name}: Show more drew more rows`)
+    .toBeGreaterThan(before);
+};
+
+const narrow: Act = async (page) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+};
+
+function at(
+  selected: ThreadName | "none",
+  focus: string,
+  rest: Partial<Reading> & { readonly shows?: ThreadName | "nothing" } = {}
+): Reading {
+  return {
+    focus,
+    reply: "",
+    search: "",
+    selected,
+    shows: selected === "none" ? "nothing" : selected,
+    ...rest,
+  };
+}
+
+const THREADS_KEEP_ESCAPE_IN_THE_REPLY_BOX: Partial<Reading> = { focus: "reply box" };
+
+const TYPED = "jkrolfy";
+
+const SEARCHED = "mirror";
+
+const WALK: readonly Step[] = [
+  {
+    act: clickRow("question"),
+    inbox: at("question", "row question"),
+    name: "a click on the question's row",
+  },
+  { act: press("j"), inbox: at("message", "row message"), name: "j" },
+  { act: press("j"), inbox: at("clock", "row clock"), name: "j again" },
+  { act: press("k"), inbox: at("message", "row message"), name: "k" },
+  { act: press("ArrowDown"), inbox: at("clock", "row clock"), name: "ArrowDown" },
+  { act: press("ArrowUp"), inbox: at("message", "row message"), name: "ArrowUp" },
+  { act: press("l"), inbox: at("message", "open thread"), name: "l" },
+  {
+    act: press("Escape"),
+    inbox: at("message", "row message"),
+    name: "Escape from the open thread",
+  },
+  { act: press("r"), inbox: at("message", "reply box"), name: "r" },
+  {
+    act: type(TYPED),
+    inbox: at("message", "reply box", { reply: TYPED }),
+    name: `typing ${TYPED} in the reply box`,
+  },
+  {
+    act: press("Escape"),
+    inbox: at("message", "row message", { reply: TYPED }),
+    name: "Escape in the reply box",
+    threads: THREADS_KEEP_ESCAPE_IN_THE_REPLY_BOX,
+  },
+  {
+    act: clickWords("message"),
+    inbox: at("message", "open thread", { reply: TYPED }),
+    name: "a click on the open thread's words",
+  },
+  { act: press("j"), inbox: at("clock", "row clock"), name: "j from the open thread" },
+  { act: press("f"), inbox: at("clock", "search box"), name: "f" },
+  {
+    act: type(SEARCHED),
+    inbox: at("clock", "search box", { search: SEARCHED }),
+    name: `typing ${SEARCHED} in the search box`,
+  },
+  {
+    act: press("Escape"),
+    inbox: at("clock", "row clock", { search: SEARCHED }),
+    name: "Escape from the search box",
+  },
+  {
+    act: press("k"),
+    inbox: at("message", "row message", { reply: TYPED, search: SEARCHED }),
+    name: "k back to the thread with the typed reply",
+  },
+  {
+    act: press("k"),
+    inbox: at("question", "row question", { search: SEARCHED }),
+    name: "k to the question",
+  },
+  {
+    act: press("Enter"),
+    inbox: at("question", "answer box", { search: SEARCHED }),
+    name: "Enter on the question's row",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("question", "row question", { search: SEARCHED }),
+    name: "Escape from the answer box",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("question", "nothing", { search: SEARCHED }),
+    name: "Escape from the row",
+  },
+  {
+    act: press("j"),
+    inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
+    name: "j with the focus on nothing",
+  },
+  { act: showMore, name: "a click on Show more" },
+  { act: narrow, name: "the window narrowed to 800 px" },
+  {
+    act: clickBack,
+    inbox: at("none", "row message", { search: SEARCHED }),
+    name: "a click on Back to the list",
+  },
+  {
+    act: press("j"),
+    inbox: at("none", "row clock", { search: SEARCHED }),
+    name: "j in the single list",
+  },
+  {
+    act: press("Enter"),
+    inbox: at("none", "open thread", { search: SEARCHED, shows: "clock" }),
+    name: "Enter on the clock's row",
+  },
+  {
+    act: clickBack,
+    inbox: at("none", "row clock", { search: SEARCHED }),
+    name: "a click on Back to the list again",
+  },
+];
+
+interface Walked {
+  readonly observed: readonly { readonly reading: Reading; readonly step: string }[];
+  readonly readings: readonly { readonly reading: Reading; readonly step: string }[];
+  readonly stopped?: string;
+}
+
+async function walk(
+  page: Page,
+  surface: Surface,
+  seeded: Seeded,
+  targetOf: (step: Step, index: number) => Reading | undefined,
+  stopAtMiss: boolean
+): Promise<Walked> {
+  const readings: { reading: Reading; step: string }[] = [];
+  const observed: { reading: Reading; step: string }[] = [];
+  for (const step of WALK) {
+    try {
+      await step.act(page, surface, seeded);
+    } catch (error) {
+      return { observed, readings, stopped: `${step.name}: ${String(error)}` };
+    }
+    if (step.inbox === undefined) {
+      observed.push({
+        reading: await settledReading(page, surface, seeded, undefined),
+        step: step.name,
+      });
+      continue;
+    }
+    const target = targetOf(step, readings.length);
+    const reading = await settledReading(page, surface, seeded, target);
+    readings.push({ reading, step: step.name });
+    if (stopAtMiss && !isDeepStrictEqual(reading, target)) {
+      return { observed, readings, stopped: `${step.name}: missed` };
+    }
+  }
+  return { observed, readings };
+}
+
+async function firstRows(page: Page, surface: Surface): Promise<string[]> {
+  const ids = await page
+    .locator(surface.list)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row") ?? ""));
+  return ids.slice(0, ORDER.length);
+}
+
+async function walkOn(
+  browser: Browser,
+  surface: Surface,
+  address: string,
+  seeded: Seeded,
+  targetOf: (step: Step, index: number) => Reading | undefined,
+  stopAtMiss: boolean
+): Promise<Walked> {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    await page.goto(address);
+    await expect
+      .poll(() => firstRows(page, surface), `${surface.name} draws the four threads by activity`)
+      .toEqual(ORDER.map((name) => seeded.rows[name]));
+    return await walk(page, surface, seeded, targetOf, stopAtMiss);
+  } finally {
+    await alice.close();
+  }
+}
+
+function threadsAt(key: string, record?: string): string {
+  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
+}
+
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 28 presses and clicks each.
+test("the Threads tab answers the Inbox's keys press for press beside the list and in the single list: j, k, the arrows, l, Escape, r, Enter, f and a caret in a box that types the letters", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seed({ more: true });
+  const inbox = await walkOn(browser, INBOX, "/", seeded, (step) => step.inbox, false);
+  const threads = await walkOn(
+    browser,
+    THREADS,
+    threadsAt(seeded.key),
+    seeded,
+    (step, index) => {
+      const shown = inbox.readings[index]?.reading;
+      return shown === undefined ? undefined : { ...shown, ...step.threads };
+    },
+    true
+  );
+  const record = JSON.stringify({ inbox, threads }, null, 2);
+  console.log(`the readings of both pages: ${record}`);
+  await testInfo.attach("readings", { body: record, contentType: "application/json" });
+  expect.soft(inbox.stopped, "the Inbox's walk stopped").toBeUndefined();
+  expect
+    .soft(inbox.readings, "the Inbox, press for press")
+    .toEqual(
+      WALK.flatMap((step) =>
+        step.inbox === undefined ? [] : [{ reading: step.inbox, step: step.name }]
+      )
+    );
+  for (const [index, { reading, step }] of inbox.readings.entries()) {
+    const intended = WALK.find((one) => one.name === step)?.threads ?? {};
+    expect(
+      threads.readings[index],
+      `${index + 1}. ${step}: the Threads tab beside the Inbox (${threads.stopped ?? "walked"})`
+    ).toEqual({ reading: { ...reading, ...intended }, step });
+  }
+});
+
+function threadsRow(page: Page, rowId: string): Locator {
+  return rowIn(page, THREADS, rowId);
+}
+
+function threadsPane(page: Page): Locator {
+  return page.locator(THREADS.pane);
+}
+
+async function expectAt(page: Page, path: string): Promise<void> {
+  await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(path);
+}
+
+// SLOW(>=2s): it seeds four threads, loads the issue twice and leaves for a thread's own page and back.
+test("arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread, and o opens the thread's own page that Back leaves at the same thread", async ({
+  page,
+}) => {
+  const seeded = await seed({ more: false });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`);
+  await page
+    .getByRole("tablist", { name: "Issue detail" })
+    .getByRole("tab", { name: "Threads" })
+    .click();
+  await expectAt(page, threadsAt(seeded.key));
+  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+    "data-issue-threads",
+    "columns"
+  );
+  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+  await expect(threadsPane(page)).toHaveCount(0);
+
+  await page.keyboard.press("j");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+  await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+  await expect(threadsRow(page, seeded.rows.question)).toHaveAttribute(
+    "data-inbox-selected",
+    "true"
+  );
+  await expect(
+    threadsRow(page, seeded.rows.question),
+    "j put the focus on the first thread's row"
+  ).toBeFocused();
+
+  await page.reload();
+  await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+  await page.keyboard.press("j");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+
+  await page.keyboard.press("o");
+  await expectAt(
+    page,
+    buildIssuePath({ id: seeded.ids.message, key: seeded.key, kind: "message" })
+  );
+  await page.goBack();
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+  await page.keyboard.press("j");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+});
+
+// SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
+test("in the single layout of the Threads tab j moves the focus only, Enter opens the row, j opens the next thread, Escape closes it onto its row, j moves on from there, and r opens a row with the caret in its reply box @phone", async ({
+  page,
+}) => {
+  const seeded = await seed({ more: false });
+  if ((page.viewportSize()?.width ?? 0) >= 768) {
+    await page.setViewportSize({ height: 900, width: 800 });
+  }
+  const width = page.viewportSize()?.width ?? 0;
+  await page.goto(threadsAt(seeded.key));
+  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+    "data-issue-threads",
+    "single"
+  );
+  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+
+  for (const name of ["question", "message"] as const) {
+    await page.keyboard.press("j");
+    await expect(
+      threadsRow(page, seeded.rows[name]),
+      `j put the focus on the row of the ${name} at ${width} px`
+    ).toBeFocused();
+    await expectAt(page, threadsAt(seeded.key));
+    await expect(threadsPane(page)).toHaveCount(0);
+  }
+
+  await page.keyboard.press("Enter");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+
+  await page.keyboard.press("j");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expectAt(page, threadsAt(seeded.key));
+  await expect(
+    threadsRow(page, seeded.rows.clock),
+    `Escape closed the thread onto its row at ${width} px`
+  ).toBeFocused();
+
+  await page.keyboard.press("j");
+  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+  await expectAt(page, threadsAt(seeded.key));
+
+  await page.keyboard.press("r");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+  await expect(
+    threadsPane(page).getByRole("textbox", { name: "Reply" }),
+    `r put the caret in the reply box at ${width} px`
+  ).toBeFocused();
+});
+
+// SLOW(>=2s): it seeds four threads and presses the issue page's keys on two of its tabs.
+test("on the Threads tab e, s and l away from the list and the open thread keep the issue page's meaning, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+  page,
+}) => {
+  const seeded = await seed({ more: false });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(threadsAt(seeded.key, seeded.ids.message));
+  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+  const header = page.getByTestId("issue-header");
+  const scroller = threadsPane(page).getByTestId("inbox-pane-scroller");
+
+  await page.keyboard.press("e");
+  await expect(
+    page.getByRole("textbox", { name: "Issue title" }),
+    "e did not put the caret in the title"
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(header.getByRole("heading", { level: 1 })).toHaveText(ISSUE_TITLE);
+
+  await page.keyboard.press("s");
+  await expect(
+    page.getByRole("combobox", { name: "Status" }),
+    "s did not put the focus on the status"
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press("l");
+  await expect(
+    page.getByRole("combobox", { name: "Search or create label" }),
+    "l did not open Edit labels"
+  ).toBeVisible();
+  await expect(scroller).not.toBeFocused();
+  await page.keyboard.press("Escape");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+
+  await page
+    .getByRole("tablist", { name: "Issue detail" })
+    .getByRole("tab", { name: "Conversation" })
+    .click();
+  const panel = page.locator("#issue-threads-panel");
+  await expect(panel).toBeAttached();
+  await expect(panel).toBeHidden();
+  await expect(panel.locator("[data-inbox-row]")).toHaveCount(ORDER.length);
+  const address = new URL(page.url()).pathname + new URL(page.url()).search;
+  const hiddenTab = () =>
+    panel.evaluate((box) => ({
+      focusInside: box.contains(document.activeElement),
+      search: box.querySelector<HTMLInputElement>("[data-control='search-box']")?.value ?? "",
+      selected: [...box.querySelectorAll("[data-inbox-row][data-inbox-selected='true']")].map(
+        (row) => row.getAttribute("data-inbox-row")
+      ),
+    }));
+  const before = await hiddenTab();
+  expect(before.selected, "the hidden Threads tab still marks the thread it showed").toEqual([
+    seeded.rows.message,
+  ]);
+  for (const key of ["j", "f"]) {
+    await page.keyboard.press(key);
+    await nextFrames(page);
+    await expectAt(page, address);
+    expect(
+      await hiddenTab(),
+      `${key} on the Conversation tab moved the hidden Threads tab`
+    ).toEqual(before);
+  }
+});
