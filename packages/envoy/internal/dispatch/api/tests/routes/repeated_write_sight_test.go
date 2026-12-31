@@ -542,7 +542,9 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
-	apitest.SeedExec(t, rig.Database, "the reviewer works in the hidden project", `insert into session_projects (session_id, project_key) values ('reviewer', $1)`, repeatsHidden)
+	testserver.SeedProject(t, rig, repeatsOpen, "Open")
+	apitest.SeedExec(t, rig.Database, "the reviewer works in the hidden project, and the planner in the open one",
+		`insert into session_projects (session_id, project_key) values ('reviewer', $1), ('planner', $2)`, repeatsHidden, repeatsOpen)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	person := personAtSignIn(rig.Handler)
 	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
