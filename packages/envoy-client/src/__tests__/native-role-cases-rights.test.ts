@@ -20,6 +20,7 @@ import {
   isFree,
   isKept,
   newBench,
+  runTo,
 } from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
@@ -270,6 +271,43 @@ describe("rights", () => {
     expect(bench.asked("claim", "catchup")).toEqual(["claim reviewer soft"]);
     expect(lastRead(bench, start)).toBeGreaterThan(12 * MINUTE);
     expect(lastRead(bench, start)).toBeLessThan(14 * MINUTE);
+  });
+
+  test("rule 11: the rights change to others that do not reach the role, a look names an earlier process, and nothing is pending", async () => {
+    const bench = await held();
+    bench.program.signInAgain(FEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.give("reviewer", SESSION, "process-0");
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":120000}' },
+    });
+    bench.program.signInAgain(rightsTo("OPS", "QA"));
+    await runTo(bench, 100);
+    expect(bench.asked("read").length).toBeGreaterThan(0);
+    expect(bench.hears()).toEqual([]);
+    await runTo(bench, 5 * MINUTE);
+    expect(bench.hears()).toEqual([
+      "reviewer silent",
+      "reviewer answers",
+      "reviewer not-allowed",
+    ]);
+  });
+
+  test("rule 11: the rights are back, and an earlier process is pending once a claim has said so", async () => {
+    const bench = await held();
+    bench.program.signInAgain(FEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.give("reviewer", SESSION, "process-0");
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":60000}' },
+    });
+    bench.program.signInAgain(MORE);
+    await runTo(bench, 50);
+    expect(bench.hears()).toEqual([]);
+    await runTo(bench, 80);
+    expect(bench.hears()).toEqual(["reviewer pending"]);
   });
 
   test("A8: a hand-backed claim that arrives after the narrow read is found later", async () => {

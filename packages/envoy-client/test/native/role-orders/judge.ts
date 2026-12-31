@@ -13,7 +13,6 @@ const LONGEST_PAUSE_MS = 60_000;
 const YOUNG_MS = 10_000;
 const FIRST_PENDING_MS = 5_000;
 const LOOK_COUNTS_MS = 5_000;
-const OPEN_MS = 5_000;
 const LONGEST_PENDING_MS = 60_000;
 const PENDING_MARGIN_MS = 1_000;
 const OURS = "ours";
@@ -466,7 +465,9 @@ export class RoleJudge {
     if (verb === "claim") this.claimOwedAt = undefined;
     const isAwaited = told?.kind === "pending" && nameOf(whoIn(answer)).session !== undefined;
     if (isAwaited && this.claimOwedAt !== undefined) this.claimOwedAt = now;
-    const isOfLeftOver = verb === "release" && epoch === this.leftOver?.epoch;
+    const { leftOver } = this;
+    const isOfOldRelease = verb === "release" && epoch === leftOver?.epoch;
+    const isOfLeftOver = isOfOldRelease && leftOver !== undefined && flight.id > leftOver.after;
     if (verb === "read") {
       const isDefinite = answer.result !== "unavailable";
       if (isDefinite && flight.id === this.lastRead) this.isReadAnswered = true;
@@ -474,7 +475,7 @@ export class RoleJudge {
       this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
     } else {
       const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
-      if (!isSecond && !isOfLeftOver) this.moves += 1;
+      if (!isSecond && !isOfOldRelease) this.moves += 1;
     }
     if (isRefusal) {
       this.isHeard = false;
@@ -496,11 +497,14 @@ export class RoleJudge {
       this.newest = { epoch, who: whoIn(answer), named: about, keeps: this.#keeps(flight, answer) };
     } else if (endsHold) this.newest = { ...newest, who: UNKNOWN };
     else if (endsEpoch) this.#epochEnds(answer, epoch, isOfLeftOver);
-    const { leftOver } = this;
     const isNewerGone =
       verb === "release" && leftOver?.isLate && epoch !== undefined && epoch > leftOver.epoch;
     const isLook = verb === "read" && isOfHolder && answer.result !== "unavailable";
     const isFoundGone = isLook && leftOver !== undefined && flight.id > leftOver.after;
+    if (own !== undefined && !flight.isFromBeforeRestore) {
+      this.isRestoredLate = false;
+      this.isRestoredAfterLooks = false;
+    }
     if (isLeftOver) {
       const isLate = newest.who === OURS && newest.epoch > then.epoch;
       const after = this.#calls.all.length;
@@ -555,7 +559,7 @@ export class RoleJudge {
         .some((release) => !release.isSettled && epochOf(release) === own);
       const isFound = verb === "read" && isOfWord && saysWho && own !== undefined && !isReleasing;
       const isAskedSince = isOfWord && flight.id > this.refusedBy;
-      const isNamedWait = this.isNamed("claim", now) && !this.isClaimOut(now);
+      const isNamedWait = this.isNamed("claim", now) && !this.isClaimOut();
       const isShown = verb === "read" && isAskedSince && saysWho && isAnother(this.newest.who);
       const isBeyond = word.seen === undefined || this.newest.named > word.seen;
       const isTaken = isShown && isBeyond && (this.isBlind || isNamedWait);
@@ -640,9 +644,9 @@ export class RoleJudge {
     return !isOurs && this.#keeps(flight, answer);
   }
 
-  isClaimOut(now: number): boolean {
+  isClaimOut(): boolean {
     const isOut = (claim: Flight) =>
-      claim.word === this.words && this.#calls.isHere(claim) && now - claim.sentAt < OPEN_MS;
+      claim.word === this.words && this.#calls.isHere(claim) && !this.#calls.isAskedAfter(claim);
     return this.#calls.of("claim").some(isOut);
   }
 
@@ -883,6 +887,7 @@ export class RoleJudge {
     const isOver = !this.isWish || isLost || isBarred;
     this.isRestoredLate = this.hasLookedLast && isOver;
     this.isRestoredAfterLooks = this.hasLookedLast;
+    for (const flight of this.#calls.all) flight.isFromBeforeRestore ||= flight.isServed;
   }
 
   rested(now: number): void {

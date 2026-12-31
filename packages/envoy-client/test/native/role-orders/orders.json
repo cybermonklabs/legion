@@ -2491,6 +2491,138 @@
         "read served",
         "other hands back"
       ]
+    },
+    {
+      "name": "the newer epoch's release is lost, the older one's is done, and the host asks again",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release lost",
+        "claim served",
+        "time",
+        "release served",
+        "want"
+      ]
+    },
+    {
+      "name": "the newer epoch's release has no answer, the older one's is done, and the host asks again",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release answer lost",
+        "claim served",
+        "time",
+        "release served",
+        "want"
+      ]
+    },
+    {
+      "name": "the rights are other ones that do not reach the role, and a look names an earlier process",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "rights go",
+        "claim told to wait",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "the rights reach the role again, a look names an earlier process, and the claim is told to wait",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "claim told to wait",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "the release for a first restore is done after the look that follows a second one",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "an old lease comes back",
+        "ask",
+        "read served",
+        "release arrives",
+        "an old lease comes back",
+        "time",
+        "a second",
+        "ask",
+        "time",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "a slow look names the session before, and a claim from before that look wins",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "want",
+        "time",
+        "a second",
+        "claim told to wait long",
+        "push",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "read served",
+        "other releases",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "the same, and the message of the hold before is handled",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "other takes",
+        "want",
+        "time",
+        "a second",
+        "claim told to wait",
+        "push",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "read served",
+        "other releases",
+        "claim answer lost"
+      ]
     }
   ],
   "endings": [
