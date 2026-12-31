@@ -196,6 +196,32 @@ func TestAnUploadWithoutTheLiveWordsOfACommentFindsItsStoredQuote(t *testing.T) 
 	}
 }
 
+func TestAnUploadThatChangesAWordTypedAgainKeepsAnAnchorOnItsOtherWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, upload, marked string }{
+			{"the word typed again changes", "the azure sky", "the azure[ sky]"},
+			{"the marked word changes", "the blue sea", "the blue sea"},
+			{"another word changes", "that blue sky", "that [blue sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				document := newPlacesDocument(t, kind, true)
+				document.settles("own:the [blue sky]|tail:tail")
+				document.settles("own:the blue[ sky]|tail:tail")
+				document.uploads(row.upload + "|tail")
+				want := row.marked
+				if kind.mark == MarkSuggestion && want == "the azure[ sky]" {
+					want = row.upload
+				}
+				if got := document.reads(); got.marked != want+"|tail" || got.orphaned != !strings.Contains(want, "[") {
+					t.Errorf("after the upload the text reads %q, orphaned %t; want %q", got.marked, got.orphaned, want+"|tail")
+				}
+			})
+		}
+	}
+}
+
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	for _, block := range tree.Children {
 		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}

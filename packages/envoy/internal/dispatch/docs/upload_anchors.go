@@ -64,7 +64,7 @@ func uploadPartsOf(place pmdoc.OwnPlace, quote string) []uploadPart {
 		at := len(parts)
 		parts = append(parts, uploadPart{PlacePart: whole, kind: placePart, needed: suggests && whole.Range.From < place.First.To})
 		for ; next < len(place.Pieces) && place.Pieces[next].Range.From < whole.Range.To; next++ {
-			if piece := place.Pieces[next]; piece.Range != whole.Range && liesIn(piece.Range, whole.Range) {
+			if piece := place.Pieces[next]; piece.Range != whole.Range && liesIn(piece.Range, whole.Range) && (!suggests || len(place.Pieces) > 1) {
 				parts = append(parts, uploadPart{PlacePart: piece, kind: placePiece, whole: at, needed: suggests && liesIn(piece.Range, place.First)})
 				parts[at].needed = false
 				if !strings.Contains(quote, whole.Quote) {

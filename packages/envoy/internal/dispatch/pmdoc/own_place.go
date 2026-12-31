@@ -30,8 +30,8 @@ type PlaceRow struct {
 // table cells, where that of several textblocks is one place only because nothing tells one part from another, or where Quote
 // leaves out words of its one textblock; it is nil for every other place.
 // Beside holds the marked text outside Range that is no copy of the quote, and that keeps the mark.
-// Pieces holds the marked text of Range, that of each textblock apart, where words without the mark stand between it or Beside
-// holds text; it is nil for every other place. First is the first run of marked text in Range.
+// Pieces holds the marked text of Range, that of each textblock apart, where some of Range has no mark or Beside holds text; it
+// is nil for every other place. First is the first run of marked text in Range.
 // Undecided says that several marked texts contain the quote and the named block does not tell which is the place. Range is
 // then one of them, and Beside holds all the others.
 // Stays says that the row keeps its quote, because Beside holds text and either marked text contains the quote or Quote would
@@ -253,7 +253,7 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			place.Beside = append(place.Beside, piece)
 		}
 	}
-	if inOneRun && len(place.Beside) == 0 {
+	if inOneRun && len(place.Beside) == 0 && place.First == place.Range {
 		place.Pieces = nil
 	}
 	if len(place.Beside) > 0 {
