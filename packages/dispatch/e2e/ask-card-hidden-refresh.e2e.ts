@@ -199,6 +199,37 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     expect(beforeShow.reports).toBe(0);
     expect(beforeShow.queued).toBeGreaterThanOrEqual(askCount);
 
+    const probe = (label: string) =>
+      page.evaluate((label) => {
+        const lis = [...document.querySelectorAll<HTMLElement>('li[data-turn^="ask:"]')];
+        const text = (e: Element) => (e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 100);
+        const box = (e: Element) => {
+          const r = e.getBoundingClientRect();
+          return [Math.round(r.top), Math.round(r.height)];
+        };
+        const scrollers: unknown[] = [];
+        const above: unknown[] = [];
+        for (let e: Element | null = lis[0] ?? null; e && e !== document.body; e = e.parentElement) {
+          const style = getComputedStyle(e);
+          if (/(auto|scroll)/.test(style.overflowY))
+            scrollers.push([e.tagName, String(e.className).slice(0, 60), ...box(e), e.scrollTop, e.scrollHeight]);
+          for (let s = e.previousElementSibling; s; s = s.previousElementSibling) {
+            const [top, height] = box(s);
+            if (height > 0) above.push([e.tagName, s.tagName, String(s.className).slice(0, 50), top, height, text(s).slice(0, 80)]);
+          }
+        }
+        return {
+          label,
+          count: lis.length,
+          scrollY,
+          docHeight: document.documentElement.scrollHeight,
+          scrollers,
+          above,
+          tops: lis.slice(0, 4).map((li) => box(li)),
+          card0: lis[0] === undefined ? null : text(lis[0]),
+        };
+      }, label);
+    console.log(`NC_PROBE ${JSON.stringify(await probe("loaded"))}`);
     phase = "gap";
     forceGap = true;
     await disconnectLiveSockets();
@@ -215,12 +246,14 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     await page.clock.runFor(BATCH_WINDOW_MS + 1);
     await expect.poll(() => pending.size).toBe(0);
 
+    console.log(`NC_PROBE ${JSON.stringify(await probe("beforeShow"))}`);
     phase = "shown";
     const shownAt = Date.now();
     const shown = await page.evaluate(() => (window as unknown as HiddenWindow).__show());
     await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
     phase = undefined;
     const stopped = await page.evaluate(() => (window as unknown as HiddenWindow).__stop());
+    console.log(`NC_PROBE ${JSON.stringify(await probe("stop"))}`);
     const seenNear = new Set(stopped.seenNear);
     const neverNear = stopped.cards.filter((card) => !seenNear.has(card.id));
     const evidence = {
