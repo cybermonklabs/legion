@@ -4,7 +4,8 @@ The listener takes webhooks in, serves the `/v1` API, and delivers the events of
 Any number of listener processes may run for one machine id, in Kubernetes as pods of one Deployment:
 one of them, the active pod, delivers what the machine's durable consumer `listener-<machine id>` carries;
 every other is a standby that serves everything else and takes over delivery when the active pod stops or is lost.
-A production Deployment keeps one replica per machine id until its image meets the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A production Deployment keeps one replica per machine id until a released image, the Deployment's settings and the hub's NATS grants meet the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A staging Deployment may run two pods on an image with the delivery lease (#2404), to measure the hand-over and the take-over (dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
 This file holds how those pods share one machine id.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
