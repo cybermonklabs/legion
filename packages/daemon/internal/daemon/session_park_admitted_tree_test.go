@@ -1132,20 +1132,20 @@ func (p *admittedParkRig) taken(t *testing.T, key string, seq int64) {
 func admittedParkMirror(agents *idleRigAgents, mirrored map[string]string) {
 	agents.mu.Lock()
 	defer agents.mu.Unlock()
-	newest := map[string]string{}
-	for key, dir := range agents.private {
+	newest := map[string]idleRigLauncher{}
+	for key, launcher := range agents.private {
 		pod, role, ok := strings.Cut(key, "/")
 		if !ok || !strings.HasPrefix(role, "task-") {
 			continue
 		}
-		if held, seen := newest[pod]; !seen || admittedParkDirNumber(dir) > admittedParkDirNumber(held) {
-			newest[pod] = dir
+		if held, seen := newest[pod]; !seen || admittedParkDirNumber(launcher.dir) > admittedParkDirNumber(held.dir) {
+			newest[pod] = launcher
 		}
 	}
-	for pod, dir := range newest {
+	for pod, launcher := range newest {
 		planner := idleRigKey(pod, string(claim.RolePlanner))
-		if held, ok := agents.private[planner]; !ok || mirrored[planner] == held {
-			agents.private[planner], mirrored[planner] = dir, dir
+		if held, ok := agents.private[planner]; !ok || mirrored[planner] == held.dir {
+			agents.private[planner], mirrored[planner] = launcher, launcher.dir
 		}
 	}
 }

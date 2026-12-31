@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -920,19 +921,94 @@ func (m *projectMove) handDeletion(t *testing.T) {
 
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
+	var initialRequests *startWatcher
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
+		BeforeBoot: func(rig *idleWakeRig) {
+			initialRequests = rig.watchStarts()
+			seedMoveBackWorkflows(rig)
+		},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
+		idleRigSeed{name: "lead", roles: []claim.Role{claim.RoleArchitect}},
 	)
 	legion := buildLegion(t)
-	rig.launchIssues(rig.issues...)
 	m := &projectMove{rig: rig}
+	want := map[claim.Token]string{m.controllerToken(): idleRigKey(idleRigControllerPod, string(claim.RoleController))}
+	for _, issue := range rig.issues {
+		for _, role := range issue.roles {
+			want[rig.roleToken(issue, role)] = idleRigKey(issue.key, string(role))
+		}
+	}
+	st := openOutboxStore(t, rig.pool)
+	initialLaunches := make(map[claim.Token]store.SavedTaskLaunch, len(rig.issues))
+	firstLaunchReads := make(map[claim.Token][]store.SavedTaskLaunch, len(rig.issues))
+	ready := testwait.Holds(min(moveBound, testwait.Remaining(t)), movePoll, func() bool {
+		claims := m.claimsNow()
+		for _, issue := range rig.issues {
+			token := rig.token(issue)
+			launches, err := st.TaskLaunches(t.Context(), issue.key, moveBackTaskKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			firstLaunchReads[token] = launches
+			if len(launches) > 1 {
+				t.Fatalf("before release, %s has %d native launches, want exactly one: %+v", token, len(launches), launches)
+			}
+			if len(launches) == 0 {
+				return false
+			}
+			start, c := launches[0], claims[token]
+			if !moveBackLaunchMatches(start, token, c) {
+				return false
+			}
+			initialLaunches[token] = start
+		}
+		return true
+	})
+	firstRequests, err := initialRequests.seen()
+	if err != nil {
+		t.Fatalf("read positional start requests before release: %v", err)
+	}
+	if !ready {
+		t.Fatalf("before release, both implementations must have live native launches for their imported tasks: launches=%+v, claims=%+v, positional requests=%+v",
+			firstLaunchReads, m.claimsNow(), firstRequests)
+	}
+	rig.launchIssues(rig.issues...)
 	m.awaitController(t)
 	before := m.claimsNow()
+	firstRequests, err = initialRequests.seen()
+	if err != nil {
+		t.Fatalf("read positional start requests at release: %v", err)
+	}
+	if len(before) != len(want) {
+		t.Fatalf("before release, claims = %+v, want roster %v", before, want)
+	}
+	for token := range want {
+		if c, found := before[token]; !found || !idleRigRunningWord(c.state) || c.registered == 0 || c.session == "" {
+			t.Fatalf("before release, %s = %+v (listed=%t), want a running, registered claim with a session", token, c, found)
+		}
+	}
+	initialStarts := rig.agents.processStarts()
+	checkMoveBackStarts(t, initialStarts, want, before, rig.second.prefix)
+	for _, issue := range rig.issues {
+		start := initialLaunches[rig.token(issue)]
+		stage, err := store.ReadTaskWorkflowImport(t.Context(), rig.pool, issue.key)
+		team, teamErr := st.TaskTeamRun(t.Context(), issue.key)
+		if err != nil || teamErr != nil || !stage.Imported || stage.ID == "" || team == "" || start.TeamRun != team ||
+			start.BindingID == "" || start.Attempt == "" || start.Launch != 1 {
+			t.Fatalf("before release, %s import=%s (settled=%t, error=%v), team=%q (error=%v), native launch=%+v",
+				issue.key, stage.ID, stage.Imported, err, team, teamErr, start)
+		}
+		t.Logf("before release %s has import %s and native attempt %s launch %d, binding %s, generation %d, session %q in %s",
+			start.Claim, stage.ID, start.Attempt, start.Launch, start.BindingID, start.ProcessGeneration, start.Session, podOf(start.ProcessLocator))
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
 	for token, c := range before {
 		if !strings.HasPrefix(c.pod, rig.second.prefix) {
 			t.Fatalf("the claim %s runs in the pod %q before the release, want one of the second cluster", token, c.pod)
@@ -950,22 +1026,61 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	if len(printed) != len(before) {
 		t.Fatalf("the release printed the claims %+v, want each of the %d that ran", printed, len(before))
 	}
+	forecast := make(map[claim.Token]string, len(printed))
 	for _, line := range printed {
 		if line.Session == "" || !line.BootStarts {
 			t.Fatalf("the release printed %+v, want a session the next boot starts", line)
 		}
+		if want[line.Token] == "" || forecast[line.Token] != "" || line.Session != before[line.Token].session || line.Ended != api.ReleasedClaimStopped {
+			t.Fatalf("the release printed %+v, want one stopped line for each original claim and its session: %+v", line, before)
+		}
+		forecast[line.Token] = want[line.Token]
+		t.Logf("the finished release printed %s (session %q, outcome %s, bootStarts=%t)", line.Token, line.Session, line.Ended, line.BootStarts)
+	}
+
+	for token, first := range initialLaunches {
+		ended, err := st.ReadTaskLaunch(t.Context(), first.TaskLaunch, first.TeamRun)
+		if err != nil || ended.EndedAt == nil || ended.BindingID != first.BindingID {
+			t.Errorf("the release left the original native launch of %s as %+v, error=%v, want the exact binding ended", token, ended, err)
+		}
 	}
 
 	rig.stopDaemon()
+	beforeMove := rig.agents.processStarts()
+	if late := beforeMove[len(initialStarts):]; len(late) != 0 {
+		t.Errorf("release and shutdown started %v in the old cluster, want no starts there", late)
+	}
+	secondRequests := rig.watchStarts()
 	rig.aimAt(rig.kube)
 	rig.restart()
+	secondLaunchReads := make(map[claim.Token][]store.SavedTaskLaunch, len(initialLaunches))
+	nativeReturned := func(now map[claim.Token]moveClaim) bool {
+		all := true
+		for token, first := range initialLaunches {
+			launches, err := st.TaskLaunches(t.Context(), first.Issue, moveBackTaskKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondLaunchReads[token] = launches
+			if !slices.ContainsFunc(launches, func(start store.SavedTaskLaunch) bool {
+				return moveBackLaunchMatches(start, token, now[token]) && start.TeamRun == first.TeamRun &&
+					start.BindingID != first.BindingID && start.ProcessGeneration > first.ProcessGeneration && start.Session == first.Session
+			}) {
+				all = false
+			}
+		}
+		return all
+	}
 	var missing string
 	defer func() {
 		if t.Failed() && missing != "" {
 			t.Logf("the claims that did not run again in the first cluster: %s", missing)
 		}
 	}()
-	moveEventually(t, "each claim the release printed running again in the first cluster", func() bool {
+	returned := testwait.Holds(min(moveBound, testwait.Remaining(t)), movePoll, func() bool {
+		if rig.logged(bootPassLine, map[string]string{"boot": "2"}) != 1 {
+			return false
+		}
 		now := m.claimsNow()
 		behind := []string{}
 		for _, line := range printed {
@@ -976,11 +1091,20 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 			}
 		}
 		missing = strings.Join(behind, "; ")
-		return len(behind) == 0
+		return len(behind) == 0 && nativeReturned(now)
 	})
+	if !returned {
+		t.Error("timed out waiting for boot 2's task roster pass, all forecast registrations in the first cluster, and both native bindings")
+	}
 	now := m.claimsNow()
 	for _, line := range printed {
 		c := now[line.Token]
+		if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
+			t.Errorf("after boot 2, %s = %+v, want a running claim in the first cluster with a registration after %d", line.Token, c, before[line.Token].registered)
+		}
+		if delta := c.registered - before[line.Token].registered; delta != 1 {
+			t.Errorf("%s registered %d times after the move back, want exactly one", line.Token, delta)
+		}
 		if c.session != line.Session {
 			t.Errorf("the claim %s runs on session %q in the first cluster, want the %q the release printed", line.Token, c.session, line.Session)
 		}
@@ -989,7 +1113,110 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 				line.Token, c.launchFailures, c.deaths, was.launchFailures, was.deaths)
 		}
 	}
+	if !nativeReturned(now) {
+		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
+	}
+	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
+	movedStarts := rig.agents.processStarts()[len(beforeMove):]
+	owners := 0
+	for _, issue := range rig.issues {
+		token := rig.token(issue)
+		first, held := initialLaunches[token]
+		if !held || !claim.IsTreeArchitect(issue.role, issue.key, issue.tree) {
+			continue
+		}
+		owners++
+		forecastStarts := false
+		for _, line := range printed {
+			if line.Token == token {
+				forecastStarts = line.BootStarts
+			}
+		}
+		if !forecastStarts {
+			t.Errorf("the release forecast for the root architect %s that owns its task is %+v, want BootStarts", token, printed)
+		}
+		starts := 0
+		for _, start := range movedStarts {
+			if start.key == idleRigKey(issue.key, string(claim.RoleArchitect)) {
+				starts++
+			}
+		}
+		if starts != 1 {
+			t.Errorf("boot 2 started the root architect %s %d times, want once: %+v", token, starts, movedStarts)
+		}
+		team, teamErr := st.TaskTeamRun(t.Context(), issue.key)
+		launches, err := st.TaskLaunches(t.Context(), issue.key, moveBackTaskKey)
+		snapshot, snapErr := dispatchAPI.WorkflowSnapshot(t.Context(), issue.key)
+		var live []store.SavedTaskLaunch
+		for _, launch := range launches {
+			if launch.TeamRun != first.TeamRun || launch.Claim != token || launch.Session != first.Session {
+				t.Errorf("after the move back the task of %s has the launch %+v, want each launch in team %s on its claim and session %q",
+					token, launch, first.TeamRun, first.Session)
+			}
+			if launch.EndedAt == nil {
+				live = append(live, launch)
+			}
+		}
+		var previous string
+		recorded := false
+		for _, attempt := range snapshot.Attempts {
+			if len(live) == 1 && attempt.ID == live[0].Attempt {
+				previous, recorded = attempt.Previous, attempt.TaskKey == moveBackTaskKey && attempt.TeamRun == first.TeamRun
+			}
+		}
+		var others int
+		otherErr := rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+			where issue = $1 and (task_key <> $2 or team_run <> $3::uuid)`, issue.key, moveBackTaskKey, first.TeamRun).Scan(&others)
+		if teamErr != nil || err != nil || snapErr != nil || otherErr != nil || team != first.TeamRun || len(live) != 1 ||
+			!recorded || previous != first.Attempt || others != 0 {
+			t.Errorf("after the move back the root architect %s holds custody of team %q (%v), launches %+v (%v), %d of them live, a Dispatch attempt for the live launch found %t with previous attempt %q (%v), and %d launches of another task or team (%v); want team %s, one live launch on its claim in an attempt of task %s whose previous attempt is %s, and no other launch",
+				token, team, teamErr, launches, err, len(live), recorded, previous, snapErr, others, otherErr, first.TeamRun, moveBackTaskKey, first.Attempt)
+		} else {
+			t.Logf("after the move back the root architect %s holds task %s of team %s: attempt %s after %s, launch %d live on session %q",
+				token, moveBackTaskKey, team, live[0].Attempt, previous, live[0].Launch, live[0].Session)
+		}
+	}
+	if owners != 1 {
+		t.Errorf("%d root architects held a native task before the release, want the one whose task its owner runs", owners)
+	}
 	if names := rig.second.sandboxNames(); len(names) != 0 {
 		t.Errorf("the second cluster holds %v after the boot, want none", names)
+	}
+	rig.stopDaemon()
+	checkMoveBackStarts(t, rig.agents.processStarts()[len(beforeMove):], forecast, now, rig.kube.prefix)
+	afterRequests, err := secondRequests.seen()
+	if err != nil {
+		t.Fatalf("read positional start requests on boot 2: %v", err)
+	}
+	for _, issue := range rig.issues {
+		key := idleRigKey(issue.key, string(claim.RoleImplementer))
+		if len(firstRequests[key]) != 0 || len(afterRequests[key]) != 0 {
+			t.Errorf("%s had positional implementation requests before release %v and on boot 2 %v, want native custody alone",
+				issue.key, firstRequests[key], afterRequests[key])
+		}
+	}
+}
+
+func moveBackLaunchMatches(start store.SavedTaskLaunch, token claim.Token, c moveClaim) bool {
+	return start.Claim == token && start.Session != "" && start.Session == c.session && start.ProcessGeneration == c.generation &&
+		start.EndedAt == nil && start.ProcessLocator != nil && podOf(start.ProcessLocator) == c.pod
+}
+
+func checkMoveBackStarts(t *testing.T, observed []idleRigProcessStart, want map[claim.Token]string, live map[claim.Token]moveClaim, cluster string) {
+	t.Helper()
+	starts := make(map[string][]idleRigProcessStart, len(want))
+	for _, start := range observed {
+		starts[start.key] = append(starts[start.key], start)
+	}
+	for token, key := range want {
+		got, c := starts[key], live[token]
+		t.Logf("runtime starts of %s in the observation window for cluster %q: %+v", token, cluster, got)
+		if len(got) != 1 || got[0].generation != c.generation || got[0].podUID != c.pod || !strings.HasPrefix(got[0].podUID, cluster) {
+			t.Errorf("runtime starts of %s = %+v, want exactly one in cluster %q for pod %q generation %d", token, got, cluster, c.pod, c.generation)
+		}
+		delete(starts, key)
+	}
+	for key, got := range starts {
+		t.Errorf("unexpected worker %s started at %+v", key, got)
 	}
 }
