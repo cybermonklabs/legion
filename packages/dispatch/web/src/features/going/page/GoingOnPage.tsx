@@ -3,9 +3,9 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { askOpenRun } from "../open-ask";
-import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
+import { panelRun, subscribePanel } from "../panel/panel-store";
+import { usePanelCovers } from "../panel/side-panel-loader";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -44,11 +44,7 @@ export function GoingOnPage({
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
   const id = mine?.id;
   const atSide = useSyncExternalStore(subscribePanel, panelRun);
-  const panelWidth = useSyncExternalStore(subscribePanel, () =>
-    panelState().open ? panelState().width : undefined
-  );
-  const compact = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const covered = panelWidth === "wide" || (panelWidth !== undefined && compact);
+  const covered = usePanelCovers();
   const hidden =
     barOpen ||
     (id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id)));
