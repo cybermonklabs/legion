@@ -407,24 +407,16 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 
 var errListenerStopping = errors.New("the listener is stopping")
 
-func beginReports(d *listenerDeps) (ended func(), err error) {
+func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
 	if d.delivery == nil || d.delivery.reports == nil {
-		return func() {}, nil
+		return func() {}, true
 	}
 	raising := &d.delivery.reports.raising
 	if !raising.TryAdd() {
-		return nil, errListenerStopping
-	}
-	return raising.Done, nil
-}
-
-func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
-	ended, err := beginReports(d)
-	if err != nil {
-		record.refuseBusUnavailable(w, err)
+		record.refuseBusUnavailable(w, errListenerStopping)
 		return nil, false
 	}
-	return ended, true
+	return raising.Done, true
 }
 
 func startListenerReadyReports(ctx context.Context, wakes *wakeReporter, logger *logging.Logger, interval time.Duration) {

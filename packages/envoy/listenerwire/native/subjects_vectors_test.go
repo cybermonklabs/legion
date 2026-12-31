@@ -120,7 +120,6 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionServiceReplyPrefix":  twoTexts(native.SessionServiceReplyPrefix),
 	"roleChainSubject":           twoTexts(native.RoleChainSubject),
 	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
-	"dispatchEndpointSubject":    twoTexts(native.DispatchEndpointSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err

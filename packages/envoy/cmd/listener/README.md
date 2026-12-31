@@ -18,9 +18,6 @@ Every pod of a machine id, active or standby:
 
 - serves `/v1`, `/healthz`, `/metrics` and the webhook routes;
 
-- with `ENVOY_DISPATCH_ENDPOINTS=on`, answers Dispatch's request subjects (`dispatch_endpoints.go`), since they run the functions of the `/v1` routes;
-  the pods share one queue group, so each request reaches one pod, and `dispatch_endpoints` in `/healthz` says of each pod whether it serves them;
-
 - authenticates `/v1` by the same settings and counts what it admits in its own `envoy_listener_requests_total` (`apiauth.go`), warning once a minute of its own shared-token, credential-less and unverified broker-token admissions;
   a census of the shared token, the open `/v1` or an unverified broker token therefore reads every pod's `/metrics`, never one pod's;
 
@@ -314,7 +311,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 3. the session relays stop, and each returns with a nak what it still holds;
 
-4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
+4. the HTTP server shuts down within what is left of the budget;
 
 5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
 

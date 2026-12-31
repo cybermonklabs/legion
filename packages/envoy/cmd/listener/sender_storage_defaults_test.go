@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestASenderStampWithoutStorageAuthorizationContainsOnlyItsSessionID(t *testing.T) {
@@ -22,12 +20,6 @@ func TestASenderStampWithoutStorageAuthorizationContainsOnlyItsSessionID(t *test
 	client := setupPublishTestClient(t)
 	rig := openStampRig(t, client)
 	rig.register(t, sender, session.SessionEntry{SelfSubscribed: true, MachineID: "private-machine", Dir: "/private/folder", Title: "private title", Projects: []string{"PRIV"}})
-	besideDispatch := privateProjectsFor(config.Service{NoSessionConsumerGrant: true}, false, client, logging.New("test"), func(name string) (string, bool) {
-		return "a seed", name == natscred.NkeySeedEnvVar
-	})
-	if besideDispatch != nil {
-		besideDispatch.refresh(testwait.Context(t))
-	}
 	for _, row := range []struct {
 		name    string
 		private *privateProjects
@@ -36,8 +28,8 @@ func TestASenderStampWithoutStorageAuthorizationContainsOnlyItsSessionID(t *test
 		want    *contracts.EnvelopeSender
 	}{
 		{"no mail authorization", nil, false, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender}},
-		{"an edge listener without a list", privateProjectsFor(config.Service{EdgeProjects: []string{"INFRA", "PRIV"}}, false, client, nil, nil), true, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender}},
-		{"the listener beside Dispatch as a static NATS user", besideDispatch, true, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender}},
+		{"an edge listener without a list", privateProjectsFor(config.Service{EdgeProjects: []string{"INFRA", "PRIV"}}, client, nil, nil), true, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender}},
+		{"a listener without a consumer grant", privateProjectsFor(config.Service{NoSessionConsumerGrant: true}, client, nil, nil), true, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender}},
 		{"no destination projects", listedCopy("PRIV"), true, nil, &contracts.EnvelopeSender{SessionID: sender}},
 		{"an explicit allowed destination", listedCopy("PRIV"), true, []string{"PRIV"}, &contracts.EnvelopeSender{SessionID: sender, Machine: "private-machine", Cwd: "/private/folder", Title: "private title", Roles: []string{}}},
 	} {

@@ -291,7 +291,6 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
-import { renderEnvoyDispatchEndpointsGo } from "./gen-go-envoy-dispatch-endpoints";
 import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
@@ -2479,11 +2478,6 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
     rendered: renderLegionWakeReportGo(),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/dispatch_endpoints_generated.go"),
-    rendered: renderEnvoyDispatchEndpointsGo(),
     language: "go",
   },
   {

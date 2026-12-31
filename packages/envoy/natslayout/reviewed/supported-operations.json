@@ -1041,42 +1041,6 @@
   },
   {
     "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "envoy.interests.v1.list.dispatch.example-machine",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "envoy.interests.v1.unfollow.dispatch.example-machine",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "envoy.sends.v1.resolve.dispatch.example-machine",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "envoy.sessions.v1.successors.dispatch.example-machine",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "envoy.sessions.v1.roles.dispatch.example-machine",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
-    "operation": "core-publish",
-    "subject": "_INBOX_envoy.dispatch.example-machine.endpoints.x",
-    "crosses": false
-  },
-  {
-    "kind": "dispatch",
     "operation": "kv-put",
     "subject": "$KV.envoy_webhook_redelivery.k1",
     "crosses": true

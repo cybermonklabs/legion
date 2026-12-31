@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -312,26 +312,19 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier, withoutToken)
 }
 
-func TestTheListenerBesideDispatchLeavesTheFollowedWakesToTheOthers(t *testing.T) {
+func TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers(t *testing.T) {
 	t.Parallel()
-	for name, list := range map[string]*privateProjects{
-		"with no list of private projects": nil, "with a list that names PRIV": listedCopy("PRIV"),
-		"with a list that it cannot read": newPrivateProjects(nil, logging.New("test")),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
-			rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), list, func(cfg *listenerDeliveryHandlerConfig) {
-				cfg.besideDispatch = true
-			})
-			acks := watchHarnessAcks(t)
-			run := startEnvelopeDeliveryThrough(t, harness, rig.handler, wakeOutsider, listenerTestEnvelope(privEvent, "judged-by-another-listener"))
-			if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
-				t.Errorf("the listener beside Dispatch sent %s, want an acknowledgement: another listener judges the wake", answer)
-			}
-			rig.requireWoken(t, privEvent)
-			rig.handEvent(t, infraEvent)
-			rig.handEvent(t, followedTeamTopic)
-		})
+	harness := newListenerDeliveryHarness(t)
+	rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), nil, func(cfg *listenerDeliveryHandlerConfig) {
+		cfg.consumerGrant = answeredBy(func(context.Context) (bool, error) { return false, nil })
+		cfg.consumerGrant.setRefused(func() bool { return true })
+	})
+	acks := watchHarnessAcks(t)
+	run := startEnvelopeDeliveryThrough(t, harness, rig.handler, wakeOutsider, listenerTestEnvelope(privEvent, "judged-by-another-listener"))
+	if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
+		t.Errorf("the listener that reads no list sent %s, want an acknowledgement: no wait brings it a list", answer)
 	}
+	rig.requireWoken(t, privEvent)
+	rig.handEvent(t, infraEvent)
+	rig.handEvent(t, followedTeamTopic)
 }

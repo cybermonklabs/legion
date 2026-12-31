@@ -195,13 +195,6 @@ func DispatchReplyPrefix(machineID string) string {
 	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
 }
 
-// DispatchEndpointsReplyPrefix is where the listener's endpoints for Dispatch answer that Dispatch's
-// requests. It lies beside the outbox's inbox, which takes any message under it as the stream's
-// answer.
-func DispatchEndpointsReplyPrefix(machineID string) string {
-	return DispatchReplyPrefix(machineID) + ".endpoints"
-}
-
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -612,20 +605,15 @@ func DispatchOutboxInbox(machineID string) string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
-// get, which lists every session without a consumer, since a create under a free name would cover fan-out's reader of
-// that bucket too, the requests to the listener's endpoints for this Dispatch and their answers
-// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
-// listener beside it answers as this one user, the control store's two leader reads
-// (DispatchControlReads), and last the read of the held roles from the role service
-// (native.RoleHoldersSubject) under its own machine id in the listener's spelling. The presence
-// and control reads are allows with no deny beside them, so a hub takes them by a reload and no
-// deny digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
-// storeWords as Listener takes them, every session's agent stream frames, the document-room
-// subjects, the session-access requests and replies, the server's answers about the stored privacy
-// answer and session-use floor, every subject under Dispatch's reply prefix (DispatchReplyPrefix),
-// and each endpoint's requests in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain
-// subscription would take a second copy of each. Only Dispatch subscribes
-// bus.SessionUseFloorReplyPrefix.
+// get, which lists every session without a consumer, since a create under a free name would cover
+// fan-out's reader of that bucket too, the control store's two leader reads (DispatchControlReads),
+// and last the read of the held roles from the role service (native.RoleHoldersSubject) under its own
+// machine id in the listener's spelling. The presence and control reads are allows with no deny
+// beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
+// replies of the listener beside envoy-dispatch, for storeWords as Listener takes them, every
+// session's agent stream frames, the document-room subjects, the session-access requests and replies,
+// the server's answers about the stored privacy answer and session-use floor, and every subject under
+// Dispatch's reply prefix (DispatchReplyPrefix). Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
@@ -734,18 +722,11 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.SessionUseFloorKey)
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
-	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
-	for _, endpoint := range native.DispatchEndpoints() {
-		subject := native.DispatchEndpointPrefix(endpoint) + bus.ListenerSpelling(machineID)
-		publish = append(publish, subject)
-		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
-	}
-	publish = append(publish, DispatchEndpointsReplyPrefix(machineID)+".>")
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   subscribe,
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

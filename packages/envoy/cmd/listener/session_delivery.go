@@ -1449,13 +1449,13 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 }
 
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, storedTopics, sent, false); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, sent, false); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, read topicsReader, sent bus.Sent, refusal bool) error {
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, refusal bool) error {
 	var entry session.SessionEntry
 	if !refusal {
 		var err error
@@ -1464,15 +1464,15 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 			return nil
 		}
 	}
-	topics, _, err := read(ctx, d.registry, sessionID)
+	topics, _, err := storedTopics(ctx, d.registry, sessionID)
 	if errors.Is(err, errInterestRowMissing) {
-		var judged rebuildRead
+		var read rebuildRead
 		var cause, delivery string
-		topics, _, judged, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		switch {
-		case judged == rebuildSessionGone:
+		case read == rebuildSessionGone:
 			return nil
-		case judged == rebuildHeld:
+		case read == rebuildHeld:
 			err = &interestRowHeldError{cause: cause, delivery: delivery}
 		}
 	}

@@ -894,7 +894,7 @@ GROUPS = [
         "TestAListenerWithNoKnownSessionStoreCarriesNeitherCount",
         "TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore",
         "TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone",
-        "TestTheListenerBesideDispatchLeavesTheFollowedWakesToTheOthers",
+        "TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers",
         "TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503",
         "TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer",
         "TestALostLateForwardCheckLetsTheKeptRoleGuardGo",
