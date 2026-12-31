@@ -25,9 +25,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
-		return err
-	}
 	if err := write(tx); err != nil {
 		return err
 	}
@@ -37,9 +34,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	}
 	if !on {
 		return errQueueGateOff
-	}
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -166,17 +160,20 @@ func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kept []int, k
 	return kept, kinds, ids, hashes, nil
 }
 
+var _ = duty.CheckHolder
+
 var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = 'issue' then
 	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
 	else true end`
 
 var storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
 	covers, project_key, model, embedding, embedded_at, pending_since)
-	select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash,
-		q.covers, q.project_key, $5, v.embedding::vector, now(), q.pending_since
+	select v.kind, v.id, coalesce(q.text_snapshot, old.text_snapshot), v.content_hash, v.content_hash,
+		coalesce(q.covers, old.covers), coalesce(q.project_key, old.project_key), $5, v.embedding::vector, now(), coalesce(q.pending_since, old.pending_since)
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) v(kind, id, content_hash, embedding)
-	join embedding_queue q using (kind, id)
-	where ` + currentQueueHash + ` and ($6 or not q.dead)
+	left join embedding_queue q on (q.kind, q.id) = (v.kind, v.id)
+	left join embeddings old on (old.kind, old.id) = (v.kind, v.id)
+	where ($6 or not coalesce(q.dead, false))
 	on conflict (kind,id) do update set text_snapshot = excluded.text_snapshot,
 		content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash,
 		covers = excluded.covers, project_key = excluded.project_key, model = excluded.model,
