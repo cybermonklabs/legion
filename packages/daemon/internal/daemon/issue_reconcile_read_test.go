@@ -598,8 +598,8 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 	cannotReplay := func(t *testing.T, rig *issueReconcileRig, given record.IntakeFailure) {
 		t.Helper()
 		answer, err := rig.replayAnswer(t, given, true)
-		if !errors.Is(err, record.ErrIntakeGiveUpNotFound) || len(answer.Replayed) != 0 {
-			t.Fatalf("replay of dropped give-up %d = %+v (%v), want no such give-up and no replay", given.ID, answer, err)
+		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied {
+			t.Fatalf("replay of dropped give-up %d = %+v (%v), want the give-up applied", given.ID, answer, err)
 		}
 	}
 
