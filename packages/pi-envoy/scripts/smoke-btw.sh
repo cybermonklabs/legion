@@ -68,12 +68,14 @@ readonly bearer actor_session
 readonly session="legion-smoke-${hex}"
 readonly message="smoke-${mode}-payload-${hex}"
 workdir=""
+secretdir=""
 dispatch_header_file=""
 session_created=0
 
 cleanup() {
   if (( session_created )); then tmux kill-session -t "$session" 2>/dev/null || true; fi
   if [[ -n "$workdir" ]]; then rm -rf "$workdir"; fi
+  if [[ -n "$secretdir" ]]; then rm -rf "$secretdir"; fi
 }
 trap cleanup EXIT INT TERM
 
@@ -148,9 +150,10 @@ wait_for_sleep_running() {
 }
 
 workdir="$(mktemp -d "/tmp/${session}.XXXXXX")"
+secretdir="$(mktemp -d -p /dev/shm "${session}.XXXXXX")"
 readonly tmux_socket="${workdir}/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
-dispatch_header_file="${workdir}/dispatch-headers"
+dispatch_header_file="${secretdir}/dispatch-headers"
 write_dispatch_header_file "$dispatch_header_file"
 printf 'plugin version: %s (from %s)\n' "$plugin_version" "$plugin_pkg"
 printf 'asking as %s\n' "$asker"
@@ -158,7 +161,7 @@ printf 'starting isolated OMP session %s in %s; watch it with: tmux -S %s attach
   "$session" "$workdir" "$tmux_socket" "$session"
 launch_env=(-e "DISPATCH_URL=${dispatch_url}")
 if [[ -n "$bearer" ]]; then
-  token_file="${workdir}/dispatch-token"
+  token_file="${secretdir}/dispatch-token"
   (umask 077 && printf '%s' "$bearer" >"$token_file")
   launch_env+=(-e "DISPATCH_TOKEN_FILE=${token_file}")
 fi

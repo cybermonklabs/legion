@@ -479,6 +479,7 @@ packages/envoy/loadtest/vm/vm.sh <command> --config "$deployment_file"
 
 `check` reads back every container, the instance's settings, the machines' limits, and that every production address is refused; stop on any difference.
 The run directory is `${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>`.
+It holds no credential: the run's ssh key and its credential files are in a private directory below `/dev/shm`, which `down` removes.
 
 - The machines take no project ssh keys: each subcommand imports the run's own key for the deployment's login account through OS Login, for 24 hours.
 

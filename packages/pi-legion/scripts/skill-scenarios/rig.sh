@@ -765,7 +765,13 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
-    bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
+    local cache
+    cache=$(mktemp -d -p /dev/shm skill-scenarios-key.XXXXXXXX) || {
+      echo "could not make a private directory in /dev/shm for the gateway's key" >&2
+      return 1
+    }
+    ln -s -- "$cache" "$dir/cache" &&
+      bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$cache"
     ;;
   key-file)
     if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
@@ -881,9 +887,10 @@ route_model_standin() {
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
-  local ready=$1
+  local ready=$1 keys
   shift
-  [ -f "$ready" ] || rm -rf -- "$@"
+  [ ! -f "$ready" ] || return 0
+  for keys in "$@"; do rm -rf -- "$(readlink -f -- "$keys")" "$keys"; done
 }
 
 checkout_commit() {
@@ -930,7 +937,7 @@ cmd_profile() {
   P=$work/profiles/$(openssl rand -hex 8)
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
-  on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
+  on_exit "$(printf 'drop_unready_keys %q %q %q' "$P/ready" "$P/model-key" "$P/cache")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
   local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
@@ -1227,8 +1234,14 @@ key_command_file() {
   bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
 }
 
+restore_key_cache() {
+  [ ! -L "$P/cache" ] || mkdir -p -m 0700 -- "$(readlink -- "$P/cache")" ||
+    fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
+}
+
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
+  restore_key_cache
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
   [ "${kept_until:-0}" -lt "$deadline" ] || return 0
@@ -1272,7 +1285,7 @@ agent_view() {
   fi
   if [ -x "$P/key/hawk-token" ]; then
     fresh_gateway_key
-    view_bind --ro-bind "$P/cache"
+    view_bind --ro-bind "$(readlink -f -- "$P/cache")"
   fi
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
@@ -2116,11 +2129,12 @@ judge_profiles() {
   exec 9>"$dir.lock"
   flock 9
   if [ ! -f "$dir/ready" ]; then
-    on_exit "$(printf 'drop_unready_keys %q %q %q' "$dir/ready" "$dir/ste/model-key" "$dir/bare/model-key")"
+    on_exit "$(printf 'drop_unready_keys %q %q %q %q %q' "$dir/ready" "$dir"/{ste,bare}/{model-key,cache})"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
     commit=$(checkout_commit "$root") || fail "cannot read the commit of $root with jj or git"
     for kind in ste bare; do
       P=$dir/$kind
+      drop_unready_keys "$dir/ready" "$P/cache"
       rm -rf "$P"
       mkdir -p "$P/home/.omp"
       install_model_route "$root" "judge-$kind" "$P" >"$P/install.log" 2>&1 ||
@@ -2142,7 +2156,6 @@ judge_profiles() {
 
 judge_keys() {
   local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
-  (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
     key_file=$(provider_key_file "$agent/models.yml")
     case $key_file in /*) ;; *) fail "judge-omp: $agent/models.yml does not read its key as \"!cat <absolute file>\"" ;; esac
@@ -2161,6 +2174,7 @@ judge_keys() {
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
+    restore_key_cache
     token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -2336,8 +2350,8 @@ cmd_judge_omp() {
   fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  keys=$dir.key
-  rm -rf -- "$keys"
+  keys=$(mktemp -d -p /dev/shm skill-scenarios-judge.XXXXXXXX) ||
+    fail "judge-omp: could not make a private directory in /dev/shm for the judge's key"
   on_exit "$(printf 'stop_judge %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"

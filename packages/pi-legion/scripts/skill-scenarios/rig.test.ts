@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -255,6 +256,65 @@ describe("a setup that fails after install_model_route", () => {
     expect(existsSync(path.join(keptProfile, "model-key/anthropic-key"))).toBe(true);
     expect(existsSync(path.join(keptProfile, "ready"))).toBe(true);
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
+  });
+
+  test("the gateway's key lies in a private directory of /dev/shm, gone when the setup fails", () => {
+    const co = checkout();
+    const gatewayKey = `gateway-key-${crypto.randomUUID()}`;
+    writeFileSync(
+      path.join(co, "scripts/e2e/lib/install-model-gateway.sh"),
+      `while [ $# -gt 0 ]; do [ "$1" != --cache-dir ] || cache=$2; shift 2; done\nstat -c '%a %n' "$cache" >"$RIG_CACHE"\nprintf '%s\\n' "$RIG_KEY" >"$cache/hawk-token.key"\n`
+    );
+    const setup = (superpowers: string) => {
+      const work = freshDir("route-work");
+      const recorded = path.join(freshDir("route-cache"), "cache");
+      const script = [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "label_dir",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "drop_unready_keys",
+          "install_model_route",
+          "route_model_line",
+          "worker_omp_digest",
+          "cmd_profile",
+        ].map(fn),
+        "checkout_commit() { printf 'fixture parents=base\\n'; }",
+        `install_superpowers() { ${superpowers}; }`,
+        'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      ].join("\n");
+      const result = bash(script, [work, co], {
+        LEGION_E2E_MODEL_ROUTE: "gateway",
+        RIG_CACHE: recorded,
+        RIG_KEY: gatewayKey,
+        SKILL_SCENARIOS_SUPERPOWERS: "set",
+      });
+      const [mode, cache] = readFileSync(recorded, "utf8").trim().split(" ");
+      const saved = childSpawn(
+        { ...RIG_STEP, part: "the search for the gateway's key" },
+        ["grep", "-rlF", "--", gatewayKey, work],
+        {}
+      ).stdout.toString();
+      return { code: result.code, mode, cache, saved };
+    };
+    const kept = setup(":");
+    try {
+      expect(kept).toEqual({
+        code: 0,
+        mode: "700",
+        cache: expect.stringMatching(/^\/dev\/shm\/skill-scenarios-key\.\w+$/),
+        saved: "",
+      });
+      expect(readFileSync(path.join(kept.cache, "hawk-token.key"), "utf8")).toBe(`${gatewayKey}\n`);
+    } finally {
+      rmSync(kept.cache, { recursive: true, force: true });
+    }
+    const failed = setup("fail 'the superpowers probe failed'");
+    expect(failed).toMatchObject({ code: 1, mode: "700", saved: "" });
+    expect(existsSync(failed.cache)).toBe(false);
   });
 
   const judgeProfiles = [
@@ -1991,7 +2051,7 @@ describe("judge-omp without Docker", () => {
     const home = freshDir("judge-private-home");
     const dir = path.join(rigWork, "judging/run/ask");
     const agent = path.join(rigWork, "judge-profiles/ste/home/.omp/profiles/judge-ste/agent");
-    const keys = `${dir}.key`;
+    const made = path.join(rigWork, "mktemp.log");
     const key = keyFile(0o600);
     const ompBin = path.join(rigWork, "install/bin");
     const omp = path.join(ompBin, "omp");
@@ -2015,7 +2075,6 @@ describe("judge-omp without Docker", () => {
       "head",
       "jq",
       "mkdir",
-      "mktemp",
       "readlink",
       "realpath",
       "rm",
@@ -2033,6 +2092,11 @@ describe("judge-omp without Docker", () => {
       symlinkSync(executable, path.join(bin, tool));
     }
     symlinkSync(process.execPath, path.join(bin, "bun"));
+    writeFileSync(
+      path.join(bin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(/usr/bin/mktemp "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
@@ -2084,7 +2148,8 @@ for at in "\${!argv[@]}"; do
     /opt/omp/omp) argv[at]=${JSON.stringify(omp)} ;;
     *'/opt/profile/config.yml'*)
       profile=${JSON.stringify(agent)}
-      keys=${JSON.stringify(keys)}
+      keys=$(grep -B1 -x /opt/key view | head -n 1)
+      stat -c %a "$keys" >key-mode
       script=\${argv[at]//\\/opt\\/profile/$profile}
       argv[at]=\${script//\\/opt\\/key/$keys} ;;
   esac
@@ -2112,6 +2177,11 @@ exec "\${argv[@]}"
         ...env,
       }
     );
+    const keys = existsSync(made)
+      ? readFileSync(made, "utf8")
+          .split("\n")
+          .filter((name) => name.startsWith("/dev/shm/"))
+      : [];
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
   }
 
@@ -2129,7 +2199,9 @@ exec "\${argv[@]}"
     expect(read("control/memory.swap.max")).toBe("0\n");
     expect(read("control/memory.oom.group")).toBe("1\n");
     expect(readdirSync(parent)).toEqual(["cgroup.subtree_control"]);
-    expect(existsSync(keys)).toBe(false);
+    expect(keys).toEqual([expect.stringMatching(/^\/dev\/shm\/skill-scenarios-judge\.\w+$/)]);
+    expect(read("key-mode")).toBe("700\n");
+    expect(existsSync(keys[0])).toBe(false);
 
     const view = read("view");
     expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
@@ -2153,7 +2225,7 @@ exec "\${argv[@]}"
       { mode: /--bind/.source, source: `${dir}/answer.json`, dest: `${dir}/answer.json` },
       ro(ompBin, "/opt/omp"),
       ro(agent, "/opt/profile"),
-      ro(keys, "/opt/key"),
+      ro(keys[0], "/opt/key"),
       ro(key),
     ]);
 
@@ -2179,7 +2251,7 @@ exec "\${argv[@]}"
 
   // If this test fails because it is brittle, delete it.
   test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
-    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
+    const { exitCode, stderr, read, keys } = judgeHost(true, "memory\n", ({ rigWork }) => {
       const omp = path.join(rigWork, "install/bin/omp");
       writeFileSync(omp, "#!/bin/bash\ntrap 'echo received TERM; exit 0' TERM\n/bin/sleep 600\n", {
         mode: 0o755,
@@ -2187,6 +2259,7 @@ exec "\${argv[@]}"
       return { SKILL_SCENARIOS_JUDGE_OMP: omp, SKILL_SCENARIOS_TIMEOUT: "1" };
     });
     expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 124, stderr: "" });
+    expect(keys.map((dir) => existsSync(dir))).toEqual([false]);
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
@@ -2284,7 +2357,7 @@ exec "\${argv[@]}"
         "A judge runs in Docker or under bwrap with a memory cap."
       );
       expect(readdirSync(dir)).toEqual(["prompt.txt"]);
-      expect(existsSync(keys)).toBe(false);
+      expect(keys).toEqual([]);
       expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
       expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
     },
@@ -2414,6 +2487,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "view_tool",
       "provider_key_file",
       "key_command_file",
+      "restore_key_cache",
       "fresh_gateway_key",
       "agent_view",
       "view_check_checkouts",
@@ -2452,6 +2526,31 @@ sleep() { open_gate; command sleep 0.05; }`;
       source: `${run}/home`,
       dest: `${run}/home`,
     });
+  });
+
+  test("launch binds the gateway's key cache from /dev/shm, made again where a restart emptied it", () => {
+    const cache = mkdtempSync("/dev/shm/rig-test-key.");
+    rmSync(cache, { recursive: true });
+    try {
+      const { code, read } = launchRun("", {}, ({ profile }) => {
+        mkdirSync(path.join(profile, "key"), { recursive: true });
+        symlinkSync(cache, path.join(profile, "cache"));
+        writeFileSync(
+          path.join(profile, "key/hawk-token"),
+          `#!/bin/bash\necho '4102444800 key' >${JSON.stringify(path.join(cache, "hawk-token.key"))}\n`,
+          { mode: 0o755 }
+        );
+      });
+      expect(code).toBe(0);
+      expect(viewOf(read("view")).binds).toContainEqual({
+        mode: "--ro-bind",
+        source: cache,
+        dest: cache,
+      });
+      expect(lstatSync(cache).mode & 0o777).toBe(0o700);
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
   });
 
   const standInCgroup = ({ bin }: Dirs, parent: string) => {

@@ -34,7 +34,7 @@ The key is written 0600, never printed and never in an argv, and the subshell's 
 
 ```sh
 (
-  key=$(mktemp)   # 0600 already
+  key=$(mktemp -p /dev/shm)   # 0600 already, and in memory alone
   trap 'rm -f "$key"' EXIT
   <runner> <GATEWAY_KEY_NAME> -- sh -c 'umask 077; printf %s "$<GATEWAY_KEY_NAME>" >"$1"' sh "$key" &&
     LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
@@ -141,7 +141,7 @@ an Oh My Pi pane calls its own profile's `baseUrl`, which outranks it), and unde
 With `LEGION_E2E_MODEL_BASE_URL` named it holds that endpoint to more ([`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)):
 `GET /v1/models` with no key must not answer 200, or the endpoint checks no key;
 the alias its `GET /key/info` names for the key is noted (or that it names none); and the agents' key file, when it is another file, is held to the same.
-The run copies the pane's key once into its work directory, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
+The run copies the pane's key once into a private directory it makes in `/dev/shm`, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
 a `settings.json` whose `apiKeyHelper` is a command that prints that copy, and whose `model` is `claude-sonnet-5`.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.
@@ -171,7 +171,7 @@ Legion's role Apps reach GitHub by one of two routes (`read_role_apps`, `write_r
 On the key route, where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given:
 the daemon runs the implement App's `token_command`, `agent-secrets <implement App secret> … -- …` (`agent-secrets`, which `prerequisites` requires on `PATH`;
 the secret name `LEGION_E2E_IMPLEMENT_APP_SECRET` gives), so that App's installation tokens come from the secrets broker's github-app secret, while the review App's key is resolved before the daemon starts:
-`prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `$work/app-key/review/key.pem` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
+`prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `app-key/review/key.pem` of the run's private directory in `/dev/shm` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
 The proxy route, where no key command is given, is a Legion issue pod's, whose secrets broker serves no review App:
 both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App alone with `one_app_for_both_roles: true`, the daemon's setting that gives the review role that App.
 Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.

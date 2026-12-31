@@ -40,7 +40,6 @@ readonly lens_census="select (select count(*) from graph_nodes where kind = 'len
   || (select count(*) from graph_tuples where from_kind = 'lens' or (from_kind = 'block' and from_id like 'lens/%'))"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 cleanup() {
   local code=$?

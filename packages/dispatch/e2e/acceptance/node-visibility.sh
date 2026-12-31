@@ -55,7 +55,6 @@ readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | 
   children: (.children | length)}'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 issues=()
 cleanup() {

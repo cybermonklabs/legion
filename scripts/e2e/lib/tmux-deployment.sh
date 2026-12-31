@@ -118,7 +118,7 @@ read_role_apps() {
 
 write_role_apps() {
   case $github_route in
-    key) write_github_apps --key-dir "$work/app-key" implement review ;;
+    key) write_github_apps --key-dir "$secrets/app-key" implement review ;;
     proxy) write_github_apps --proxy "$repo" implement review ;;
     *) fail "write_role_apps: read_role_apps has chosen no GitHub route" ;;
   esac

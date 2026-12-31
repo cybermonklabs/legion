@@ -48,7 +48,6 @@ readonly seeded_kinds='["best-practice","boring-solution","botec","conway","firs
 readonly lens_kind=dispatch://lens_kind/pre-mortem
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 keys=()
 cleanup() {
@@ -69,8 +68,8 @@ trap 'exit 143' TERM
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H "@$work/auth" "${data[@]}" \
-    "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H @- "${data[@]}" \
+    "$base$2" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }

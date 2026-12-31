@@ -90,6 +90,7 @@ if [ "$outside_gate" = browser ]; then
 fi
 
 work=''
+secrets=''
 background=''
 peer_tmux=''
 added_person=''
@@ -106,6 +107,7 @@ cleanup() {
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
+  [ -z "$secrets" ] || rm -rf "$secrets"
   [ -n "$left" ] || return 0
   say "REMOVE $left FROM $project'S ACCESS LIST BY HAND: this run added them, and after its removal the list does not read without them ($listed)"
   exit 1
@@ -114,13 +116,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 work_root=${TMPDIR:-/tmp}
-longest_socket="$work_root/outside-agent-tailnet.XXXXXX/control/helper.sock"
+longest_socket="$work_root/outside-agent-tailnet.XXXXXX/peer-tmux.sock"
 case $OSTYPE in linux*) socket_limit=107 ;; *) socket_limit=103 ;; esac
 if [ "${#longest_socket}" -gt "$socket_limit" ]; then
   say "$longest_socket is ${#longest_socket} bytes, past the $socket_limit a unix socket path holds; the scratch directory goes under /tmp"
   work_root=/tmp
 fi
-work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
+secrets=$(mktemp -d -p /dev/shm outside-agent-tailnet.XXXXXX) || secrets=''
+[ -z "$secrets" ] || work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
 tools="$work/tools"
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$tools" bun omp tmux agent-secrets agent-secrets-helper)
@@ -349,7 +352,7 @@ start_login() {
     login_problem="agent-secrets machine login printed no code within 60 s: $(text_of "$1/login.log")"
   fi
 }
-scratch="$work/scratch"
+scratch="$secrets/scratch"
 code=''
 scratch_login_pid=''
 helper_problem=''
@@ -382,7 +385,6 @@ EOF
   foreign_start
 fi
 
-browser_header="$work/full-browser.h"
 full_login=''
 browser_problem=$(lacking OUTSIDE_FULL_COOKIE_FILE)
 if [ -z "$browser_problem" ] && [ ! -r "$OUTSIDE_FULL_COOKIE_FILE" ]; then
@@ -390,8 +392,7 @@ if [ -z "$browser_problem" ] && [ ! -r "$OUTSIDE_FULL_COOKIE_FILE" ]; then
 fi
 if [ -z "$browser_problem" ]; then
   case $(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE") in
-    *=*) (umask 077 && printf 'Cookie: %s\n' "$(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE")" >"$browser_header") ||
-      browser_problem='the cookie header file could not be written' ;;
+    *=*) ;;
     *) browser_problem='OUTSIDE_FULL_COOKIE_FILE holds no <name>=<value>, as the Cookie header carries it' ;;
   esac
 fi
@@ -399,9 +400,10 @@ browser() {
   local status
   local -a data=()
   [ -z "${4:-}" ] || data=(-H 'Content-Type: application/json' --data-binary "@$4")
-  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
-    -H "@$browser_header" -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err" </dev/null)
+  status=$(printf 'Cookie: %s\n' "$(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE")" |
+    curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
+    -H @- -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
+    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err")
   [ "${#status}" -eq 3 ] || status=000
   printf '%s' "$status"
 }
@@ -415,7 +417,6 @@ if [ -z "$browser_problem" ]; then
   esac
 fi
 
-token_header="$work/full-token.h"
 token_problem=$(token_setup)
 
 sweep_setup
@@ -561,13 +562,13 @@ if [ "$outside_gate" = browser ]; then
     if [ "$listed" != true ]; then
       link_problem="the owner add command exited $added$(added_said=$(owner_refusal "$work/owner-add") && printf ' (%s)' "$added_said"), and then $person is not read on $project's access list ($listed)"
     else
-      invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$work/owner-invite" "$person" "$project")
+      invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$secrets/owner-invite" "$person" "$project")
       line=''
-      IFS= read -r line <"$work/owner-invite"
+      IFS= read -r line <"$secrets/owner-invite"
       line=${line%$'\r'}
       refused=''
-      [ "$invited" != 1 ] || refused=$(owner_refusal "$work/owner-invite")
-      rm -f "$work/owner-invite" "$work/owner-invite.err"
+      [ "$invited" != 1 ] || refused=$(owner_refusal "$secrets/owner-invite")
+      rm -f "$secrets/owner-invite" "$secrets/owner-invite.err"
       case $invited:$line in
         0:*[[:space:][:cntrl:]]*) link_problem="the owner invite command printed a first line holding a blank or a control character, which is no link (its output is not quoted)" ;;
         0:https://?*\#?*) invite_link=$line ;;
@@ -592,10 +593,10 @@ if [ "$outside_gate" = browser ]; then
   if [ -n "$problem" ]; then
     row unlisted "$want_unlisted" "$problem" UNKNOWN
   else
-    invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$work/owner-unlisted" "$unlisted" "$project")
+    invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$secrets/owner-unlisted" "$unlisted" "$project")
     refused=''
-    [ "$invited" != 1 ] || refused=$(owner_refusal "$work/owner-unlisted")
-    rm -f "$work/owner-unlisted" "$work/owner-unlisted.err"
+    [ "$invited" != 1 ] || refused=$(owner_refusal "$secrets/owner-unlisted")
+    rm -f "$secrets/owner-unlisted" "$secrets/owner-unlisted.err"
     case $invited:$refused in
       0:*) row unlisted "$want_unlisted" "the owner's invite made a link for $unlisted (exit 0; the link is not printed)" FAIL ;;
       1:'409 PERSON_NOT_LISTED')
@@ -806,12 +807,12 @@ approved=''
 if [ -z "$control_helper_problem" ]; then
   say "the full member's helper: the browser mints an agent token and approves a machine login"
   printf '{"name":"outside-e2e-control-%s"}\n' "$nonce" >"$work/mint-body.json"
-  minted=$(browser POST /api/v2/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
-  token_id=$(json_field id "$(tr -d ' \n' <"$work/mint.json" 2>/dev/null)")
-  rm -f "$work/mint.json"
+  minted=$(browser POST /api/v2/me/agent-tokens "$secrets/mint.json" "$work/mint-body.json")
+  token_id=$(json_field id "$(tr -d ' \n' <"$secrets/mint.json" 2>/dev/null)")
+  rm -f "$secrets/mint.json"
   dropped=none
   [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/me/agent-tokens/$token_id" "$work/mint-revoke.json")
-  control="$work/control"
+  control="$secrets/control"
   helper_env "$control" "$full_login"
   control_env=("${helper_vars[@]}")
   start_login "$control"

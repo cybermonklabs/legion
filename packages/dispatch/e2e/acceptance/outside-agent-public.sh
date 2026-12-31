@@ -66,6 +66,7 @@ other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
 
 work=''
+secrets=''
 tmux_socket=''
 background=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
@@ -73,6 +74,7 @@ cleanup() {
   reap
   [ -z "$tmux_socket" ] || stop_tmux "$tmux_socket"
   [ -z "$work" ] || rm -rf "$work"
+  [ -z "$secrets" ] || rm -rf "$secrets"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -80,11 +82,13 @@ trap 'exit 143' TERM
 nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 [ -n "$nonce" ] || nonce=$$
 probe_session="outside-e2e-probe-$nonce"
-work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
+secrets=$(mktemp -d -p /dev/shm outside-agent-public.XXXXXX) || secrets=''
+[ -z "$secrets" ] || work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
 home="$work/home"
 session_dir=''
 if [ -n "$work" ]; then
-  mkdir -p "$home" "$work/outside-e2e-$nonce"
+  mkdir -p "$home/.config" "$work/outside-e2e-$nonce"
+  ln -s "$secrets" "$home/.config/legion"
   session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
 fi
 tools_problem=''

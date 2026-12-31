@@ -143,9 +143,10 @@
 # A process of this script can outlive that day -- a series of hour-long steps, a seed whose
 # embedding gate waits eight hours -- so each step and each seed phase imports the same key
 # again at its start when under two hours of its life is left, reading what is left from the
-# run's own oslogin.imported (oslogin_ready). The keypair is the run's own, made once under the
-# run directory, mode 600, and copied nowhere; the minted token lives in one shell variable and
-# reaches no log, no command line another process can list and no file the run collects.
+# run's own oslogin.imported (oslogin_ready). The keypair is the run's own, made once in the run's
+# private directory in memory (secrets_ready), mode 600, and copied to the load machine alone; the
+# minted token lives in one shell variable and reaches no log, no command line another process can
+# list and no file the run collects.
 # .vms.<name> therefore names an address and a Compute instance alone: the user is OS Login's
 # and no file names it.
 #
@@ -162,9 +163,10 @@
 # from the run's own directory there (remote_secret, endpoints, stub_embed_start): the agent
 # token, the listener token, the Postgres URL with its password and the embedder's api-key. The
 # seed phases that run on this pod -- loop-seed-check, loop-seed-export and seed-finish -- read
-# theirs from the run's directory here (local_secret), and each is removed when the seed ends,
-# as the passfile is removed with the psql call that read it. `down` removes the load machine's,
-# so a deployment that is turned off leaves no token and no password on a disk that outlives it.
+# theirs from the run's private directory in memory here (local_secret), and each is removed when
+# the seed ends, as the passfile is removed with the psql call that read it. `down` removes the
+# load machine's, so a deployment that is turned off leaves no token and no password on a disk that
+# outlives it.
 #
 # Dispatch's identity is DISPATCH_IDENTITY=header:X-Dispatch-User with
 # DISPATCH_IDENTITY_HEADER_TRUSTED=1 and a shared agent token, as stack.sh's start_dispatch sets
@@ -241,8 +243,8 @@
 # and at the end, and nothing collected the last four: a step's directory held the load's own
 # files, the profiles, cgroup.json and cloudsql-cpu.json's CPU alone (dispatch://INFRA-988). So
 # beside the sampler a step runs two collectors of its own, both on this pod and both reading the
-# instance directly, as cloudsql-cpu does, with the database's URL in a file of mode 600 under the
-# run's directory here that is removed when the step ends (pg_step_secret): `loadgen pg-size`
+# instance directly, as cloudsql-cpu does, with the database's URL in a file of mode 600 in the
+# run's private directory here that is removed when the step ends (pg_step_secret): `loadgen pg-size`
 # reads the size after the reset of the deployment and before any load, and again once the load
 # has ended, into <step>/pg-size.json; `loadgen pg-statements` starts with that first read, resets
 # pg_stat_statements so the statements the step shows are the step's own writes and not the
@@ -262,10 +264,11 @@
 # because a bash script with no trap for a signal dies of it and never runs its EXIT trap.
 #
 # The run directory is ${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>: state.json
-# (mode 600, the deployment file's values that the run was started with), the run's OS Login
-# keypair with oslogin.imported, the second that key was last imported at (oslogin_ready),
-# cgroup.jsonl, steps/, curves/ and logs/. up names the run in <root>/current, and every
-# later subcommand takes that run unless --run names another.
+# (mode 600, the deployment file's values that the run was started with), secrets, the path of the
+# run's private directory under /dev/shm, which holds the run's OS Login keypair and every other
+# credential file and which down removes (secrets_ready), oslogin.imported, the second that key was
+# last imported at (oslogin_ready), cgroup.jsonl, steps/, curves/ and logs/. up names the run in
+# <root>/current, and every later subcommand takes that run unless --run names another.
 #
 # A step whose machine is stopped is discarded, never recorded: each machine stops itself 72
 # hours after it starts (R11), and a machine that is gone is not a Dispatch failure. step reads
@@ -335,6 +338,7 @@ DISPATCH_VM=""
 declare -A ROUTE_MIX_PUT=()
 SSH_USER=""
 SSH_KEY=""
+SECRETS=""
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
@@ -759,14 +763,23 @@ oslogin_key_left() {
   printf '%s\n' "$((at + OSLOGIN_KEY_SECONDS - $(date -u +%s)))"
 }
 
+secrets_ready() {
+  SECRETS=$(cat -- "$RUN_DIR/secrets" 2>/dev/null || true)
+  if [ -n "$SECRETS" ] && [ -d "$SECRETS" ]; then return 0; fi
+  SECRETS=$(mktemp -d -p /dev/shm "$RUN.XXXXXX") ||
+    die "could not make a private directory in /dev/shm for the run's credentials"
+  printf '%s\n' "$SECRETS" >"$RUN_DIR/secrets" || die "recording $SECRETS in $RUN_DIR/secrets failed"
+}
+
 oslogin_ready() {
   if [ -n "$SSH_USER" ] && (($(oslogin_key_left) > OSLOGIN_RENEW_SECONDS)); then
     return 0
   fi
+  secrets_ready
   local account project key pub token answer user url body now expires
   account=$(cfg_valid service_account .login_service_account)
   project=$(cfg_valid name .project)
-  key=$RUN_DIR/oslogin
+  key=$SECRETS/oslogin
   pub=$key.pub
   if [ ! -f "$key" ] || [ ! -f "$pub" ]; then
     rm -f -- "$key" "$pub"
@@ -937,7 +950,7 @@ container_env_file() { printf '%s/env/%s.env\n' "$(remote_root)" "$1"; }
 
 container_write_env() {
   local role=$1 tmp
-  tmp=$(mktemp "$RUN_DIR/.env.XXXXXX")
+  tmp=$(mktemp "$SECRETS/.env.XXXXXX")
   container_env "$role" >"$tmp"
   if [ -s "$tmp" ]; then
     put_file "$(container_vm "$role")" "$tmp" "$(container_env_file "$role")"
@@ -1013,7 +1026,7 @@ pg_passfile() {
   local user password path
   user=$(pg_passfile_field "$(cfg .cloudsql.user)")
   password=$(pg_passfile_field "$(cfg .cloudsql.password)")
-  path=$(mktemp "$RUN_DIR/.pgpass.XXXXXX") || die "making a passfile in $RUN_DIR failed"
+  path=$(mktemp "$SECRETS/.pgpass.XXXXXX") || die "making a passfile in $SECRETS failed"
   printf '*:*:*:%s:%s\n' "$user" "$password" >"$path" || die "writing the passfile $path failed"
   printf '%s\n' "$path"
 }
@@ -1183,7 +1196,7 @@ remote_run() { printf '%s/runs/%s\n' "$(remote_work)" "$RUN"; }
 
 remote_secret() {
   local name=$1 value=$2 tmp
-  tmp=$(mktemp "$RUN_DIR/.secret.XXXXXX") || die "making a credential file in $RUN_DIR failed"
+  tmp=$(mktemp "$SECRETS/.secret.XXXXXX") || die "making a credential file in $SECRETS failed"
   printf '%s\n' "$value" >"$tmp" || die "writing the credential file $tmp failed"
   put_file "$LOAD_VM" "$tmp" "$(remote_run)/$name"
   rm -f -- "$tmp"
@@ -1192,7 +1205,7 @@ remote_secret() {
 
 local_secret() {
   local name=$1 value=$2 path
-  path=$RUN_DIR/$name
+  path=$SECRETS/$name
   rm -f -- "$path"
   (
     umask 077
@@ -2132,6 +2145,7 @@ cmd_down() {
     container_stop "$role"
   done
   remote_secrets_remove
+  rm -rf -- "$SECRETS" "$RUN_DIR/secrets"
   note "down done: every container of run $RUN is stopped and the run's credential files are gone from the $LOAD_VM VM. The machines and the Cloud SQL instance are left as they are: dispatch://INFRA-1051's merge removes them."
 }
 

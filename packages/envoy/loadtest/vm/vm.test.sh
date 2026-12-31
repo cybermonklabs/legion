@@ -51,6 +51,10 @@ export LOADTEST_VM_ROOT=$tmp/root
 
 cleanup() {
   pkill -f "$tmp/" 2>/dev/null || true
+  local kept
+  for kept in "$tmp"/root/*/secrets; do
+    [ ! -f "$kept" ] || "$REAL_RM" -rf -- "$(<"$kept")"
+  done
   "$REAL_RM" -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -71,8 +75,8 @@ printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
 cat >>"$bin/ssh-keygen" <<'EOF'
 set -eu
 if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
-      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
-  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+      $6 != -C || -z $7 || $8 != -f || $9 != "$(cat "$LOADTEST_VM_ROOT/$7/secrets")/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the private directory of the run\n' >&2
   exit 2
 fi
 (umask 177; printf 'private fixture for %s\n' "$7" >"$9")
@@ -85,8 +89,8 @@ cat >>"$bin/ssh-keygen" <<'EOF'
 # without depending on an OpenSSH installation on the worker.
 set -eu
 if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
-      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
-  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+      $6 != -C || -z $7 || $8 != -f || $9 != "$(cat "$LOADTEST_VM_ROOT/$7/secrets")/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the private directory of the run\n' >&2
   exit 2
 fi
 (umask 177; printf 'private fixture for %s\n' "$7" >"$9")
@@ -778,6 +782,7 @@ run_vm() {
 }
 
 run_dir() { printf '%s/%s\n' "$LOADTEST_VM_ROOT" "$(cat "$LOADTEST_VM_ROOT/current")"; }
+secrets_dir() { cat "$(run_dir)/secrets"; }
 
 grep_first() {
   local out
@@ -938,9 +943,9 @@ esac
 [ -f "$identity" ] || fail "the tunnel names the identity $identity and no such file is on the load machine"
 [ "$(stat -c %a "$identity")" = 600 ] ||
   fail "the tunnel's identity on the load machine is mode $(stat -c %a "$identity"), not 600"
-cmp -s "$(run_dir)/oslogin" "$identity" ||
-  fail "the identity the tunnel names is not the run's own OS Login private key ($(wc -c <"$identity") bytes there, $(wc -c <"$(run_dir)/oslogin") here)"
-grep -v '^$' "$(run_dir)/oslogin" >"$tmp/key-lines"
+cmp -s "$(secrets_dir)/oslogin" "$identity" ||
+  fail "the identity the tunnel names is not the run's own OS Login private key ($(wc -c <"$identity") bytes there, $(wc -c <"$(secrets_dir)/oslogin") here)"
+grep -v '^$' "$(secrets_dir)/oslogin" >"$tmp/key-lines"
 key_hit=$(grep_first -nFf "$tmp/key-lines" "$fake/ssh.log")
 [ -z "$key_hit" ] ||
   fail "a line of the run's OS Login key reached a command line (ssh.log line ${key_hit%%:*})"
@@ -955,8 +960,10 @@ tunnel_at=$(line_at '^tunnel	')
   fail "the tunnel's ssh does not take the host key into the run's own known_hosts on the load machine under accept-new: $tunnel_argv"
 [[ $tunnel_argv == *"StrictHostKeyChecking=no"* || $tunnel_argv == *"UserKnownHostsFile=/dev/null"* ]] &&
   fail "the tunnel's ssh turns host-key checking off rather than trusting the run's own known_hosts: $tunnel_argv"
+private=$(secrets_dir)
 run_vm down --config "$config"
 ((RC == 0)) || fail "down failed after the tunnel identity case: see the output above"
+[ ! -e "$private" ] || fail "down left the run's private directory on this pod: $private"
 [ ! -e "$identity" ] ||
   fail "down left the run's OS Login private key on the load machine: $identity"
 [ ! -e "$run_secrets" ] ||
@@ -970,8 +977,9 @@ reset_fake
 run_vm up --config "$config"
 ((RC == 0)) || fail "up failed before the OS Login cases: see the output above"
 
-key=$(run_dir)/oslogin
-[ -f "$key" ] && [ -f "$key.pub" ] || fail "up made no keypair in the run directory"
+key=$(secrets_dir)/oslogin
+[[ $key == /dev/shm/* ]] || fail "the run's private directory is not in memory: ${key%/*}"
+[ -f "$key" ] && [ -f "$key.pub" ] || fail "up made no keypair in the run's private directory"
 [ "$(stat -c %a "$key")" = 600 ] || fail "the run's private key is mode $(stat -c %a "$key"), not 600"
 grep -q -- "-F /dev/null -i $key .* $app_target " "$fake/ssh.log" ||
   fail "up's ssh does not run as the OS Login user with the run's own key: $(head -n1 "$fake/ssh.log")"
@@ -1124,6 +1132,8 @@ calls=$(grep -c . "$fake/psql.argv" || true)
 [ "$(awk '$2 != 600' "$fake/psql.passfile" | wc -l)" = 0 ] ||
   fail "a psql call read a passfile that is not mode 600: $(awk '$2 != 600' "$fake/psql.passfile" | head -n1)"
 passfile=$(awk 'NR == 1 {print $1}' "$fake/psql.passfile")
+[[ $passfile == "$(secrets_dir)"/* ]] ||
+  fail "psql read the passfile $passfile, which is not in the run's private directory on this pod"
 [ ! -e "$passfile" ] || fail "the passfile $passfile is still on this pod after the call that read it"
 pass "psql takes the instance's password from a passfile of mode 600, written for the call and removed with it"
 
@@ -1142,8 +1152,8 @@ pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
 while IFS=$'\t' read -r phase flag want; do
   IFS=$'\t' read -r path mode content < <(credential_read "$phase" "$flag") || true
   [ -n "${path:-}" ] || fail "the seed's $phase phase was given no $flag: $(grep -m1 -- "$phase" "$fake/loadgen.log")"
-  [[ $path == "$(run_dir)"/* ]] ||
-    fail "$phase read $flag from $path, which is not under the run's own directory on this pod"
+  [[ $path == "$(secrets_dir)"/* ]] ||
+    fail "$phase read $flag from $path, which is not in the run's private directory on this pod"
   [ "$content" = "$want" ] || fail "$phase's $flag held '$content', not the deployment file's own value"
   [ "$mode" = 600 ] || fail "$phase's $flag ($path) is mode $mode, not 600"
   [ ! -e "$path" ] || fail "$path is still on this pod after the seed that wrote it"
@@ -1153,14 +1163,14 @@ loop-seed-export	-pg-file	$pg_url
 seed-finish	-pg-file	$pg_url
 seed-finish	-token-file	dispatch-secret
 EOF
-pass "the seed's own phases read their credentials from files of mode 600 under the run's directory on this pod, each removed when the seed ends"
+pass "the seed's own phases read their credentials from files of mode 600 in the run's private directory on this pod, each removed when the seed ends"
 
 pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
 for collector in pg-statements pg-size; do
   IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
   [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
-  [[ $path == "$(run_dir)"/* ]] ||
-    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
+  [[ $path == "$(secrets_dir)"/* ]] ||
+    fail "$collector read its -pg-file from $path, which is not in the run's private directory on this pod"
   [ "$content" = "$pg_url" ] ||
     fail "$collector's -pg-file held '$content', not the step database's own URL"
   [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
@@ -1168,7 +1178,7 @@ for collector in pg-statements pg-size; do
 done
 ! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
   fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
-pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
+pass "both collectors read the step database over a file of mode 600 in the run's private directory on this pod, which the step removes when it ends"
 
 rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
 : >"$fake/loadgen.log"

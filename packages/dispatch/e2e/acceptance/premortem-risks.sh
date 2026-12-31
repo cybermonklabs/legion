@@ -29,7 +29,6 @@ readonly standard='ISO 8601-1:2019, Date and time — Representations for inform
 readonly reference='ISO 8601-1:2019 §5.4.2 “Extended format” – pp. 21–22, https://www.iso.org/standard/70907.html'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 keys=()
