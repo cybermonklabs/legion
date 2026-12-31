@@ -269,11 +269,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
+  That list lacks a topic whose subscription still runs in Oh My Pi, so there the removal leaves such a topic in the session itself (`takeOut` in `packages/pi-envoy/extensions/envoy.ts`).
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
   An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since each registration of `<topic>.>` lists both there.
+  The removal by a `task` subagent of Oh My Pi names only the topics that the subagent still followed.
 
 - `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
   `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.

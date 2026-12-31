@@ -9862,12 +9862,9 @@ function installSubagentRelays(
       );
     },
     unsubscribe(target, named, saves) {
-      const topics =
-        named === undefined ? [...target.topics.keys()] : expandSubscriptionTopics(named);
-      const ended = () => (named === undefined ? topics : endedOfSubagent(target, named));
       return inTopicTurns(
-        topics,
-        () => removeSubagentTopics(target, ended(), saves),
+        expandSubscriptionTopics(named),
+        () => removeSubagentTopics(target, endedOfSubagent(target, named), saves),
         sharedInterestTurns,
         saves
       );
@@ -11066,7 +11063,7 @@ function installEnvoyToolExecute(
               throw new Error("no parent Envoy relay was found");
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
-              named,
+              named ?? [...subagentTopicTarget.topics.keys()],
               saves
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
