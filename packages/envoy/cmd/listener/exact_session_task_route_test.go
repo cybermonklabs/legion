@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -392,4 +394,37 @@ func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *tes
 	if again, found := storedTaskMessage(t, rig, lapsed.caller.Session); !found || again.Sequence != stored.Sequence {
 		t.Fatalf("after the check the stream holds %v for %s, want only the message at sequence %d", again, lapsed.caller.Session, stored.Sequence)
 	}
+}
+
+// A recipient that is not live but whose registration stands gets the task as a stored message, as the
+// send route stores a message for it. A recipient whose registration is gone is still refused.
+func TestExactSessionTaskReachesARecipientThatIsNotLiveAsAMessage(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	quiet := rig.registerTaskRecipient(t, true, "BETA")
+	stopped := rig.registerTaskRecipient(t, true, "BETA")
+	if err := rig.deps.sessions.Delete(testwait.Context(t), stopped.caller.Session); err != nil {
+		t.Fatalf("stop %s: %v", stopped.caller.Session, err)
+	}
+	rig.harness.sessionClock.Advance(session.LiveWindow + time.Second)
+	if _, state := rig.deps.sessions.Lookup(quiet.caller.Session); state != session.Unresponsive {
+		t.Fatalf("%s reads %s past its live window, want unresponsive: the case below would prove nothing", quiet.caller.Session, state)
+	}
+	sender := taskSender("BETA")
+	const message = "Pick up the handover notes."
+	requireMessageReceipt(t, "the sender's answer for the recipient that is not live",
+		rig.call(t, sender, listenerwire.TaskSendPath, taskBody(sender, quiet.caller.Session, "not-live", message)), quiet.caller.Session)
+	stored, found := storedTaskMessage(t, rig, quiet.caller.Session)
+	if !found || !bytes.Contains(stored.Data, []byte(message)) || !bytes.Contains(stored.Data, []byte(`"dispatch_deliberate":true`)) {
+		t.Fatalf("the stream holds %v for the recipient that is not live, want the task's text as a deliberate message", stored)
+	}
+	select {
+	case wake := <-quiet.wakes:
+		t.Fatalf("the recipient that is not live got a native task wake for %s", wake)
+	default:
+	}
+	gone := rig.call(t, sender, listenerwire.TaskSendPath, taskBody(sender, stopped.caller.Session, "gone", message))
+	if gone.Code != http.StatusNotFound || !bytes.Contains(gone.Body.Bytes(), []byte("no live recipient for this exact-session task")) {
+		t.Fatalf("the task to a recipient whose registration is gone: HTTP %d %s, want 404", gone.Code, gone.Body)
+	}
+	requireNoStoredTaskMessage(t, rig, "the task to the recipient whose registration is gone", stopped.caller.Session)
 }
