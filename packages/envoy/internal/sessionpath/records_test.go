@@ -21,7 +21,8 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	put := func(changes ...func(*native.Transfer)) func(string) {
 		return func(sessionID string) { h.putRecord(sessionID, changes...) }
 	}
-	old, notOld, notKnown := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}, sessionpath.Answer{}
+	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}
+	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
 	noPlace, deleted := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}, sessionpath.Answer{Side: sessionpath.NotOld, Delete: true}
 	for sessionID, row := range map[string]struct {
 		put  func(sessionID string)
@@ -38,10 +39,10 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_back_no_place":     {put(closed, went(native.SideLegacy, morning)), noPlace},
 		"ses_given_up":          {put(closed, kept), old},
 		"ses_given_up_no_place": {put(closed), noPlace},
-		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), notKnown},
-		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, notKnown},
-		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, notKnown},
-		"ses_not_returned":      {func(sessionID string) { h.damage(h.putRecord(sessionID)) }, notKnown},
+		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
+		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},
+		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, unread},
+		"ses_not_returned":      {func(sessionID string) { h.damage(h.putRecord(sessionID)) }, unread},
 		"ses_deleted_key": {func(sessionID string) {
 			h.putRecord(sessionID)
 			h.deleteKey(sessionID)

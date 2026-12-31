@@ -305,6 +305,44 @@ func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {
 	h.sides(map[string]sessionpath.Side{session: sessionpath.Old})
 }
 
+func TestNoAnswerEndsWithTimeWhileTheSideIsNotKnown(t *testing.T) {
+	sessions := []string{"ses_never", "ses_read_open", "ses_given_up"}
+	for name, begin := range map[string]func(h *hub){
+		"each read fails": func(h *hub) { h.fails(down) },
+		"the records say unknown": func(h *hub) {
+			for _, sessionID := range sessions {
+				h.put(sessionID, encoded(h.t, native.Transfer{State: native.TransferUnknown, SessionID: sessionID}))
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_given_up", closed, kept)
+			h.run()
+			h.putRecord("ses_read_open")
+			h.Ask(h.ctx, "ses_read_open", nil)
+			begin(h)
+			h.look()
+			answers := func() map[string][]sessionpath.Answer {
+				all := map[string][]sessionpath.Answer{}
+				for _, sessionID := range sessions {
+					for _, told := range []*sessionpath.Told{nil, noToken, path("none"), moved("legacy", 0), moved("legacy", 2)} {
+						all[sessionID] = append(all[sessionID], h.Ask(h.ctx, sessionID, told), h.Last(sessionID, told))
+					}
+				}
+				return all
+			}
+			before := answers()
+			for _, withRecord := range sessions[1:] {
+				require.NotEqual(t, sessionpath.Old, h.Ask(h.ctx, withRecord, moved("legacy", 0)).Side, withRecord)
+			}
+			h.lookAfter(25 * time.Hour)
+			require.Equal(t, before, answers())
+		})
+	}
+}
+
 func (h *hub) lookNow() *sessionpath.Look {
 	h.t.Helper()
 	look := h.LookNow()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -26,8 +27,8 @@ const (
 )
 
 // Standing reads the session's consumer as it stands and changes nothing. serves says whether its filter
-// is the one of subjects. A relay may pull from it, and gets a message that awaits an acknowledgement
-// again only once the consumer's ack wait has passed.
+// covers subjects. A relay may pull from it, and gets a message that awaits an acknowledgement again only
+// once the consumer's ack wait has passed.
 func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subjects []string) (start SessionConsumerStart, serves bool, err error) {
 	info, err := s.Info(ctx, sessionID)
 	if err != nil {
@@ -46,7 +47,7 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
 	}.withPrior(info)
-	return start, s.filtersOn(info.Config, filters), nil
+	return start, covers(info.Config, filters), nil
 }
 
 func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]string, error) {
@@ -57,9 +58,14 @@ func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]str
 	return filters, err
 }
 
-func (s *SessionConsumers) filtersOn(config jetstream.ConsumerConfig, filters []string) bool {
-	next, _ := s.updated(config, filters)
-	return next.FilterSubject == config.FilterSubject && slices.Equal(next.FilterSubjects, config.FilterSubjects)
+func covers(config jetstream.ConsumerConfig, filters []string) bool {
+	var stands [][]string
+	for _, filter := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
+		stands = append(stands, strings.Split(filter, "."))
+	}
+	return !slices.ContainsFunc(filters, func(filter string) bool {
+		return !subjectCoveredByFilters(strings.Split(filter, "."), stands)
+	})
 }
 
 // NoteStart writes the start that only this process holds for the session's next consumer, kept or the one
@@ -94,8 +100,9 @@ func (s *SessionConsumers) HoldsStart(sessionID string) bool {
 	return holds
 }
 
-// DeleteHandedOver deletes the consumer of a session whose place the record of its move holds. It writes
-// no note of the place.
+// DeleteHandedOver deletes the consumer of a session whose place the record of its move holds. With a
+// fixed name it writes no note of the place. A consumer that is named anew at each create leaves the
+// note that every delete of it leaves.
 func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID string) (deleted bool, err error) {
 	if s.fresh != nil {
 		answer, err := s.freshDelete(ctx, sessionID, nil)

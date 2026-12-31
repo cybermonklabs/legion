@@ -31,8 +31,12 @@ const (
 
 var (
 	errServedElsewhere = errors.New("the session is not on the path that this listener serves")
-	errSideNotKnown    = errors.New("which path serves the session is not known now")
+	errNothingStands   = errors.New("no consumer stands that serves the registration as it is")
 )
+
+type sideNotKnownError struct{ lack sessionpath.Lack }
+
+func (e *sideNotKnownError) Error() string { return e.lack.String() }
 
 type sessionAsked struct {
 	told        sessionpath.Told
@@ -131,6 +135,9 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 		return bus.SessionConsumerStart{}, nil, errServedElsewhere
 	case sessionpath.NotKnown:
 		start, err := m.standing(ctx, d, sessionID, topics, filter)
+		if errors.Is(err, errNothingStands) {
+			err = &sideNotKnownError{lack: side.Lack}
+		}
 		return start, nil, err
 	}
 	unplaced := bus.AtOwnStart
@@ -140,21 +147,25 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	case side.Unread && asked.knownBefore:
 		unplaced = bus.NotCreated
 	}
-	return m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, kept, wasStopped, unplaced)
+	start, create, err := m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, kept, wasStopped, unplaced)
+	if errors.Is(err, bus.ErrPlaceUnknown) {
+		err = &sideNotKnownError{lack: sessionpath.LacksRead}
+	}
+	return start, create, err
 }
 
 func (m *sessionDelivery) standing(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string) (bus.SessionConsumerStart, error) {
 	if d == nil {
-		return bus.SessionConsumerStart{}, errSideNotKnown
+		return bus.SessionConsumerStart{}, errNothingStands
 	}
 	entry, state := d.sessions.Lookup(sessionID)
 	row, _, found := d.registry.CachedWithRevision(sessionID)
-	if state != session.Live || entry.Delivery != session.DeliveryConsumer || !found || row.Stopped || !sameTopics(row, topics) {
-		return bus.SessionConsumerStart{}, errSideNotKnown
+	if state == session.Gone || entry.Delivery != session.DeliveryConsumer || !found || row.Stopped || !sameTopics(row, topics) {
+		return bus.SessionConsumerStart{}, errNothingStands
 	}
 	start, serves, err := m.consumers.Standing(ctx, sessionID, filter)
 	if errors.Is(err, bus.ErrSessionConsumerNotFound) || err == nil && !serves {
-		return bus.SessionConsumerStart{}, errSideNotKnown
+		return bus.SessionConsumerStart{}, errNothingStands
 	}
 	return start, err
 }
@@ -167,6 +178,7 @@ func sameTopics(row store.Interest, topics []string) bool {
 }
 
 func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal {
+	var notKnown *sideNotKnownError
 	switch {
 	case errors.Is(err, errServedElsewhere) && asked.install != "":
 		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusedPathTooOld}
@@ -176,10 +188,10 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 			Error:  fmt.Sprintf("%s moves to another path, or is on one, and this listener does not serve it there: try again", sessionID),
 			Reason: refusedPathElsewhere,
 		}
-	case errors.Is(err, errSideNotKnown), errors.Is(err, bus.ErrPlaceUnknown):
+	case errors.As(err, &notKnown):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
-			Error:  fmt.Sprintf("the record of the moves of %s cannot be read now, so this listener makes nothing new for it: try again", sessionID),
+			Error:  fmt.Sprintf("%s, so this listener makes nothing new for %s: try again", notKnown.lack, sessionID),
 			Reason: refusedPathUnknown,
 		}
 	}

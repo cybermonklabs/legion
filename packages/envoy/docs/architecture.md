@@ -513,7 +513,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `repositories_unknown` | 503 | An edge listener's read of its projects' repositories gave no whole answer |
 | `registration_repair_failed` | 503 | A registration could not hold the session's stored interests to the private rule |
 | `consumer_error`, `no_grant`, `consumer_limit` | 503 | The registration's session consumer could not be made, as the registration refusal of that name says |
-| `path_elsewhere`, `path_unknown` | 503 | The session moves to another path or is on one, or the record of its moves cannot be read, as the registration refusal of that name says |
+| `path_elsewhere`, `path_unknown` | 503 | The session moves to another path or is on one, or which path serves it is not known now, as the registration refusal of that name says |
 | `registration_lock_held` | 503 | Another registration of the same session held the listener's lock on it until this request's wait ended; the bus was not asked |
 | `known_record_unreadable` | 503 | The session's known-session record could not be read or cleared before the registration |
 | `answer_unrecorded` | 503 | The registration's known-session record was not written, because a record was written since its admission or the store refused the write, so the record may name another principal |
@@ -1994,7 +1994,8 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again.
 
-- `path_unknown` (`sessionDelivery.consumerFor`): the record of the session's moves cannot be read, and the registration asks for something that does not stand yet, answered 503.
+- `path_unknown` (`sessionDelivery.consumerFor`): which path serves the session is not known now, and the registration asks for something that does not stand yet, answered 503.
+  The message names what is missing: the record of the session's moves cannot be read or says unknown, no record names a move that the sign-in service has counted, or that service does not say the path.
 
 - `registry_unavailable` (`subscribeHandler`): the write of the session's entry failed, answered 503; fault-only
 

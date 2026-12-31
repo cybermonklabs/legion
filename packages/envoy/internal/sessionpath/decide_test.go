@@ -175,3 +175,24 @@ func TestNotTheOldSideStaysWhileNothingElseIsKnown(t *testing.T) {
 	gaveUp := sessionpath.Read{Found: sessionpath.Recorded, Kept: true}
 	require.Equal(t, sessionpath.Old, sessionpath.Decide(gaveUp, nil, sessionpath.Seen{Last: sessionpath.NotOld, Record: true}))
 }
+
+func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_given_up", closed, kept)
+	for _, c := range []struct {
+		session string
+		told    *sessionpath.Told
+		lacks   sessionpath.Lack
+	}{
+		{"ses_none", path("unknown"), sessionpath.LacksPath},
+		{"ses_none", tryAgain(moved("none", 0)), sessionpath.LacksPath},
+		{"ses_none", moved("unknown", 2), sessionpath.LacksPath},
+		{"ses_none", moved("legacy", 2), sessionpath.LacksMove},
+		{"ses_given_up", moved("legacy", 2), sessionpath.LacksMove},
+	} {
+		require.Equal(t, sessionpath.Answer{Lack: c.lacks}, h.Ask(h.ctx, c.session, c.told), "%s told %+v", c.session, *c.told)
+	}
+	h.fails(down)
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
+}

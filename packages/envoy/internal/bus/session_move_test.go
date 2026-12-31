@@ -122,6 +122,7 @@ func TestStandingAnswersTheConsumerAndChangesNothing(t *testing.T) {
 	const session = "ses_move_standing"
 	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
 		ctx := testwait.Context(t)
+		const slack, github = "notifications.slack.C1", "notifications.github.example.app.pull.7"
 		own := []string{contracts.LegacyAgentSubject(session)}
 		if _, _, err := consumers.Standing(ctx, session, own); !errors.Is(err, ErrSessionConsumerNotFound) {
 			t.Fatalf("Standing of a session without a consumer = %v, want %v", err, ErrSessionConsumerNotFound)
@@ -130,11 +131,14 @@ func TestStandingAnswersTheConsumerAndChangesNothing(t *testing.T) {
 		if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := consumers.Ensure(ctx, session, []string{own[0], slack}, 0); err != nil {
+			t.Fatal(err)
+		}
 		before := consumerInfo(t, consumers, session)
 		for _, c := range []struct {
 			subjects []string
 			serves   bool
-		}{{own, true}, {[]string{own[0], "notifications.slack.C1"}, false}} {
+		}{{own, true}, {[]string{own[0], slack}, true}, {[]string{own[0], github}, false}} {
 			start, serves, err := consumers.Standing(ctx, session, c.subjects)
 			if err != nil {
 				t.Fatal(err)

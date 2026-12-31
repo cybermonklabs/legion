@@ -1789,7 +1789,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
+		requestLeft, unfollowed := run.requestLeft, run.unfollowed
 		publish = m.restarted(run, at, start, filter)
+		if side == sessionpath.NotKnown {
+			run.requestLeft, run.unfollowed = requestLeft, unfollowed
+		}
 	}
 	unlock()
 	if err == nil && settleLost != nil {

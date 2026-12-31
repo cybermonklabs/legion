@@ -234,8 +234,9 @@ const (
 	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
 	// nothing and stops what it ran for it.
 	CodePathElsewhere = "path_elsewhere"
-	// CodePathUnknown: the record of the session's moves cannot be read now, so the listener keeps what
-	// stands for the session and makes nothing new.
+	// CodePathUnknown: which path serves the session is not known now, so the listener keeps what stands
+	// for the session and makes nothing new. The message says whether the record of the session's moves
+	// or the sign-in service's answer is missing.
 	CodePathUnknown = "path_unknown"
 )
 

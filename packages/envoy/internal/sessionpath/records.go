@@ -27,12 +27,13 @@ const (
 // Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
 // session never moved, and not from a record. NoPlace says that the last move ended on the old side and
 // that nobody knows the session's place. Delete says that the session's open record permits the delete
-// of the old consumer.
+// of the old consumer. Lack says what is missing where Side is NotKnown.
 type Answer struct {
 	Side    Side
 	Unread  bool
 	NoPlace bool
 	Delete  bool
+	Lack    Lack
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -157,12 +158,16 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	} else {
 		delete(r.sessions, sessionID)
 	}
-	return Answer{
+	answer := Answer{
 		Side:    side,
 		Unread:  side == Old && read.Found != NoRecord && read.Found != Recorded,
 		NoPlace: side == Old && read.Found == Recorded && !read.Kept,
 		Delete:  read.Delete,
 	}
+	if side == NotKnown {
+		answer.Lack = lack(read, told, seen)
+	}
+	return answer
 }
 
 func (r *Records) take(sessionID string, got found) {

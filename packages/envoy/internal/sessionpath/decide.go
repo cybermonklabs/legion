@@ -18,6 +18,33 @@ const (
 	NotOld
 )
 
+// Lack is what an answer of NotKnown lacks.
+type Lack int
+
+const (
+	// LacksRead is a record that cannot be read.
+	LacksRead Lack = iota
+	// LacksSide is a record whose state is unknown.
+	LacksSide
+	// LacksMove is a record of the move that the sign-in service has counted.
+	LacksMove
+	// LacksPath is the sign-in service's word on the session's path.
+	LacksPath
+)
+
+// String names what is missing in words for the session's program and its operator.
+func (l Lack) String() string {
+	switch l {
+	case LacksSide:
+		return "the record of the session's moves says that its path is unknown"
+	case LacksMove:
+		return "the sign-in service says that the session has moved, and no record names that move"
+	case LacksPath:
+		return "the sign-in service does not say now which path serves the session"
+	}
+	return "the record of the session's moves cannot be read now"
+}
+
 const (
 	pathLegacy  = "legacy"
 	pathNative  = "native"
@@ -143,6 +170,19 @@ func withoutAChange(told *Told, seen Seen) Side {
 		return Old
 	}
 	return NotKnown
+}
+
+func lack(read Read, told *Told, seen Seen) Lack {
+	read = read.after(seen)
+	switch {
+	case read.Found == SaysUnknown:
+		return LacksSide
+	case !read.noChange():
+		return LacksRead
+	case told != nil && !told.TryAgain && told.Path != pathUnknown && told.Moved != nil && *told.Moved != 0:
+		return LacksMove
+	}
+	return LacksPath
 }
 
 func neverMoved(told *Told, seen Seen) bool {
