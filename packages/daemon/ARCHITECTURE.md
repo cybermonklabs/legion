@@ -56,14 +56,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
-  The daemon refuses such a file.
-  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  A report without an answer goes to the daemon in the middle of the turn too, one to two minutes after it was saved.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
+  A saved file that cannot be read holds an end back until the daemon has refused the file.
+  When no agent runs, the launcher itself sends the saved reports and the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, unless another report of that attempt counts by then, and the agent hears of a refusal that its command did not get in a turn of its own.
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
+  The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.

@@ -474,6 +474,25 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			wait: replacementReady,
 		},
 		{
+			name: "the end of that turn, which the launcher sends with no agent running, ends that hold",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					stoppedProcess(reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{})),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := exitedOwing(group[0])
+				ended := turnEnd(group[0].Generation, "ses-1", "turn-1", 1)
+				if err := runs.TurnEnded(context.Background(), group[0].Token, podUpdatePod, ended); err != nil {
+					panic(err)
+				}
+				return runs
+			},
+			now:  later,
+			wait: replacementReady,
+		},
+		{
 			name: "the next run of that claim ends that hold, and its launcher's state says what it owes",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
