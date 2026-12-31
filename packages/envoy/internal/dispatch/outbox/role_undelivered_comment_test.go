@@ -81,14 +81,20 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 	return outcome
 }
 
+type endsRecorder struct {
+	rolesend.UndeliveredWriter
+	ends []rolesend.End
+}
+
+func (r *endsRecorder) Queue(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	r.ends = append(r.ends, end)
+	return r.UndeliveredWriter.Queue(ctx, tx, end)
+}
+
 func capturedEnds(deps *Deps) *[]rolesend.End {
-	ends := new([]rolesend.End)
-	queue := deps.QueueUndelivered
-	deps.QueueUndelivered = func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
-		*ends = append(*ends, end)
-		return queue(ctx, tx, end)
-	}
-	return ends
+	recorder := &endsRecorder{UndeliveredWriter: deps.Undelivered}
+	deps.Undelivered = recorder
+	return &recorder.ends
 }
 
 var senderIsTold = map[rolesend.Arrival][]string{
