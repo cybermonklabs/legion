@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-// TestAChangedRoleTextReachesARunningConversation runs each real agent program behind its real adapter against a
-// model that only keeps what the program asks: a release changes the text of a role, and the next start goes on
-// in the same conversation, before and after a compaction. A program asks another model for the conversation's
-// title, and that request has no role text. Each program is skipped without the variable that names its adapter
-// (TestOwnTurnsOnCodex).
+// TestAChangedRoleTextReachesARunningConversation runs each real agent program, behind its real adapter where it
+// has one, against a model that only keeps what the program asks: a release changes the text of a role, and the
+// next start goes on in the same conversation, before and after a compaction. A program asks another model for
+// the conversation's title, and that request has no role text. Each program is skipped without the variable that
+// names its adapter or, for Oh My Pi, its program (TestOwnTurnsOnCodex).
 func TestAChangedRoleTextReachesARunningConversation(t *testing.T) {
 	for name, tc := range map[string]struct {
 		adapter, model string
@@ -25,6 +25,7 @@ func TestAChangedRoleTextReachesARunningConversation(t *testing.T) {
 	}{
 		"Claude_Code": {"LEGION_TEST_CLAUDE_ACP", "claude-opus-5-6", liveClaude},
 		"Codex":       {"LEGION_TEST_CODEX_ACP", "gpt-5.4-nano", liveCodex},
+		"Oh_My_Pi":    {"LEGION_TEST_OMP", "stand-in-model", liveOmp},
 	} {
 		t.Run(name, func(t *testing.T) {
 			install := os.Getenv(tc.adapter)

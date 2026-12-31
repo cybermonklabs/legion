@@ -59,10 +59,7 @@ role-text)
   case $program in
   claude) part=Claude_Code needs=(LEGION_TEST_CLAUDE_ACP) ;;
   codex) part=Codex needs=(LEGION_TEST_CODEX_ACP) ;;
-  *)
-    echo "agent-view.sh: the case role-text has no test for $program" >&2
-    exit 2
-    ;;
+  omp) part=Oh_My_Pi needs=(LEGION_TEST_OMP LEGION_TEST_PG_DSN) ;;
   esac
   ;;
 *)

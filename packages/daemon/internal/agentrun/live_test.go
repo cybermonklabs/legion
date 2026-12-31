@@ -27,15 +27,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The live tests run a real agent program behind its real ACP adapter, with a real model. Each one
-// skips without the variables that name them:
+// The live tests run a real agent program behind its real ACP adapter, or Oh My Pi, which speaks ACP itself,
+// with a real model. Each one skips without the variables that name them:
 //
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
 //	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
 //	LEGION_TEST_CLAUDE_ACP         the directory of an install of @agentclientprotocol/claude-agent-acp
 //	LEGION_TEST_CLAUDE             the program of Claude Code, the one of that install when it is empty
+//	LEGION_TEST_OMP                the program of Oh My Pi
+//	LEGION_TEST_PG_DSN             a PostgreSQL server, where Oh My Pi keeps its conversations
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
 //	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
@@ -429,6 +434,59 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 		Model:       model,
 	}
 	return r.starts(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
+}
+
+// liveOmp runs the program of Oh My Pi, which speaks ACP itself, with its conversations in a database of the
+// server that LEGION_TEST_PG_DSN names, as in a pod. The gateway is its one provider, over Anthropic's messages API,
+// and summary compaction keeps no recent message, so that a compaction of a short conversation shows.
+func liveOmp(t *testing.T, program, gateway, token, model string) *liveRun {
+	t.Helper()
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Skip("LEGION_TEST_PG_DSN names no database server for Oh My Pi's conversations")
+	}
+	_, dsnFile := testdb.DSNFile(t, "legion_agentrun_omp_live")
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ompsessions.CreateTables(context.Background(), conn)
+	_ = conn.Close(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newLiveRun(t)
+	if err := os.MkdirAll(filepath.Join(r.dir, "home", ".omp", "agent"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.writes(t, "home/.omp/agent/models.yml", strings.Join([]string{
+		"providers:",
+		"  gateway:",
+		"    baseUrl: " + strings.TrimSuffix(gateway, "/"),
+		"    api: anthropic-messages",
+		"    apiKey: " + token,
+		"    models:",
+		"      - id: " + model,
+		"        name: the model",
+		"        contextWindow: 128000",
+		"        maxTokens: 8000",
+	}, "\n")+"\n")
+	r.writes(t, "home/.omp/agent/config.yml", "modelRoles:\n  default: gateway/"+model+"\ncompaction:\n  keepRecentTokens: 0\n")
+	r.settings.Environment = append(r.settings.Environment, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
+		ompsessions.DSNFileVariable+"="+dsnFile, "DO_NOT_TRACK=1")
+	version, err := exec.Command(program, "--version").Output()
+	if err != nil {
+		t.Fatalf("ask %s for its version: %v", program, err)
+	}
+	t.Logf("the run's directory: %s, and the program: %s", r.dir, strings.TrimSpace(string(version)))
+	settings := ohmypi.Settings{
+		Program:     []string{program, "acp"},
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       "gateway/" + model,
+	}
+	return r.starts(t, func() (agentrun.Program, error) { return ohmypi.Prepare(settings) })
 }
 
 // open starts the runner, in the conversation of the run before.
