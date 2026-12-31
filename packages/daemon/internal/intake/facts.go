@@ -105,6 +105,8 @@ type DispatchIssue struct {
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
 	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
 
+	RequireCurrentTaskRootHistory bool `json:"-"`
+
 	FoldedCloseSeq int64
 
 	Listed bool

@@ -37,8 +37,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
-	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
-		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+	if e.TaskRootStatusWaitsForHistory(*issue, fact) {
+		if fact.RequireCurrentTaskRootHistory {
+			return intake.Result{}, fmt.Errorf("the status of %s at revision %d needs history starting at its current revision %d",
+				fact.Key, fact.Seq, issue.LastDispatchSeq)
+		}
+		return intake.Result{}, nil
+	}
+	if e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
 	listedMove := fact

@@ -1596,22 +1596,23 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
-// withTaskRootHistory gives issue the history read (intake.TaskRootHistoryRead) that the workflow
-// waits for before it applies the status of a root that has begun work, from a read of the root's
-// event log after its record, where that log proves no verified close and no change of its parent.
-// It reads only in a runtime with no native issue worker (taskIssues): where the worker runs, the
-// worker's own apply path reads the history and makes the root's stop writes, and this path leaves
-// the fact as it was.
 func (w *workflowRuntime) withTaskRootHistory(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
-	if w.taskIssues != nil || recorded == nil || issue.TaskRootHistory != nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
+	if w.taskIssues != nil {
 		return issue, nil
 	}
-	events, err := w.dispatch.EventsAfter(ctx, issue.Key, recorded.LastDispatchSeq)
-	if err != nil {
-		return issue, fmt.Errorf("read the event log of %s after %d from Dispatch for the history of its status at %d: %w",
-			issue.Key, recorded.LastDispatchSeq, issue.Seq, err)
+	issue.RequireCurrentTaskRootHistory = true
+	if recorded == nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
+		return issue, nil
 	}
-	issue.TaskRootHistory = taskRootHistoryIn(*recorded, issue, events)
+	after := recorded.LastDispatchSeq
+	closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, issue.Key, after, issue.Seq)
+	if err != nil {
+		return issue, fmt.Errorf("read %s history after %d through %d: %w", issue.Key, after, issue.Seq, err)
+	}
+	if closed.Event != 0 {
+		return issue, fmt.Errorf("the history of %s through revision %d contains an unapplied verified close", issue.Key, issue.Seq)
+	}
+	issue.TaskRootHistory = &intake.TaskRootHistoryRead{After: after, Through: issue.Seq}
 	return issue, nil
 }
 

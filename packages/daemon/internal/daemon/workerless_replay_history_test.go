@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -109,5 +110,34 @@ func TestAWorkerlessReplayLeavesItsGiveUpOpenWithoutCurrentRootHistory(t *testin
 			rig.replay(t, given)
 			stoppedRoot(t, "the replay with current complete history", viewOf(t, rig.w.pool, reconcileRunning))
 		})
+	}
+}
+
+func TestAWorkerlessListingDoesNotReadmitOnAnOldTodo(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	todo := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) {
+		summary.Status = "todo"
+	})
+	renamed := rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The widget has a new title"
+	})
+	recorded := readIssue(t, rig.w.pool, reconcileRunning)
+	if recorded == nil {
+		t.Fatal("the rig seeded no running root")
+	}
+	recorded.Phase, recorded.DispatchStatus, recorded.LastDispatchSeq = phase.Verifying, "todo", todo.Seq
+	if recorded.Readmittable() {
+		t.Fatalf("the fixture has an earlier run available to readmit: %+v", recorded)
+	}
+
+	_, proof, err := rig.w.listingProof(t.Context(), recorded, intake.DispatchIssue{
+		Key: reconcileRunning, Seq: renamed.Seq, Status: "todo", HandedOver: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof.history == nil || proof.history.After != todo.Seq || proof.history.Through != renamed.Seq || proof.move != 0 {
+		t.Fatalf("a retitle after the recorded Todo gave proof %+v; want exact history over the retitle and no new Todo", proof)
 	}
 }

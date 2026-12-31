@@ -64,12 +64,6 @@ type todoProof struct {
 	history *intake.TaskRootHistoryRead
 }
 
-// listingProof is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
-// applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
-// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
-// event log up to the listing shows no such move, and, in a runtime with no native issue worker
-// (taskIssues), the history read (TaskRootHistory) that the event log it read proves for a root
-// that has begun work; the task admission attaches its own.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
@@ -110,6 +104,10 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	if !listingReadmits(*recorded, listed) {
 		return change, todoProof{history: listed.TaskRootHistory}, nil
 	}
+	if w.taskIssues == nil && !recorded.Readmittable() && admit.NativeOrdinaryRootAdmission(*recorded, listed) &&
+		(change == nil || change.Seq <= recorded.LastDispatchSeq) {
+		return change, todoProof{history: listed.TaskRootHistory}, nil
+	}
 	if change == nil && (!read || recorded.DispatchStatus == "todo") {
 		after := recorded.LastDispatchSeq
 		if recorded.DispatchStatus == "todo" {
@@ -124,10 +122,6 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	return change, todo, err
 }
 
-// taskRootHistoryIn is the history read (intake.TaskRootHistoryRead) that events, read from the
-// event log of recorded, prove for fact: from the record through the fact they hold every
-// revision, no verified close of the root and no change of its parent. It is nil where the record
-// needs no such read or the events prove less.
 func taskRootHistoryIn(recorded record.Issue, fact intake.DispatchIssue, events []json.RawMessage) *intake.TaskRootHistoryRead {
 	if !recorded.TaskRootNeedsHistory(fact.Seq) {
 		return nil
