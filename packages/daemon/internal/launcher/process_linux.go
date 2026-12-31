@@ -301,6 +301,11 @@ func (m *manager) endSpaces(spaces ...*roleSpace) error {
 		return left, errors.Join(unheld, err)
 	})
 	if err != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, space := range spaces {
+			m.letGoLocked(space)
+		}
 		return err
 	}
 	m.mu.Lock()
