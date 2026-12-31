@@ -237,8 +237,8 @@ func rowUnder(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, strin
 	t.Helper()
 	row := record.OutboxRow{ID: id}
 	var kept *string
-	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error from outbox where id = $1", id).
-		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept)
+	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error, first_publish from outbox where id = $1", id).
+		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept, &row.FirstPublish)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, "", false
 	}
