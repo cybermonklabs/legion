@@ -93,8 +93,11 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 }
 
 func asksAgents(event model.Event) bool {
-	return event.Type == "ask.opened" && event.Actor.Kind == "user" &&
-		payloadString(event.Payload, "under") != "" && payloadString(event.Payload, "asked_of") == ""
+	if event.Type != model.AskOpened.Type() || event.Actor.Kind != "user" {
+		return false
+	}
+	opened, err := model.AskOpened.Payload(event)
+	return err == nil && opened.Under != "" && textOf(opened.AskedOf) == ""
 }
 
 type recipientFilter struct {

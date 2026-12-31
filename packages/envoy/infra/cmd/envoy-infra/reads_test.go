@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -38,18 +37,12 @@ func noStack(t *testing.T) barrierread.Opener {
 
 type fakeStack struct {
 	authConf  []byte
-	reads     []string
 	readUntil time.Time
 }
 
-func (f *fakeStack) AuthConf(ctx context.Context, ns, name string) ([]byte, error) {
+func (f *fakeStack) StatefulSet(ctx context.Context, ns, name string) (barrierread.StatefulSet, error) {
 	f.readUntil, _ = ctx.Deadline()
-	f.reads = append(f.reads, "configmap "+ns+"/"+name)
-	return f.authConf, nil
-}
-func (f *fakeStack) StatefulSet(_ context.Context, ns, name string) (barrierread.StatefulSet, error) {
-	f.reads = append(f.reads, "statefulset "+ns+"/"+name)
-	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update"}, nil
+	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update", File: hubfile.File{ConfigMap: "hub-config", AuthConf: string(f.authConf)}}, nil
 }
 func (f *fakeStack) ControllerRevision(_ context.Context, _, _ string) (barrierread.ControllerRevision, error) {
 	d, err := core.DenyRenderDigestOf(f.authConf)
@@ -83,7 +76,7 @@ func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) 
 
 func readArgs(t *testing.T, name string, fixture *censusfixturetest.Fixture) []string {
 	t.Helper()
-	args := []string{name, "--namespace", "hub", "--statefulset", "hub", "--configmap", "hub-config", "--kubeconfig", fixture.KubeconfigFile, "--census-namespace", "census", "--broker-url", fixture.BrokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", fixture.ReaderServiceAccount, "--broker-audience", fixture.BrokerAudience}
+	args := []string{name, "--namespace", "hub", "--statefulset", "hub", "--kubeconfig", fixture.KubeconfigFile, "--census-namespace", "census", "--broker-url", fixture.BrokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", fixture.ReaderServiceAccount, "--broker-audience", fixture.BrokerAudience}
 	if name == "step-read" {
 		path := filepath.Join(t.TempDir(), "auth.conf")
 		require.NoError(t, os.WriteFile(path, []byte(readsAuthorization(t, natslayout.StepFirstHold)), 0600))
@@ -170,13 +163,13 @@ func testReadCommand(t *testing.T, name string) {
 			require.Contains(t, diagnostic.String(), row.subject)
 		}
 	}
-	for _, flag := range []string{"--namespace", "--statefulset", "--configmap", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"} {
+	for _, flag := range []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"} {
 		without := slices.Clone(args)
 		i := slices.Index(without, flag)
 		without = slices.Delete(without, i, i+2)
 		require.Equal(t, 2, run(t.Context(), without, &bytes.Buffer{}, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t)), flag)
 	}
-	for _, bad := range [][]string{{"--auth-floor", "canary"}, {"--auth-deployment", "canary"}, {"--context", "canary"}, {"--kubectl", "canary"}, {"--reading", "canary"}, {"--rule", ""}} {
+	for _, bad := range [][]string{{"--configmap", "canary"}, {"--auth-floor", "canary"}, {"--auth-deployment", "canary"}, {"--context", "canary"}, {"--kubectl", "canary"}, {"--reading", "canary"}, {"--rule", ""}} {
 		var stderr bytes.Buffer
 		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), bad...), &bytes.Buffer{}, &stderr, noStore(t), noHub(t), noStack(t)))
 		require.NotContains(t, stderr.String(), "canary")
@@ -211,13 +204,13 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 				var answer any
 				switch r.URL.Path {
 				case "/api/v1/namespaces/hub/configmaps/hub-config":
-					answer = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "hub-config"}, "data": map[string]string{"auth.conf": auth}}
+					answer = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "hub-config"}, "data": map[string]string{"auth.conf": auth, "nats.conf": "include ./auth.conf\n"}}
 				case "/apis/apps/v1/namespaces/hub/controllerrevisions/hub-update":
 					answer = map[string]any{"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": map[string]string{"name": "hub-update"}, "data": map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{core.DenyRenderAnnotation: digest}}}}}}
 				case "/api/v1/namespaces/hub/pods/hub-2":
 					answer = map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "hub-2", "labels": map[string]string{"controller-revision-hash": "hub-update"}}, "status": map[string]string{"phase": "Running"}}
 				case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
-					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
+					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"hub-config"}}]}}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
 				default:
 					if strings.Contains(r.URL.Path, "deployments") || strings.Contains(r.URL.Path, "replicasets") {
 						forbidden = append(forbidden, r.URL.Path)
@@ -276,7 +269,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 					}
 				})
 			}
-			required := []string{"--namespace", "--statefulset", "--configmap", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"}
+			required := []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"}
 			if name == "step-read" {
 				required = append(required, "--render-release", "--render-floor", "--expected-render")
 			}
@@ -290,7 +283,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 					require.Empty(t, stdout)
 				})
 			}
-			for _, flag := range []string{"--auth-floor", "--auth-deployment", "--context", "--kubectl", "--reading"} {
+			for _, flag := range []string{"--configmap", "--auth-floor", "--auth-deployment", "--context", "--kubectl", "--reading"} {
 				t.Run("removed "+flag, func(t *testing.T) {
 					stdout, stderr, code := runBinary(t, binary, env, append(slices.Clone(args), flag, "canary")...)
 					require.Equal(t, 2, code)
@@ -306,6 +299,12 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 			}
 			require.Equal(t, 9, fixture.Effects().Jobs)
 			require.Equal(t, 9, fixture.Effects().Deletes)
+			fixture.SetKubernetesReadStatus("cronjob", http.StatusNotFound)
+			stdout, stderr, code := runBinary(t, binary, env, args...)
+			require.Equal(t, 1, code, "a stack without a census")
+			require.Empty(t, stdout)
+			require.Contains(t, stderr, "nats-census")
+			require.Equal(t, 9, fixture.Effects().Jobs)
 			require.Empty(t, forbidden)
 		})
 	}
@@ -334,9 +333,5 @@ census-files-v1 {"servers":[{"name":"hub-2","level":%d,"loaded":"2026-12-23T10:0
 		namedJSON, _ := json.Marshal(named)
 		body = strings.NewReplacer(`"connections":[]`, `"connections":`+string(rows), `"tags":{}`, `"tags":`+string(tagJSON), `"named":[]`, `"named":`+string(namedJSON)).Replace(body)
 	}
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	_, _ = writer.Write([]byte(body))
-	_ = writer.Close()
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user PASS\nverdict static-users PASS\n"
+	return censusfixturetest.FramedLog(body, "PASS")
 }

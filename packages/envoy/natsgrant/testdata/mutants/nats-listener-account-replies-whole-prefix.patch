@@ -1,0 +1,18 @@
+# nats-listener-account-replies-whole-prefix: each listener grant subscribes its machine's reply prefix whole, so a listener may take the role service's answers beside its account replies.
+# package: ./natsgrant/
+# must fail: TestOnlyAListenersOwnGrantReachesItsAccountReplies
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener/account-replies/role-service
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener/account-replies/role-service
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/account-replies/role-service
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -963,7 +963,7 @@
+ func accountReplies(machineID string, storeWords []string) []string {
+ 	replies := make([]string, len(storeWords))
+ 	for i, word := range storeWords {
+-		replies[i] = ListenerAccountReplyPrefix(machineID, word) + ".>"
++		replies[i] = strings.TrimSuffix(ListenerAccountReplyPrefix(machineID, word), word) + ">"
+ 	}
+ 	return replies
+ }

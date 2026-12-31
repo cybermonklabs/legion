@@ -1272,7 +1272,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/references\?/;
+  const url = /\/api\/v1\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },

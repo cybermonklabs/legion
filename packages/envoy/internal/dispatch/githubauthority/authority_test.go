@@ -35,7 +35,7 @@ func TestGitHubAuthorityTransitions(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			got, _ := Judge(row.state)
 			if got != row.want {
-				t.Fatalf("Judge = %s, want %s", got, row.want)
+				t.Fatalf("Judge = %v, want %v", got, row.want)
 			}
 		})
 	}
@@ -51,7 +51,7 @@ func TestGitHubAuthorityCacheHitsKeepOriginalTimes(t *testing.T) {
 	for range 3 {
 		verdict, grant := Judge(state)
 		if verdict != Serve || grant.Validity(state.Now) != 5*time.Minute || grant.VisibilityDecidedAt != at || grant.ProofMadeAt != at {
-			t.Fatalf("hit renewed or lost original evidence: %s, %+v", verdict, grant)
+			t.Fatalf("hit renewed or lost original evidence: %v, %+v", verdict, grant)
 		}
 	}
 }

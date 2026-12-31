@@ -76,7 +76,7 @@ func (l RowSecurityList) awaitedSessionStep(name, owner string) string {
 	table := l[name]
 	empty := []string{table.KeyColumn(), "writer_decides"}
 	if l.HoldsOwner(name) {
-		empty = append(empty, "owner", table.PartiesColumn())
+		empty = append(empty, table.OwnerColumn(), table.PartiesColumn())
 	}
 	if table.Recipient != "" {
 		empty = append(empty, "recipient_project")

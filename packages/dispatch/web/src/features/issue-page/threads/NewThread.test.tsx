@@ -194,8 +194,11 @@ describe("New thread (R10, R11, R15)", () => {
       }
       await user.click(option(PLANNER_SESSION) as HTMLElement);
       expect(chosen()).toEqual([PLANNER_SESSION]);
-      expect(option(PLANNER_SESSION)?.textContent, "the chosen party draws no tick").toContain("✓");
-      expect(option(PLANNER_ROLE)?.textContent).not.toContain("✓");
+      expect(
+        option(PLANNER_SESSION)?.querySelector('svg[data-icon="check"]'),
+        "the chosen party draws no tick"
+      ).not.toBeNull();
+      expect(option(PLANNER_ROLE)?.querySelector('svg[data-icon="check"]')).toBeNull();
       await user.click(filter);
       for (const key of ["{ArrowDown}", "{ArrowDown}", "{ArrowUp}"]) {
         await user.keyboard(key);

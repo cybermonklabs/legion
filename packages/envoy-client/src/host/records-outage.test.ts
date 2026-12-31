@@ -34,8 +34,8 @@ function tellerOnClock() {
       outage.waits(message.promise);
       return message;
     },
-    stop() {
-      isStopping = true;
+    stop(stopping = true) {
+      isStopping = stopping;
     },
   };
 }
@@ -82,7 +82,7 @@ test("a start that fails for more than a minute is told without a message", () =
   expect(teller.openRefusedAt(9 * MINUTE)).toBe(1);
 });
 
-test("a session that stops is told neither of an outage nor of its end", () => {
+test("a session that is not open is told neither of an outage nor of its end, and of the end once it is open again", () => {
   const early = tellerOnClock();
   early.openRefusedAt(0);
   early.stop();
@@ -93,6 +93,10 @@ test("a session that stops is told neither of an outage nor of its end", () => {
   late.stop();
   late.outage.answered();
   expect(late.told).toHaveLength(1);
+  late.stop(false);
+  late.outage.answered();
+  expect(late.told).toHaveLength(2);
+  expect(late.told[1]).toContain("Envoy inbound restored");
 });
 
 test.each([4_000, 5_000])(
