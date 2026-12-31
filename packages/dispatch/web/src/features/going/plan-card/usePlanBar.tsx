@@ -16,6 +16,7 @@ import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
+import { valueName } from "./call-values";
 import {
   APPROVAL_KEPT,
   hiddenUndoneWords,
@@ -286,9 +287,13 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    return one.row.class === "create_plain"
-      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
-      : `you had changed the words of ${name}`;
+    if (one.row.class === "create_plain") {
+      return `you had changed the title of ${name} to “${one.edit ?? ""}”`;
+    }
+    if (one.values !== undefined) {
+      return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
+    }
+    return `you had changed the words of ${name}`;
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -478,6 +483,7 @@ export function restingModel(
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
     enter: live.approve,
@@ -506,6 +512,7 @@ export function restingModel(
     toggle: live.toggle,
     undo: live.undo,
     undoRun: live.undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
@@ -1228,6 +1235,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     changed: live.changed,
     corrections: said.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended,
     enter: enterOnPlan,
@@ -1281,6 +1289,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     toggle: live.toggle,
     undo: live.undo,
     undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: kept,
     words: said[0] ?? asked,

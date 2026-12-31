@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 )
 
@@ -28,7 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:   core.ReplayRecovered(s, s.ReplayComment),
+		Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"},
+			Records: map[string]string{"reply_to": "GET /issues/{key}/comments", "ask_id": "GET /issues/{key}/asks"}},
 		Refusals: core.CommentWriteRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal),
 	}
 })

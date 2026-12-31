@@ -104,9 +104,6 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, valid); err != nil {
-			return err
-		}
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
@@ -275,14 +272,6 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 	return err
 }
 
-type replaceSuggestionOnlyKey struct{}
-
-func WithReplacementRejection(ctx context.Context) context.Context {
-	return context.WithValue(ctx, replaceSuggestionOnlyKey{}, true)
-}
-
-var ErrSuggestionNoLongerReplacement = errors.New("the suggestion no longer marks a replacement")
-
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
 	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
 	if err != nil {
@@ -315,9 +304,6 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		kind, err = suggestionKind(attrs, id)
 		if err != nil {
 			return err
-		}
-		if !accept && kind != "replace" && ctx.Value(replaceSuggestionOnlyKey{}) == true {
-			return ErrSuggestionNoLongerReplacement
 		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")

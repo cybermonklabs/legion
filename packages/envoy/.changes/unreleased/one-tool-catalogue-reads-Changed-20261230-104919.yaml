@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The command bar reads only the routes of its catalogue: the hand list of reads it could call is
+  gone, with its reads of /api/v1/whoami, /api/v1/limits, /api/v1/people and /api/v1/agents. Its
+  roster reads every page of GET /api/v2/agents, and the planner reads the directory of people
+  as GET /api/v1/people answers it.
+time: 2026-12-30T10:49:19Z
+custom:
+    Issue: INFRA-1588

@@ -1,0 +1,343 @@
+package goingplan
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+)
+
+type callWorld struct {
+	catalogue goingapi.Catalogue
+	records   map[string]string
+	tags      map[string]string
+	reads     []string
+}
+
+func newCallWorld(t *testing.T) *callWorld {
+	t.Helper()
+	edit := goingapi.Operation{
+		Name: "PATCH /api/v2/comments/{id}", Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}", Group: "comments",
+		Body:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"body":{"type":"string","minLength":1}}}`),
+		Since: goingapi.Since{Read: "GET /api/v2/comments/{id}", Members: []string{"body"}, Match: true},
+		Undo:  goingapi.Undo{Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}", Earlier: []string{"body"}},
+	}
+	post := goingapi.Operation{
+		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
+		Body: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`),
+	}
+	send := goingapi.Operation{
+		Name: "POST /api/v2/agents/{session_id}/messages", Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
+		Group: "agents", Body: json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"meta":{"type":"object"},"to":{"type":"array","items":{"type":"string"}}}}`),
+	}
+	reads := []goingapi.Operation{
+		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
+		{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}", Group: "issues"},
+		{Name: "GET /api/v2/issues/{key}/comments", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/comments", Group: "issues"},
+	}
+	catalogue, err := goingapi.New(append([]goingapi.Operation{edit, post, send}, reads...), nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	return &callWorld{catalogue: catalogue, records: map[string]string{
+		"/api/v2/comments/c1":   `{"id":"c1","body":"Old words."}`,
+		"/api/v2/issues/DEMO-1": `{"key":"DEMO-1"}`,
+	}, tags: map[string]string{"/api/v2/comments/c1": `"v1"`, "/api/v2/issues/DEMO-1": `"i1"`}}
+}
+
+func (w *callWorld) lookups() Lookups {
+	return Lookups{
+		Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &w.catalogue,
+		Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
+			w.reads = append(w.reads, target)
+			record, held := w.records[target]
+			if !held {
+				return http.StatusNotFound, json.RawMessage(`{"code":"NOT_FOUND"}`), "", nil
+			}
+			return http.StatusOK, json.RawMessage(record), w.tags[target], nil
+		},
+	}
+}
+
+func callRow(t *testing.T, number int, raw string) Row {
+	t.Helper()
+	return Row{Number: number, Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(raw)}
+}
+
+func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	ctx := context.Background()
+	row := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
+	shown, err := Observe(ctx, world.lookups(), row)
+	if err != nil {
+		t.Fatalf("observe the row: %v", err)
+	}
+	if !shown.Undoable || strings.Join(shown.Editable, ",") != "body" || shown.Item != "/api/v2/comments/c1" {
+		t.Fatalf("the row shows undoable=%t editable=%v item=%q, want its route's declaration", shown.Undoable, shown.Editable, shown.Item)
+	}
+	if !SameValue(shown.Before, json.RawMessage(`{"body":"Old words."}`)) || !SameValue(shown.After, json.RawMessage(`{"body":"New words."}`)) {
+		t.Fatalf("the row shows %s then %s, want the comment's words before and after", shown.Before, shown.After)
+	}
+	if shown.Tag != `"v1"` {
+		t.Errorf("the row holds the ETag %q, want the one its Since read answered", shown.Tag)
+	}
+	row.Observation = shown
+	calls, err := Translate(ctx, world.lookups(), row)
+	if err != nil || len(calls) != 1 || calls[0].Method != http.MethodPatch || calls[0].Path != "/api/v2/comments/c1" ||
+		!SameValue(calls[0].Body, json.RawMessage(`{"body":"New words."}`)) {
+		t.Fatalf("the row sends %+v (%v), want the call it showed", calls, err)
+	}
+	plan := Plan{Number: 1, Rows: []Row{row}}
+	if !SameSinceShown(row, shown, plan, nil) {
+		t.Error("a record that held still reads as moved")
+	}
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Someone else's words."}`
+	moved, err := Observe(ctx, world.lookups(), row)
+	if err != nil {
+		t.Fatalf("observe the moved record: %v", err)
+	}
+	if SameSinceShown(row, moved, plan, nil) {
+		t.Error("a record another writer changed after it was shown reads as unchanged")
+	}
+	effect, err := CallEffect(world.lookups(), row, http.StatusOK, json.RawMessage(`{"id":"c1"}`))
+	if err != nil || effect.Undo == nil {
+		t.Fatalf("the landing records %+v (%v), want the call that takes it back", effect, err)
+	}
+	if effect.Undo.Method != http.MethodPatch || effect.Undo.Path != "/api/v2/comments/c1" || effect.Undo.Body["body"] != "Old words." {
+		t.Errorf("the undo is %+v, want the comment's earlier words written back", *effect.Undo)
+	}
+	world.records["/api/v2/comments/c1"], world.tags["/api/v2/comments/c1"] = `{"id":"c1","body":"New words."}`, `"v2"`
+	if stands, tag, err := UndoStands(ctx, world.lookups(), effect); err != nil || !stands || tag != `"v2"` {
+		t.Errorf("the Undo of a comment that still holds the row's words stands=%t under %q (%v), want it to stand under the ETag it read", stands, tag, err)
+	}
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Later words."}`
+	if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands {
+		t.Errorf("the Undo would write over words another writer put in after the row (%v)", err)
+	}
+	delete(world.records, "/api/v2/comments/c1")
+	if _, _, err := UndoStands(ctx, world.lookups(), effect); err == nil {
+		t.Error("the Undo of a comment the person can no longer read was offered")
+	}
+}
+
+func TestACallRowIsRefusedWhereItsRouteOrTargetSaysSo(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	ctx := context.Background()
+	for _, tc := range []struct{ name, call, refused string }{
+		{"a path no route serves", `{"method":"POST","path":"/api/v2/rockets","body":{}}`, "is no operation of this Dispatch"},
+		{"a body its schema refuses", `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":""}}`, "body.body holds at least 1 characters"},
+		{"a target the person cannot read", `{"method":"PATCH","path":"/api/v2/comments/hidden","body":{"body":"x"}}`, "not available to this person"},
+		{"a target under a record the person cannot read", `{"method":"POST","path":"/api/v2/issues/HIDDEN-1/comments","body":{"body":"x"}}`, "not available to this person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Observe(ctx, world.lookups(), callRow(t, 0, tc.call))
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Fatalf("observed with %v, want a refusal naming %q", err, tc.refused)
+			}
+			if _, words := RefusalText(err); !words {
+				t.Errorf("the refusal %q is not Dispatch's own words", err)
+			}
+		})
+	}
+	reads := len(world.reads)
+	if _, err := Observe(ctx, world.lookups(), callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)); err != nil {
+		t.Fatalf("a comment on a readable issue was refused: %v", err)
+	}
+	if len(world.reads) != reads+1 || world.reads[reads] != "/api/v2/issues/DEMO-1" {
+		t.Errorf("the plan read %v to see the target, want the nearest read the catalogue offers", world.reads[reads:])
+	}
+}
+
+func TestAReviewEditsOnlyTheValuesItsRouteSchemaTypes(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	ctx := context.Background()
+	edit := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
+	shown, err := Observe(ctx, world.lookups(), edit)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	edit.Observation = shown
+	edited, err := editRow(edit, map[string]json.RawMessage{"body": json.RawMessage(`"Better words."`)}, nil)
+	if err != nil || !strings.Contains(string(edited.Arguments), "Better words.") {
+		t.Fatalf("an editable member was not edited: %s (%v)", edited.Arguments, err)
+	}
+	send := callRow(t, 1, `{"method":"POST","path":"/api/v2/agents/s-1/messages","body":{"body":"Stop.","meta":{"from":"bar"},"to":["$0"]}}`)
+	send.Needs = []int{0}
+	if send.Observation, err = Observe(ctx, world.lookups(), send); err != nil {
+		t.Fatalf("observe the send: %v", err)
+	}
+	if strings.Join(send.Editable, ",") != "body" {
+		t.Errorf("the send lets the person edit %v, want only its typed member that names no earlier change", send.Editable)
+	}
+	if _, err := editRow(send, map[string]json.RawMessage{"session_id": json.RawMessage(`"s-2"`)}, nil); err == nil {
+		t.Error("a review re-aimed an approved message at another agent")
+	}
+	if _, err := editRow(send, map[string]json.RawMessage{"meta": json.RawMessage(`{"from":"me"}`)}, nil); err == nil {
+		t.Error("a review edited a member its route's schema gives no type a row's value can take")
+	}
+	if _, err := editRow(send, map[string]json.RawMessage{"to": json.RawMessage(`["s-3"]`)}, nil); err == nil {
+		t.Error("a review edited a member that names an earlier change")
+	}
+	if edited, err := editRow(send, map[string]json.RawMessage{"body": json.RawMessage(`"Go."`)}, nil); err != nil || !strings.Contains(string(edited.Arguments), `"Go."`) {
+		t.Errorf("a review could not edit the message its route's schema types: %s (%v)", edited.Arguments, err)
+	}
+}
+
+func TestACallRowNamesARecordAnEarlierChangeMakes(t *testing.T) {
+	t.Parallel()
+	post := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)}
+	patch := json.RawMessage(`{"method":"PATCH","path":"/api/v2/comments/$0","body":{"body":"y"}}`)
+	if _, err := checkCallInput(patch, []int{0}, []agentwire.PlanChange{post}); err != nil {
+		t.Fatalf("a change of the record an earlier change makes was refused: %v", err)
+	}
+	if _, err := checkCallInput(patch, nil, []agentwire.PlanChange{post}); err == nil {
+		t.Error("a change that names an earlier one it does not need was taken")
+	}
+	resolved, err := ResolveCreates(callRow(t, 1, string(patch)), map[int]string{0: "c9"})
+	if err != nil || !strings.Contains(string(resolved.Arguments), `"/api/v2/comments/c9"`) {
+		t.Fatalf("the made record's id did not reach the path: %s (%v)", resolved.Arguments, err)
+	}
+	if _, err := ResolveCreates(callRow(t, 1, string(patch)), map[int]string{}); err == nil {
+		t.Error("a change whose earlier change made nothing was sent")
+	}
+}
+
+func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	ctx := context.Background()
+	edit := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
+	post := callRow(t, 1, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)
+	var err error
+	for _, row := range []*Row{&edit, &post} {
+		if row.Observation, err = Observe(ctx, world.lookups(), *row); err != nil {
+			t.Fatalf("observe %s: %v", row.Arguments, err)
+		}
+		row.Editable, row.State = row.Observation.Editable, "waiting"
+	}
+	plan := Plan{Number: 1, State: "waiting", Rows: []Row{edit, post}}
+	ticks := []Tick{{Row: 0, Tick: new(true), Values: map[string]json.RawMessage{"body": json.RawMessage(`"Better words."`)}}, {Row: 1, Tick: new(true)}}
+	sights := Sights{}
+	sights.SeeReview(ctx, world.lookups(), plan, ticks)
+	if len(sights) != 3 {
+		t.Fatalf("the review saw %d calls, want each row and the edited one", len(sights))
+	}
+	inside := world.lookups()
+	inside.Sights = sights
+	reads := len(world.reads)
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Moved after the sight."}`
+	for _, row := range plan.Rows {
+		if err := CheckVisibility(ctx, inside, row); err != nil {
+			t.Errorf("a row the person saw is refused inside the transaction: %v", err)
+		}
+	}
+	edited, err := editRow(edit, ticks[0].Values, nil)
+	if err != nil {
+		t.Fatalf("edit the row: %v", err)
+	}
+	if _, err := Observe(ctx, inside, edited); err != nil {
+		t.Errorf("the edited row the review saw is refused inside the transaction: %v", err)
+	}
+	if len(world.reads) != reads {
+		t.Errorf("the check inside the transaction read %v, want no read of its own", world.reads[reads:])
+	}
+	unseen := callRow(t, 2, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"Unseen words."}}`)
+	if _, err := Observe(ctx, inside, unseen); !errors.Is(err, ErrUnseen) {
+		t.Errorf("a row the review did not see answered %v, want ErrUnseen", err)
+	}
+	if err := CheckVisibility(ctx, inside, unseen); !errors.Is(err, ErrUnseen) {
+		t.Errorf("the visibility of a row the review did not see answered %v, want ErrUnseen", err)
+	}
+	hidden := callRow(t, 3, `{"method":"POST","path":"/api/v2/issues/HIDDEN-1/comments","body":{"body":"x"}}`)
+	sights.See(ctx, world.lookups(), hidden)
+	if err := CheckVisibility(ctx, inside, hidden); err == nil || errors.Is(err, ErrUnseen) {
+		t.Errorf("a row whose record the person could not read answered %v inside the transaction, want the refusal its read gave", err)
+	}
+}
+
+func TestACallRowsUndoTakesItsBodyFromTheMemberOfTheAnswerItsRouteNames(t *testing.T) {
+	t.Parallel()
+	edits := goingapi.Operation{
+		Name: "POST /api/v2/artifacts/{id}/block-edits", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/block-edits", Group: "artifacts",
+		Body: json.RawMessage(`{"type":"object","properties":{"version":{"type":"integer"},"edits":{"type":"array"}}}`),
+		Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/block-edits", Answer: "undo"},
+	}
+	read := goingapi.Operation{Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}", Group: "artifacts"}
+	catalogue, err := goingapi.New([]goingapi.Operation{edits, read}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
+		Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+			return http.StatusOK, json.RawMessage(`{}`), "", nil
+		}}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/a1/block-edits","body":{"version":3,"edits":[{"block":"b1","markdown":"New words."}]}}`)
+	effect, err := CallEffect(lookups, row, http.StatusOK,
+		json.RawMessage(`{"version":{"number":4},"undo":{"version":4,"edits":[{"block":"b9","markdown":"Old words."}]}}`))
+	if err != nil || effect.Undo == nil {
+		t.Fatalf("the landing records %+v (%v), want the call that takes it back", effect, err)
+	}
+	body, _ := json.Marshal(effect.Undo.Body)
+	if effect.Undo.Method != http.MethodPost || effect.Undo.Path != "/api/v2/artifacts/a1/block-edits" || effect.Read != "/api/v2/artifacts/a1" ||
+		!SameValue(body, json.RawMessage(`{"version":4,"edits":[{"block":"b9","markdown":"Old words."}]}`)) {
+		t.Errorf("the undo is %+v read at %q, want the answer's undo sent back to the route", *effect.Undo, effect.Read)
+	}
+	for _, answer := range []string{`{"version":{"number":4}}`, `{"undo":null}`, `{"undo":"Old words."}`, `not json`} {
+		if _, err := CallEffect(lookups, row, http.StatusOK, json.RawMessage(answer)); err == nil {
+			t.Errorf("an answer %s with no undo object gave a landing with no error", answer)
+		}
+	}
+	if _, err := goingapi.New([]goingapi.Operation{{Name: edits.Name, Method: edits.Method, Pattern: edits.Pattern,
+		Undo: goingapi.Undo{Method: http.MethodPost, Pattern: edits.Pattern, Answer: "undo", Earlier: []string{"edits"}}}}, nil, nil); err == nil {
+		t.Error("an Undo that takes its body from the answer and also names earlier members was taken")
+	}
+}
+
+func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
+	t.Parallel()
+	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"include", "limit", "exact"},
+		Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/projects/DEMO/searches","query":{"limit":"5"},"body":{"limit":3}}`),
+		Values: []goingapi.Value{
+			{In: "query", Name: "include", Type: "string", Editable: true},
+			{In: "query", Name: "limit", Type: "integer", Editable: true},
+			{In: "query", Name: "exact", Type: "boolean", Editable: true},
+		}}
+	edited, err := editCall(row, map[string]json.RawMessage{
+		"include": json.RawMessage(`"blocks"`), "limit": json.RawMessage(`7`), "exact": json.RawMessage(`false`)})
+	if err != nil {
+		t.Fatalf("edit the query: %v", err)
+	}
+	call, err := goingapi.ParseCall(edited.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Query["include"] != "blocks" || call.Query["limit"] != "7" || call.Query["exact"] != "false" {
+		t.Errorf("the edited call sends the query %v, want include blocks, limit 7 and exact false", call.Query)
+	}
+	if limit, _ := call.Body["limit"].(json.Number); limit.String() != "3" {
+		t.Errorf("the body member that shares the query key's name became %v, want it kept at 3", call.Body["limit"])
+	}
+	if _, err := editCall(row, map[string]json.RawMessage{"include": json.RawMessage(`{"kind":"blocks"}`)}); err == nil {
+		t.Error("a review put a record in a query value")
+	}
+	shadowed := Row{Tool: agentwire.ToolDispatch, Editable: []string{"title"},
+		Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/projects/DEMO/searches","query":{"title":"Old"},"body":{"title":"Old"}}`),
+		Values: []goingapi.Value{
+			{In: "body", Name: "title", Type: "string", Editable: true},
+			{In: "query", Name: "title", Type: "string"},
+		}}
+	if edited, err = editCall(shadowed, map[string]json.RawMessage{"title": json.RawMessage(`"New"`)}); err != nil {
+		t.Fatalf("edit a body member a query key shares its name with: %v", err)
+	}
+	if call, err = goingapi.ParseCall(edited.Arguments); err != nil || call.Body["title"] != "New" || call.Query["title"] != "Old" {
+		t.Errorf("an edit of the body member title sends body %v and query %v (%v), want the body changed and the query kept", call.Body, call.Query, err)
+	}
+}

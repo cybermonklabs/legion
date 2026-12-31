@@ -13,6 +13,10 @@ type GoingDepsInput struct {
 	// Decider serves typed decisions; see Deps.Decider.
 	Decider *core.Decider
 	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
-	ChangeWriter   core.ChangeWriter
-	GoingRunEvents *core.GoingRunEventSignal
+	ChangeWriter core.ChangeWriter
+	// WouldDeliver is Auto-review's delivery rule; see Deps.WouldDeliver.
+	WouldDeliver core.DeliveryRule
+	// WouldDeliverStored is its rule over stored events; see Deps.WouldDeliverStored.
+	WouldDeliverStored core.StoredDeliveryRule
+	GoingRunEvents     *core.GoingRunEventSignal
 }

@@ -255,9 +255,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
 			document := testserver.SeedCommandDocument(t, w)
 			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
-			args := document.DirectEdit()
-			args["artifact"] = document.Artifact
-			edit := agentwire.PlanChange{Tool: testserver.CommandDocumentEditTool, Arguments: apitest.CommandJSON(t, args)}
+			edit := document.EditChange(t)
 			apitest.SeedExec(t, w.Db, "give the first claim to a session", questionClaimSQL, first, "session:s-gone")
 			if approval {
 				path, _ := w.Propose(t, "Claim the first issue and edit the second", e4Claim(t, first), edit)

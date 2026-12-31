@@ -20,11 +20,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"handler runs. An agent credential without the person scope cannot hand an existing ask on. " +
 		"A token with the person scope acts as its person, but for a token the secrets broker minted for a person's " +
 		"pod, which acts for its person and is not the person: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:     askRoute((*askroutes.Routes).PutAskedOf),
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
-	HidesRow:    core.MissingRowV1,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.AskAskedOfInput{}},
+	Handler:    askRoute((*askroutes.Routes).PutAskedOf),
+	Successor:  core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:   core.MissingRowV1,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.AskAskedOfInput{}},
 })

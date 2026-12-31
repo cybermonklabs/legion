@@ -34,10 +34,10 @@ const (
 
 var _ changeplan.Source = (*changeWork)(nil)
 
-func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
-		return false, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	asked := path
 	if len(query) != 0 {
@@ -45,19 +45,29 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	}
 	before, err := w.a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
-		return false, err
+		return agentwire.CallAnswer{}, err
 	}
 	answer := w.a.serveRead(ctx, caller, asked)
+	if err := ctx.Err(); err != nil {
+		return answer, err
+	}
+	if answer.Status == http.StatusOK && !answer.Cut {
+		if err := w.recordRead(ctx, caller.Actor, before, asked, answer); err != nil {
+			return answer, err
+		}
+	}
+	return answer, nil
+}
+
+func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
 	switch {
-	case ctx.Err() != nil:
-		return false, ctx.Err()
-	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
+	case err != nil:
+		return false, err
+	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone || answer.Status == http.StatusForbidden:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
-	}
-	if err := w.recordRead(ctx, caller.Actor, before, asked, answer); err != nil {
-		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
@@ -254,8 +264,30 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
 	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
-	return people, err
+	for {
+		var answer struct {
+			Items []struct {
+				Login string  `json:"login"`
+				Name  *string `json:"name"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}
+		listed, err := w.read(ctx, "/api/v2/users",
+			url.Values{"limit": {strconv.Itoa(MaxListLimit)}, "offset": {strconv.Itoa(len(people))}}, &answer)
+		if err != nil || !listed {
+			return people, err
+		}
+		for _, user := range answer.Items {
+			person := changeplan.Person{Email: user.Login}
+			if user.Name != nil {
+				person.Name = *user.Name
+			}
+			people = append(people, person)
+		}
+		if len(answer.Items) == 0 || len(people) >= answer.Total {
+			return people, nil
+		}
+	}
 }
 
 func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
@@ -266,6 +298,19 @@ func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
 	return keys, err
+}
+
+func (w *changeWork) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError:
+		return nil, false, nil
+	case answer.Status != http.StatusOK || answer.Cut:
+		return nil, false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+	}
+	return answer.Body, true, nil
 }
 
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {

@@ -398,7 +398,7 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 		if v2.Code != http.StatusOK {
 			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
 		}
-		if got := apitest.DecodeBody[core.PageForTest[api.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
+		if got := apitest.DecodeBody[core.PageForTest[core.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
 			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
 		}
 	}

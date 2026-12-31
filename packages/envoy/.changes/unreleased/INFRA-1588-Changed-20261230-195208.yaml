@@ -1,0 +1,5 @@
+kind: Changed
+body: "A command-bar row now also shows each query value its call sends, its own or the route's default, as a value with `in: query`, and the person may change one at review where its schema gives it a type and no body member has its name."
+time: 2026-12-30T19:52:08Z
+custom:
+  Issue: INFRA-1588

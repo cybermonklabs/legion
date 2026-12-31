@@ -249,7 +249,7 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, kind.Type(), false)
+		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, AdviceAsks{}, status, kind.Type(), false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {

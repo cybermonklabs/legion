@@ -51,7 +51,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:             askRoute((*askroutes.Routes).Answer),
-	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          core.ScopeProjectForAPI,
 	ID:                  &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
