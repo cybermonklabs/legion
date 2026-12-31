@@ -30,7 +30,7 @@ func (r *taskNoticeRig) beginsTurn(turn string) {
 }
 
 func (r *taskNoticeRig) savesEnd(turn string, change func(*shimwire.LauncherTurnEnd)) {
-	end := shimwire.LauncherTurnEnd{Turn: turn, Reason: launcherwire.EndReasonCompleted}
+	end := shimwire.LauncherTurnEnd{Turn: turn, Number: uint64(len(r.ends.ends())) + 1, Reason: launcherwire.EndReasonCompleted}
 	if change != nil {
 		change(&end)
 	}

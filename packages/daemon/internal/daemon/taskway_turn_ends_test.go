@@ -26,6 +26,7 @@ type endRecorder struct {
 	saved  []savedEnd
 	asked  map[string]string
 	asking func()
+	taking func()
 	unkept error
 	taken  map[string]bool
 	rests  []restingClaim
@@ -201,6 +202,9 @@ func TestATurnEndOfAnAgentThatIsGoneIsSaved(t *testing.T) {
 }
 
 func (r *endRecorder) TakenWaits(_ context.Context, session string) (map[string]store.TakenWait, error) {
+	if r.taking != nil {
+		r.taking()
+	}
 	waits := map[string]store.TakenWait{}
 	for _, saved := range r.ends() {
 		for _, key := range saved.ended.End.Saved {
