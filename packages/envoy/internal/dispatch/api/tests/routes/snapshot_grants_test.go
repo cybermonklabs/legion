@@ -254,13 +254,17 @@ func requireStatusComments(t *testing.T, path, answer, hidden string, want ...st
 
 func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
+	for path, priority := range map[string]string{"/api/v1/inbox": `"resolved_priority":1`, "/api/v2/asks?include=thread": ""} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			parent, hidden := seedTheIssuesOfAStatusChange(t, rig)
 			want := seedAStatusComment(t, rig, parent, hidden, "open", "ask_id", askTheReader(t, rig, parent))
+			for issue, change := range map[string]map[string]any{hidden: {"priority": 1}, parent: {"parent": hidden}} {
+				apitest.RequireTaken(t, "give the asked issue its priority from the other one",
+					rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, change), http.StatusOK)
+			}
 			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			before := hook.Reads.Load()
@@ -270,7 +274,7 @@ func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T
 			if !hook.Ran.Load() {
 				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", path)
 			}
-			requireStatusComments(t, path, answer, hidden, want)
+			requireStatusComments(t, path, answer, hidden, want, priority)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			if reads := hook.Reads.Load() - before; reads != 1 {
 				t.Errorf("%s read what its caller sees in %d statements of their own, want 1", path, reads)
