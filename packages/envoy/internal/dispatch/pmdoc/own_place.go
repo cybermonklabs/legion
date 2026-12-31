@@ -48,6 +48,7 @@ type PlacePart struct {
 // textblocks whose marked text contains the quote, and one for what is left on each side of such a group. Marked text
 // that does not contain the quote stands for the stretch of the document that is the quote, where the stretch holds it,
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
+// No stretch holds anything of the front matter.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
 // the named block where that holds the stretch. An end of a stretch that has no mark is white space, or nothing but closing
@@ -308,7 +309,7 @@ func (f *PlaceFinder) wordedTextblocks() []Range {
 	if f.worded == nil {
 		f.worded = []Range{}
 		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
-			if isTextblock(node.Type) && holdsWords(node) {
+			if (isTextblock(node.Type) || node.Type == "frontmatter") && holdsWords(node) {
 				f.worded = append(f.worded, Range{From: pos, To: end})
 			}
 			return true
