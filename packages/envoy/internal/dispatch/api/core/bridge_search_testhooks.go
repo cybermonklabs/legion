@@ -383,8 +383,6 @@ var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
-const SearchMessageKindForTest = searchMessageKind
-
 const SearchIssueKindForTest = searchIssueKind
 
 const SearchAskKindForTest = searchAskKind

@@ -44,7 +44,7 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 				if target.person {
 					return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
 				}
-				return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
+				return w.SessionToken(session, "dispatch.write", []string{callerOtherProject})
 			})},
 		{id: callerSessionOfPerson, what: "the broker token of the request's own session, acting for alice under the project scope person",
 			only: []string{"PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}"},

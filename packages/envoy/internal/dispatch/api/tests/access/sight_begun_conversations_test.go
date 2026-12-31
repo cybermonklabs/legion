@@ -270,9 +270,9 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 
 // TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent: an outsider's agent writes to an agent of HIDDEN, which takes the
 // message and answers it, and to an agent that nobody knows. What it gets of the two differs in their ids alone: the two reads, the
-// repeat of the write, one more attempt and the event lists. A repeated attempt whose kept answer names the hidden agent gives it
-// as it was committed. The member reads what became of it, and once HIDDEN is public
-// everybody does. An agent of HIDDEN also writes into a visible agent's conversation, and an event list gives the outsider nothing
+// thread with and without its blocks, who follows it, the repeat of the write, one more attempt and the event lists. A repeated
+// attempt whose kept answer names the hidden agent gives it as it was committed. The member reads what became of it, and once HIDDEN is
+// public everybody does. An agent of HIDDEN also writes into a visible agent's conversation, and an event list gives the outsider nothing
 // of that message.
 func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T) {
 	t.Parallel()
@@ -372,6 +372,11 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	}
 	for name, path := range map[string]string{"v1": "/api/v1/messages/", "v2": "/api/v2/messages/"} {
 		reads["the read by "+name] = func(of sent) *httptest.ResponseRecorder { return asking(http.MethodGet, path+of.id, "", nil) }
+	}
+	for name, after := range map[string]string{"thread": "", "thread with its blocks": "?include=blocks", "followers": "/followers"} {
+		reads["the read of its "+name] = func(of sent) *httptest.ResponseRecorder {
+			return asking(http.MethodGet, "/api/v2/comments/"+of.id+after, "", nil)
+		}
 	}
 	alike := func(what string) {
 		t.Helper()

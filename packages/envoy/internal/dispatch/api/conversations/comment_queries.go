@@ -167,12 +167,12 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	var applySides func()
 	var applyCut func() map[string]bool
 	reply := asof.ElementsOf("/replies")
-	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
+	stages := func(q core.Queryer, send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
 		}
 		var err error
-		if comments, err = readableThread(ctx, s.Deps.Store.Pool, comments); err != nil {
+		if comments, err = readableThread(ctx, q, comments); err != nil {
 			return err
 		}
 		var second pgx.Batch
@@ -199,10 +199,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	var err error
 	if opts.includeBlocks {
 		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
+			return stages(tx, func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
-		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
+		err = stages(pool, func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
 	}
 	if err != nil {
 		return core.CommentRead{}, nil, err

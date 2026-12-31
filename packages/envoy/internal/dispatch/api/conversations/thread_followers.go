@@ -108,11 +108,30 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	followers, err := s.ReadCommentThreadFollowers(ctx, pool, root)
+	if err == nil && direct {
+		followers, err = s.seenFollowers(ctx, followers)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+}
+
+func (s *Server) seenFollowers(ctx context.Context, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, followingSessions(followers), false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return !visibility.Seen[follower.SessionID] }), nil
+}
+
+func followingSessions(followers []CommentThreadFollower) []string {
+	sessions := make([]string, len(followers))
+	for index, follower := range followers {
+		sessions[index] = follower.SessionID
+	}
+	return sessions
 }
 
 const commentIssueReachQuery = `
@@ -161,11 +180,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		}
 	}
 	followers = slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return left[follower.SessionID] })
-	sessions := make([]string, len(followers))
-	for index, follower := range followers {
-		sessions[index] = follower.SessionID
-	}
-	titles, err := s.SeenSessionTitles(ctx, q, sessions)
+	titles, err := s.SeenSessionTitles(ctx, q, followingSessions(followers))
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}

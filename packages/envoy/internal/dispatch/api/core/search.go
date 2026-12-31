@@ -465,7 +465,7 @@ func (k SearchKinds) versionsOn(column string) string {
 		return "true"
 	case len(read) == 0:
 		return "false"
-	case k&(1<<searchCommentKind) == 0:
+	case k&(1<<SearchCommentKind) == 0:
 		return column + " not " + strings.TrimPrefix(k.exclusion(), "kind ")
 	default:
 		return column + " in ('" + strings.Join(read, "', '") + "')"

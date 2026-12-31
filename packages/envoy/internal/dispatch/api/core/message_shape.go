@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -196,6 +197,26 @@ func MessageMentionSQL(post string) string {
 func addressedToSQL(post string) string {
 	return `(select min(sent.target) from comment_deliveries sent
 		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1)`
+}
+
+// MessageMentions is the recipient of each post of ids that MessageMentionSQL names one for.
+func MessageMentions(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `select post.id::text, `+MessageMentionSQL("post.id")+` from unnest($1::text[]::uuid[]) as post(id)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the recipients of posts: %w", err)
+	}
+	mentions := make(map[string]string, len(ids))
+	var post string
+	var target *string
+	if _, err := pgx.ForEachRow(rows, []any{&post, &target}, func() error {
+		if target != nil {
+			mentions[post] = *target
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the recipients of posts: %w", err)
+	}
+	return mentions, nil
 }
 
 func MessageMention(ctx context.Context, q Queryer, id string) (*string, error) {

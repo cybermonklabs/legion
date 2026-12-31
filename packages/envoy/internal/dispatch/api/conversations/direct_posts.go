@@ -116,10 +116,29 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 	if err != nil {
 		return model.Comment{}, false, err
 	}
-	if !seen {
+	if comment.ReplyBlock != nil {
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			return model.Comment{}, false, err
+		}
+		reads, err := core.SeesDirectPost(ctx, s.Database(), comment.ID, viewer)
+		if err != nil {
+			return model.Comment{}, false, err
+		}
+		if !reads {
+			comment.ReplyBlock = nil
+		}
+	}
+	unseen = !seen
+	if seen {
+		if unseen, err = core.AttemptsWithheld(ctx, s.Database(), comment.ID); err != nil {
+			return model.Comment{}, false, err
+		}
+	}
+	if unseen {
 		comment.Deliveries = core.AttemptsAsCommitted(comment.Deliveries)
 	}
-	return comment, !seen, nil
+	return comment, unseen, nil
 }
 
 func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {

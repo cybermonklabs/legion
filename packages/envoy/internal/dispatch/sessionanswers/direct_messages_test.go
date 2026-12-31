@@ -55,7 +55,7 @@ func TestADirectMessageIsListedOnlyToWhoMayReadIt(t *testing.T) {
 			{"an outsider", outsider, []string{open}},
 			{"control: an outsider while nothing is private", model.Viewer{Person: "bob", Open: true, Sees: []string{"AN"}}, []string{hidden, open}},
 		} {
-			items, err := List(read.ctx, f.database.Pool, viewer.of, answersReader, at.Add(-time.Minute), false)
+			items, err := List(read.ctx, f.database.Pool, viewer.of, answersReader, at.Add(-time.Minute), false, false)
 			if err != nil {
 				t.Fatalf("%s, %s: %v", read.name, viewer.name, err)
 			}

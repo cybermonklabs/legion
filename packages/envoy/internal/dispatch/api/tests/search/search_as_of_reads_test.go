@@ -156,7 +156,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		return *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: core.SearchDefaultLimitForTest,
 			Kinds: kinds, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	}
-	for _, left := range [][]int{nil, {core.SearchDocumentKindForTest}, {core.SearchIssueKindForTest, core.SearchMessageKindForTest}} {
+	for _, left := range [][]int{nil, {core.SearchDocumentKindForTest}, {core.SearchIssueKindForTest, core.SearchAskKindForTest}} {
 		parameters := searched(left...)
 		if _, _, byKind := planned(core.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) != 0 {
 			t.Errorf("a search that reads comments and leaves out the kinds %v finds the versions by their kind, want no index condition on it, since comments are most versions: %v", left, byKind)

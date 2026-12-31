@@ -47,7 +47,7 @@ func NewDirectPostRigOn(t *testing.T, options TestServerOptions) *DirectPostRig 
 		Broker:    broker, Caller: NewBrokerCaller(t), Published: &apitest.RecordingOutboxPublisher{}, tokens: map[string]bool{},
 	}
 	for _, quiet := range QuietServersOn(rig.Database.Pool.Config().ConnConfig.Database) {
-		if quiet.served == rig.Served {
+		if quiet.Served == rig.Served {
 			quiet.Relaying.Store(true)
 			testcleanup.Add(t, func() { quiet.Relaying.Store(false) })
 		}

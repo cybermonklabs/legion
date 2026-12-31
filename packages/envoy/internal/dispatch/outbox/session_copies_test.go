@@ -19,12 +19,12 @@ import (
 const copiesQuestion = "CopiesOutOfSight"
 
 type copiesQuestions struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	fail bool
 }
 
 func (q *copiesQuestions) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = q.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = q.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !q.fail || !strings.Contains(data.SQL, copiesQuestion) {
 		return ctx
 	}
@@ -152,7 +152,7 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
-			if asked := len(questions.matching(copiesQuestion)); asked != test.questions {
+			if asked := len(questions.Matching(copiesQuestion)); asked != test.questions {
 				t.Errorf("the batch asked %d times whose person may see the project, want %d", asked, test.questions)
 			}
 			want := without(all, test.left...)

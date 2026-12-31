@@ -144,7 +144,7 @@ func (rig *ReleaseOneRig) RequireMessageWindowsEmbedded(t *testing.T) {
 func (rig *ReleaseOneRig) StartRelay(t *testing.T) {
 	t.Helper()
 	name := rig.Database.Pool.Config().ConnConfig.Database
-	at := slices.IndexFunc(QuietServersOn(name), func(quiet *QuietServer) bool { return quiet.served == rig.Served })
+	at := slices.IndexFunc(QuietServersOn(name), func(quiet *QuietServer) bool { return quiet.Served == rig.Served })
 	if at < 0 {
 		t.Fatalf("the rig's server is not registered on %s", name)
 	}
