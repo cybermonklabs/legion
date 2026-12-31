@@ -17,6 +17,7 @@ import (
 
 type listenerTaskContainer struct {
 	Name, Image string
+	Essential   bool
 	EntryPoint  []string
 	Command     []string
 	Environment []struct{ Name, Value string }
@@ -183,6 +184,7 @@ func TestWebhookListenerConstructUsesSeparateRotatingTokens(t *testing.T) {
 		require.GreaterOrEqual(t, len(writer.Command), 4)
 		require.Equal(t, []string{"--audience", audience, "--file", tokenFile}, writer.Command[:4])
 		require.Equal(t, listener.Image, writer.Image)
+		require.True(t, writer.Essential, "the listener reads %s for each login, so ECS must replace the task when its writer stops", tokenFile)
 	}
 	require.NotContains(t, childrenOf(t, m), "example-listener-execution-nats-nkey-seed-read")
 	mint := m.Named(t, rolePolicyType, "example-listener-task-mint-role-tokens")
@@ -200,6 +202,20 @@ func TestWebhookListenerConstructUsesSeparateRotatingTokens(t *testing.T) {
 	var audiences []string
 	require.NoError(t, json.Unmarshal(policy.Statement[0].Condition["ForAllValues:StringEquals"]["sts:IdentityTokenAudience"], &audiences))
 	require.ElementsMatch(t, []string{"fixture-nats-login", "fixture-broker-api"}, audiences)
+	conditions := map[string]string{}
+	for operator, keys := range policy.Statement[0].Condition {
+		for key, value := range keys {
+			conditions[operator+" "+key] = string(value)
+		}
+	}
+	require.Equal(t, map[string]string{
+		"ForAllValues:StringEquals sts:IdentityTokenAudience": string(policy.Statement[0].Condition["ForAllValues:StringEquals"]["sts:IdentityTokenAudience"]),
+		"Null sts:IdentityTokenAudience":                      `"false"`,
+		"NumericLessThanEquals sts:DurationSeconds":           "3600",
+		"StringEquals sts:SigningAlgorithm":                   `"RS256"`,
+		"StringEquals sts:SubjectMode":                        `"AWSIdentity"`,
+		"StringEqualsIfExists sts:TokenType":                  `"AWSIdentity"`,
+	}, conditions, "the policy admits RS256 tokens lasting up to one hour for the task's own identity and the configured audiences")
 }
 
 func TestWebhookListenerConstructRefusesImpossibleSettingsBeforeResources(t *testing.T) {

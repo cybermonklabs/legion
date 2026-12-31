@@ -28,6 +28,20 @@ func checkNatsImage(input, image string) error {
 	return nil
 }
 
+const defaultClusterFileStoreGb = 9
+
+const validatedClusterName = "envoy-nats"
+
+func natsFileStoreGb(args *NatsServiceArgs) int {
+	switch {
+	case args.MaxFileStoreGb != nil:
+		return *args.MaxFileStoreGb
+	case orInt(args.NatsReplicas, 3) == 1:
+		return 0
+	}
+	return defaultClusterFileStoreGb
+}
+
 func resolveNatsCapacity(args *NatsServiceArgs, name string) (int, int, string, string, error) {
 	replicas := orInt(args.NatsReplicas, 3)
 	if replicas > 1 {
@@ -41,7 +55,7 @@ func resolveNatsCapacity(args *NatsServiceArgs, name string) (int, int, string, 
 	if !natsServiceName.MatchString(name) || !natsServiceName.MatchString(cmp.Or(args.Family, name)) {
 		return 0, 0, "", "", core.InputErrorf("family", "the component name and family must produce valid ECS service names and task families")
 	}
-	storeGb := orInt(args.MaxFileStoreGb, 9)
+	storeGb := natsFileStoreGb(args)
 	memory := cmp.Or(args.Memory, "2048")
 	memoryMiB, err := natsTaskMemoryMiB(memory)
 	if err != nil {
@@ -86,7 +100,7 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 			return core.InputErrorf("waitForSteadyState", "waitForSteadyState must be enabled to roll the three NATS members one at a time")
 		}
 		if args.RoutePasswordSecretArn == nil {
-			return core.InputErrorf("routePasswordSecretArn", "routePasswordSecretArn is required for the three-member cluster")
+			return core.InputErrorf("routePasswordSecretArn", "routePasswordSecretArn is required for the three-member cluster; to upgrade an existing single-member hub in place, set natsReplicas: 1, which keeps its store and needs no route password")
 		}
 	} else if args.RoutePasswordSecretArn != nil {
 		return core.InputErrorf("routePasswordSecretArn", "routePasswordSecretArn requires clustered NATS")
@@ -100,11 +114,11 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 	if err := args.Websocket.validate(args); err != nil {
 		return err
 	}
-	storeGb := orInt(args.MaxFileStoreGb, 9)
-	if storeGb < 1 || int64(storeGb) > math.MaxInt64>>30 {
+	storeGb := natsFileStoreGb(args)
+	if args.MaxFileStoreGb != nil && (storeGb < 1 || int64(storeGb) > math.MaxInt64>>30) {
 		return core.InputErrorf("maxFileStoreGb", "maxFileStoreGb must be a positive GiB value that fits in a signed 64-bit byte count")
 	}
-	if args.StreamMaxBytes != nil && (*args.StreamMaxBytes < 1 || int64(*args.StreamMaxBytes) >= int64(storeGb)<<30) {
+	if args.StreamMaxBytes != nil && (*args.StreamMaxBytes < 1 || (storeGb > 0 && int64(*args.StreamMaxBytes) >= int64(storeGb)<<30)) {
 		return core.InputErrorf("streamMaxBytes", "streamMaxBytes must be positive and below the member's file store limit")
 	}
 	if err := args.Topology.validate(args, storeGb); err != nil {
@@ -125,6 +139,9 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 	member := rendering.NatsMemberConfig{Name: cmp.Or(args.PrimaryServerName, args.TailnetHostname), Primary: true, MaxFileStoreGb: storeGb, SyncAlways: args.SyncAlways}
 	if args.Websocket != nil {
 		member.WebsocketHost = args.Websocket.Hostname
+	}
+	if replicas > 1 {
+		member.Cluster = validatedClusterName
 	}
 	primary, err := launch.Member(member)
 	if err != nil {

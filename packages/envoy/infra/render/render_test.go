@@ -228,6 +228,8 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 		header        []string
 		serverArgs    []string
 		configPath    string
+		memberConfig  string
+		maxFileStore  *int
 	}{
 		{
 			name:          "header lines, server arguments and a fallback user",
@@ -236,6 +238,8 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 			header:        []string{"Rendered by envoy-infra from placeholder inputs.", "Public keys only."},
 			serverArgs:    []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"},
 			configPath:    "/tmp/nats-server.conf",
+			memberConfig:  `{"name":"example-bus","primary":true,"maxFileStoreGb":9}`,
+			maxFileStore:  pulumi.IntRef(9),
 		},
 		{
 			name:   "no header line, one server argument, no fallback user",
@@ -249,13 +253,14 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 				Subscribe: &envoynats.RulesArgs{Allow: []string{">"}},
 				HasSeed:   true,
 			}}},
-			serverArgs: []string{"--jetstream"},
-			configPath: "/etc/nats/example server.conf",
+			serverArgs:   []string{"--jetstream"},
+			configPath:   "/etc/nats/example server.conf",
+			memberConfig: `{"name":"example-bus","primary":true}`,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			args := append([]string{"nats-start-script", "--authorization-file", writeFile(t, c.file)}, flags("config-header", c.header...)...)
-			member := writeFile(t, `{"name":"example-bus","primary":true,"maxFileStoreGb":9}`)
+			member := writeFile(t, c.memberConfig)
 			args = append(append(args, flags("server-arg", c.serverArgs...)...), "--config-path", c.configPath, "--member-config", member)
 			stdout, stderr, code := run(args...)
 			require.Equal(t, 0, code, stderr)
@@ -263,6 +268,7 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 
 			in := natsArgs()
 			in.Authorization, in.ConfigHeader, in.ServerArgs, in.ConfigPath = c.authorization, c.header, c.serverArgs, pulumi.StringRef(c.configPath)
+			in.MaxFileStoreGb = c.maxFileStore
 			m := registered(t, func(ctx *pulumi.Context, opts pulumi.ResourceOption) error {
 				_, err := envoyaws.NewNatsService(ctx, "example-nats", in, opts)
 				return err
@@ -633,8 +639,8 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 			want: "its publish rules admit notifications.envoy.hold.barrier",
 		},
 		{
-			name: "a member config with no file-store limit",
-			args: with(valid, "--member-config", writeFile(t, `{"name":"example-bus","primary":true}`)),
+			name: "a cluster member config with no file-store limit",
+			args: with(valid, "--member-config", writeFile(t, `{"name":"example-bus","primary":true,"cluster":"example-hub"}`)),
 			want: "refused: --member-config: maxFileStoreGb",
 		},
 		{

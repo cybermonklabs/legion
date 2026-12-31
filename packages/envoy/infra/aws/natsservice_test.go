@@ -410,7 +410,7 @@ func exampleChildren() map[string]child {
 		"example-bus-route-disconnect-filter": metricFilter(`"Router connection closed"`, "RouteDisconnections"),
 		"example-bus-slow-consumer-filter":    metricFilter(`"Slow Consumer Detected"`, "SlowConsumers"),
 		"example-bus-jetstream-error-filter": metricFilter(
-			`?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled"`,
+			`?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled" ?"JetStream file resource limits exceeded for server"`,
 			"JetStreamErrors"),
 		"example-bus-auth-error-filter": metricFilter(
 			`?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"),

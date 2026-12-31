@@ -18,7 +18,7 @@ type MetricFilter struct {
 var natsMetricFilters = []struct{ name, pattern, metric string }{
 	{"route-disconnect", `"Router connection closed"`, "RouteDisconnections"},
 	{"slow-consumer", `"Slow Consumer Detected"`, "SlowConsumers"},
-	{"jetstream-error", `?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled"`, "JetStreamErrors"},
+	{"jetstream-error", `?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled" ?"JetStream file resource limits exceeded for server"`, "JetStreamErrors"},
 	{"auth-error", `?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"},
 }
 

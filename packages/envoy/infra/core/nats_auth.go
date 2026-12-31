@@ -194,6 +194,8 @@ func (a Authorization) validateFallback() error {
 		return fmt.Errorf("noAuthUser %q names no user", a.NoAuthUser)
 	case u.NKey == "":
 		return fmt.Errorf("noAuthUser %q names a pending user (no nkey); a client presenting no credential becomes a user the server knows", a.NoAuthUser)
+	case u.HasSeed && u.Kind == KindClickHouse:
+		return fmt.Errorf("noAuthUser %q is a ClickHouse reader and needs its own credential; omit noAuthUser or name a dedicated fallback user", a.NoAuthUser)
 	case u.HasSeed:
 		return fmt.Errorf("noAuthUser %q names a user with a seed (hasSeed); it is the identity of a client presenting no credential, which no seed authenticates", a.NoAuthUser)
 	}

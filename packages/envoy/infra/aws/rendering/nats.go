@@ -62,15 +62,11 @@ func NatsContainerDefinitions(c NatsContainers) string {
 	if c.GoMemoryLimit != "" {
 		nats = append(nats, core.Field{Key: "environment", Value: []core.Object{environment("GOMEMLIMIT", c.GoMemoryLimit)}})
 	}
-	probe := c.Launch.healthCommand
-	if probe == "" {
-		probe = fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort)
-	}
 	nats = append(nats,
 		core.Field{Key: "portMappings", Value: ports},
 		core.Field{Key: "stopTimeout", Value: 120},
 		core.Field{Key: "mountPoints", Value: []core.Object{mountPoint("nats-data", "/data")}},
-		core.Field{Key: "healthCheck", Value: natsHealthCheck(probe)},
+		core.Field{Key: "healthCheck", Value: natsHealthCheck(c.Launch.healthCommand)},
 		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "nats")},
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
@@ -112,18 +108,10 @@ func NatsContainerDefinitions(c NatsContainers) string {
 type Launch struct {
 	Script             string
 	ServerName         string
-	monitorOnLoopback  bool
 	healthCommand      string
 	authorization      *core.Authorization
 	configPath         string
 	header, serverArgs []string
-}
-
-func (l Launch) monitorHost() string {
-	if l.monitorOnLoopback {
-		return core.PrivateMonitorHost
-	}
-	return "localhost"
 }
 
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
@@ -132,11 +120,11 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 		return Launch{}, err
 	}
 	return Launch{
-		Script:            script,
-		monitorOnLoopback: authorization.PrivateProjects,
-		authorization:     authorization,
-		configPath:        configPath,
-		header:            header,
-		serverArgs:        serverArgs,
+		Script:        script,
+		healthCommand: memberHealthCommand(false),
+		authorization: authorization,
+		configPath:    configPath,
+		header:        header,
+		serverArgs:    serverArgs,
 	}, nil
 }

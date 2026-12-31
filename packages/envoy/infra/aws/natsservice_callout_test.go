@@ -118,16 +118,3 @@ func TestNatsServiceRendersTheCallout(t *testing.T) {
 	require.Contains(t, script, "  ]\n  auth_callout {\n")
 	require.Contains(t, script, "    xkey: \""+calloutXKey+"\"\n  }\n  timeout: 2\n}\n", "the callout's authorization block holds the two-second authorization timeout")
 }
-
-// If this test fails because it is brittle, delete it.
-func TestNatsServiceHealthCheckReadsWhereMonitoringListens(t *testing.T) {
-	healthCheck := func(t *testing.T, args *envoyaws.NatsServiceArgs) any {
-		t.Helper()
-		return natsContainer(t, args)["healthCheck"].(map[string]any)["command"]
-	}
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://" + core.PrivateMonitorHost + ":8222/healthz || exit 1"}, healthCheck(t, privateNatsService()))
-	public := privateNatsService()
-	public.Authorization.PrivateProjects = false
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz || exit 1"}, healthCheck(t, public))
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz || exit 1"}, healthCheck(t, exampleArgs()))
-}

@@ -35,6 +35,7 @@ type HubUserInventory struct {
 }
 
 // HubAuthorization builds static grants before the component adds its transport settings.
+// Names spells, in the component's own schema, the inputs that a refusal names.
 type HubAuthorization struct {
 	Users              []HubUser
 	Listener           *HubListenerUser
@@ -45,10 +46,54 @@ type HubAuthorization struct {
 	StaticPublishDeny  []string
 	ProtectedConsumers *HubUserInventory
 	AllowPendingUsers  bool
+	Names              HubInputNames
+}
+
+// HubInputNames spells the inputs that Build's refusals name where a component's schema differs
+// from the Google hubs'. The zero value spells theirs: a user's one permissions input, the
+// authCallout input, and a listener input that may stand in for users.
+//
+// Callout is the auth callout input's name, when it is not authCallout. UserPublishSubscribe says
+// that a user gives rules of its own in its publish and subscribe inputs, as aws:User does.
+// NoListener says that the component takes no listener input, so only users give the hub a user.
+type HubInputNames struct {
+	Callout              string
+	UserPublishSubscribe bool
+	NoListener           bool
+}
+
+func (n HubInputNames) callout() string {
+	if n.Callout == "" {
+		return "authCallout"
+	}
+	return n.Callout
+}
+
+// selector names the input of u that selects kind. A user's publish and subscribe inputs each
+// select its own rules, so the one that u sets is named, publish first.
+func (n HubInputNames) selector(kind UserKind, u HubUser) string {
+	if kind != KindPermissions || !n.UserPublishSubscribe {
+		return string(kind)
+	}
+	if u.Publish == nil {
+		return "subscribe"
+	}
+	return "publish"
+}
+
+// ownRules names the inputs that give a user rules of its own.
+func (n HubInputNames) ownRules() string {
+	if n.UserPublishSubscribe {
+		return "publish and subscribe"
+	}
+	return string(KindPermissions)
 }
 
 func (args HubAuthorization) Build() (Authorization, error) {
 	if len(args.Users) == 0 && args.Listener == nil {
+		if args.Names.NoListener {
+			return Authorization{}, InputErrorf("users", "users: at least one user is required")
+		}
 		return Authorization{}, InputErrorf("users", "users: at least one user is required, or a listener")
 	}
 	protected, err := args.protectedConsumers()
@@ -122,18 +167,30 @@ func (args HubAuthorization) staticUser(u HubUser, where string, durables map[st
 	if u.NKey == "" && !args.AllowPendingUsers {
 		return User{}, InputErrorf("users", "%s: nkey is required", where)
 	}
-	kind, machine, err := u.selectKind(where, args.AllowPendingUsers)
+	kind, machine, err := u.selectKind(where, args.AllowPendingUsers, args.Names)
 	if err != nil {
 		return User{}, err
 	}
 	if u.GitHubWebhook && kind != KindListenerHost {
+		beside := "is set beside " + args.Names.selector(kind, u)
+		if kind == "" {
+			beside = "is set on a pending user (no nkey)"
+		}
 		return User{}, InputErrorf(where+".githubWebhook",
-			"%s.githubWebhook is set beside %s; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it", where, kind)
+			"%s.githubWebhook %s; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it", where, beside)
 	}
 	if args.PrivateProjects && args.Callout != nil && u.Name == args.Callout.ServiceUser && kind != KindPermissions {
+		named := "a " + string(kind) + " user"
+		if kind == "" {
+			named = "a pending user (no nkey)"
+		}
+		own := "a permissions user of its own"
+		if args.Names.UserPublishSubscribe {
+			own = "a user of its own that sets publish and subscribe"
+		}
 		return User{}, InputErrorf("privateProjects",
-			"privateProjects: authCallout.serviceUser %q names %s, a %s user, whose seed its client stores; the auth service connects as a permissions user of its own",
-			args.Callout.ServiceUser, where, kind)
+			"privateProjects: %s.serviceUser %q names %s, %s, whose seed its client stores; the auth service connects as %s",
+			args.Names.callout(), args.Callout.ServiceUser, where, named, own)
 	}
 	user := u.User
 	user.Kind = kind
@@ -173,7 +230,7 @@ func (args HubAuthorization) staticUser(u HubUser, where string, durables map[st
 	return topologyUser(user, machineID, u.GitHubWebhook, protected), nil
 }
 
-func (u HubUser) selectKind(where string, allowPending bool) (UserKind, *string, error) {
+func (u HubUser) selectKind(where string, allowPending bool, names HubInputNames) (UserKind, *string, error) {
 	options := [...]struct {
 		kind UserKind
 		id   *string
@@ -193,12 +250,12 @@ func (u HubUser) selectKind(where string, allowPending bool) (UserKind, *string,
 			continue
 		}
 		if selected != "" {
-			return "", nil, InputErrorf("users", "%s: %s and %s are both set; name one", where, selected, option.kind)
+			return "", nil, InputErrorf("users", "%s: %s and %s are both set; name one", where, names.selector(selected, u), names.selector(option.kind, u))
 		}
 		selected, machine = option.kind, option.id
 	}
 	if selected == "" && !(allowPending && u.NKey == "" && u.HasSeed) {
-		return "", nil, InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions", where)
+		return "", nil, InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or %s", where, names.ownRules())
 	}
 	return selected, machine, nil
 }

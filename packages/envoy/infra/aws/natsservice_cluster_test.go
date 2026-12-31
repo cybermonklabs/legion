@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -9,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	envoynats "github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const trialRouteSecret = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/nats-route-Ab12Cd"
@@ -48,10 +51,13 @@ func TestNatsServiceRollsThreeFencedMembersWithoutReplacingPrimaryStorage(t *tes
 	require.Equal(t, "example-nats-routes-sg-id", group["sourceSecurityGroupId"].StringValue())
 	require.Equal(t, group["sourceSecurityGroupId"], group["securityGroupId"])
 
-	for _, member := range []struct{ service, task, fileSystem, accessPoint string }{
-		{"example-nats-service", "example-nats-task", "example-nats-efs", "example-nats-efs-ap"},
-		{"example-nats-1-service", "example-nats-1-task", "example-nats-1-efs", "example-nats-1-efs-ap"},
-		{"example-nats-2-service", "example-nats-2-task", "example-nats-2-efs", "example-nats-2-efs-ap"},
+	for _, member := range []struct {
+		service, task, fileSystem, accessPoint string
+		first                                  bool
+	}{
+		{"example-nats-service", "example-nats-task", "example-nats-efs", "example-nats-efs-ap", true},
+		{"example-nats-1-service", "example-nats-1-task", "example-nats-1-efs", "example-nats-1-efs-ap", false},
+		{"example-nats-2-service", "example-nats-2-task", "example-nats-2-efs", "example-nats-2-efs-ap", false},
 	} {
 		t.Run(member.service, func(t *testing.T) {
 			r := children[member.service]
@@ -88,6 +94,7 @@ func TestNatsServiceRollsThreeFencedMembersWithoutReplacingPrimaryStorage(t *tes
 
 			var definitions []struct {
 				Name         string
+				Command      []string
 				HealthCheck  struct{ Command []string }
 				PortMappings []struct{ ContainerPort int }
 				Environment  []struct{ Name, Value string }
@@ -95,9 +102,14 @@ func TestNatsServiceRollsThreeFencedMembersWithoutReplacingPrimaryStorage(t *tes
 			require.NoError(t, json.Unmarshal([]byte(children[member.task].Inputs["containerDefinitions"].StringValue()), &definitions))
 			require.NotEmpty(t, definitions)
 			require.Equal(t, "nats", definitions[0].Name)
+			require.Contains(t, definitions[0].Command[0], "  max_file_store: 9663676416\n", "a cluster member without maxFileStoreGb keeps the 9 GiB default")
 			probe := definitions[0].HealthCheck.Command[1]
-			require.Contains(t, probe, "http://127.0.0.1:8222/healthz?js-enabled-only=true", "cold boot cannot wait for the other members")
-			require.Contains(t, probe, "elif [ -e /data/.envoy-cluster-healthy ]; then exit 1", "an established member must pass full local JetStream health")
+			if member.first {
+				require.Contains(t, probe, "http://127.0.0.1:8222/healthz?js-enabled-only=true", "the first member's cold boot cannot wait for the members deployed after it")
+				require.Contains(t, probe, "elif [ -e /data/.envoy-cluster-healthy ]; then exit 1", "an established first member must pass full local JetStream health")
+			} else {
+				require.Equal(t, "wget -qO- http://127.0.0.1:8222/healthz || exit 1", probe, "a later member deploys only once it joins a quorum with the members before it")
+			}
 			require.Len(t, definitions[0].PortMappings, 2)
 			require.Equal(t, 4222, definitions[0].PortMappings[0].ContainerPort)
 			require.Equal(t, 6222, definitions[0].PortMappings[1].ContainerPort)
@@ -238,4 +250,139 @@ func TestNatsServiceRefusesAnUnsafeClusterBeforeRegisteringResources(t *testing.
 			require.Equal(t, []string{awsProviderType}, m.Types())
 		})
 	}
+}
+
+func TestNatsServiceSingleMemberWithoutAFileStoreLimitKeepsTheServersDefault(t *testing.T) {
+	upgraded := exampleArgs()
+	require.Equal(t, 1, *upgraded.NatsReplicas)
+	require.Nil(t, upgraded.MaxFileStoreGb)
+	command := natsCommand(t, upgraded)[0].(string)
+	require.Contains(t, command, "jetstream {\n  store_dir: \"/data\"\n  max_memory_store: 1\n}\n", "a single member upgraded in place from an unbounded store keeps the server's default limit")
+	require.NotContains(t, command, "max_file_store")
+
+	capped := exampleArgs()
+	capped.MaxFileStoreGb = pulumi.IntRef(2)
+	require.Contains(t, natsCommand(t, capped)[0].(string), "jetstream {\n  store_dir: \"/data\"\n  max_file_store: 2147483648\n  max_memory_store: 1\n}\n", "a given limit is still written for a single member")
+}
+
+func TestNatsServiceRefusesAFileStoreLimitOfZeroBeforeRegistering(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		args *envoyaws.NatsServiceArgs
+	}{{"single member", exampleArgs()}, {"cluster", clusterNatsArgs()}} {
+		t.Run(row.name, func(t *testing.T) {
+			row.args.MaxFileStoreGb = pulumi.IntRef(0)
+			requireInputError(t, row.args.Validate(), "maxFileStoreGb")
+			m, _, err := run(t, row.args, true)
+			require.ErrorContains(t, err, "maxFileStoreGb")
+			require.Equal(t, []string{awsProviderType}, m.Types())
+		})
+	}
+}
+
+func TestNatsServiceBoundsStreamMaxBytesByTheMembersFileStoreLimit(t *testing.T) {
+	unbounded := exampleArgs()
+	unbounded.StreamMaxBytes = pulumi.IntRef(20 << 30)
+	require.NoError(t, unbounded.Validate(), "a single member without maxFileStoreGb has no limit for streamMaxBytes to stay below")
+
+	capped := exampleArgs()
+	capped.StreamMaxBytes, capped.MaxFileStoreGb = pulumi.IntRef(20<<30), pulumi.IntRef(20)
+	requireInputError(t, capped.Validate(), "streamMaxBytes")
+
+	cluster := clusterNatsArgs()
+	cluster.StreamMaxBytes = pulumi.IntRef(9 << 30)
+	requireInputError(t, cluster.Validate(), "streamMaxBytes")
+	cluster.StreamMaxBytes = pulumi.IntRef(9<<30 - 1)
+	require.NoError(t, cluster.Validate(), "a cluster member without maxFileStoreGb keeps the 9 GiB default")
+}
+
+func TestNatsServiceRoutePasswordRefusalNamesTheSingleMemberUpgrade(t *testing.T) {
+	cluster := clusterNatsArgs()
+	cluster.RoutePasswordSecretArn = nil
+	err := cluster.Validate()
+	requireInputError(t, err, "routePasswordSecretArn")
+	require.ErrorContains(t, err, "natsReplicas: 1")
+
+	upgrade := clusterNatsArgs()
+	upgrade.RoutePasswordSecretArn, upgrade.NatsReplicas = nil, pulumi.IntRef(1)
+	require.NoError(t, upgrade.Validate(), "the remedy the refusal names")
+
+	withPassword := clusterNatsArgs()
+	withPassword.NatsReplicas = pulumi.IntRef(1)
+	err = withPassword.Validate()
+	requireInputError(t, err, "routePasswordSecretArn")
+	require.ErrorContains(t, err, "routePasswordSecretArn requires clustered NATS")
+}
+
+func TestNatsServiceKeepsASingleMembersLegacyServerName(t *testing.T) {
+	for _, given := range [][]string{{"-n", "legacy_hub"}, {"--server_name=legacy_hub"}} {
+		t.Run(strings.Join(given, " "), func(t *testing.T) {
+			args := exampleArgs()
+			args.ServerArgs = append(args.ServerArgs, given...)
+			require.NoError(t, args.Validate())
+			require.Contains(t, natsCommand(t, args)[0].(string), "\nserver_name: \"legacy_hub\"\n")
+		})
+	}
+	t.Run("a cluster member's name stays a DNS name", func(t *testing.T) {
+		args := clusterNatsArgs()
+		args.ServerArgs = append(args.ServerArgs, "--server_name=legacy_hub")
+		requireInputError(t, args.Validate(), "primaryServerName")
+		m, _, err := run(t, args, true)
+		require.ErrorContains(t, err, "primaryServerName")
+		require.Equal(t, []string{awsProviderType}, m.Types())
+	})
+}
+
+const (
+	topologyJobImage = "example.registry/envoy@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	topologySeedArn  = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/topology-Ab12Cd"
+)
+
+func boundedTopologyStore(t *testing.T) (string, int64) {
+	t.Helper()
+	var name string
+	var size int64
+	for _, row := range topology.Declared() {
+		if limit := row.Config().MaxBytes; limit > 1<<30 && (size == 0 || limit < size) {
+			name, size = row.Name(), limit
+		}
+	}
+	require.NotZero(t, size, "a declared store with a byte limit above 1 GiB")
+	return name, size
+}
+
+func topologyNatsArgs(store string, storeGb int64, credential envoyaws.NatsTopologyArgs) *envoyaws.NatsServiceArgs {
+	args := clusterNatsArgs()
+	args.MaxFileStoreGb = pulumi.IntRef(int(storeGb))
+	credential.Image, credential.Stores = topologyJobImage, []string{store}
+	args.Topology = &credential
+	return args
+}
+
+func TestNatsServiceTopologyNeedsItsStoresBelowTheFileStoreLimit(t *testing.T) {
+	store, size := boundedTopologyStore(t)
+	seed := envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn)}
+	requireInputError(t, topologyNatsArgs(store, (size-1)>>30, seed).Validate(), "topology.stores")
+	require.NoError(t, topologyNatsArgs(store, (2*size)>>30+1, seed).Validate())
+}
+
+func TestNatsServiceRefusesAStaticTopologySeedBesideOperatorMadeStreams(t *testing.T) {
+	store, size := boundedTopologyStore(t)
+	withCallout := func(operatorMade bool, credential envoyaws.NatsTopologyArgs) *envoyaws.NatsServiceArgs {
+		args := topologyNatsArgs(store, (2*size)>>30+1, credential)
+		args.Authorization = &envoyaws.AuthorizationArgs{
+			Users:               []envoyaws.UserArgs{authServiceUser()},
+			Callout:             &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+			StreamsOperatorMade: operatorMade,
+		}
+		return args
+	}
+	seed := envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn)}
+	err := withCallout(true, seed).Validate()
+	requireInputError(t, err, "topology.seedSecretArn")
+	require.ErrorContains(t, err, "use topology.natsAudience with topology.taskRoleArn")
+
+	role := envoyaws.NatsTopologyArgs{NatsAudience: "fixture-topology", TaskRoleArn: pulumi.String("arn:aws:iam::000000000000:role/example-topology")}
+	require.NoError(t, withCallout(true, role).Validate(), "the remedy the refusal names")
+	require.NoError(t, withCallout(false, seed).Validate(), "a static seed beside a callout that leaves stream creation to static users")
 }

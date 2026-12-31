@@ -29,8 +29,9 @@ type NatsMemberConfig struct {
 }
 
 var (
-	routeHost       = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$`)
-	natsClusterName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,248}$`)
+	routeHost        = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$`)
+	singleServerName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	natsClusterName  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,248}$`)
 )
 
 // Member renders a fenced startup on the existing store mount and the task's local readiness probe.
@@ -43,14 +44,20 @@ func (l Launch) Member(c NatsMemberConfig) (Launch, error) {
 	if c.Primary && oldName != "" {
 		name = oldName
 	}
-	if !routeHost.MatchString(name) {
-		return Launch{}, core.InputErrorf("primaryServerName", "the NATS server name must contain only letters, digits, hyphens and dots")
+	if c.Cluster != "" && !routeHost.MatchString(name) {
+		return Launch{}, core.InputErrorf("primaryServerName", "primaryServerName: the NATS server name of a cluster member, from primaryServerName, tailnetHostname or the server name in serverArgs, must contain only letters, digits, hyphens and dots")
+	}
+	if c.Cluster == "" && !singleServerName.MatchString(name) {
+		return Launch{}, core.InputErrorf("primaryServerName", "primaryServerName: the NATS server name, from primaryServerName, tailnetHostname or the server name in serverArgs, must contain only letters, digits, underscores, hyphens and dots")
 	}
 	if c.Cluster != "" && !natsClusterName.MatchString(c.Cluster) {
 		return Launch{}, core.InputErrorf("cluster", "cluster must contain only letters, digits, hyphens and underscores and have at most 248 characters")
 	}
-	if c.MaxFileStoreGb < 1 || int64(c.MaxFileStoreGb) > math.MaxInt64>>30 {
-		return Launch{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb must be a positive GiB value that fits in a signed 64-bit byte count")
+	if c.MaxFileStoreGb < 0 || int64(c.MaxFileStoreGb) > math.MaxInt64>>30 {
+		return Launch{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb must be a positive GiB value that fits in a signed 64-bit byte count, or unset for a single member")
+	}
+	if c.MaxFileStoreGb == 0 && c.Cluster != "" {
+		return Launch{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb is required for a cluster member: give a positive GiB value")
 	}
 	authorization := *l.authorization
 	if c.WebsocketHost != "" {
@@ -61,7 +68,11 @@ func (l Launch) Member(c NatsMemberConfig) (Launch, error) {
 		return Launch{}, err
 	}
 	var settings strings.Builder
-	fmt.Fprintf(&settings, "\nserver_name: %s\nport: %d\njetstream {\n  store_dir: %s\n  max_file_store: %d\n  max_memory_store: 1\n", strconv.Quote(name), NatsClientPort, strconv.Quote(store), int64(c.MaxFileStoreGb)<<30)
+	fmt.Fprintf(&settings, "\nserver_name: %s\nport: %d\njetstream {\n  store_dir: %s\n", strconv.Quote(name), NatsClientPort, strconv.Quote(store))
+	if c.MaxFileStoreGb > 0 {
+		fmt.Fprintf(&settings, "  max_file_store: %d\n", int64(c.MaxFileStoreGb)<<30)
+	}
+	settings.WriteString("  max_memory_store: 1\n")
 	if c.SyncAlways {
 		settings.WriteString("  sync_interval: always\n")
 	}
@@ -93,10 +104,9 @@ func (l Launch) Member(c NatsMemberConfig) (Launch, error) {
 		startup = clusterStoreGuard(store, "", name) + "\n" + writeConfig
 	}
 	return Launch{
-		Script:            locked + startup + "\nexec " + core.ShellJoin(command),
-		ServerName:        name,
-		monitorOnLoopback: true,
-		healthCommand:     memberHealthCommand(c.Cluster != ""),
+		Script:        locked + startup + "\nexec " + core.ShellJoin(command),
+		ServerName:    name,
+		healthCommand: memberHealthCommand(c.Cluster != "" && c.Primary),
 	}, nil
 }
 
@@ -114,7 +124,7 @@ func memberServerArgs(args []string) (rest []string, store, serverName string, e
 				return nil, "", "", core.InputErrorf("serverArgs", "JetStream must stay enabled")
 			}
 			continue
-		case "store_dir", "sd", "name", "server_name", "port", "p", "http_port", "m":
+		case "store_dir", "sd", "name", "server_name", "n", "port", "p", "http_port", "m":
 			if !hasValue {
 				if i+1 == len(args) || strings.HasPrefix(args[i+1], "-") {
 					return nil, "", "", core.InputErrorf("serverArgs", "serverArgs[%d] needs a value", i)
@@ -128,7 +138,7 @@ func memberServerArgs(args []string) (rest []string, store, serverName string, e
 					return nil, "", "", core.InputErrorf("serverArgs", "JetStream's store directory must be under its /data mount")
 				}
 				store = value
-			case "name", "server_name":
+			case "name", "server_name", "n":
 				serverName = value
 			case "port", "p":
 				if value != "4222" {
@@ -185,7 +195,8 @@ esac
 
 func clusterConfigScript(c NatsMemberConfig, configPath string) string {
 	const password = `"$ENVOY_NATS_ROUTE_PASSWORD"`
-	header := fmt.Sprintf("cluster {\n  name: %s\n  listen: 0.0.0.0:%d\n  no_advertise: true", strconv.Quote(c.Cluster), NatsRoutePort)
+	header := fmt.Sprintf("cluster {\n  name: %s\n  listen: 0.0.0.0:%d\n  no_advertise: true\n  ping_interval: %s\n  ping_max: %d",
+		strconv.Quote(c.Cluster), NatsRoutePort, strconv.Quote(core.RoutePingInterval), core.RoutePingMax)
 	lines := []string{
 		core.ShellQuote(header),
 		core.ShellQuote(`  authorization { user: route; password: "`) + password + core.ShellQuote(`" }`),
@@ -199,9 +210,9 @@ func clusterConfigScript(c NatsMemberConfig, configPath string) string {
 	return "printf '%s\\n' " + strings.Join(lines, " ") + " >> " + core.ShellQuote(configPath) + "\nunset " + routePasswordEnv
 }
 
-func memberHealthCommand(clustered bool) string {
+func memberHealthCommand(bootstrap bool) string {
 	full := "wget -qO- http://127.0.0.1:8222/healthz"
-	if !clustered {
+	if !bootstrap {
 		return full + " || exit 1"
 	}
 	return "if " + full + "; then touch /data/.envoy-cluster-healthy; " +

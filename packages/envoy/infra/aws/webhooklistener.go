@@ -324,7 +324,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			c.SeedSecretArn = &seed
 		}
 		for _, token := range tokens {
-			c.Sidecars = append(c.Sidecars, awsRoleTokenSidecar(c.Image, c.Region, c.LogGroup, token.name, token.dir, token.audience))
+			c.Sidecars = append(c.Sidecars, token.sidecar(c.Image, c.Region, c.LogGroup))
 			c.MountPoints = append(c.MountPoints, mountAt(token.name, token.dir, true))
 		}
 		definitions, err := rendering.ListenerContainerDefinitions(c)

@@ -188,13 +188,13 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	s.fs.Var(&serverArgs, "server-arg", "serverArgs: one argument nats-server runs with; give it once per argument, in order")
 	s.fs.StringVar(&configPath, "config-path", "", "configPath: where the script writes the configuration")
 	s.fs.StringVar(&memberFile, "member-config", "",
-		"JSON file with name, primary, maxFileStoreGb and optional cluster, routes, websocketHost and syncAlways")
+		"JSON file with name, primary, and optional maxFileStoreGb, cluster, routes, websocketHost and syncAlways. A cluster member requires maxFileStoreGb.")
 	flags, code, stop := s.parse(args, "authorization-file", "config-path")
 	if stop {
 		return code
 	}
 
-	var settings *rendering.AuthorizationArgs
+	var settings *rendering.NatsAuthorization
 	if err := readRenderInput(authorizationFile, &settings); err != nil {
 		return s.refused("authorization-file", err)
 	}

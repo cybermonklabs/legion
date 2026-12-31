@@ -28,6 +28,13 @@ func (args *WebhookListenerArgs) roleTokens() []listenerRoleToken {
 	return tokens
 }
 
+// sidecar renders the container that keeps this token's file current. It is essential: the
+// listener reads the file again for each NATS login and each broker check, and after the writer
+// stops the file only ages, so ECS stops the task and the service starts another.
+func (t listenerRoleToken) sidecar(image, region, logGroup string) core.Object {
+	return awsRoleTokenWriter(image, region, logGroup, t.name, t.dir, t.audience, true)
+}
+
 func listenerTokenFile(audience, directory string) string {
 	if audience == "" {
 		return ""

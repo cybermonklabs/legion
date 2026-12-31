@@ -12,6 +12,8 @@ import {
   createStoreHold,
   createStoreSilence,
   type DeliveryRequest,
+  retryPauseMs,
+  STORE_RETRY_MS,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
   Binding,
@@ -39,7 +41,6 @@ import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
-const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
@@ -47,6 +48,9 @@ const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const
 const RECORDS_PLACE = "Oh My Pi's session journal";
 
 type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
+
+const timesIn = (position: ConsumerDeliverySnapshot): string =>
+  JSON.stringify({ ...position, resume: undefined });
 
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
@@ -107,6 +111,7 @@ export interface RecordRuntime {
   readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
+  timesSaving(): Promise<void> | undefined;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
   close(): void;
@@ -144,7 +149,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       clearTimeout(timer);
     }
   };
-  const waitOut = async (reason: string): Promise<void> => {
+  const waitOut = async (reason: string, tries = 0): Promise<void> => {
     if (!records.isOpen()) throw new RecordsClosedError();
     const now = Date.now();
     if (outage?.reason !== reason || now - outage.at >= OUTAGE_LINE_MS) {
@@ -154,7 +159,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         sessionID: binding.sessionId,
       });
     }
-    await pause(STORE_RETRY_MS);
+    await pause(retryPauseMs(tries));
   };
   const silence = createStoreSilence();
   const hold = createStoreHold({
@@ -253,6 +258,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   let position: ConsumerDeliverySnapshot | undefined;
   let savedTimes = "";
+  let givenTimes = "";
+  let timesSaving: Promise<void> | undefined;
   const follows = createFollowWriter({
     binding,
     now: Date.now,
@@ -350,24 +357,32 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {
       position = next;
-      inOrder(async () => {
+      const saving: Promise<void> = inOrder(async () => {
         const newest = position;
         if (newest === undefined) return;
         position = undefined;
-        const { resume, ...times } = newest;
-        const serialized = JSON.stringify(times);
+        const times = timesIn(newest);
         const { consumer, sequence, ...rest } = relayPosition(newest);
-        const unchanged = resume !== undefined && serialized === savedTimes;
+        const unchanged = newest.resume !== undefined && times === savedTimes;
         await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
-        savedTimes = serialized;
-      }).catch((error: unknown) => {
-        if (signal.aborted) return;
-        log("envoy: the relay position was not saved", {
-          error: messageFor(error),
-          sessionID: binding.sessionId,
+        savedTimes = times;
+      })
+        .catch((error: unknown) => {
+          if (signal.aborted) return;
+          log("envoy: the relay position was not saved", {
+            error: messageFor(error),
+            sessionID: binding.sessionId,
+          });
+        })
+        .then(() => {
+          if (timesSaving === saving) timesSaving = undefined;
         });
-      });
+      const times = timesIn(next);
+      if (times === givenTimes) return;
+      givenTimes = times;
+      timesSaving = saving;
     },
+    timesSaving: () => timesSaving,
     async confirmLateRows() {
       for (const saved of (await view()).completions) {
         if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;

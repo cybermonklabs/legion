@@ -1,60 +1,59 @@
 package rendering
 
 import (
-	"github.com/pulumi/pulumi-go-provider/infer"
-
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// AuthorizationArgs is the named authorization input accepted by aws:NatsService.
-type AuthorizationArgs struct {
-	Users                     []UserArgs              `pulumi:"users" json:"users"`
-	NoAuthUser                string                  `pulumi:"noAuthUser,optional" json:"noAuthUser"`
-	Callout                   *nats.AuthCalloutArgs   `pulumi:"callout,optional" json:"callout"`
-	PrivateProjects           bool                    `pulumi:"privateProjects,optional" json:"privateProjects"`
-	PrivateProjectsDaemon     string                  `pulumi:"privateProjectsDaemon,optional" json:"privateProjectsDaemon"`
-	ProtectedConsumers        *ProtectedConsumersArgs `pulumi:"protectedConsumers,optional" json:"protectedConsumers"`
-	StreamsOperatorMade       bool                    `pulumi:"streamsOperatorMade,optional" json:"streamsOperatorMade"`
-	AccountLayout             string                  `pulumi:"accountLayout,optional" json:"accountLayout"`
-	AccountLayoutEdgeMachines []string                `pulumi:"accountLayoutEdgeMachines,optional" json:"accountLayoutEdgeMachines"`
-	HeldRender                bool                    `pulumi:"heldRender,optional" json:"heldRender"`
-	StaticPublishDeny         []string                `pulumi:"staticPublishDeny,optional" json:"staticPublishDeny"`
-	LoginLevel                *int                    `pulumi:"loginLevel,optional" json:"loginLevel"`
+// NatsAuthorization is aws:NatsService's authorization input as plain data, keyed as the schema's
+// aws:Authorization type: the operator renderer decodes it from JSON, and the component copies its
+// Pulumi input into it. Each key is a named field, never an embedded one, so the renderer's
+// re-encoding of a decoded file names every key that the file can hold.
+type NatsAuthorization struct {
+	Users                     []NatsUser              `json:"users"`
+	NoAuthUser                string                  `json:"noAuthUser"`
+	Callout                   *core.AuthCallout       `json:"callout"`
+	PrivateProjects           bool                    `json:"privateProjects"`
+	PrivateProjectsDaemon     string                  `json:"privateProjectsDaemon"`
+	ProtectedConsumers        *NatsProtectedConsumers `json:"protectedConsumers"`
+	StreamsOperatorMade       bool                    `json:"streamsOperatorMade"`
+	AccountLayout             string                  `json:"accountLayout"`
+	AccountLayoutEdgeMachines []string                `json:"accountLayoutEdgeMachines"`
+	HeldRender                bool                    `json:"heldRender"`
+	StaticPublishDeny         []string                `json:"staticPublishDeny"`
+	LoginLevel                *int                    `json:"loginLevel"`
 }
 
-func (a *AuthorizationArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "Authorization") }
-
-// UserArgs selects a topology grant or supplies explicit NATS rules for compatibility.
-type UserArgs struct {
-	Name              string          `pulumi:"name" json:"name"`
-	NKey              string          `pulumi:"nkey,optional" json:"nkey"`
-	Publish           *nats.RulesArgs `pulumi:"publish,optional" json:"publish"`
-	Subscribe         *nats.RulesArgs `pulumi:"subscribe,optional" json:"subscribe"`
-	HasSeed           bool            `pulumi:"hasSeed,optional" json:"hasSeed"`
-	MachineID         *string         `pulumi:"machineId,optional" json:"machineId"`
-	ListenerMachineID *string         `pulumi:"listenerMachineId,optional" json:"listenerMachineId"`
-	DispatchMachineID *string         `pulumi:"dispatchMachineId,optional" json:"dispatchMachineId"`
-	Daemon            bool            `pulumi:"daemon,optional" json:"daemon"`
-	ClickHouse        bool            `pulumi:"clickHouse,optional" json:"clickHouse"`
-	GitHubWebhook     bool            `pulumi:"githubWebhook,optional" json:"githubWebhook"`
+// NatsUser is one user of NatsAuthorization, keyed as the schema's aws:User type: a topology grant
+// to build, or explicit NATS rules.
+type NatsUser struct {
+	Name              string      `json:"name"`
+	NKey              string      `json:"nkey"`
+	Publish           *core.Rules `json:"publish"`
+	Subscribe         *core.Rules `json:"subscribe"`
+	HasSeed           bool        `json:"hasSeed"`
+	MachineID         *string     `json:"machineId"`
+	ListenerMachineID *string     `json:"listenerMachineId"`
+	DispatchMachineID *string     `json:"dispatchMachineId"`
+	Daemon            bool        `json:"daemon"`
+	ClickHouse        bool        `json:"clickHouse"`
+	GitHubWebhook     bool        `json:"githubWebhook"`
 }
 
-func (u *UserArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "User") }
-
-// ProtectedConsumersArgs names project consumers and listener durables to protect.
-type ProtectedConsumersArgs struct {
-	Projects           []string `pulumi:"projects" json:"projects"`
-	ListenerMachineIDs []string `pulumi:"listenerMachineIds" json:"listenerMachineIds"`
+// NatsProtectedConsumers names the project consumers and listener durables to protect, keyed as
+// the schema's aws:ProtectedConsumers type.
+type NatsProtectedConsumers struct {
+	Projects           []string `json:"projects"`
+	ListenerMachineIDs []string `json:"listenerMachineIds"`
 }
 
-func (p *ProtectedConsumersArgs) Annotate(an infer.Annotator) {
-	an.SetToken("aws", "ProtectedConsumers")
-}
+// awsInputNames spells the aws:Authorization inputs that the shared builder's refusals name.
+var awsInputNames = core.HubInputNames{Callout: "callout", UserPublishSubscribe: true, NoListener: true}
 
-// Core prepares authorization identically for the ECS component and the operator renderer.
-func (a *AuthorizationArgs) Core() (*core.Authorization, error) {
+// Core builds the hub's authorization: its users through core.HubAuthorization, the builder of the
+// Google hubs too, then the settings that only aws:NatsService takes. The component and the
+// operator renderer both call it, and neither checks the input itself.
+func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 	if a == nil {
 		return nil, nil
 	}
@@ -62,7 +61,7 @@ func (a *AuthorizationArgs) Core() (*core.Authorization, error) {
 	for i, user := range a.Users {
 		users[i] = core.HubUser{
 			User: core.User{
-				Name: user.Name, NKey: user.NKey, Publish: user.Publish.Core(), Subscribe: user.Subscribe.Core(),
+				Name: user.Name, NKey: user.NKey, Publish: user.Publish, Subscribe: user.Subscribe,
 				HasSeed: user.HasSeed, ClickHouse: user.ClickHouse,
 			},
 			MachineID: user.MachineID, ListenerMachineID: user.ListenerMachineID, DispatchMachineID: user.DispatchMachineID,
@@ -70,8 +69,8 @@ func (a *AuthorizationArgs) Core() (*core.Authorization, error) {
 		}
 	}
 	args := core.HubAuthorization{
-		Users: users, Callout: a.Callout.Core(), NoAuthUser: a.NoAuthUser, PrivateProjects: a.PrivateProjects,
-		StaticPublishDeny: a.StaticPublishDeny, AllowPendingUsers: true,
+		Users: users, Callout: a.Callout, NoAuthUser: a.NoAuthUser, PrivateProjects: a.PrivateProjects,
+		StaticPublishDeny: a.StaticPublishDeny, AllowPendingUsers: true, Names: awsInputNames,
 	}
 	if protected := a.ProtectedConsumers; protected != nil {
 		args.ProtectedConsumers = &core.HubUserInventory{Projects: protected.Projects, ListenerMachineIDs: protected.ListenerMachineIDs}

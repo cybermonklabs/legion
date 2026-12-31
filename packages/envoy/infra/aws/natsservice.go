@@ -84,10 +84,6 @@ func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
 }
 
-type AuthorizationArgs = rendering.AuthorizationArgs
-type UserArgs = rendering.UserArgs
-type ProtectedConsumersArgs = rendering.ProtectedConsumersArgs
-
 type NatsService struct {
 	pulumi.ResourceState
 	ServiceArn            pulumi.StringOutput      `pulumi:"serviceArn"`
@@ -315,8 +311,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	return comp, nil
 }
 
-var defaultNatsServerArgs = []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"}
-
 type natsSettings struct {
 	launch                                                         rendering.Launch
 	cloudMapServiceName, cloudMapLogicalName, family, logGroupName string
@@ -383,11 +377,7 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if args.Authorization != nil {
 		configPath = *args.ConfigPath
 	}
-	serverArgs := args.ServerArgs
-	if serverArgs == nil {
-		serverArgs = defaultNatsServerArgs
-	}
-	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, serverArgs, configPath)
+	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, args.ServerArgs, configPath)
 	if err != nil {
 		return rendering.Launch{}, err
 	}

@@ -15,11 +15,9 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
-        "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natslayout",
-        "@com_github_pulumi_pulumi_go_provider//infer",
     ],
 )
 
@@ -36,7 +34,6 @@ go_test(
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",
-        "//packages/envoy/infra/nats",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

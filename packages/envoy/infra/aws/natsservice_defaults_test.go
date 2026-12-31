@@ -405,14 +405,15 @@ func TestNatsServiceRegionFallsBackToTheProviders(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestNatsServiceServerArgsDefaultToJetStreamOnItsStore(t *testing.T) {
-	args := exampleArgs()
-	args.ServerArgs = nil
-	command := natsCommand(t, args)[0].(string)
-	require.Contains(t, command, "jetstream {\n  store_dir: \"/data\"\n")
-	require.Contains(t, command, "port: 4222")
-	require.Contains(t, command, "http: \"127.0.0.1:8222\"")
+func TestNatsServiceWithoutServerArgsLaunchesAsTheManagedFlagsDo(t *testing.T) {
+	managed := exampleArgs()
+	require.Equal(t, []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"}, managed.ServerArgs)
+	unset := exampleArgs()
+	unset.ServerArgs = nil
+	require.Equal(t, natsContainer(t, managed), natsContainer(t, unset), "unset serverArgs launch JetStream on the /data store, the client port and the monitor port")
+	debug := exampleArgs()
+	debug.ServerArgs = append(debug.ServerArgs, "-D")
+	require.NotEqual(t, natsContainer(t, managed)["command"], natsContainer(t, debug)["command"], "the comparison sees a changed server flag")
 }
 
 // If this test fails because it is brittle, delete it.
