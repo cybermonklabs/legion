@@ -819,6 +819,42 @@ test("a reply in the reading pane that went as the connection closed and was ref
   }
 });
 
+// SLOW(>=2s): the Inbox is seeded, and somebody else answers the question that its pane shows.
+test("an answer typed on and sent after somebody else answered the question of the reading pane answers no other question", async ({
+  browser,
+}) => {
+  const { decisionAskId, decisionIssueKey, documentAskId, plainAskId } = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(INBOX);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decisionAskId);
+    const card = inboxPane(page).locator(`[data-ask-card="${decisionAskId}"]`);
+    await card.getByRole("radio").first().check();
+    const box = card.locator("[data-ask-answer]");
+    await box.click();
+    await page.keyboard.type("It is ");
+    const asked = (await getAsk(decisionAskId)).ask.options;
+    await answerAsk(
+      decisionAskId,
+      { expected_edited_at: null, selected: [asked?.[0]?.label ?? ""] },
+      { login: "bob" }
+    );
+    await expect(box).toHaveCount(0);
+    await changesNothing(page, decisionIssueKey, async () => {
+      await page.keyboard.type("just 1 hour, not 2");
+      await page.keyboard.press("Control+Enter");
+    });
+    for (const id of [documentAskId, plainAskId]) {
+      expect((await getAsk(id)).ask.state).toBe("open");
+    }
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): the outline page opens with a row's editor, and somebody else deletes the row's block.
 test("a sentence typed on after somebody else deleted the block of the row changes nothing, and a line at the head of the page says so", async ({
   browser,
