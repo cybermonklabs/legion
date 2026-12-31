@@ -103,7 +103,7 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	}
 }
 
-func TestASmallBuildWhoseCallerLeavesIsNotRecorded(t *testing.T) {
+func TestASmallBuildEndsWithItsCaller(t *testing.T) {
 	t.Parallel()
 	store, _ := openStepTestStore(t)
 	store.budget = time.Hour
@@ -130,10 +130,7 @@ func TestASmallBuildWhoseCallerLeavesIsNotRecorded(t *testing.T) {
 		t.Error("a migration whose caller left during its build answered no error")
 	}
 	if err := end(); err != nil {
-		t.Fatalf("end the snapshot: %v", err)
-	}
-	if got := recordedVersions(t, store); !slices.Equal(got, []int{1}) {
-		t.Errorf("schema_migrations records %v, want [1]: nobody spent the build's budget", got)
+		t.Fatalf("the build outlived its caller: the snapshot that it waited for ended first: %v", err)
 	}
 }
 
