@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"unicode/utf16"
 )
@@ -79,12 +78,9 @@ const (
 	custom       = "custom"
 )
 
-func decode(s spec, raw json.RawMessage) (arguments, []issue) {
+func decode(fields []field, raw json.RawMessage) (arguments, []issue) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		if s.absentRefusal != "" {
-			return nil, []issue{{path: []any{}, code: custom, message: s.absentRefusal}}
-		}
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		trimmed = []byte("{}")
 	}
 	var members map[string]json.RawMessage
@@ -93,7 +89,7 @@ func decode(s spec, raw json.RawMessage) (arguments, []issue) {
 	}
 	args := arguments{}
 	var issues []issue
-	for _, f := range s.fields {
+	for _, f := range fields {
 		value, present := members[f.name]
 		if !present {
 			if f.required {
@@ -173,8 +169,12 @@ func (f field) read(value json.RawMessage) (any, *issue) {
 		return b, nil
 	case choice:
 		var s string
-		if json.Unmarshal(value, &s) == nil && value[0] == '"' && slices.Contains(f.choices, s) {
-			return s, nil
+		if json.Unmarshal(value, &s) == nil && value[0] == '"' {
+			for _, c := range f.choices {
+				if s == c {
+					return s, nil
+				}
+			}
 		}
 		values := make([]string, 0, len(f.choices))
 		for _, c := range f.choices {
@@ -183,14 +183,12 @@ func (f field) read(value json.RawMessage) (any, *issue) {
 		}
 		return nil, &issue{path: []any{f.name}, code: invalidValue, values: values, input: value}
 	case expectsReply:
-		var decoded any
-		if json.Unmarshal(value, &decoded) == nil {
-			canonical, _ := json.Marshal(decoded)
-			spelled := string(canonical)
-			if replacement, ok := expectsReplySpellings[spelled]; ok {
-				spelled = replacement
-			}
-			if slices.Contains(expectsReplyValues, spelled) {
+		spelled := compact(value)
+		if replacement, ok := expectsReplySpellings[spelled]; ok {
+			spelled = replacement
+		}
+		for _, v := range expectsReplyValues {
+			if spelled == v {
 				return json.RawMessage(spelled), nil
 			}
 		}

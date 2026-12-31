@@ -112,9 +112,6 @@ func messageText(tool string, a arguments, p problem.Problem) string {
 		}
 		return fmt.Sprintf("The send to %s is not confirmed delivered. %s It may or may not have arrived. %s", target, p.Detail, resend)
 	}
-	if tool == "slack_post" {
-		return p.Detail
-	}
 	parts := []string{p.Detail}
 	parts = append(parts, p.Problems...)
 	if p.Hint != "" {

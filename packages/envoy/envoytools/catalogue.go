@@ -5,9 +5,7 @@ import (
 	"strings"
 )
 
-var publishableKinds = []string{"slack", "legion", "ghostwispr", "whatsapp", "team"}
-
-var storedKinds = append([]string{"agent", "dispatch", "github"}, publishableKinds...)
+var storedKinds = []string{"agent", "dispatch", "github", "slack", "legion", "ghostwispr", "whatsapp", "team"}
 
 var shortNamespaces = []string{"github", "dispatch", "agent", "role", "team", "slack", "legion", "ghostwispr", "whatsapp", "envoy"}
 
@@ -31,7 +29,7 @@ var publishedDelivery = "Use `envoy_send` to message a session directly. " +
 	"It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
 	"`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
 	"It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
-	storedDelivery("Envoy stores messages on the other topics it captures", publishableKinds)
+	storedDelivery("Envoy stores messages on the other topics it captures", storedKinds[3:])
 
 const notSentGuide = "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
 	"An earlier attempt can store the message even if the last attempt did not send it."
@@ -115,19 +113,14 @@ var catalogue = []spec{
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
 		check:  checkTopics,
 		call:   callSubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.SubscribeWithoutRefusals },
-			"Envoy can refuse single topics; `refused` names each with Envoy's reason, and the other topics stay. ", ""}},
 	},
 	{
 		name: "envoy_unsubscribe", today: true, command: []string{"topic", "unfollow"}, local: true,
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
 			"Omit `topics` to remove all subscriptions you can remove. `kept` lists what must stay: this session's own inbox and what belongs to its role." + localOnly,
-		fields:        []field{{name: "topics", kind: texts}},
-		absentRefusal: "arguments must be an object; {} removes every topic you can remove",
-		check:         checkUnsubscribe,
-		call:          callUnsubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.UnsubscribeKeptEmpty },
-			"`kept` lists what must stay: this session's own inbox and what belongs to its role.", "The result lists subscriptions held by another plugin as `kept`."}},
+		fields: []field{{name: "topics", kind: texts}},
+		check:  checkUnsubscribe,
+		call:   callUnsubscribe,
 	},
 	{
 		name: "envoy_list", today: true, command: []string{"topic", "list"}, local: true,
@@ -139,8 +132,6 @@ var catalogue = []spec{
 		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
 			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
 		call: callInbox,
-		wordings: []wording{{func(c Choices) bool { return c.InboxBareSender },
-			" `from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`.", ""}},
 	},
 	{
 		name: "envoy_send", today: true, command: []string{"session", "send"},
@@ -162,8 +153,6 @@ var catalogue = []spec{
 				fmt.Sprintf("within %d hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.", duplicateWindowHours)}),
 		check: checkSend,
 		call:  callSend,
-		wordings: []wording{{func(c Choices) bool { return c.SendKeptAsSent },
-			"`kept` means no live session took it and the listener keeps it until `kept_until`. ", ""}},
 	},
 	{
 		name: "envoy_publish", today: true, command: []string{"topic", "publish"},
@@ -190,8 +179,6 @@ var catalogue = []spec{
 			"A role that Legion gave this session at its start stays (`role_fixed`). `topics` are this session's subscriptions as read just before the claim." + localOnly,
 		fields: []field{{name: "role", kind: text, required: true}},
 		call:   callRoleSet,
-		wordings: []wording{{func(c Choices) bool { return c.RoleSetWithoutRole },
-			", which the result names in `released`;", ";"}},
 	},
 	{
 		name: "envoy_role_get", today: true, command: []string{"role", "view"},
@@ -205,8 +192,6 @@ var catalogue = []spec{
 		name: "envoy_whoami", today: true, command: []string{"session", "view"}, local: true,
 		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies." + localOnly,
 		call:        callWhoami,
-		wordings: []wording{{func(c Choices) bool { return c.WhoamiSession },
-			"Get this session's reply address, machine and directory.", "Get this session's address, machine and directory."}},
 	},
 	{
 		name: "envoy_sessions", today: true, command: []string{"session", "list"},
