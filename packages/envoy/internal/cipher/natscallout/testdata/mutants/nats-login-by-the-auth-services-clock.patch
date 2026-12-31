@@ -19,7 +19,7 @@
 # must fail: TestTheServerEndsALoginOnTheOldPathInTime/the_clocks_of_the_auth_service_and_of_the_client_5_minutes_ahead
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -503,7 +503,7 @@
+@@ -509,7 +509,7 @@
  	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
  		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}

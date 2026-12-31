@@ -56,6 +56,11 @@ const ClickHouseUser = "clickhouse"
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
 
+// ConnectionCutUser is the CONNECT user of the auth service's own login that lists and ends the hub's
+// connections, in the system account. The auth service refuses it while the writer hold's row reads
+// held.
+const ConnectionCutUser = "connection-cut"
+
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
 // hold row reads held, in that account.
@@ -64,14 +69,14 @@ const OperatorUserPrefix = "operator-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
-// no service's, so the auth service reads no platform token beside it. Which entry a user asks for,
-// and whether a step declares the store account an operator user names, is the auth service's to
-// decide.
+// HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix and one account word of lower-case
+// letters, digits and '_'. Every other user is no service's, so the auth service reads no
+// platform token beside it. Which entry a user asks for, and whether a step declares the store
+// account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -135,6 +140,10 @@ func CatchupAnswer(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+func ConnectionCut(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, ConnectionCutUser)
 }
 
 // RoleService is the connection credential of the role service.
