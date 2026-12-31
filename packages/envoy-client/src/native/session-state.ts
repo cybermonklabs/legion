@@ -79,6 +79,7 @@ export type SessionEvent =
         | "no-rights"
         | "beat"
         | "presence-ended"
+        | "roles-ended"
         | "signed-in-again";
     }
   | {
@@ -108,7 +109,11 @@ export type SessionEvent =
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
     }
-  | { readonly kind: "close" | "end"; readonly withinMs: number };
+  | {
+      readonly kind: "close" | "end";
+      readonly withinMs: number;
+      readonly awaitsRoles?: true;
+    };
 
 export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
@@ -222,6 +227,7 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
+    readonly awaitsRoles?: boolean;
     readonly listId?: string;
   };
   readonly ready: boolean;

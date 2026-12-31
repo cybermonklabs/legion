@@ -69,7 +69,7 @@ export type {
   SessionRequest,
 } from "./session-state";
 
-const TIME_FOR_ENDS_MS = 2_000;
+export const TIME_FOR_ENDS_MS = 2_000;
 
 export function newSession(inputs: {
   readonly session: string;
@@ -293,6 +293,10 @@ function take(turn: Turn, event: SessionEvent): void {
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
       return;
+    case "roles-ended":
+      if (turn.state.end !== undefined)
+        update(turn, { end: { ...turn.state.end, awaitsRoles: false } });
+      return;
     case "beat":
       regularBeat(turn);
       return;
@@ -371,6 +375,7 @@ function take(turn: Turn, event: SessionEvent): void {
                 sent: false,
                 answered: false,
                 presence: false,
+                ...(event.awaitsRoles ? { awaitsRoles: true } : {}),
               }
             : {
                 ...end,

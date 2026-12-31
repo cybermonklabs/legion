@@ -338,7 +338,10 @@ export function callEnds(turn: Turn): void {
       turn.state.mailbox.reading !== "none" || !end.forever || !isMailHeld(turn.state.follows);
     if (
       turn.now < end.sendAt &&
-      (isSigningIn || !hostIsDone(turn.state.row) || (canSend && owed(turn.state)))
+      (end.awaitsRoles ||
+        isSigningIn ||
+        !hostIsDone(turn.state.row) ||
+        (canSend && owed(turn.state)))
     ) {
       later(turn, end.sendAt);
       return;

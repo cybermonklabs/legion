@@ -30,7 +30,7 @@ export class MailDial {
     const life = new AbortController();
     const expire = () => {
       life.abort();
-      expired.reject(new LoggableError(`the role connection did not open within ${DIAL_MS} ms`));
+      expired.reject(new LoggableError(`the connection did not open within ${DIAL_MS} ms`));
     };
     this.#cancelDial = expire;
     const cancel = this.clock.setTimer(DIAL_MS, expire);
