@@ -17,6 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
+import { pickIn } from "../../../__tests__/issue-picks";
 import { pick, pickNamed } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
@@ -543,7 +544,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
+      await screen.findByRole("combobox", { name: "Status" });
+      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -641,7 +643,7 @@ describe("every other status write of the page sends its write with no dry run",
     try {
       const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
       if (heading === null) throw new Error("The source epic has no heading row");
-      await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+      await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
       await screen.findByRole("dialog", { name: "Merge this epic?" });

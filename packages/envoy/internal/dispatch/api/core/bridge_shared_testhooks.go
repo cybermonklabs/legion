@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -102,6 +103,32 @@ const AsOfParameterForTest = AsOfParameter
 var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
+
+const AuthBrokerTokenForTest = authBrokerToken
+
+const AuthCookieForTest = authCookie
+
+type AuthCredentialForTest = authCredential
+
+const AuthIAPForTest = authIAP
+
+const AuthNoneForTest = authNone
+
+const AuthPersonalTokenForTest = authPersonalToken
+
+const AuthServiceTokenForTest = authServiceToken
+
+const AuthSharedTokenForTest = authSharedToken
+
+type AuthTimeForTest = AuthTime
+
+func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
+
+func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
+
+var AuthTimeOfForTest = AuthTimeOf
+
+func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
 
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
@@ -493,6 +520,8 @@ type GoingGrantFieldsForTest struct {
 
 const GoingGrantSignInForTest = GoingGrantSignIn
 
+var GoingMutationForTest = GoingMutation
+
 func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
 type GraphExcerptReadForTest = GraphExcerptRead
@@ -537,6 +566,8 @@ var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 var IntPointersEqualForTest = intPointersEqual
 
 var IntervalOfForTest = IntervalOf
+
+var IsDependencyWriteForTest = isDependencyWrite
 
 func IssueActorRoleRoleForTest(v *IssueActorRole) string { return v.Role }
 
@@ -653,17 +684,24 @@ var LoadCheckResultsForTest = LoadCheckResults
 
 var LockAgentArtifactsForTest = lockAgentArtifacts
 
-var LockDeploymentIssueDependenciesForTest = LockDeploymentIssueDependencies
+func LockDeploymentIssueDependenciesForTest(ctx context.Context, tx pgx.Tx) error {
+	_, err := advisorystore.LockDeploymentIssueDependencies(advisorystore.Exclusive).Exec(ctx, tx)
+	return err
+}
 
 var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
 
 var LockIssueOwnersForTest = LockIssueOwners
 
+// LockIssueTreeForTest holds the tree under root as a write that changes it does.
+func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
+	_, err := advisorystore.LockDependencyTree(root, advisorystore.Exclusive).Exec(ctx, tx)
+	return err
+}
+
 var LockPatchOwnersForTest = LockPatchOwners
 
 var LockPersonMarksForTest = LockPersonMarks
-
-var LockProjectIssueDependenciesForTest = LockProjectIssueDependencies
 
 type LoneCRWarnerForTest = LoneCRWarner
 
@@ -948,6 +986,8 @@ const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
+var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
+
 const ProjectPathArtifactForTest = ProjectPathArtifactForAPI
 
 const ProjectPathAskForTest = ProjectPathAskForAPI
@@ -1101,6 +1141,8 @@ type RequestKeyClaimFieldsForTest struct {
 type RequestKeyClaimForTest = RequestKeyClaim
 
 type RequestKeyClaimKeyForTest = RequestKeyClaimKey
+
+var RequestWithViewerForTest = RequestWithViewer
 
 const ResolutionAttemptsForTest = ResolutionAttempts
 

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -119,6 +120,11 @@ func (k AskKit) Offer(r *http.Request, question string) (offered func(asks.Ask, 
 		})
 		return suggestions
 	}, embedding.end
+}
+
+func (k AskKit) Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source) {
+	r = ObserveAndClearAuthTime(r)
+	return r, k.WhileCallerStands(r, read)
 }
 
 func (k AskKit) RewriteModel(r *http.Request) (reviewer.Model, bool, error) {
