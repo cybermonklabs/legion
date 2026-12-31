@@ -498,7 +498,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {
-				change, todo, err := w.listingProof(ctx, recorded, fact)
+				change, moved, err := w.listingWrite(ctx, recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -506,14 +506,13 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				fact.TaskRootHistory = todo.history
-				if todo.move == 0 && listingReadmits(*recorded, fact) {
+				if moved == 0 && listingReadmits(*recorded, fact) {
 					w.log.Info("workflow: a listing re-admits no issue whose Dispatch event log proves no move back to todo; the retry after the boot reads it again",
 						"issue", summary.Key, "listed", summary.LastSeq, "recorded", recorded.LastDispatchSeq)
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
-				fact.TodoMoveSeq = todo.move
+				fact.TodoMoveSeq = moved
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
 					fact.CancelledCloseSeq = change.CancelledCloseSeq
