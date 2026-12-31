@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -128,30 +130,43 @@ var CommentRowsStatement = `
 		limit $2
 	`
 
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (int64, int64, int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("begin the comment batch: %w", err)
+func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (comments, nodes, tuples int64, err error) {
+	batch := make([]commentCause, len(ids))
+	for index, id := range ids {
+		batch[index] = commentCause{id: id, event: causes[index]}
 	}
-	defer tx.Rollback(ctx)
-	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
-		return 0, 0, 0, err
+	split := func(batch []commentCause) (ids []string, causes []int64) {
+		for _, comment := range batch {
+			ids, causes = append(ids, comment.id), append(causes, comment.event)
+		}
+		return ids, causes
 	}
-	write, err := refs.CommentsNamingNoNode(ctx, tx, ids, causes)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	if write.Comments() == 0 {
-		return 0, 0, 0, nil
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		write.Queue(b)
-		return nil
-	}); err != nil {
-		return 0, 0, 0, fmt.Errorf("write the nodes of a comment batch: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, 0, fmt.Errorf("commit a comment batch: %w", err)
-	}
-	return int64(write.Comments()), int64(len(write.Nodes)), int64(len(write.Tuples)) + write.BaseAttributes(), nil
+	err = writeUnderOwners(ctx, database, "comments", batch,
+		func(ctx context.Context, tx pgx.Tx, batch []commentCause) error {
+			ids, _ := split(batch)
+			return refs.LockCommentOwners(ctx, tx, ids)
+		},
+		func(ctx context.Context, tx pgx.Tx, batch []commentCause) error {
+			ids, causes := split(batch)
+			write, err := refs.CommentsNamingNoNode(ctx, tx, ids, causes)
+			if err != nil || write.Comments() == 0 {
+				return err
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				write.Queue(b)
+				return nil
+			}); err != nil {
+				return fmt.Errorf("write the nodes of a comment batch: %w", err)
+			}
+			comments += int64(write.Comments())
+			nodes += int64(len(write.Nodes))
+			tuples += int64(len(write.Tuples)) + write.BaseAttributes()
+			return nil
+		})
+	return comments, nodes, tuples, err
+}
+
+type commentCause struct {
+	id    string
+	event int64
 }

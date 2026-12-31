@@ -702,6 +702,11 @@ A page that another reading answers, such as keywords alone, has another ranking
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
+A full search of the present whose whole text is one issue key with its hyphen reads no text, unless issues are the only kind that it asks for: it lists the issue and then only what references it.
+It takes the links that the read of an issue's references takes (`refs.ReferencingItems`), and leaves out the name that that read gives each item, because only the items of one page are shown.
+Unlike that read, it lists the items of no project that the reader may read, such as a comment on a file of their own conversation.
+It reads whether the reader may read the issue before it reads a reference, so a key that names no issue and the key of another person's author-only issue answer alike.
+A reference counts from the time at which its link was stored, and an edit that keeps the link keeps that time.
 A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
 The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
 Stored document and primary-spec Markdown enters the same projection as other current fields, including displayed ask blocks and plan tasks; the indexed quoted-number match remains a separate gate.
@@ -849,6 +854,7 @@ For every other caller, whether or not its credential lists projects, it is only
 For a delegated token, with which a daemon sends a request for a session, the session that searched is that session, not the daemon's, so the daemon does not read the words that the session searched for.
 A record that holds no session, as each one that an earlier release stored, is such a caller's own only where the record's caller is the caller's own session, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
+A full search for only such a key has the `shape` `references` and no `statement` step either: its step `keys` reads the project and the issue, its step `references` reads the list, and an answer with no issue to list for has the first alone.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
 The rule holds for a reader's own searches too, because a reader can see fewer projects than when it searched.

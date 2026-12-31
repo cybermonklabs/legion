@@ -16,7 +16,10 @@ go_library(
         "v2.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/routes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -57,6 +60,7 @@ go_test(
     size = "small",
     srcs = [
         "followers_test.go",
+        "open_test.go",
         "precondition_test.go",
     ],
     embed = [":routes"],

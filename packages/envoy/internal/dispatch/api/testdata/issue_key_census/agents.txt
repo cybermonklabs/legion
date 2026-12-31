@@ -20,4 +20,6 @@ conversations.agentChangeInput actor.service none
 conversations.agentChangeInput held_messages.count none
 conversations.agentChangeInput held_messages.reason none
 conversations.agentInterruptInput turn_id none
+conversations.agentSettingInput model none
+conversations.agentSettingInput thinking none
 path agents/{session_id} none

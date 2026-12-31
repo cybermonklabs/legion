@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Fan-out counts the sessions that it sets aside, by slice and cause, in
+  `envoy_fanout_partition_sessions_set_aside_total`. A session is set aside where its oldest copy
+  has to wait, so that the slice goes on for all others, and its mail then comes later. The cause
+  says what the copy waited for, such as `window_full` or `mailbox_refuses`.
+time: 2027-01-02T06:10:00Z
+custom:
+  Issue: INFRA-8633

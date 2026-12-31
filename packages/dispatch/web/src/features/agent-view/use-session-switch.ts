@@ -1,5 +1,5 @@
 import type { CommentWithTrees, DisplayTree } from "@legion/contracts";
-import type { DirectPostInput } from "@legion/contracts/dispatch-api-v2";
+import type { AgentSettingResponse, DirectPostInput } from "@legion/contracts/dispatch-api-v2";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentCommentRow } from "../../api/read-shapes";
 
@@ -15,7 +15,10 @@ const SWITCH_ANSWER_DEADLINE_MS = 30_000;
 export interface SwitchRequest {
   readonly kind: "model" | "thinking";
   readonly value: string;
+  readonly settable?: true;
 }
+
+export type SwitchAnswer = CommentWithTrees | AgentSettingResponse;
 
 export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   return {
@@ -49,16 +52,16 @@ interface SwitchState {
 export interface SessionSwitch {
   readonly pending: boolean;
   readonly status: SwitchStatus | undefined;
-  readonly run: (
-    request: SwitchRequest,
-    post: () => Promise<CommentWithTrees | null>
-  ) => Promise<CommentWithTrees | null>;
+  readonly run: (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>) => Promise<void>;
 }
 
 const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
 
 const ANSWER_LOST =
   "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
+
+const SETTING_ANSWER_LOST =
+  "Dispatch lost the answer to the change. The header shows the model and thinking level the session last reported.";
 
 interface StoredAnswer {
   readonly phase: "ended" | "unanswered";
@@ -144,10 +147,7 @@ export function useSessionSwitch(
   }, [active, sessionId, stored]);
 
   const run = useCallback(
-    async (
-      request: SwitchRequest,
-      post: () => Promise<CommentWithTrees | null>
-    ): Promise<CommentWithTrees | null> => {
+    async (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>): Promise<void> => {
       latest.current += 1;
       const id = latest.current;
       window.clearTimeout(deadline.current);
@@ -162,7 +162,7 @@ export function useSessionSwitch(
               : `Switching thinking level to ${request.value}…`,
         },
       });
-      let answer: CommentWithTrees | null;
+      let answer: SwitchAnswer | null;
       try {
         answer = await post();
       } catch (error) {
@@ -172,10 +172,25 @@ export function useSessionSwitch(
       if (answer === null) {
         setCurrent((previous) =>
           previous?.id === id
-            ? { ...previous, phase: "ended", status: { words: ANSWER_LOST } }
+            ? {
+                ...previous,
+                phase: "ended",
+                status: { words: request.settable ? SETTING_ANSWER_LOST : ANSWER_LOST },
+              }
             : previous
         );
-        return answer;
+        return;
+      }
+      if ("outcome" in answer) {
+        const refusal =
+          answer.outcome === "refused"
+            ? { words: `The agent did not change it: ${answer.reason}` }
+            : undefined;
+        setCurrent((previous) => {
+          if (previous?.id !== id) return previous;
+          return refusal === undefined ? null : { ...previous, phase: "ended", status: refusal };
+        });
+        return;
       }
       const attempt = (answer.deliveries ?? []).at(-1);
       if (attempt?.withdrawn_at != null) {
@@ -189,7 +204,7 @@ export function useSessionSwitch(
               }
             : previous
         );
-        return answer;
+        return;
       }
       const failure =
         attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
@@ -203,7 +218,7 @@ export function useSessionSwitch(
             ? { ...previous, messageId: answer.id, phase, status: { words } }
             : previous
         );
-        return answer;
+        return;
       }
       setCurrent((previous) =>
         previous?.id === id ? { ...previous, messageId: answer.id, phase: "waiting" } : previous
@@ -215,7 +230,6 @@ export function useSessionSwitch(
             : previous
         );
       }, SWITCH_ANSWER_DEADLINE_MS);
-      return answer;
     },
     [sessionId]
   );

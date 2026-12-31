@@ -13,8 +13,17 @@ Every series has the label `partition`, the decimal number of the slice.
 | `envoy_fanout_partition_copies_stored_again_total` | `partition` | Copies that came due again while the mailbox already held the message or a later one |
 | `envoy_fanout_partition_copies_refused_total` | `partition` | Copies that the mailboxes refused, each try |
 | `envoy_fanout_partition_mail_ended_total` | `partition` | Log messages that ended by their age before they were read, once for the slice or for each session behind |
+| `envoy_fanout_partition_sessions_set_aside_total` | `partition`, `cause` | Sessions that the slice set aside to go on for all others, each time again. The pass over the old log then gives the session its mail. No rule fires for it |
 | `envoy_fanout_partition_faults_total` | `partition`, `fault` | Things that the slice met and that never happen in good order |
 | `envoy_fanout_forged_messages_total` | `partition`, `reason` | Log messages that no session gets because they count as forged, by the reason of `internal/fanout/route`. Every slice reads each message and one of them counts it, so the sum over the slices is the number of messages. No rule fires for it |
+
+| `cause` of a session set aside | What its oldest open copy waited for |
+| --- | --- |
+| `window_full` | Its answer, when the slice had read as far ahead of it as it may |
+| `mailbox_refuses` | A mailbox store that refuses it |
+| `copy_unclear` | A clear word whether it stands: the mailbox contradicts its newest copy, or the writer ended without one |
+| `rights_unreadable` | The rights or lists that decide whether the session may have it |
+| `connections_changed` | To be judged again, since the slice has other connections than those on which it was judged |
 
 | `fault` | What is counted |
 | --- | --- |

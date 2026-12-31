@@ -392,7 +392,7 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 		t.Fatalf("revise document: %v", err)
 	}
 	if named := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 	}

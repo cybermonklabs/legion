@@ -1,7 +1,7 @@
 import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
-import { Button, PaletteScope } from "@legion/design/ui";
-import { Fragment, type ReactNode, useCallback } from "react";
+import { Button, DisclosureButton, PaletteScope } from "@legion/design/ui";
+import { Fragment, type ReactNode, useCallback, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import {
@@ -79,6 +79,46 @@ const TONES = {
   },
 } as const;
 
+function AskFold({
+  children,
+  label,
+  palette,
+  panel,
+  tone,
+}: {
+  children: ReactNode;
+  label: string;
+  palette: AskPalette;
+  panel: "answers" | "edits";
+  tone: string;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <>
+      <div
+        className={`w-fit max-w-full font-medium any-pointer-coarse:py-1 md:any-pointer-coarse:py-2 ${tone}`}
+      >
+        <PaletteScope name={palette === "page" ? "page" : null}>
+          <DisclosureButton
+            aria-controls={open ? id : undefined}
+            onClick={() => setOpen((was) => !was)}
+            open={open}
+            size="page"
+          >
+            {label}
+          </DisclosureButton>
+        </PaletteScope>
+      </div>
+      {open ? (
+        <div className="mt-2 space-y-3" data-ask-history={panel} id={id}>
+          {children}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function AskEditHistory({
   agentNames = "live",
   ask,
@@ -104,39 +144,41 @@ export function AskEditHistory({
         <Timestamp at={ask.edited_at} />
       </p>
       {edits.length === 0 ? null : (
-        <details className="mt-1">
-          <summary className={`cursor-pointer font-medium ${tones.link}`}>
-            {edits.length === 1
+        <AskFold
+          label={
+            edits.length === 1
               ? ASK_RECORD_WORDS.previous_version
-              : `${ASK_RECORD_WORDS.previous_versions.before} ${edits.length} ${ASK_RECORD_WORDS.previous_versions.after}`}
-          </summary>
-          <div className="mt-2 space-y-3">
-            {edits.map((edit) => (
-              <div key={edit.at}>
-                <div className={`font-medium ${tones.ink}`}>
-                  {renderText({
-                    markdown: edit.previous.question,
-                    source,
-                    surface: "ask-edit-history",
-                    tree: edit.previous.question_tree,
-                  })}
-                </div>
-                <AskOptionList
-                  options={edit.previous.options ?? []}
-                  palette={palette}
-                  renderText={renderText}
-                  selected={[]}
-                  source={source}
-                />
-                <p className="mt-1">
-                  {`${ASK_RECORD_WORDS.reworded_by} `}
-                  <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
-                  <Timestamp at={edit.at} />
-                </p>
+              : `${ASK_RECORD_WORDS.previous_versions.before} ${edits.length} ${ASK_RECORD_WORDS.previous_versions.after}`
+          }
+          palette={palette}
+          panel="edits"
+          tone={tones.link}
+        >
+          {edits.map((edit) => (
+            <div key={edit.at}>
+              <div className={`font-medium ${tones.ink}`}>
+                {renderText({
+                  markdown: edit.previous.question,
+                  source,
+                  surface: "ask-edit-history",
+                  tree: edit.previous.question_tree,
+                })}
               </div>
-            ))}
-          </div>
-        </details>
+              <AskOptionList
+                options={edit.previous.options ?? []}
+                palette={palette}
+                renderText={renderText}
+                selected={[]}
+                source={source}
+              />
+              <p className="mt-1">
+                {`${ASK_RECORD_WORDS.reworded_by} `}
+                <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
+                <Timestamp at={edit.at} />
+              </p>
+            </div>
+          ))}
+        </AskFold>
       )}
     </div>
   );
@@ -168,50 +210,51 @@ export function AskAnswerHistory({
         {`${ASK_RECORD_WORDS.changed} `}
         <Timestamp at={latest.at} />
       </p>
-      <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${ink}`}>
-          {earlier.length === 1
+      <AskFold
+        label={
+          earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
-            : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
-        </summary>
-        <div className="mt-2 space-y-3">
-          {earlier.map((previous) => {
-            const selected = previous.selected ?? [];
-            return (
-              <div key={previous.at}>
-                {selected.length === 0 ? null : (
-                  <p>
-                    {selected.map((label, index) => (
-                      <Fragment key={label}>
-                        {index === 0 ? null : ", "}
-                        {}
-                        {renderText({
-                          markdown: label,
-                          source,
-                          surface: "earlier-chosen-option",
-                          tree: previous.selected_trees?.[index],
-                          variant: "inline",
-                        })}
-                      </Fragment>
-                    ))}
-                  </p>
-                )}
-                {previous.text === null || previous.text === ""
-                  ? null
-                  : renderText({
-                      markdown: previous.text,
-                      source,
-                      surface: "ask-answer-history",
-                      tree: previous.text_tree,
-                    })}
-                <p className="mt-1">
-                  {actorActText(previous.user, previous.act)} · <Timestamp at={previous.at} />
+            : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`
+        }
+        palette={palette}
+        panel="answers"
+        tone={ink}
+      >
+        {earlier.map((previous) => {
+          const selected = previous.selected ?? [];
+          return (
+            <div key={previous.at}>
+              {selected.length === 0 ? null : (
+                <p>
+                  {selected.map((label, index) => (
+                    <Fragment key={label}>
+                      {index === 0 ? null : ", "}
+                      {renderText({
+                        markdown: label,
+                        source,
+                        surface: "earlier-chosen-option",
+                        tree: previous.selected_trees?.[index],
+                        variant: "inline",
+                      })}
+                    </Fragment>
+                  ))}
                 </p>
-              </div>
-            );
-          })}
-        </div>
-      </details>
+              )}
+              {previous.text === null || previous.text === ""
+                ? null
+                : renderText({
+                    markdown: previous.text,
+                    source,
+                    surface: "ask-answer-history",
+                    tree: previous.text_tree,
+                  })}
+              <p className="mt-1">
+                {actorActText(previous.user, previous.act)} · <Timestamp at={previous.at} />
+              </p>
+            </div>
+          );
+        })}
+      </AskFold>
     </div>
   );
 }

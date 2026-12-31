@@ -41,6 +41,7 @@ type shownMessage struct {
 	Model           string         `json:"model,omitempty"`
 	Pictures        []shownPicture `json:"images,omitempty"`
 	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+	Jobs            []shownJob     `json:"backgroundJobs,omitempty"`
 }
 
 type shownAuthor struct {
@@ -135,6 +136,7 @@ type contextFrame struct {
 type settingsFrame struct {
 	head
 	Reported bool      `json:"reported"`
+	Settable bool      `json:"settable"`
 	Model    string    `json:"model,omitempty"`
 	Models   []string  `json:"models"`
 	Thinking *thinking `json:"thinking"`
@@ -240,7 +242,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
+		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model, Jobs: r.jobs,
 	}
 	if r.user {
 		message.Role = "user"

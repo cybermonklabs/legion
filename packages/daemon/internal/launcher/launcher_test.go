@@ -1225,7 +1225,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 			stdout, stderr := m.log.writers("tester")
 			cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("printf 'role-init: the role'\"'\"'s gh directory: no such file'; exit %d", tc.exit))
 			cmd.Stdout, cmd.Stderr = stdout, stderr
-			read, write, err := os.Pipe()
+			status, write, err := rolePair()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1236,7 +1236,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 				_, _ = write.WriteString(tc.report)
 			}
 			_ = write.Close()
-			active := &child{generation: 4, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), status: read, output: []io.Writer{stdout, stderr}, done: make(chan struct{})}
+			active := &child{generation: 4, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), status: status, output: []io.Writer{stdout, stderr}, done: make(chan struct{})}
 			m.child = active
 			m.wait(cmd, active)
 			if m.lastExit == nil || *m.lastExit != tc.want {

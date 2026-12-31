@@ -6,7 +6,11 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
+import {
+  HELD_REPORT_AFTER_MS,
+  HELD_REPORT_DEADLINE_MS,
+  HELD_REPORT_GAP_MS,
+} from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
@@ -640,6 +644,58 @@ describe("mail on the native path", () => {
       await isReported(0, 1, 0);
       expect(host.typed.map(({ text }) => text)).toEqual([WORDS]);
     })
+  );
+
+  test.each([{ end: "stops" }, { end: "is left" }, { end: "moves to a new id with no notice" }])(
+    "a session that $end while a person's message waits for the record leaves Dispatch's 1",
+    async ({ end }) =>
+      await inRow(async () => {
+        const dispatch = new RecordedDispatch();
+        const answer = dispatch.answer.bind(dispatch);
+        const counts: number[] = [];
+        dispatch.answer = (url, init) => {
+          if (init?.method !== "PATCH" || !url.pathname.endsWith(`/agents/${RECORDED_SESSION}`)) {
+            return answer(url, init);
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          if (held !== undefined) counts.push(held.count);
+          return Response.json({ outcome: "changed" });
+        };
+        const { host, envoy } = await start(`held-${end}`, new StandInEnvoy(), { dispatch });
+        const raw = personMail({ body: WORDS });
+        dispatch.stores(raw);
+        const journal = host.journal();
+        journal.hold((row) => names(row, RECORDED_MESSAGE));
+        const { elapse } = holdPlainTimeouts();
+        const passes = async (ms: number): Promise<void> => {
+          setSystemTime(new Date(Date.now() + ms));
+          await elapse();
+        };
+        void envoy.library.give("m-1", raw);
+        await until(
+          "the message to wait for the record",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        await passes(HELD_REPORT_AFTER_MS);
+        await until(
+          "the report of the held message",
+          rowProbe(() => counts.at(-1) === 1)
+        );
+        await passes(HELD_REPORT_GAP_MS);
+
+        if (end === "stops") await host.shutDown();
+        else if (end === "is left") {
+          await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        } else {
+          host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+          await passes(HELD_REPORT_GAP_MS);
+          await settle();
+          await host.beat();
+        }
+        await passes(HELD_REPORT_DEADLINE_MS);
+        await settle();
+        expect(counts).toEqual([0, 1]);
+      })()
   );
 
   test(
@@ -1723,6 +1779,55 @@ describe("a move from the relay to the native path", () => {
         await settle();
         expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
         expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      })()
+  );
+
+  test(
+    "a new conversation runs a command that was sent before its records opened, once",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const startedAt = Date.now() - 30_000;
+      const activation = earlierRow("custom", { customType: "session_activation" }, startedAt);
+      const journal = new ConfirmedJournal([activation]);
+      const { host, envoy } = await start("sent-before", new StandInEnvoy(), { cwd }, journal);
+      const raw = personMail({ body: "!echo run >> runs", issuedAt: startedAt + 10_000 });
+      host.dispatch.stores(raw);
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+    })
+  );
+
+  test.each([
+    { state: "has not read the first line", since: "nothing", lines: 1 },
+    { state: "has read the first line", since: "an answer", lines: 2 },
+    { state: "no longer sees the first line", since: "a-clear", lines: 2 },
+  ])(
+    "one loss that Envoy tells twice is told $lines times to an agent that $state",
+    async ({ since, lines }) =>
+      await inRow(async () => {
+        const { host, envoy } = await start(`loss-after-${since}`);
+        const at = Date.now() - HOUR;
+        const tell = (gap_id: string) => {
+          const word = Promise.withResolvers<HostWord>();
+          const gap = { gap_id, kind: "lost", session: RECORDED_SESSION, since: at } as const;
+          envoy.library.options.host.give({
+            kind: "gap",
+            gap: { ...gap, mailbox_id: "mailbox-a" },
+            answer: word.resolve,
+          });
+          return word.promise;
+        };
+        expect(await tell("a".repeat(32))).toBe("handled");
+        if (since === "an answer")
+          host.journal().append("message", { message: { role: "assistant", stopReason: "stop" } });
+        if (since === "a-clear") host.journal().append("reset_boundary", {});
+        expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled");
+        expect(host.shown("may be missing")).toHaveLength(lines);
       })()
   );
 

@@ -165,7 +165,7 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	requireWaitingParent("with both children running")
 
 	t.Log("an eligible returning task waits while the two children hold the cap")
-	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+returning,
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+returning,
 		map[string]any{"blocked_by": []string{}}, nil)
 	view := readTypedPlan(t, client, returning)
 	if view.Status != "in_progress" || !view.Admission.Eligible || !typedPlanSlot(t, view, "check").Ready {

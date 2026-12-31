@@ -551,7 +551,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	var unclassified, unread, walkable []string
 	writes := 0
 	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
-		return !testserver.MadeUp(route) && len(issueKeyWrites([]core.ApiRouteForTest{route})) == 1
+		return !testserver.MadeUp(route) && issueKeyWrite(route)
 	})
 	for _, route := range issueKeyWrites(slices.DeleteFunc(testserver.ServedRoutes(served), testserver.MadeUp)) {
 		name := route.Method + " " + route.Pattern
@@ -624,8 +624,12 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 
 func issueKeyWrites(table []core.ApiRouteForTest) []core.ApiRouteForTest {
 	return slices.DeleteFunc(core.RoutesAndEntries(table), func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodGet || route.AtSecondAddress()
+		return !issueKeyWrite(route)
 	})
+}
+
+func issueKeyWrite(route core.ApiRouteForTest) bool {
+	return route.Method != http.MethodGet && !route.AtSecondAddress()
 }
 
 func TestTheIssueKeyCensusReadsAWriteThatOnlyACaseServes(t *testing.T) {

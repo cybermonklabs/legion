@@ -122,10 +122,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it through the parse list's soft-break step (59), with a parser built for each policy (`buildParser`).
     `src/tests/soft-break-import.test.ts` has the case for `'line'`.
 
-39. A reference-style link reads as the inline link its definition gives: `remark-inline-links` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, as a plugin of the parse list that `src/lib.ts` registers too (59), in place of the commonmark preset's own registration of it.
+39. Reference-style links and link definitions read as the Go server stores them.
+    `remarkLinkDefinitions` from `./link-definitions`, legion's own, runs after `remarkHtmlBlockParagraphs` as a plugin of the parse list (59), in place of `remark-inline-links`, which the commonmark preset registers and the fork's parse runs.
+    A reference reads as the inline link or image that its definition gives.
+    A definition that no link with text and no image uses stays as a paragraph of its source, with its addresses linked, and the spacing of a list item around a definition is the one the server settles.
 
 40. Raw HTML.
     `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib.ts`'s parse and in `src/lib-headless.ts`'s, as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
+    `remarkInlineHtmlLines` from the same module runs before the mark plugins: HTML over several lines in a paragraph or heading keeps no indentation on the lines after its first.
     `src/lib-headless.ts`'s `parseMarkdown` takes a `rawHtml` policy (`RawHtml`, `'refuse'` by default), whose `'text'` installs `remarkRawHtmlAsText` from `./raw-html` through the parse list's raw-HTML step (59), so an HTML comment draws as nothing.
 
 41. Marks on inline leaves, and links inside links.
@@ -380,7 +384,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 99. Linked images.
     `src/lib.ts` installs `linkedImageSchemas(opts.nativeLinkPath)` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
-    That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
+    That module's `remarkLinkedImages` runs right after `remarkLinkDefinitions` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
     A copy out of Chromium holds the browser's own drawing of a picture that did not load right after that picture; the drawing does not count as content of the link, so the picture keeps the link, and a parse rule of the image leaves out the drawing's words.
     Table-cell HTML paste in `src/clipboard-paste.ts` also applies `withoutImageLinkMarks` after parsing each cell, since that path reparses HTML after the clipboard plugin's slice transform.
@@ -413,11 +417,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A heading fold hides its paragraph's host until the heading opens again.
 
 105. `src/lib.ts` takes `tableFrames` and installs the table and header node views from legion's own `./table-frames`, with the table scroller's label.
-     It exports `EditorTableFrame` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
+     It exports `TableFrameHost` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
      It places margin marks from a hidden source row at the table's frame, through `shownTableAnchor` from legion's own `./table-rows`.
      With `reveal`, `focusMark` and `focusBlock` call `revealTableRowsAt` from `./table-rows` on their element, which shows every row of a table whose first page hides that row, and then scroll to `shownTableAnchor` of the element, which is the table's frame while a sort, a search, a filter or a page the reader chose still hides the row.
      `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
      `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
+
+106. Line endings.
+    `src/lib.ts`'s parser and its `setMarkdown`, and `src/lib-headless.ts`'s `parseMarkdown`, parse the text with each `\r\n` and each lone `\r` turned into `\n` by `lineFeedText` from `./line-feeds`, legion's own, as the Go server does before it reads a text.
 
 ## The two micromark copies
 

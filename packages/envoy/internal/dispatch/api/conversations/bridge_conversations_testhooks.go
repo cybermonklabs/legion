@@ -19,6 +19,10 @@ type AgentConversationMessageForTest = agentConversationMessage
 
 type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
+type AgentSettingInputForTest = agentSettingInput
+
+type AgentSettingResponseForTest = agentSettingResponse
+
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage
 }

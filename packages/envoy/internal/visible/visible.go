@@ -242,6 +242,9 @@ func (c Copy) refusal() error {
 // An instruction of the daemon is told by the copy's subjects alone, since any sender can write its topic
 // into a text.
 //
+// A limited member gets nothing of a message's sender but the id, also from an agent of their own project. The
+// sender's title, folder, machine and roles can name what such a reader sees nowhere else.
+//
 // A copy whose name is private belongs to the project of that name (Copy.PrivateName). Its other projects
 // and what its text speaks of are judged as in a copy with a public name.
 //
@@ -290,6 +293,11 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	shown, sources, err := frameprojects.WithoutListenerFields(verdict.Data)
 	if err != nil {
 		return Verdict{Answer: Withheld, Err: err}
+	}
+	if reader.Member != FullMember {
+		if shown, err = copyrules.SenderByIDAlone(shown); err != nil {
+			return Verdict{Answer: Withheld, Err: err}
+		}
 	}
 	if verdict.Answer == Whole && !bytes.Equal(shown, verdict.Data) {
 		verdict.Answer = Cut

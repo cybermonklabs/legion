@@ -5,7 +5,10 @@ go_library(
     srcs = ["drop.go"],
     embedsrcs = ["drop.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 exports_files(

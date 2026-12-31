@@ -459,6 +459,9 @@ const (
 	runDispatch
 	runDispatchChild
 	runHeldJJ
+	runHomeParent
+	runHomeShell
+	runHomeBuild
 )
 
 const (
@@ -564,6 +567,9 @@ func agentRunTree(t *testing.T, sizes map[int]uint64, controller bool) *guardPod
 	if !controller {
 		processes = append(processes,
 			guardProcess{pid: runInit, ppid: launcher, exe: exe, args: roleInit("--role", "tester", "--", "node", runAdapterScript), ns: namespace},
+			guardProcess{pid: runHomeParent, ppid: runInit, exe: exe, args: []string{exe, "launcher", HomeCommandSubcommand}, ns: namespace},
+			guardProcess{pid: runHomeShell, ppid: runHomeParent, exe: "/usr/bin/bash", args: []string{"/bin/bash", "-c", "npm ci"}, ns: namespace},
+			guardProcess{pid: runHomeBuild, ppid: runHomeShell, exe: "/usr/local/bin/node", args: []string{"npm", "ci"}, ns: namespace},
 			guardProcess{pid: runDispatchInit, ppid: launcher, exe: exe, args: roleInit("--"+OwnHomeFlag, "--role", "tester", "--", "dispatch", "resend", "--role", "reviewer"), ns: dispatchNamespace})
 	}
 	for _, gp := range processes {
@@ -595,6 +601,9 @@ func TestPodClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
 		{runFakeCommandInit, memoryguard.Class{Role: "tester"}, "a lookalike of a role-init, naming another role, that the launcher did not start"},
 		{runOrphan, memoryguard.Class{Role: "tester"}, "an orphan the role-init took over, with the adapter's own command line"},
 		{runOrphanChild, memoryguard.Class{Role: "tester"}, "that orphan's Claude Code"},
+		{runHomeParent, memoryguard.Class{Role: "tester"}, "the parent of a command in the agent's home"},
+		{runHomeShell, memoryguard.Class{Role: "tester"}, "a command in the agent's home"},
+		{runHomeBuild, memoryguard.Class{Role: "tester"}, "the build under that command"},
 		{runDispatchInit, memoryguard.Class{Role: "tester", Protected: true}, "the role-init of a command beside the program"},
 		{runDispatch, memoryguard.Class{Role: "tester", Protected: true}, "a command beside the program"},
 		{runDispatchChild, memoryguard.Class{Role: "tester", Protected: true}, "what that command started"},
@@ -609,20 +618,24 @@ func TestPodClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
 
 func TestMemoryGuardEndsTheBuildAndNeverTheAgentThatTheLauncherRunsItself(t *testing.T) {
 	t.Parallel()
-	sizes := map[int]uint64{runAdapter: 2000 * guardMiB, runClaude: 1900 * guardMiB, runToolServer: 1800 * guardMiB, runDispatch: 1700 * guardMiB, runBuild: 900 * guardMiB}
+	sizes := func(build int) map[int]uint64 {
+		return map[int]uint64{runAdapter: 2000 * guardMiB, runClaude: 1900 * guardMiB, runToolServer: 1800 * guardMiB, runDispatch: 1700 * guardMiB, build: 900 * guardMiB}
+	}
 	for _, tc := range []struct {
 		name       string
 		controller bool
 		role       string
 		child      int
 		held       int
+		build      int
 	}{
-		{"the pod of an issue", false, "tester", runInit, runDispatchInit},
-		{"the controller's tree", true, "controller", runAdapter, runDispatch},
+		{"the pod of an issue", false, "tester", runInit, runDispatchInit, runBuild},
+		{"the pod of an issue, a command in the agent's home", false, "tester", runInit, runDispatchInit, runHomeBuild},
+		{"the controller's tree", true, "controller", runAdapter, runDispatch, runBuild},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pod := agentRunTree(t, sizes, tc.controller)
+			pod := agentRunTree(t, sizes(tc.build), tc.controller)
 			pod.setAnon(guardHigh)
 			rig := useGuardPod(t, pod, nil)
 			log := &roleLog{stderr: &lockedBuffer{}}
@@ -634,8 +647,8 @@ func TestMemoryGuardEndsTheBuildAndNeverTheAgentThatTheLauncherRunsItself(t *tes
 			}
 			serveControllerGuardOf(t, cfg, m, &pidGuard{pids: map[int]bool{tc.held: true}})
 			rig.started()
-			if kills := rig.signal.kills(); !slices.Equal(kills, []int{runBuild}) {
-				t.Fatalf("the guard killed %v, want the build %d alone; its log:\n%s", kills, runBuild, rig.log())
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{tc.build}) {
+				t.Fatalf("the guard killed %v, want the build %d alone; its log:\n%s", kills, tc.build, rig.log())
 			}
 		})
 	}
