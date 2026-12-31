@@ -341,7 +341,7 @@ const reconcileQueue = `with candidates as materialized (
 	select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.project_key,
 		e.attempt_count, e.confirmed_failures, e.next_attempt_at, e.dead, e.dead_model, e.pending_since
 	from embeddings e join candidates k using (kind, id)
-	where e.embedded_hash is distinct from e.content_hash
+	where e.embedded_hash is distinct from e.content_hash and false
 ), removed as (
 	delete from embedding_queue q using candidates k where q.kind = k.kind and q.id = k.id
 	and not exists (select from pending p where p.kind = k.kind and p.id = k.id)
