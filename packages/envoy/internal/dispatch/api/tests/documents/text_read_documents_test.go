@@ -150,7 +150,8 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 			Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), Tracer: scopedReadGateTracer{},
 		})
 		for _, route := range []string{
-			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
+			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v2/issues/{key}/comment-threads",
+			"/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
 		} {
 			index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.route == route && read.form == "" })
 			if index < 0 {
@@ -520,6 +521,7 @@ func requireReservedDocumentAnswers(t *testing.T, rig *testserver.LiveSocketRig,
 		{"GET /api/v2/asks [open with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/asks/{id} [an ask on the spec with its thread]", "thread.replies[]"},
 		{"GET /api/v2/issues/{key}/asks [with threads]", "items[].thread.replies[]"},
+		{"GET /api/v2/issues/{key}/ask-threads [with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/me/inbox [waiting on anyone]", "items[].ask.thread.replies[]"},
 	} {
 		name, place := read[0], read[1]
@@ -683,9 +685,11 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v2/issues/{key}/messages items[].reply_block",
+			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
 		},
 		firstComment: {
 			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
+			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
 		},
 		threadRoot: {
 			"GET /api/v1/messages/{id} message.reply_block",

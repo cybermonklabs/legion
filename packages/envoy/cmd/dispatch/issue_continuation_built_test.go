@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -262,8 +260,7 @@ func builtTotalText(total *int) string {
 // of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
 // Parts 2 and 3 take the walks of the lists between them, each on a server and a database of its
-// own, so that none holds Bazel's 60 s case cap; this one takes everything else. Every walk stays
-// inside WALK, so those two parts write no padding.
+// own, so that none holds Bazel's 60 s case cap; this one takes everything else.
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 0)
@@ -313,17 +310,8 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		captureFile(t, stem+".headers.json", append(encodedHeaders, '\n'))
 	}
 
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	var changedRows builtChangedAfterRows
-	var horizon int64
-	if part == 0 {
-		changedRows = arrangeChangedAfterPages(t, database)
-		horizon = changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
-	}
+	database, corpus, changedRows := openIssueListCorpus(t)
+	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")
 	}
