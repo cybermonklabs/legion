@@ -440,10 +440,6 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 	if row.rules < f.rules.version {
 		return f.rereadBatch(ctx, tx, started, row.event, row.rules)
 	}
-	read, candidates, err := f.readEvents(ctx, tx, row.event, safe)
-	if err != nil {
-		return batchResult{}, err
-	}
 	// After the read, since a reset that deletes the events waits for no lock this batch holds and
 	// can commit between two of its statements.
 	stands, err := events.EventLogIdentity(ctx, tx)
@@ -452,6 +448,10 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 	}
 	if stands != log {
 		return batchResult{oldHorizon: true}, nil
+	}
+	read, candidates, err := f.readEvents(ctx, tx, row.event, safe)
+	if err != nil {
+		return batchResult{}, err
 	}
 	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
