@@ -525,60 +525,75 @@ func parkWindowMove(t *testing.T, r *WindowReconcile, move windowBaseMoveOwed) {
 
 // A push event applied while the repair pass asks GitHub to compare its tip with the stored one
 // leaves the pass's answer about a tip that is no longer the stored one, even where the branch
-// moved away and back to the same commit. The pass marks no rewrite, keeps the stored tip and the
-// CODEOWNERS file stored for it, and leaves read_at, and the next pass asks again.
+// moved away and back to the same commit. The pass marks no rewrite and keeps the stored tip, and
+// the next pass asks again. Where the pushes may change the CODEOWNERS file, the pass also keeps
+// the file stored for that tip and leaves read_at. Where each push says it does not touch the file,
+// the file at GitHub's older tip is the stored tip's file, so the pass stores it and renews read_at.
 //
 // Fails where the pass judges the stored tip by its commit alone: it marks a rewrite and moves the
 // stored base back to GitHub's older tip, which a push just left. Fails too where the pass stores
-// the older tip's CODEOWNERS file beside the newer stored tip, or renews read_at without the file
-// of the stored tip.
+// the older tip's CODEOWNERS file beside the newer stored tip after a push that may change it, or
+// renews read_at without the file of the stored tip. Fails too where any push makes the read not
+// count: the pass raced by pushes that do not touch the file keeps read_at.
 func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
 	t.Parallel()
-	r, g := codeOwnersRepairRig(t)
-	ctx := t.Context()
-	push := func(before, after string) error {
-		wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
-			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, before, after))
-		if err == nil && !wrote {
-			err = fmt.Errorf("the push of main from %s to %s wrote nothing", before, after)
-		}
-		return err
-	}
-	if err := push("base", "base-2"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = base_moved_at - interval '2 minutes'
-		where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := windowReadAt(t, ctx, r.pool)
-	g.mu.Lock()
-	g.base, g.comparison = "base", "ahead"
-	g.codeOwners = map[string]string{".github/CODEOWNERS": "README.md @sjawhar\n"}
-	g.comparing = func() {
-		if err := errors.Join(push("base-2", "base"), push("base", "base-2")); err != nil {
-			t.Errorf("move main away and back during the comparison: %v", err)
-		}
-	}
-	g.mu.Unlock()
-	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
-		t.Fatalf("the pass whose comparison a push outran: %v", err)
-	}
-	var base string
-	var records int
-	if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
-		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
-		t.Fatal(err)
-	}
-	if base != "base-2" || records != 0 {
-		t.Errorf("after the pass whose comparison a push outran, the stored base is %q and %d force pushes are recorded; want base-2 and none", base, records)
-	}
-	var content string
-	if err := r.pool.QueryRow(ctx, `select content from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&content); err != nil {
-		t.Fatal(err)
-	}
-	if readAt, _ := windowReadAt(t, ctx, r.pool); content != "skills/ @sjawhar\n" || !readAt.Equal(before) {
-		t.Errorf("after the pass whose comparison a push outran, the stored CODEOWNERS file is %q and read_at %s; want the stored tip's file kept and read_at kept at %s", content, readAt, before)
+	for _, row := range []struct {
+		name, owed, content string
+		renewed             bool
+	}{
+		{name: "pushes that may change CODEOWNERS", owed: "true", content: "skills/ @sjawhar\n"},
+		{name: "pushes that do not touch CODEOWNERS", owed: "false", content: "README.md @sjawhar\n", renewed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			push := func(before, after string) error {
+				wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":%q}`, before, after, row.owed))
+				if err == nil && !wrote {
+					err = fmt.Errorf("the push of main from %s to %s wrote nothing", before, after)
+				}
+				return err
+			}
+			if err := push("base", "base-2"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = base_moved_at - interval '2 minutes'
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := windowReadAt(t, ctx, r.pool)
+			g.mu.Lock()
+			g.base, g.comparison = "base", "ahead"
+			g.codeOwners = map[string]string{".github/CODEOWNERS": "README.md @sjawhar\n"}
+			g.comparing = func() {
+				if err := errors.Join(push("base-2", "base"), push("base", "base-2")); err != nil {
+					t.Errorf("move main away and back during the comparison: %v", err)
+				}
+			}
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+				t.Fatalf("the pass whose comparison a push outran: %v", err)
+			}
+			var base string
+			var records int
+			if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
+				t.Fatal(err)
+			}
+			if base != "base-2" || records != 0 {
+				t.Errorf("after the pass whose comparison a push outran, the stored base is %q and %d force pushes are recorded; want base-2 and none", base, records)
+			}
+			var content string
+			if err := r.pool.QueryRow(ctx, `select content from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&content); err != nil {
+				t.Fatal(err)
+			}
+			if readAt, _ := windowReadAt(t, ctx, r.pool); content != row.content || readAt.After(before) != row.renewed {
+				t.Errorf("after the pass whose comparison a push outran, the stored CODEOWNERS file is %q and read_at %s (was %s); want %q and read_at renewed %t",
+					content, readAt, before, row.content, row.renewed)
+			}
+		})
 	}
 }
 

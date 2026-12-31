@@ -1246,6 +1246,182 @@ func TestARepairThatFirstFindsTheCodeOwnersRuleOwesTheFile(t *testing.T) {
 	}
 }
 
+// A push that Dispatch applies to the default branch while a pass reads the repository leaves the
+// pass's read of the CODEOWNERS file counted where the push says it does not touch the file: the
+// file at the tip GitHub answered is then the file at the tip the push stored, so the pass renews
+// read_at. A push that may change the file, one that touches it or one that does not say, makes a
+// pass that read the file leave read_at, and the next pass asks again. A push to the default branch
+// makes the next pass a complete read, the long one, so where commits land as often as passes run,
+// passes that counted no read with any push in them would leave read_at behind
+// mergewindow.GitHubReadBound, and the whole repository would give way.
+//
+// Fails where every push applied during a pass makes its read not count: the passes raced by
+// ordinary pushes leave read_at. Fails too where no push does: a pass that read the file while a
+// push that may change it landed renews read_at.
+func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, owed    string
+		raced, renews bool
+	}{
+		{name: "control: an ordinary push between the passes", owed: `,"code_owners_owed":"false"`, renews: true},
+		{name: "an ordinary push during each pass", owed: `,"code_owners_owed":"false"`, raced: true, renews: true},
+		{name: "a push that touches CODEOWNERS during each pass", owed: `,"code_owners_owed":"true"`, raced: true},
+		{name: "a push that does not say whether it touches CODEOWNERS during each pass", raced: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+				codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+			r := newCodeOwnersReconcile(t, g)
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			push := func(before, after string) {
+				wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false"%s}`, before, after, row.owed))
+				if err != nil || !wrote {
+					t.Errorf("record the push of main from %s to %s: wrote %t, %v", before, after, wrote, err)
+				}
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the first complete read: %v", err)
+			}
+			last, _ := windowReadAt(t, ctx, r.pool)
+			tip, readPasses := "base", 0
+			for i := 2; i <= 7; i++ {
+				from, next := tip, fmt.Sprintf("base-%d", i)
+				if !row.raced {
+					push(from, next)
+				}
+				var once sync.Once
+				g.mu.Lock()
+				g.base, g.slowQuery = next, nil
+				if row.raced {
+					g.base = from
+					g.slowQuery = func(_, query string) {
+						if strings.Contains(query, "mergeQueue") {
+							once.Do(func() { push(from, next) })
+						}
+					}
+				}
+				reads := g.codeOwnersReads
+				g.mu.Unlock()
+				feed.consumer = caughtUpFeed().consumer
+				if err := r.Repair(ctx); err != nil {
+					t.Fatalf("the pass with main pushed to %s: %v", next, err)
+				}
+				tip = next
+				var stored string
+				if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if stored != next {
+					t.Fatalf("the pass with main pushed to %s left the stored tip %s; want the push applied", next, stored)
+				}
+				g.mu.Lock()
+				read := g.codeOwnersReads > reads
+				g.mu.Unlock()
+				if read {
+					readPasses++
+				}
+				switch readAt, _ := windowReadAt(t, ctx, r.pool); {
+				case row.renews && !readAt.After(last):
+					t.Errorf("the pass with main pushed to %s left read_at at %s, though GitHub answered every read; want it renewed", next, readAt)
+				case !row.renews && read && readAt.After(last):
+					t.Errorf("the pass that read the CODEOWNERS file while a push that may change it moved main to %s renewed read_at to %s; want it left at %s", next, readAt, last)
+				default:
+					last = readAt
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if !row.renews && readPasses == 0 {
+				t.Errorf("no pass read the CODEOWNERS file; want the passes after a push that may change it to read it")
+			}
+			g.mu.Lock()
+			g.slowQuery, g.base = nil, tip
+			g.mu.Unlock()
+			feed.consumer = caughtUpFeed().consumer
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the last pass, with no push during it: %v", err)
+			}
+			if readAt, _ := windowReadAt(t, ctx, r.pool); !readAt.After(last) {
+				t.Errorf("control: the last pass, with no push during it, left read_at at %s; want it past %s", readAt, last)
+			}
+		})
+	}
+}
+
+// The window does not follow the CODEOWNERS file while the rules ask for no code owner: a complete
+// read then counts with no file read and ends the file's owed read. So a pass that finds the
+// code-owner rule again keeps the file a pass stored while the rule was on before only where it is
+// the file of the tip this pass read. Where a push that may change the file lands during that pass,
+// the pass stores no file, and each pull request that needs a code owner is Not judged until a pass
+// reads the file.
+//
+// Fails where the file of the earlier period stays: it judges those pull requests by a file that the
+// commits since may have changed.
+func TestAPassThatFindsTheCodeOwnerRuleAgainKeepsNoFileOfAnotherTip(t *testing.T) {
+	t.Parallel()
+	on := codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
+	g := &codeOwnersGitHub{rules: []any{on}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	push := func(before, after, owed string) {
+		wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":%q}`, before, after, owed))
+		if err != nil || !wrote {
+			t.Errorf("record the push of main from %s to %s: wrote %t, %v", before, after, wrote, err)
+		}
+	}
+	repair := func(name string) {
+		t.Helper()
+		feed.consumer = caughtUpFeed().consumer
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the complete read while the rule asks for code owners: %v", err)
+	}
+	push("base", "base-2", "true")
+	g.mu.Lock()
+	g.rules = []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1})}
+	g.base, g.codeOwners = "base-2", map[string]string{".github/CODEOWNERS": "README.md @sjawhar\n"}
+	g.mu.Unlock()
+	repair("the pass that finds no code-owner rule")
+	var once sync.Once
+	g.mu.Lock()
+	g.rules = []any{on}
+	g.slowQuery = func(_, query string) {
+		if strings.Contains(query, "mergeQueue") {
+			once.Do(func() { push("base-2", "base-3", "true") })
+		}
+	}
+	g.mu.Unlock()
+	repair("the pass that finds the rule again, raced by a push that may change the file")
+	read, err := ReadWindow(ctx, r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.CodeOwners != nil {
+		t.Errorf("after the pass that found the code-owner rule again stored no file, the window holds the file %+v; want none, so code owners are Not judged", *read.CodeOwners)
+	}
+	g.mu.Lock()
+	g.slowQuery, g.base = nil, "base-3"
+	g.mu.Unlock()
+	repair("the next pass")
+	var base, content, unread string
+	if err := r.pool.QueryRow(ctx, `select base_sha, content, unread from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&base, &content, &unread); err != nil {
+		t.Fatalf("control: the next pass stored no CODEOWNERS file: %v", err)
+	}
+	if base != "base-3" || content != "README.md @sjawhar\n" || unread != "" {
+		t.Errorf("control: the next pass stored the file %q at %s, unread %q; want README.md @sjawhar at base-3", content, base, unread)
+	}
+}
+
 // A pass that cannot read the stream leaves read_at, since it cannot tell which events are
 // applied, and has the next pass read the repository whole. A complete read brought forward that
 // fails leaves read_at and stays owed: the pass after it reads whole too, renews read_at and ends
