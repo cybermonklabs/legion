@@ -33,6 +33,7 @@ import {
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -116,6 +117,7 @@ const test = stubbed(async (): Promise<Scene> => {
     records[urgency] = ask.id;
   }
   const popover = await seedCompactPopover();
+  await markIssuesRead([source.key, ...Object.values(asked), settled.key, popover.long]);
   return {
     asked,
     asks,

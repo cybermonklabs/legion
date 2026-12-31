@@ -13,6 +13,52 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
+	t.Parallel()
+	var writes []string
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if !route.OfINFRA979 || route.Method == http.MethodGet {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		if core.KeyedMethodForTest(route) {
+			t.Errorf("%s is a daemon or delivery write, and the keyed layer keys it", name)
+		}
+		if route.Version == core.ApiV2ForTest {
+			writes = append(writes, name)
+		}
+	}
+	slices.Sort(writes)
+	if want := []string{
+		"DELETE /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/settings/delivery",
+	}; !slices.Equal(writes, want) {
+		t.Errorf("the daemon and delivery writes at /api/v2 are %v, want %v", writes, want)
+	}
+}
+
+func TestAPostThatWritesNothingStatesNoRequestKeyAndTakesNoKey(t *testing.T) {
+	t.Parallel()
+	readOnly := map[string]bool{
+		"POST /api/v2/projects/{key}/delivery-rank": false, "POST /api/v2/delivery-rank": false, "POST /api/v2/me/capability-checks": false,
+	}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		name := route.Method + " " + route.Pattern
+		if _, named := readOnly[name]; !named {
+			continue
+		}
+		readOnly[name] = true
+		if !core.ApiRouteStoresNothingForTest(&route) || !route.NoRequestKey || core.KeyedMethodForTest(route) {
+			t.Errorf("%s writes nothing (stores nothing: %t), states NoRequestKey %t, and the keyed layer keys it %t: want a POST that writes nothing to state NoRequestKey and take no key",
+				name, core.ApiRouteStoresNothingForTest(&route), route.NoRequestKey, core.KeyedMethodForTest(route))
+		}
+	}
+	for name, mounted := range readOnly {
+		if !mounted {
+			t.Errorf("the route table mounts no %s", name)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()

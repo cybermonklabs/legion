@@ -19,9 +19,11 @@ For a replayable merge, reopen or deploy-run delivery whose facts cannot be stor
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
 If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
 A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
-When merge-window handbacks reach their cap, intake parks the window event and separately saves any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+When merge-window handbacks reach their cap, intake first handles any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+If that work requires a handback, intake parks nothing; otherwise it attempts to park the window event.
 A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
-If intake cannot save the envelope within those limits, it logs an error and acknowledges the delivery without its facts.
+If intake cannot save the envelope within those limits, it logs the retention failure.
+A failed window park below its retry cap can still require a handback; otherwise intake acknowledges the delivery without the facts it could not save.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
@@ -238,8 +240,7 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog.
-A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
+For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
 See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 

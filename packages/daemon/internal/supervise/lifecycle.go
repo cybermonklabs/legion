@@ -86,7 +86,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	c := m.stored()
 	c.Start = start.kept()
-	c.ProjectReleaseStopped = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -127,7 +126,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
 	}
 	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
-	m.claim.Start, m.claim.ProjectReleaseStopped = start.kept(), false
+	m.claim.Start = start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)

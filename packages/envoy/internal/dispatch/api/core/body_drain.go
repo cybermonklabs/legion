@@ -11,7 +11,7 @@ var (
 	ErrJSONTooLarge   = Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", MaxJSONRequestBytes)
 )
 
-func UploadTooLarge(storage string) *ApiError {
+func UploadTooLarge(storage string) *apicode.Refused {
 	if storage == "" {
 		return Errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
 	}

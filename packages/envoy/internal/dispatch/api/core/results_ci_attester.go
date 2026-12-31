@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -33,7 +35,8 @@ func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
 func annotateCIAttesters(ctx context.Context, q Queryer, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
-	for _, group := range results {
+	for _, block := range slices.Sorted(maps.Keys(results)) {
+		group := results[block]
 		for i := range group {
 			result := &group[i]
 			if !result.CIAbsent {

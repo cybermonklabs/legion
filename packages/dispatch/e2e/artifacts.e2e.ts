@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { FRAME_WAIT_MS } from "../web/src/components/after-components";
 
 import {
   createAsk,
@@ -825,6 +826,43 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect.poll(width).toBeLessThan(640);
   await expect(upload).toHaveCount(0);
   await expect(more).toBeFocused();
+});
+
+// SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
+test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "QUEUE", name: "Queued removal" });
+  const issue = await createIssue({ project: "QUEUE", title: "An action a message takes away" });
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const upload = page.getByRole("button", { exact: true, name: "Upload" });
+  await expect(upload).toBeEnabled();
+  await upload.evaluate((button, frameWait) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => button.remove();
+    let clicked = false;
+    const queueInThePressFrame = () => {
+      const pressedAt = performance.now();
+      clicked = false;
+      requestAnimationFrame(() => {
+        if (clicked && performance.now() - pressedAt < frameWait) port2.postMessage(null);
+      });
+    };
+    const noteClick = (event: Event) => {
+      if (event.target instanceof HTMLInputElement) event.preventDefault();
+      clicked = true;
+    };
+    window.addEventListener("keydown", queueInThePressFrame, true);
+    window.addEventListener("click", noteClick, true);
+  }, FRAME_WAIT_MS);
+
+  await expect(async () => {
+    await upload.focus();
+    await page.keyboard.press("Enter");
+    await expect(upload).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
+  await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
 });
 
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({

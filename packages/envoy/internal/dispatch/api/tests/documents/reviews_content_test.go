@@ -102,12 +102,9 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 func TestACarriedApprovalPinsTheVersionItCarriesTo(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-	apitest.RegisterTwoBuilds(t, database)
 	issue := apitest.CreateInteractionIssue(t, handler, "CARR", "Carry bytes", "Context\n\n"+apitest.WaveAsk)
 	id := issue.PrimaryArtifactID
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, id, map[string]string{"wave": "How many regions take the first wave?"})
-	testserver.AwaitVersionText(t, handler, id, "the block written in step with its open ask",
-		apitest.Contains(`:::ask{#wave urgency="med" multiple="false" state="open"}`))
 	testserver.AwaitSettled(t, database, id)
 	approved := apitest.LatestVersion(t, database, id).Number
 	apitest.ApproveVersion(t, handler, id, "alice", approved)

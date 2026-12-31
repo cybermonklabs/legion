@@ -16,8 +16,7 @@ body: |-
     and is refused if it declares one.
     Each statement that Query Insights named past 30 s, or in its
     band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work
-    is to take a lock, keeps a bound of its own, from 70 s to 340 s (the table in
-    `cmd/dispatch/doc.go`, "Statements with bounds of their own"); the census backfill's analyze
+    is to take a lock, keeps a bound of its own, from 70 s to 340 s; the census backfill's analyze
     of the columns its walks read keeps the runner's five-minute bound; the index of a whole
     version of a document runs under 150 s: a settlement's transaction and the block-index
     reconciliation's pass begin with a 150 s bound for every statement that keeps none of its

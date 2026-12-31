@@ -31,7 +31,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "NoWriteRecipients": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
+		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
@@ -52,12 +52,14 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
+		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
+		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
 	}
@@ -71,7 +73,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		t.Fatalf("apiRoute fields neither compared nor excluded by name: %s", strings.Join(undecided, ", "))
 	}
 
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	walked := 0
 	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
 		walked++

@@ -1,0 +1,14 @@
+# nats-proof-compares-open-answers: a request that is not answered yet, for which a server keeps an entry, counts as a difference.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatHoldAnOpenAnswerAreProved
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -80,7 +80,7 @@
+ 	info.Exports, info.Imports, info.Mappings = nil, nil, nil
+ 	info.AccountName, info.LastUpdate = "", time.Time{}
+ 	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist = 0, 0, 0, nil
+-	rest, err := json.Marshal(info.AccountInfo)
++	rest, err := json.Marshal(info)
+ 	if err != nil {
+ 		return nil, errors.New("its answer cannot be written again")
+ 	}

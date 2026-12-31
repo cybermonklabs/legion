@@ -114,6 +114,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
   "issueEventChangesFields",
   () => ({
     changed: z.array(z.string()).optional(),
+    reason: z.string().optional(),
     ancestors: z.array(z.string()).optional(),
     thread_logins: z.array(z.string()).optional(),
     forced: z
@@ -136,7 +137,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .optional(),
     rank_revision: z.number().int().nonnegative().optional(),
     cause: z
-      .strictObject({ kind: z.literal("rank"), issue: z.string() })
+      .strictObject({ kind: z.enum(["rank", "status"]), issue: z.string() })
       .readonly()
       .optional(),
     close: z.optional(IssueClosedDispositionSchema),
@@ -178,6 +179,7 @@ export const IssueEventPayloadSchema = /* @__PURE__ */ lazySchema("IssueEventPay
     opening_github_reference: issueEventChangesFields.opening_github_reference,
     rank_revision: issueEventChangesFields.rank_revision,
     changed: issueEventChangesFields.changed,
+    reason: issueEventChangesFields.reason,
     ancestors: issueEventChangesFields.ancestors,
     thread_logins: issueEventChangesFields.thread_logins,
     p0_role: issueEventChangesFields.p0_role,

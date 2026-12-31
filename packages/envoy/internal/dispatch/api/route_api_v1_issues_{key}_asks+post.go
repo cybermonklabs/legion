@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -24,12 +26,12 @@ var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).createAsk(arg0, arg1)
+		(&server{Server: apiMoveServer}).openIssueAsk(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.AskMentionResponse{}, Request: core.CreateAskInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 	DecisionBlockExempt: core.AskExemption,
 })

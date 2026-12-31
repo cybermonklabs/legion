@@ -35,10 +35,15 @@ type DelegationAPIRig struct {
 
 func NewDelegationAPIRig(t *testing.T) *DelegationAPIRig {
 	t.Helper()
-	return NewDelegationAPIRigWithRoles(t, nil)
+	return NewDelegationAPIRigOn(t, nil, TestServerOptions{})
 }
 
 func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener) *DelegationAPIRig {
+	t.Helper()
+	return NewDelegationAPIRigOn(t, roles, TestServerOptions{})
+}
+
+func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, serving TestServerOptions) *DelegationAPIRig {
 	t.Helper()
 	fixture := ciphertest.NewDelegationRig(t)
 	if fixture.Response.Status != http.StatusOK || fixture.Response.AccessToken == "" {
@@ -66,22 +71,20 @@ func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener
 		t.Fatalf("real issued delegation introspection = %s; want subject, daemon act and subject's ACME owner", raw)
 	}
 	listenerURL, sends := apitest.DelegationListener(t, roles)
-	serving := TestServerOptions{
-		EnvoyURL: listenerURL, TestHooks: true,
-		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
-			options := ciphertoken.Options{
-				BrokerURL: fixture.Broker.URL,
-				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
-				Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-				ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
-			}
-			apitest.ServeDelegationForTest(&options)
-			verifier, err := ciphertoken.New(options)
-			if err != nil {
-				t.Fatalf("real broker verifier: %v", err)
-			}
-			return verifier
-		},
+	serving.EnvoyURL, serving.TestHooks = listenerURL, true
+	serving.BrokerTokens = func(database *store.Store) *ciphertoken.Verifier {
+		options := ciphertoken.Options{
+			BrokerURL: fixture.Broker.URL,
+			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
+			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+			ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
+		}
+		apitest.ServeDelegationForTest(&options)
+		verifier, err := ciphertoken.New(options)
+		if err != nil {
+			t.Fatalf("real broker verifier: %v", err)
+		}
+		return verifier
 	}
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	apitest.SeedPeople(t, database, ciphertest.DelegationPerson)

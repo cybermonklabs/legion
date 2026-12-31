@@ -40,6 +40,7 @@ type landingGitHub struct {
 	failPostAt    map[string]bool
 	onMerge       func()
 	failStack     bool
+	refuseStack   string
 	loseStack     bool
 	workflows     []bool
 	autoMerge     map[int]bool
@@ -331,6 +332,9 @@ func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id stri
 			if g.checks[g.pulls[layer].head] != "success" {
 				r.status, r.reason = mergebot.StackMergeFailed, `Required status check "merge-bot" was not set by the expected GitHub app.`
 			}
+		}
+		if g.refuseStack != "" {
+			r.status, r.reason = mergebot.StackMergeFailed, g.refuseStack
 		}
 		if r.status == mergebot.StackMergeMerged {
 			for _, layer := range g.stacks[top] {

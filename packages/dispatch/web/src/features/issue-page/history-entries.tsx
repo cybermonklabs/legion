@@ -1,5 +1,5 @@
 import { Button, PaletteScope } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -21,6 +21,7 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
@@ -195,6 +196,11 @@ export function Entry({
           entry.event.type === "artifact.renamed" ||
           entry.event.type === "artifact.restored" ? (
             <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
+          ) : entry.event.type === "comment.delivery" ? (
+            <MentionDeliveryLine
+              description={entry.description}
+              reached={entry.event.payload.session_id}
+            />
           ) : entry.block === undefined ? (
             <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
           ) : (
@@ -479,6 +485,28 @@ function DocumentLine({
           );
         }}
       />
+    </span>
+  );
+}
+
+function MentionDeliveryLine({
+  description,
+  reached,
+}: {
+  description: readonly SentencePart[];
+  reached: string | null;
+}): ReactNode {
+  return (
+    <span>
+      {description.map((part, index) => (
+        <Fragment key={index}>
+          {typeof part === "object" && "sessionId" in part ? (
+            <DeliveryRecipient reached={reached} recipient={part} />
+          ) : (
+            <SentenceParts parts={[part]} />
+          )}
+        </Fragment>
+      ))}
     </span>
   );
 }

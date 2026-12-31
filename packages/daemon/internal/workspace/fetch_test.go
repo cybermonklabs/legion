@@ -59,6 +59,7 @@ var gitFailures = func() []gitFailure {
 		{"a TLS handshake closed under OpenSSL", fatal(access + "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n"), true, true},
 		{"an HTTP/2 stream on the first request", fatal(access + "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"), true, true},
 		{"a pack stream that ended early", fatal("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"), true, true},
+		{"a pack answer that ended before its pack", fatal("fatal: protocol error: bad pack header\n"), true, true},
 
 		{"the token refused", fatal("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/acme/widgets/'\n"), false, true},
 		{"no credential reached git", fatal("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), false, false},
@@ -518,6 +519,10 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 			{
 				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []fixturegit.PackFailure{fixturegit.ResetStream},
 				logged: [][]string{{"error: RPC failed; curl 92 HTTP/2 stream", "was not closed cleanly"}},
+			},
+			{
+				name: "a pack answer that ended before its pack", failures: []fixturegit.PackFailure{fixturegit.EndBeforePack},
+				logged: [][]string{{"fatal: protocol error: bad pack header"}},
 			},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {

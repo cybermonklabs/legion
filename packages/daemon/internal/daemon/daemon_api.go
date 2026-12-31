@@ -99,7 +99,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
-	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun)
+	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
@@ -154,6 +154,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
+		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
+		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
 		Releaser:             s.supervisor.deps.Runtime,

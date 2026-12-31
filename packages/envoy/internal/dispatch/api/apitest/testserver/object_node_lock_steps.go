@@ -37,7 +37,7 @@ func (r *StoreWriterRig) ObjectCreate(name, object, table, insert string, owner 
 
 func (r *StoreWriterRig) ApprovalRequest() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "openApprovalAsk",
+		Name: "an approval request",
 		Steps: append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(r.Issue))},
 			r.ObjectNodeSteps("the approval request", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
@@ -55,7 +55,7 @@ func (r *StoreWriterRig) AskBlockSettle(t *testing.T) apitest.StoreWriter {
 	settler := docs.New(docs.Deps{Store: r.CallStore, Events: api.ServerDepsForTest(r.Direct).Events, Origins: apitest.TestOrigins, Clock: clocktest.New(time.Now())})
 	apitest.ShutDownAtEnd(t, settler)
 	return apitest.StoreWriter{
-		Name: "createAskBlock",
+		Name: "an ask block",
 		Steps: append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(r.Issue))},
 			r.ObjectNodeSteps("the ask", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {

@@ -45,7 +45,7 @@ describe("TestRolePushVectors", () => {
     item: "copy";
     push: { role: string; holder_epoch: number };
   }[]) {
-    test(`${vector.name}, and Nats-Stream alone tells it apart`, () => {
+    test(`${vector.name}, and only its headers tell it apart`, () => {
       const frame = decodeFrame(vector.headers, textBytes(vector.body));
       expect(frame.ok && frame.value.item.type).toBe(vector.item);
       expect(decodeRolePush(vector.body)).toEqual(vector.push);

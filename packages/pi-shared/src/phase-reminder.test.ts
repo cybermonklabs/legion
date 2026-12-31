@@ -7,7 +7,8 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { settled } from "@legion/test-fixtures/wait";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   createLegionDaemonClient,
   type OwedInput,
@@ -29,12 +30,14 @@ import {
   reminderText,
 } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+import { TaskReportStore, taskReportWaits } from "./task-report-store";
 
 afterEach(() => {
   jest.useRealTimers();
 });
 
 const CONTRACT = 60;
+const reportState = temporaryDirectories("legion-reminder-report");
 
 const implementer = {
   sessionID: "ses_implementer",
@@ -370,6 +373,47 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
   expect(sent).toEqual([]);
   expect(asked()).toBe(3);
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+test("work is reminded of nothing while its agent knows that its report waits for Dispatch", async () => {
+  const owed = async () => ({ ...OWES, workId: "task-1" });
+  const { reminder, sent, timers } = rig({ owed });
+  const session = implementer.sessionID;
+  const store = new TaskReportStore({ DISPATCH_STATE_DIR: reportState() }, session);
+  const work = { launch: 1, binding_id: "00000000-0000-4000-8000-000000000402" };
+  const run = "00000000-0000-4000-8000-000000000401";
+  const report = store.save(
+    [session, implementer.issue, run, work.launch, work.binding_id, null],
+    "reports",
+    "",
+    { ...work, summary: "Implemented." }
+  );
+  const { promise: retry, resolve: tryAgain } = Promise.withResolvers<void>();
+  let tries = 0;
+  const options = {
+    dispatch: async () => {
+      tries += 1;
+      if (tries === 1) throw new Error("Dispatch does not answer");
+      return undefined;
+    },
+    signal: undefined,
+    tellAgent: undefined,
+    sleep: () => retry,
+  };
+  const waiting = { unconfirmed: { commit: undefined, reason: "Dispatch does not answer" } };
+  expect(await store.send(report, "replay", options)).toEqual(waiting);
+  expect(await rig({ owed }).reminder.settle(said("Started."))).toBe(
+    reminderText("Started.", WORK)
+  );
+  expect(await store.send(report, "agent", options)).toEqual(waiting);
+
+  expect(await reminder.settle(said("Reported."))).toBeUndefined();
+  await fireLast(timers);
+  expect(sent).toEqual([]);
+
+  tryAgain();
+  await until("the wait to end", () => !taskReportWaits(session, "task-1"));
+  expect(await reminder.settle(said("Still here."))).toBe(reminderText("Still here.", WORK));
 });
 
 test("an architect's claim is never asked what it owes, and a timer whose task read finds none sends nothing", async () => {

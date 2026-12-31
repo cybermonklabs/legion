@@ -36,22 +36,39 @@ func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	return createProject(ctx, tx, ev, project, false, by)
 }
 
+// ProjectRefusal is the error that CreateProject would refuse project with, read with no lock, and
+// nil where it would create the project.
+func ProjectRefusal(ctx context.Context, q store.Queryer, project NewProject) error {
+	if err := keyRefusal(ctx, q, project.Key, false); err != nil {
+		return err
+	}
+	_, err := OwnerAllowedRead(ctx, q, project.DefaultAssignee)
+	return err
+}
+
+func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) error {
+	var exists, ranked bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where key = $1), exists (select 1 from project_rank_orders where project_key = $1)
+	`, key).Scan(&exists, &ranked); err != nil {
+		return fmt.Errorf("read what holds the key %s: %w", key, err)
+	}
+	switch {
+	case exists:
+		return fmt.Errorf("%w: %s", ErrProjectExists, key)
+	case ranked && !again:
+		return fmt.Errorf("%w: %s", ErrRankOrderHeld, key)
+	}
+	return nil
+}
+
 func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, again bool, by model.Actor) (CreatedProject, model.Event, error) {
 	refused := func(err error) (CreatedProject, model.Event, error) { return CreatedProject{}, model.Event{}, err }
 	if err := lockProject(ctx, tx, project.Key); err != nil {
 		return refused(err)
 	}
-	var exists, ranked bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1), exists (select 1 from project_rank_orders where project_key = $1)
-	`, project.Key).Scan(&exists, &ranked); err != nil {
-		return refused(fmt.Errorf("read what holds the key %s: %w", project.Key, err))
-	}
-	switch {
-	case exists:
-		return refused(fmt.Errorf("%w: %s", ErrProjectExists, project.Key))
-	case ranked && !again:
-		return refused(fmt.Errorf("%w: %s", ErrRankOrderHeld, project.Key))
+	if err := keyRefusal(ctx, tx, project.Key, again); err != nil {
+		return refused(err)
 	}
 	owner, err := OwnerAllowed(ctx, tx, project.DefaultAssignee)
 	if err != nil {

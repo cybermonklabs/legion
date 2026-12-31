@@ -1,6 +1,7 @@
 package mergewindowtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/json"
@@ -100,6 +101,7 @@ type Pull struct {
 	UpdatedAt, LastEditedAt             time.Time
 	HeadRepoDeleted                     bool
 	CommitsStatus                       int
+	CheckConclusion                     string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -160,6 +162,15 @@ type GitHub struct {
 	changedFiles   func(base, head string) ([]string, error)
 	counter        *githubtest.Counter
 	graphQLQueries []string
+	beforeAnswer   func(query string)
+}
+
+// BeforeAnswer has the fake call f, which must not ask the fake itself, between what a GraphQL query
+// reads and its answer, so that what f does comes while that read is on its way.
+func (g *GitHub) BeforeAnswer(f func(query string)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.beforeAnswer = f
 }
 
 // GraphQLQueries is the query of each GraphQL request the fake answered, in order.
@@ -1709,7 +1720,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	if g.approvalCheck.Name != "" && strings.Contains(query, "approvalCheck:") {
-		run := map[string]any{"databaseId": 9000 + p.Number, "name": g.approvalCheck.Name, "status": "COMPLETED", "conclusion": "SUCCESS",
+		run := map[string]any{"databaseId": 9000 + p.Number, "name": g.approvalCheck.Name, "status": "COMPLETED", "conclusion": cmp.Or(p.CheckConclusion, "SUCCESS"),
 			"completedAt": "2026-01-01T00:00:00Z"}
 		suite := map[string]any{"app": map[string]any{"databaseId": g.approvalCheck.AppID}, "commit": map[string]any{"oid": p.Head},
 			"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{run}}}
@@ -1814,6 +1825,9 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{"data": data}
 	if errs != nil {
 		response["errors"] = errs
+	}
+	if g.beforeAnswer != nil {
+		g.beforeAnswer(body.Query)
 	}
 	g.encode(w, http.StatusOK, response)
 }

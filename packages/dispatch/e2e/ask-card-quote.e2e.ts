@@ -433,6 +433,10 @@ test("a comment on the Conversation tab and one in a document's margin quote int
   const card = page
     .getByRole("complementary", { name: "Review margin" })
     .locator(`[data-margin-item="${margin.id}"]`);
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
   await card.getByRole("button", { name: "A retry wins back very little." }).click();
   await expect(card).toHaveAttribute("aria-expanded", "true");
   await expect(card.getByRole("textbox", { name: "Reply" })).toBeVisible();

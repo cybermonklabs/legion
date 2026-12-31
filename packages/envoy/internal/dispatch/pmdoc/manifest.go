@@ -630,7 +630,7 @@ func creatable(element Element) bool {
 // createsElement reports whether this build may write element now: one its manifest creates, or
 // one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createStaged.Load()
+	return creatable(element) || createsStaged()
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
@@ -758,7 +758,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 		return err
 	}
 	manifest := active.Load()
-	if len(manifest.uncreatable) == 0 || createStaged.Load() {
+	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
 	}
 	var made []Element

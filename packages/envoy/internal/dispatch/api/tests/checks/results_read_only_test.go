@@ -192,7 +192,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			return http.StatusOK, "diverged"
 		})
-		pair.Record(t, issue, "m1", strayCommit)
+		pair.Record(t, issue, "m1", apitest.StrayCommit)
 		pair.Record(t, issue, "m1", apitest.IntegrationCommit)
 		read := pair.Read(t, issue, "the read after a side-only merge")
 		apitest.ComparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
@@ -255,7 +255,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.Issue(t, "ROH", apitest.ParityDefaultBranchCheck)
-		pair.Record(t, issue, "d1", strayCommit)
+		pair.Record(t, issue, "d1", apitest.StrayCommit)
 		stored := pair.writersRead(t, issue, "the writer's read that stores the no")
 		stored.Calls(t, parityCompare, 1)
 		pair.clock.advance(time.Minute)
@@ -312,7 +312,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			return http.StatusOK, "diverged"
 		})
-		pair.Record(t, issue, "m1", strayCommit)
+		pair.Record(t, issue, "m1", apitest.StrayCommit)
 		pair.Record(t, issue, "m1", apitest.IntegrationCommit)
 		return pair, issue
 	}
@@ -350,7 +350,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			put := pair.writersRead(t, issue, "the writer's read that puts the default-branch cache entry")
 			put.Calls(t, parityRepository, 1)
 		}
-		pair.Record(t, issue, "m1", strayCommit)
+		pair.Record(t, issue, "m1", apitest.StrayCommit)
 		pair.Record(t, issue, "m1", apitest.MergeCommit)
 		if lapsed {
 			pair.clock.advance(delivery.BranchCommitStaleAfter)
@@ -548,7 +548,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				return "[" + parityOpenPullMentioning(61, apitest.HeadCommit, issue) + "]"
 			}
 			return "[" + parityOpenPullMentioning(61, apitest.NewHeadCommit, issue) + "," +
-				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
+				parityOpenPullTitled(62, apitest.StrayCommit, "Tidy the build") + "]"
 		})
 		read := pair.Read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)

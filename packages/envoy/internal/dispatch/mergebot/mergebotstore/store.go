@@ -17,8 +17,9 @@ import (
 )
 
 type Store struct {
-	pool   *store.Pool
-	broker *events.Broker
+	pool     *store.Pool
+	broker   *events.Broker
+	approval mergewindow.ApprovalCheck
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -31,7 +32,13 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	return &Store{pool: s.pool, broker: broker, approval: s.approval}
+}
+
+// WithApprovalCheck gives the store the deployment's approval check, whose run the window reads again
+// after GitHub refused a merge.
+func (s *Store) WithApprovalCheck(check mergewindow.ApprovalCheck) *Store {
+	return &Store{pool: s.pool, broker: s.broker, approval: check}
 }
 
 const GroupRecordedEventType = "merge_bot.group_recorded"
@@ -83,6 +90,14 @@ func memberRowsOf(members []mergebot.Member) []memberRow {
 		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	return rows
+}
+
+func numbersOf(members []mergebot.Member) []int {
+	numbers := make([]int, len(members))
+	for i, m := range members {
+		numbers[i] = m.Number
+	}
+	return numbers
 }
 
 func membersOf(rows []memberRow) []mergebot.Member {

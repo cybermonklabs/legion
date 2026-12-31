@@ -45,6 +45,7 @@ type windowMergeableTarget struct {
 	head     string
 	base     string
 	answered bool
+	kept     bool
 }
 
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
@@ -63,6 +64,76 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	if r.mergeableLiveWindow <= 0 {
 		return errors.New("mergeability refresh needs a positive process liveness window")
 	}
+	targets, err := r.staleMergeables(ctx, r.repos, windowMergeableReads+1)
+	if err != nil {
+		return err
+	}
+	r.mergeableMore = len(targets) > windowMergeableReads
+	targets = targets[:min(len(targets), windowMergeableReads)]
+	byRepo := make(map[string][]windowMergeableTarget)
+	var order, long []string
+	for _, target := range targets {
+		if _, seen := byRepo[target.repo]; !seen {
+			parts, err := r.listTakesParts(ctx, target.repo)
+			if err != nil {
+				return err
+			}
+			if parts {
+				long = append(long, target.repo)
+			} else {
+				order = append(order, target.repo)
+			}
+		}
+		byRepo[target.repo] = append(byRepo[target.repo], target)
+	}
+	order = append(order, long...)
+	var errs []error
+	for _, full := range order {
+		repo, err := settingRepo(full)
+		if err == nil {
+			err = r.readStaleTargets(cost.requests.Observe(ctx, full), repo, byRepo[full], slices.Contains(long, full), cost)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("mergeability refresh %s: %w", full, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(errs) > 0 {
+		r.mergeableMore = false
+	}
+	return errors.Join(errs...)
+}
+
+func (r *WindowReconcile) readStaleTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, long bool, cost *windowPassCost) error {
+	if !long || r.fillsFailed >= windowFillsFailed || neverAnswered(targets) {
+		return r.readMergeableTargets(ctx, repo, targets, cost)
+	}
+	filled, err := r.staleMergeables(ctx, []string{repo.full}, r.list.conflicts)
+	if err != nil {
+		return err
+	}
+	if len(filled) <= len(targets) {
+		return r.readMergeableTargets(ctx, repo, targets, cost)
+	}
+	if err := r.recordMergeableAttempts(ctx, repo, targets); err != nil {
+		return err
+	}
+	fillCtx, cancel := r.clock.WithTimeout(ctx, windowFillTimeout)
+	defer cancel()
+	answered, err := r.askMergeables(fillCtx, repo, filled, cost, false)
+	if answered || windowReadEnds(ctx, err) {
+		return err
+	}
+	r.fillsFailed++
+	r.logger.Warn("dispatch: merge window: a filled read of mergeability failed; a query asks for the stalest alone",
+		"repo", repo.full, "asked", len(filled), "error", err)
+	_, err = r.askMergeables(ctx, repo, targets, cost, true)
+	return err
+}
+
+func (r *WindowReconcile) staleMergeables(ctx context.Context, repos []string, most int) ([]windowMergeableTarget, error) {
 	var ownCutoff *time.Time
 	if !r.mergeableReadSince.IsZero() {
 		ownCutoff = &r.mergeableReadSince
@@ -88,48 +159,121 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
 		-- Every head row of one facts row shares its rank.
 		order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`,
-		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
+		repos, ownCutoff, most, r.mergeableLiveWindow.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowMergeableTarget, error) {
+		var target windowMergeableTarget
+		err := row.Scan(&target.repo, &target.number, &target.head, &target.base, &target.answered)
+		return target, err
+	})
+}
+
+const (
+	windowFillsFailed = 2
+	windowFillTimeout = 30 * time.Second
+
+	windowApprovedMergeableReads   = 200
+	windowApprovedMergeableQueries = 5
+	windowUnansweredQueries        = 3
+)
+
+func (r *WindowReconcile) readApprovedMergeability(ctx context.Context, repos []string, cost *windowPassCost) {
+	for _, full := range repos {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := r.readApprovedMergeabilityOf(ctx, full, cost); err != nil {
+			r.logger.Warn("dispatch: merge window: ask again about the conflicts of approved pull requests", "repo", full, "error", err)
+		}
+	}
+}
+
+func (r *WindowReconcile) readApprovedMergeabilityOf(ctx context.Context, full string, cost *windowPassCost) error {
+	repo, err := settingRepo(full)
+	if err != nil {
+		return err
+	}
+	if parts, err := r.listTakesParts(ctx, full); err != nil || !parts {
+		return err
+	}
+	most := r.list.conflicts * windowApprovedMergeableQueries
+	rows, err := r.pool.Query(ctx, `
+		with asked as (
+			select h.number, h.head_sha, h.base_ref, f.mergeable_read_at, greatest(a.attempted_at, f.mergeable_read_at) as asked_at,
+				coalesce(f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref, false)
+					or coalesce(f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref, false) as kept
+			from pull_request_heads h
+			join pull_request_window_facts f on f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha
+			left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number and a.head_sha = f.head_sha
+			where lower(h.repo) = lower($1) and h.state = 'open' and `+windowApprovedHead+`
+		), due as (
+			select asked.*, row_number() over (partition by kept order by asked_at nulls first, number) as place
+			from asked
+			left join merge_window_repositories w on w.repo = $1
+			left join merge_window_reconcile_attempts p on p.repo = $1
+			where not kept or base_ref = w.default_branch and mergeable_read_at < greatest(w.base_moved_at, p.list_base_moved_at)
+		)
+		select $1::text, number, head_sha, base_ref, mergeable_read_at is not null, kept from due where place <= $2 order by kept, place`, full, most)
 	if err != nil {
 		return err
 	}
 	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowMergeableTarget, error) {
 		var target windowMergeableTarget
-		err := row.Scan(&target.repo, &target.number, &target.head, &target.base, &target.answered)
+		err := row.Scan(&target.repo, &target.number, &target.head, &target.base, &target.answered, &target.kept)
 		return target, err
 	})
 	if err != nil {
 		return err
 	}
-	r.mergeableMore = len(targets) > windowMergeableReads
-	targets = targets[:min(len(targets), windowMergeableReads)]
-	byRepo := make(map[string][]windowMergeableTarget)
-	var order []string
-	for _, target := range targets {
-		if _, seen := byRepo[target.repo]; !seen {
-			order = append(order, target.repo)
-		}
-		byRepo[target.repo] = append(byRepo[target.repo], target)
+	unanswered := targets
+	var older []windowMergeableTarget
+	if i := slices.IndexFunc(targets, func(target windowMergeableTarget) bool { return target.kept }); i >= 0 {
+		unanswered, older = targets[:min(i, windowUnansweredQueries*r.list.conflicts)], targets[i:]
 	}
+	batches := slices.AppendSeq(slices.Collect(slices.Chunk(unanswered, r.list.conflicts)), slices.Chunk(older, r.list.conflicts))
 	var errs []error
-	for _, full := range order {
-		repo, err := settingRepo(full)
-		if err == nil {
-			err = r.readMergeableTargets(cost.requests.Observe(ctx, full), repo, byRepo[full], cost)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("mergeability refresh %s: %w", full, err))
-		}
-		if ctx.Err() != nil {
+	for _, batch := range batches[:min(len(batches), windowApprovedMergeableQueries)] {
+		err := r.readMergeableTargets(cost.requests.Observe(ctx, full), repo, batch, cost)
+		errs = append(errs, err)
+		if windowReadEnds(ctx, err) {
 			break
 		}
-	}
-	if len(errs) > 0 {
-		r.mergeableMore = false
 	}
 	return errors.Join(errs...)
 }
 
+func (r *WindowReconcile) listTakesParts(ctx context.Context, full string) (bool, error) {
+	var parts bool
+	err := r.pool.QueryRow(ctx, `
+		select exists (select from merge_window_reconcile_attempts a left join merge_window_repositories w on w.repo = a.repo
+				where a.repo = $1 and a.list_started_at > coalesce(w.complete_read_at, '-infinity'))
+			or (select count(*) from (select from pull_request_heads where lower(repo) = lower($1) and state = 'open' limit $2::integer + 1) open) > $2`,
+		full, r.list.whole).Scan(&parts)
+	return parts, err
+}
+
 func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) error {
+	if err := r.recordMergeableAttempts(ctx, repo, targets); err != nil {
+		return err
+	}
+	if neverAnswered(targets) {
+		left, err := r.readFirstMergeables(ctx, repo, targets)
+		if err != nil || len(left) == 0 {
+			return err
+		}
+		targets = left
+	}
+	_, err := r.askMergeables(ctx, repo, targets, cost, true)
+	return err
+}
+
+func neverAnswered(targets []windowMergeableTarget) bool {
+	return len(targets) <= windowFirstMergeableReads && !slices.ContainsFunc(targets, func(target windowMergeableTarget) bool { return target.answered })
+}
+
+func (r *WindowReconcile) recordMergeableAttempts(ctx context.Context, repo windowRepo, targets []windowMergeableTarget) error {
 	numbers := make([]int, len(targets))
 	heads := make([]string, len(targets))
 	for i, target := range targets {
@@ -145,30 +289,30 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		repo.full, numbers, heads); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
-	if len(targets) <= windowFirstMergeableReads && !slices.ContainsFunc(targets, func(target windowMergeableTarget) bool { return target.answered }) {
-		left, err := r.readFirstMergeables(ctx, repo, targets)
-		if err != nil || len(left) == 0 {
-			return err
-		}
-		targets = left
-	}
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
-	var declared, fields strings.Builder
+	return nil
+}
+
+func (r *WindowReconcile) askMergeables(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost, again bool) (answered bool, err error) {
+	numbers := make([]int, len(targets))
 	for i, target := range targets {
+		numbers[i] = target.number
+	}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
+	var declared, fields strings.Builder
+	for i := range targets {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){number state headRefOid baseRefName mergeable}", i, i)
-		vars["n"+strconv.Itoa(i)] = target.number
 	}
 	var data windowDirectRead
-	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+	started, err := r.send(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost, again)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if data.Repository == nil {
-		return errors.New("the mergeability read answered no repository")
+		return false, errors.New("the mergeability read answered no repository")
 	}
 	if _, err := repo.spelledAs(data.Repository.NameWithOwner); err != nil {
-		return err
+		return false, err
 	}
 	var failed []error
 	for i, target := range targets {
@@ -186,11 +330,14 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		if p != nil && p.Number == target.number && p.State == "OPEN" && p.Head == target.head && p.BaseRef == target.base {
 			answer = p.Mergeable
 		}
+		if target.kept && answer != "MERGEABLE" && answer != "CONFLICTING" {
+			continue
+		}
 		if err := r.writeMergeableTarget(ctx, target, answer, started); err != nil {
-			return errors.Join(append(failed, err)...)
+			return true, errors.Join(append(failed, err)...)
 		}
 	}
-	return errors.Join(failed...)
+	return true, errors.Join(failed...)
 }
 
 func (r *WindowReconcile) readFirstMergeables(ctx context.Context, repo windowRepo, targets []windowMergeableTarget) ([]windowMergeableTarget, error) {

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1233,7 +1234,7 @@ func sendSearch(t *testing.T, handler http.Handler, logged *apitest.LogBuffer, p
 	before := len(apitest.AccessLines(t, logged))
 	request := apitest.AliceSearch(context.Background(), path, query.Encode())
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	response := httptest.NewRecorder()
 	testwait.Returns(t, "the search of "+path+" to answer", func() { handler.ServeHTTP(response, request) })

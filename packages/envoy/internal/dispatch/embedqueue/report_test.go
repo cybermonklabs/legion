@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,6 +241,93 @@ level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=
 		if strings.Contains(logged, name) {
 			t.Errorf("the log names %q:\n%s", name, logged)
 		}
+	}
+}
+
+func openCoverageBesideKeptCounts(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	stop := headCoverageWorker(t, database, nil)()
+	waitForHeadCoverage(t, database)
+	stop()
+	return database
+}
+
+// Once the search upkeep's counts answer, a round asks nothing of the kept counts: no recount of
+// them has ended in the first case, and the contract step has dropped their table in the second.
+func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		open func(t *testing.T) *store.Store
+	}{
+		{"no recount of the kept counts has ended", openCoverageBesideKeptCounts},
+		{"the kept counts are dropped", openHeadCoverage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := row.open(t)
+			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
+			ticks := clocktest.New(reportStart)
+			worker := startReport(t, ticks, database, database)
+			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
+			worker.stop()
+			logged := worker.logs.String()
+			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
+			}
+		})
+	}
+}
+
+type gateReadKey struct{}
+
+type afterGateRead struct {
+	once sync.Once
+	do   func()
+}
+
+func (*afterGateRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from search_upkeep_state") {
+		return context.WithValue(ctx, gateReadKey{}, true)
+	}
+	return ctx
+}
+
+func (a *afterGateRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(gateReadKey{}) == true {
+		a.once.Do(a.do)
+	}
+}
+
+// A process of the release before turns the search upkeep off right after a round has read which
+// counts answer. The kept counts are empty, as a restore leaves them, and no recount of them has
+// ended. The round still reports the counts it chose, and the next one says that no recount has
+// ended: neither reports the empty counts as a whole report.
+func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
+	t.Parallel()
+	database := openCoverageBesideKeptCounts(t)
+	seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
+	mustExec(t, database.Pool, `truncate search_coverage_counts, search_coverage_deltas`)
+	registers := &afterGateRead{do: func() {
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), '{older}', 1, 1, '', false, now(), now() + make_interval(secs => $1), $2)`, stagedAhead.Seconds(), store.OwnerLockProtocol); err != nil {
+			t.Errorf("register a process of the release before: %v", err)
+		}
+	}}
+	ticks := clocktest.New(reportStart)
+	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, registers))
+	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
+	first := worker.logs.String()
+	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+		t.Errorf("the round beside the registration wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
+	}
+	ticks.Advance(ReportInterval)
+	ticks.AwaitArmedAt(t, "the round after the second", reportStart.Add(2*ReportInterval))
+	second := strings.TrimPrefix(worker.logs.String(), first)
+	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `cause="no recount of the counts has ended yet"`) {
+		t.Errorf("the round after the registration wrote\n%s\nwant one error that no recount has ended", second)
 	}
 }
 

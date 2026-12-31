@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
@@ -444,35 +443,14 @@ func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *
 	for _, tc := range []struct {
 		name    string
 		refusal error
-		level   string
+		level   slog.Level
 	}{
-		{"the release's refusal", fmt.Errorf("sandbox runtime: create sandbox: %w", runtime.ErrProjectReleased), "level=DEBUG "},
-		{"any other refusal", errors.New("the runtime refused the start"), "level=ERROR "},
+		{"the release's refusal", fmt.Errorf("sandbox runtime: create sandbox: %w", runtime.ErrProjectReleased), slog.LevelDebug},
+		{"any other refusal", errors.New("the runtime refused the start"), slog.LevelError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := projectReleaseHarness(t)
-			token := failedRoot(t, h)
-			before := h.stored(token).Generation
-			hung := hangStarts(t, h, tc.refusal)
-
-			recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
-				return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-			})
-
-			operatorLaunching(t, recorder, before)
-			hung.release()
-			ended := testwait.Until(t, "the line of the end of the start the route answered under way", func() ([]string, bool) {
-				lines := h.serverLog.lines("api: a start answered while it ran ended in an error")
-				return lines, len(lines) > 0
-			})
-			if len(ended) != 1 || !strings.Contains(ended[0], tc.level) || !strings.Contains(ended[0], "claim="+string(token)) {
-				t.Fatalf("the start's end was logged as %q, want one line at %q naming %s", ended, tc.level, token)
-			}
-			if tc.level == "level=DEBUG " {
-				if errorLines := h.serverLog.lines("level=ERROR"); len(errorLines) != 0 {
-					t.Fatalf("the start the release refused at the runtime logged %q at Error, want nothing", errorLines)
-				}
-			}
+			retryEndsAfterItsAnswer(t, h, tc.refusal, tc.level)
 		})
 	}
 }

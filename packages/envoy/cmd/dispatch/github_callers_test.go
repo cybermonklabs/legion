@@ -653,6 +653,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
 		}},
+		{"merge_bot_member_reviews", "the merge bot's question about the reviews of a group before its staging starts (Bot.Approvals)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Approvals(t.Context(), "acme/bot-member-reviews", []int{40})
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settle(t)

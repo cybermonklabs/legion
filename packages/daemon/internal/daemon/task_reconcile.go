@@ -230,6 +230,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		var change intake.TaskIssueLifecycle
+		verifyParent := hint.ParentChanged
 		switch {
 		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
@@ -238,12 +240,26 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyStopReached(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
+		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
+			var fact intake.DispatchIssue
+			change, fact, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err == nil {
+				err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, fact)
+			}
+			verifyParent = false
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot)
 		case snapshot.Parent != nil && (hint.Kind == "result.retracted" || !snapshot.Open &&
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint)
+		case hint.ParentChanged && hint.Lifecycle && !resumed:
+			var fact intake.DispatchIssue
+			change, fact, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err == nil {
+				resumed, err = q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
+			}
+			verifyParent = false
 		case hint.Lifecycle && !resumed:
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
@@ -268,6 +284,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				applied = hint.Event
 			}
 			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
+				return err
+			}
+		}
+		if verifyParent {
+			change, _, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err != nil {
+				return err
+			}
+		}
+		if change.ParentChanged {
+			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
 				return err
 			}
 		}
@@ -304,6 +331,20 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
+func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, ancestor string) error {
+	roots, err := store.ReadOnly(ctx, q.work.pool, "read queued roots under "+ancestor,
+		func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+			return q.work.records.QueuedRootsUnder(ctx, tx, ancestor)
+		})
+	if err != nil {
+		return err
+	}
+	for _, root := range roots {
+		q.wakeLifecycleIssue(ctx, root.Key)
+	}
+	return nil
+}
+
 const (
 	todoBeforeHoldLine = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
 	todoNotMoveLine    = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
@@ -319,13 +360,13 @@ type provenHold struct {
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
 // event (a move to a parked status or the removal of the Legion label) where key holds itself, else
-// key's newest issue.stopped notice of the stop of the issue that holds it. Where key holds itself
-// and the log read shows no such event, the record applied its own stop at or before its own cursor
-// (LastDispatchSeq, read here before the todo is applied), unless the stop is an own move to a
-// parked status that is not Parked (the daemon's own write) and that the record has not read yet.
-// The hold's sequence is then the later of that cursor and key's newest own move to a parked status
-// by any actor. A zero sequence says none of these shows one: the hold stays, and its notice
-// records the sequence when it is applied.
+// key's newest issue.stopped notice of the stop of the issue that holds it, or one that names no
+// source where that issue is of another project. Where key holds itself and the log read shows no
+// such event, the record applied its own stop at or before its own cursor (LastDispatchSeq, read here
+// before the todo is applied), unless the stop is an own move to a parked status that is not Parked
+// (the daemon's own write) and that the record has not read yet. The hold's sequence is then the later
+// of that cursor and key's newest own move to a parked status by any actor. A zero sequence says none
+// of these shows one: the hold stays, and its notice records the sequence when it is applied.
 func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
@@ -563,8 +604,12 @@ func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlo
 }
 
 func holdsOwnPlan(team dispatch.WorkflowSnapshot, project, run string) bool {
+	return team.Open && ownPlanStands(team, project, run)
+}
+
+func ownPlanStands(team dispatch.WorkflowSnapshot, project, run string) bool {
 	plan := team.PlanTask
-	if team.Project != project || !team.Open || plan == nil || plan.Key != "@plan" ||
+	if team.Project != project || plan == nil || plan.Key != "@plan" ||
 		plan.Attempt == "" || plan.TeamRun != run || plan.ClosedAt != nil || plan.Cancelled {
 		return false
 	}
@@ -1675,7 +1720,7 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source stri
 		if err != nil {
 			return err
 		}
-		if issue != nil && issue.StoppedBy != source {
+		if issue != nil && (issue.StoppedBy != source || source == record.HiddenAncestor) {
 			q.wakeLifecycleIssue(ctx, member)
 		}
 	}

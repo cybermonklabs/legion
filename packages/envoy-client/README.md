@@ -41,9 +41,11 @@ route after a hub restart.
 This package's two stall files run from this directory
 through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
-(`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
-(`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. In Bazel, run
+(`test/session-stall.ts`, whose name `bun test` does not discover).
+The newer-subject delivery rows and the live held-frame and written-frame repeat rows
+(`src/__tests__/newer-subject-delivery.test.ts`) run through
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`.
+In Bazel, run
 `//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`, or
 `:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
@@ -95,6 +97,18 @@ through a `bin/dispatch` shim.
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
 `src/dispatch-login-command.ts`'s).
+
+### Close an issue
+
+Run `dispatch issue-update --issue EXAMPLE-123 --status done --reason "Work completed."` with a credential authorized to close the issue.
+Add `--include-children` to close its open descendants when the credential can close those issues too.
+The command sends your session actor with the status write and with the cascade preview.
+
+If a direct `POST /api/v1/issues/{key}/status-change` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
+Dispatch records that session as unproved and takes its owner from the token.
+If your credential proves a session, omit `actor` or name the session from `GET /api/v1/whoami`.
+For a status move that requires a person's authority, use a signed-in browser or an authorized personal credential.
+A person's pod token uses the session's authority.
 
 ### `dispatch proxy`
 

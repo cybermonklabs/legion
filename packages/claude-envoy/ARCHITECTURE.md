@@ -146,6 +146,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions`, and one function for each host knows the proofs: `claudeSources` in `src/claude-transcript-sources.ts` and `codexSources` in `src/codex/codex-transcript-sources.ts`.
   Each is given the list that an earlier start left and judges a later start too, and `keepTranscriptSources` only adds what it says to that list.
+  Each start waits for the source file's data sync even when it adds no entry, because another hook may have appended the same entry without syncing it yet.
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
   So a sign that is missing proves nothing, and neither does an option or a source that nobody has judged.
   A parent's own list counts only as far as that parent proved it, and a start that proves less than the whole keeps the list from being whole for good.
@@ -172,6 +173,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A command line speaks for the first session of its process alone.
   Each later start of its transcript is judged by the same options, with `--resume`, `--continue` and `--fork-session` beside them: these go on with a list that already says where the transcript comes from, and a compaction shows the arguments that its process was launched with.
   `--resume` with a file goes on under the id that the file's rows name, and the model then answers from the words of the file, which the transcript of that id does not show, so it proves nothing.
+  In a Legion pane it is also one that `legion claude-bridge` starts the session with: only the bridge writes into that session's `--input-format stream-json`, and it writes a user's turns and control messages there, where another program can write an assistant's answers.
+  Under tmux and in a pod alike, the bridge tells Claude Code in `LEGION_CLAUDE_BRIDGE_SESSION` which session it started, and the hook compares that with the session's own id.
+  A `claude` that an agent starts in the pane inherits the variable, so one with another id is judged as any other, and one that resumes the pane's own id counts as the bridge's: what such a process adds is the agent's own doing.
+  `LEGION_CLAUDE_SESSION_ID` cannot be that sign: only a pod sets it, and a claim that finds it waits for the mark that the pod's launcher writes beside a saved transcript.
   A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
   A word of the prompt looks like an option there, so for a later start a line that names a `.jsonl` file proves nothing, whatever else it holds.
   Linux before 4.2 gives no more than 4096 bytes of a command line, so a line of that length can be cut off and proves nothing.
@@ -208,11 +213,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
   - The background copy that `/fork` makes in Claude Code 2.1.358, whose process shows no session.
 
-  - A Claude Code session with `--input-format stream-json`, which a program drives, as the Agent SDK and a Legion pane do: that input also takes answers of an assistant.
+  - A Claude Code session with `--input-format stream-json`, which a program other than a Legion pane's bridge drives, as the Agent SDK does: that input also takes answers of an assistant.
 
   - A Claude Code session into which `/teleport` pulled a cloud session.
 
-  - A Claude Code session that the daemon restored in a new pod: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+  - A Claude Code session of a Legion pod whose source list the keeper cannot prove whole under the rule in [packages/daemon/ARCHITECTURE.md](../daemon/ARCHITECTURE.md#agents-workspaces-and-pods).
 
   - A Codex thread of a release before 0.155.0 or of a pre-release, one that a client resumes with a history of its own, one that `thread/revert` cut back, and one that starts with the source `clear`.
     One Codex process serves several threads, so nothing shows which of them a cleared one follows.

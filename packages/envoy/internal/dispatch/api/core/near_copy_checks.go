@@ -163,7 +163,7 @@ func (s *Server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

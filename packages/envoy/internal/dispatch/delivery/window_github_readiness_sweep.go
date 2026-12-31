@@ -416,14 +416,13 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 }
 
 func (r *WindowReconcile) askReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, reads *windowReadinessReads, cost *windowPassCost) error {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessIdentity + windowReadinessSelection +
 			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){

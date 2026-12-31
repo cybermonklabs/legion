@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -364,7 +363,7 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 			Scan(&payload.AskQuestion, &payload.AskState); err != nil {
 			return model.CommentEventPayload{}, fmt.Errorf("read the ask comment %s replies to: %w", id, err)
 		}
-		followers, err := asks.Followers(ctx, tx, *comment.AskID)
+		followers, err := asks.FollowersUnchecked(ctx, tx, *comment.AskID)
 		if err != nil {
 			return model.CommentEventPayload{}, err
 		}
@@ -425,8 +424,8 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
 	var project, slug, name, scope *string
 	var primary *bool
-	ask, err := docs.ScanAsk(tx.QueryRow(ctx, `
-		select `+docs.AskColumns+`, aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
+	ask, err := asks.Scan(tx.QueryRow(ctx, `
+		select `+asks.Columns+`, aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
 		from asks a
 		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
 		`+refs.AskScopeJoin("a", "sp")+`
@@ -454,7 +453,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
-		settled, err := asks.Settle(ctx, tx, id, change)
+		settled, err := asks.SettleAtOnce(ctx, tx, id, change)
 		if err != nil {
 			return err
 		}
@@ -475,7 +474,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		}
 		return payload, nil
 	case "ask.resolved":
-		if err := settle(asks.Resolved(docs.AskResolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
+		if err := settle(asks.Resolved(asks.Resolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
 		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {

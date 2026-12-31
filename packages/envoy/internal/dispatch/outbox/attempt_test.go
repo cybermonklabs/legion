@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -71,38 +73,50 @@ func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.
 
 func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
-	next := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
-	})
-	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
-	publisher := &countingPublisher{fail: unreachable}
-	outbox := outboxOn(database, publisher, broker)
-	timers := clocktest.New(time.Time{})
-	stop, atRest := runResting(t, outbox, timers)
-	defer stop()
+	for _, row := range []struct {
+		send string
+		fail error
+	}{
+		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", bus.ErrUnsent, bus.ErrUnavailable)},
+		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", bus.ErrUnavailable)},
+	} {
+		t.Run(row.send, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			event := seedRoutedCommentReply(t, database, broker)
+			next := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
+			})
+			publisher := &countingPublisher{fail: row.fail}
+			outbox := outboxOn(database, publisher, broker)
+			epoch := time.Time{}
+			timers := clocktest.New(epoch)
+			stop, atRest := runResting(t, outbox, timers)
+			defer stop()
 
-	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
-	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
-	if armed := timers.Armed(); len(armed) != 0 {
-		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
-	}
-	topics := publisher.attempted()
-	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	for index, topic := range topics {
-		if topic != firstHeads[index%len(firstHeads)] {
-			t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
-		}
-	}
-	for _, id := range []int64{event.ID, next.ID} {
-		destinations, attempts := publishedDestinations(t, database, id)
-		if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, id) != nil {
-			t.Fatalf("event %d: published_destinations %v, attempt_count %d, published %v, want it released untouched",
-				id, destinations, attempts, publishedAt(t, database, id) != nil)
-		}
+			waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
+			atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
+			retryAt := epoch.Add(retry.BaseDelay)
+			if armed := timers.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+				t.Fatalf("the holder rests with timers armed for %v on a connection that answers its probe, want one for %s", armed, retryAt)
+			}
+			topics := publisher.attempted()
+			firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+			for index, topic := range topics {
+				if topic != firstHeads[index%len(firstHeads)] {
+					t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
+				}
+			}
+			for _, id := range []int64{event.ID, next.ID} {
+				destinations, attempts := publishedDestinations(t, database, id)
+				if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, id) != nil {
+					t.Fatalf("event %d: published_destinations %v, attempt_count %d, published %v, want it released untouched",
+						id, destinations, attempts, publishedAt(t, database, id) != nil)
+				}
+			}
+		})
 	}
 }
 

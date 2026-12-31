@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // CauseReads is the exact run evidence used by both outcome and staging attribution.
@@ -29,13 +31,16 @@ type StagingReads interface {
 type StagingRefusedError string
 
 const (
-	RefusedNotJudged     StagingRefusedError = "the window's last decision is not of the bot's latest judgement"
-	RefusedInputAhead    StagingRefusedError = "the window took an input that it has not decided on"
-	RefusedNewerGroup    StagingRefusedError = "the group is not the latest one"
-	RefusedInFlight      StagingRefusedError = "another staging is in flight"
-	RefusedHeld          StagingRefusedError = "a hold covers one of the members"
-	RefusedTested        StagingRefusedError = "the last staging that ended on a result had the same members at the same base"
-	RefusedHalfWasClosed StagingRefusedError = "another start took the half of the split, or the split is gone"
+	RefusedNotJudged          StagingRefusedError = "the window's last decision is not of the bot's latest judgement"
+	RefusedInputAhead         StagingRefusedError = "the window took an input that it has not decided on"
+	RefusedNewerGroup         StagingRefusedError = "the group is not the latest one"
+	RefusedInFlight           StagingRefusedError = "another staging is in flight"
+	RefusedApprovalUnread     StagingRefusedError = "the window has to read the approval of one of the members again"
+	RefusedApprovalUnjudged   StagingRefusedError = "the window may have stored an approval of one of the members after it judged the group"
+	RefusedApprovalUnanswered StagingRefusedError = "GitHub did not answer for the approvals of each member at its head"
+	RefusedHeld               StagingRefusedError = "a hold covers one of the members"
+	RefusedTested             StagingRefusedError = "the last staging that ended on a result had the same members at the same base"
+	RefusedHalfWasClosed      StagingRefusedError = "another start took the half of the split, or the split is gone"
 )
 
 func (e StagingRefusedError) Error() string { return "the staging may not start: " + string(e) }
@@ -55,6 +60,9 @@ type StagingStore interface {
 	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
 	// Where s may not start now, the error is a StagingRefusedError.
 	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)
+	TryStartStaging(ctx context.Context, s Staging, drops []StagingDrop) error
+	StoredApprovals(ctx context.Context, repo string, numbers []int) (map[int][]mergewindow.Approval, error)
+	DoubtApprovals(ctx context.Context, repo string, numbers []int) error
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)

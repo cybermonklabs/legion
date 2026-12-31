@@ -303,7 +303,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			staging.HalfOf = split.ID
 			halfDrops = openDrops(drops)
 		}
-		started, err := b.Stagings.StartStaging(ctx, staging, halfDrops)
+		started, err := b.startApproved(ctx, staging, halfDrops)
 		var refused StagingRefusedError
 		if errors.As(err, &refused) {
 			b.logStartRefusal(staging, refused)

@@ -2733,13 +2733,21 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
+function OpenFieldForm({
+  field,
+  isClosed = false,
+  onClose,
+}: {
+  field: IssueField;
+  isClosed?: boolean;
+  onClose: () => void;
+}): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={false}
+      isClosed={isClosed}
       issue={fieldIssue}
       onClose={() => {
         onClose();
@@ -2786,6 +2794,88 @@ test("Escape in the route box closes the box and leaves Details open", async () 
 test("Escape in the parent box closes the box and leaves Details open", async () => {
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
+
+function drawClosableForm(
+  field: IssueField,
+  onClose: () => void
+): { setClosed: (isClosed: boolean) => void; view: ReturnType<typeof draw> } {
+  let setIssueClosed: (isClosed: boolean) => void = () => {};
+  const ClosableForm = (): ReactNode => {
+    const [isClosed, setClosed] = useState(false);
+    setIssueClosed = setClosed;
+    return (
+      <>
+        <button type="button">Before the form</button>
+        <OpenFieldForm field={field} isClosed={isClosed} onClose={onClose} />
+      </>
+    );
+  };
+  const view = draw(<ClosableForm />, "inside");
+  return { setClosed: (isClosed) => act(() => setIssueClosed(isClosed)), view };
+}
+
+test.each(["route", "parent"] as const)(
+  "an issue closed elsewhere holds the open %s box read-only and leaves the focus in it",
+  async (field) => {
+    const user = userEvent.setup();
+    const patchIssue = spyOn(api, "patchIssue");
+    const closed: string[] = [];
+    const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
+    try {
+      const box = within(view.container).getByRole<HTMLInputElement>("textbox", {
+        name: PROPERTY_LABELS[field],
+      });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.clear(box);
+      await user.keyboard(typed);
+      setClosed(true);
+      expect(document.activeElement).toBe(box);
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      await user.keyboard("9{Enter}");
+      expect(box).toHaveValue(typed);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+      await user.keyboard("{Escape}");
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["route", CONTROL_LABELS.save_route],
+  ["parent", CONTROL_LABELS.save_parent],
+] as const)(
+  "Tab passes the open %s box while the issue is closed, and stops at it once the issue is open again",
+  async (field, saveLabel) => {
+    const user = userEvent.setup();
+    const { setClosed, view } = drawClosableForm(field, () => {});
+    try {
+      const scope = within(view.container);
+      const box = scope.getByRole("textbox", { name: PROPERTY_LABELS[field] });
+      const before = scope.getByRole("button", { name: "Before the form" });
+      const save = scope.getByRole("button", { name: saveLabel });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+
+      setClosed(true);
+      act(() => before.focus());
+      await user.tab();
+      expect(document.activeElement).toBe(save);
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(before);
+
+      setClosed(false);
+      await user.tab();
+      expect(document.activeElement).toBe(box);
+    } finally {
+      undraw(view);
+    }
+  }
+);
 
 function HeldSaveForm({
   onCancel,

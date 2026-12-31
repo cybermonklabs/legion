@@ -6,20 +6,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, a success the merger may merge on).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
-	gaveWayPrefix   = "Could not judge, holds nothing: "
+	gaveWayPrefix   = "Could not judge: "
 	queueCapPrefix  = "Waiting for the queue cap: "
 	layerWaitPrefix = "Waiting for #"
 	mergeGroupTitle = "Merge group: the queued pull requests land"
+)
+
+const (
+	unreadConclusion = string(cievidence.ConclusionActionRequired)
+	settlementNotice = "The GitHub REST API returns the latest run by default for `check_name=merge-window`. Add `filter=all` to see prior settlements.\n\n"
 )
 
 // MaxSummaryBytes bounds a check run's summary, below GitHub's 65,535 characters.
@@ -66,7 +69,14 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 			continue
 		}
 		if len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
+			fact := v.Unread[0]
+			for _, other := range verdicts {
+				if n, asked := other.Asked[fact]; asked {
+					fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
+					break
+				}
+			}
+			title, _ := text.HeadBytes(prefix+fact, maxTitleBytes)
 			return title
 		}
 	}
@@ -178,6 +188,7 @@ func layerWaitText(below int) string {
 // that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
 	var b strings.Builder
+	b.WriteString(settlementNotice)
 	for k, v := range verdicts {
 		line := v.Line
 		if k > 0 {
@@ -186,12 +197,12 @@ func summary(verdicts []PullRequestVerdict) string {
 		left := len(verdicts) - k
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
-			if b.Len() == 0 {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-len(note))
-				return head + note
+			if b.Len() == len(settlementNotice) {
+				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
+				b.WriteString(head)
 			}
 			b.WriteString(note)
-			return b.String()
+			break
 		}
 		b.WriteString(line)
 	}
@@ -207,7 +218,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	result, _ := text.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+strings.TrimPrefix(v.Summary, settlementNotice), MaxSummaryBytes)
 	return result
 }
 
@@ -332,6 +343,22 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+func notJudgedUnreadText(v PullRequestVerdict, prefix string) string {
+	var sentences, other []string
+	for _, fact := range v.Unread {
+		if number, ok := strings.CutPrefix(fact, unreadCodeOwnersPrefix); ok {
+			sentences = append(sentences, "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #"+number+".")
+		} else {
+			other = append(other, fact)
+		}
+	}
+	if len(sentences) == 0 || len(other) > 0 {
+		v.Unread = other
+		sentences = append(sentences, prefix+unreadText(v)+".")
+	}
+	return strings.Join(sentences, " ")
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
@@ -360,17 +387,46 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s%s %s%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), notJudgedUnreadText(v, "Not read yet: "), notes)
 		}
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged%s. %s%s", name, askedText(v), notJudgedUnreadText(v, "Not read: "), notes)
 	case GivesWay:
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s: the window could not judge it. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), notes)
 	case WaitsForLayer:
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
+}
+
+func askedNumbers(v PullRequestVerdict) []int {
+	var numbers []int
+	for _, fact := range v.Unread {
+		if n, asked := v.Asked[fact]; asked && !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
+		}
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
+func askedText(v PullRequestVerdict) string {
+	numbers := askedNumbers(v)
+	if len(numbers) == 0 {
+		return ""
+	}
+	return ": the window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it"
+}
+
+func alsoAskedText(v PullRequestVerdict) string {
+	numbers := slices.DeleteFunc(askedNumbers(v), func(n int) bool {
+		return slices.ContainsFunc(v.confirmed, func(h Holder) bool { return h.Number == n })
+	})
+	if len(numbers) == 0 {
+		return ""
+	}
+	return " The window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it too."
 }
 
 func (w *window) heldSentences(p PullRequest, holders []Holder) string {
@@ -454,7 +510,7 @@ func (w *window) headOfNumber(n int) string {
 func mergeGroupVerdict(head string) HeadVerdict {
 	return HeadVerdict{
 		Head: head, Conclusion: "success", Title: mergeGroupTitle,
-		Summary:      "This commit is a merge group of the merge queue: the pull requests queued in it land.",
+		Summary:      settlementNotice + "This commit is a merge group of the merge queue: the pull requests queued in it land.",
 		PullRequests: []PullRequestVerdict{{Kind: MergeGroup}},
 	}
 }

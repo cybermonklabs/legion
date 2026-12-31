@@ -33,9 +33,14 @@ type botWindow struct {
 
 func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	t.Helper()
+	return newBotWindowWith(t, mode, nil, lacks...)
+}
+
+func newBotWindowWith(t *testing.T, mode string, options []mergewindowtest.Option, lacks ...string) *botWindow {
+	t.Helper()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
-	h := mergewindowtest.NewHarness(t, database)
+	h := mergewindowtest.NewHarness(t, database, options...)
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")

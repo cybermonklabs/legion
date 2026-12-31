@@ -50,6 +50,9 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 	if err := refusePointersInArms(stated, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
+	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
 	relations, values := splitTuples(tuples)
 	if _, attributes := splitTuples(conditional.Tuples); len(attributes) > 0 || len(conditional.Tuples) > 0 && conditional.Where == "" {
 		return "", nil, Uncaused{}, errors.New("graphstore: conditional tuples are relations with a condition")
@@ -129,6 +132,26 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		add(func(at int) string { return claimArms(at, after) }, args)
 	}
 	return strings.Join(arms, ",\n"), params, held, nil
+}
+
+func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
+	const how = "the arms of a caller's statement"
+	for index := range nodes {
+		if node := &nodes[index]; IsConversationKind(node.Kind) {
+			return conversationOutsideWrite(node.Kind, node.ID, how)
+		}
+	}
+	for index := range tuples {
+		if tuple := &tuples[index]; IsConversationKind(tuple.FromKind) {
+			return conversationOutsideWrite(tuple.FromKind, tuple.FromID, how)
+		}
+	}
+	for index := range claims {
+		if claim := &claims[index]; IsConversationKind(claim.FromKind) {
+			return conversationOutsideWrite(claim.FromKind, claim.FromID, how)
+		}
+	}
+	return nil
 }
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`

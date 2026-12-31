@@ -36,6 +36,7 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
@@ -45,7 +46,19 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
+export const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
 const socketPrefix = "codex-shared-socket"
+
+export function threadWhoami(
+  run: { readonly serversDirectory: string; readonly toolSignal: AbortSignal },
+  thread: string,
+) {
+  return callSharedCodexTool(
+    run.serversDirectory,
+    { args: {}, name: "envoy_whoami", thread },
+    run.toolSignal,
+  )
+}
 
 export function sharedCodexFixture() {
   const stops: Stop[] = []

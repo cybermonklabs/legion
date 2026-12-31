@@ -32,6 +32,9 @@ const privateUpstreamFlag = "private-upstream"
 
 const clusterRangesFlag = "cluster-ranges"
 
+// mintSourcesMember is the descriptor member that holds BROKER_SERVICE_ACCOUNT_MINT_SOURCES.
+const mintSourcesMember = "service_account_mint_sources"
+
 const (
 	configFlag        = "config"
 	againstConfigFlag = "against-config"
@@ -139,13 +142,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	refused, unknown := proxyFaults(now, tags)
-	if len(refused) > 0 {
-		for _, fault := range refused {
-			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
-		}
-		return 1
-	}
 	var old policy.Profiles
 	oldName := "an empty profiles file, so every kind and profile reads as added"
 	var newDescriptor, oldDescriptor *configDescriptor
@@ -169,6 +165,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			*d.into = &read
 		}
 	}
+	var configuration *policy.Configuration
+	if newDescriptor != nil {
+		configuration = &newDescriptor.configuration
+	}
+	refused, unknown := proxyFaults(now, tags, configuration)
+	if len(refused) > 0 {
+		for _, fault := range refused {
+			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
+		}
+		return 1
+	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
 		fmt.Fprintf(stdout, "%s: %s declares the namespaces %s\n", profilesCheckName, path, strings.Join(namespaces, ", "))
@@ -177,6 +184,15 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		for _, b := range rules.Names {
 			if b.Inline != nil && b.Way == proxyrules.WayDPoP {
 				fmt.Fprintf(stdout, "%s: %s binds %s; its tie to BROKER_PROXY_PRIVATE_UPSTREAM was not checked (no --%s)\n", profilesCheckName, b.Name, strings.Join(b.Inline.Hosts, " "), privateUpstreamFlag)
+			}
+		}
+	}
+	// The minting sources are a member of the descriptor from the version that added them: a
+	// --config descriptor of an earlier version, like no --config, gives none to check.
+	if _, given := newDescriptor.input(mintSourcesMember); tags != nil && !given {
+		for _, name := range tags.names() {
+			if policy.TagsProtectAccount(tags.secrets[name]) {
+				fmt.Fprintf(stdout, "%s: secret %q carries one-live-token; whether BROKER_SERVICE_ACCOUNT_MINT_SOURCES names its account as a minting source was not checked (no --%s descriptor that holds %s)\n", profilesCheckName, name, configFlag, mintSourcesMember)
 			}
 		}
 	}
@@ -230,7 +246,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: %s, and the file's generation %d is %s's: an equal generation needs an equal configuration; nothing it read is refused\n",
 			profilesCheckName, path, configNotCompared, now.Generation(), oldName)
 	}
-	if len(unread) > 0 || configUnknown {
+	accountBindingsUnchecked := false
+	if tags != nil && newDescriptor == nil {
+		for _, name := range tags.names() {
+			if !policy.TagsProtectAccount(tags.secrets[name]) {
+				continue
+			}
+			fmt.Fprintf(stderr, "%s: %s: UNKNOWN: secret %q carries one-live-token. BROKER_SERVICE_ACCOUNT_SECRETS bindings and account aliases were not checked\n", profilesCheckName, path, name)
+			accountBindingsUnchecked = true
+		}
+	}
+	if len(unread) > 0 || configUnknown || accountBindingsUnchecked {
 		return exitUnknown
 	}
 	return 0

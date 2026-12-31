@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -98,7 +99,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 		}
-		got["v2 ask"] = core.DerefForTest(apitest.DecodeBody[core.AskV2](t, read).Issue.Status)
+		got["v2 ask"] = core.DerefForTest(apitest.DecodeBody[displaymodel.AskV2](t, read).Issue.Status)
 		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
 		if !maps.Equal(got, want) {
 			t.Fatalf("issue status on the rows = %v, want %v", got, want)

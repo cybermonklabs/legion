@@ -67,6 +67,21 @@ harness_test(
     data = ["vet_tag_matrix.py"],
 )
 
+harness_test(
+    name = "testhooks_off_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/go",
+        "testhooks_off_test",
+    ],
+    data = [
+        "testhooks_off.py",
+        "testhooks_off_test.py",
+        "vet_tag_matrix.py",
+    ],
+)
+
 # keep
 [
     tool_harness_test(

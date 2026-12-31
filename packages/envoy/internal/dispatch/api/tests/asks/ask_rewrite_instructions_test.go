@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -33,7 +33,7 @@ func instructionsBlock(instructions string) string {
 // white space alone, each start a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
+	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t)}})
 	id := rig.Ask(apitest.RewriteQuestion)
 	over := " " + strings.Repeat("é", 1_000) + strings.Repeat("😀", 1_001) + "\n"
 	refused := rig.RewriteWith(id, map[string]any{"instructions": over})
@@ -50,7 +50,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	if started.Code != http.StatusAccepted {
 		t.Fatalf("2,000 characters: %d %s, want 202", started.Code, started.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.AskRewriteAnswerForTest](t, started); !answer.Started || answer.Rewrite.Instructions != inside {
+	if answer := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != inside {
 		t.Fatalf("2,000 characters answered started %v with %d bytes of instructions, want a run started with the %d trimmed",
 			answer.Started, len(answer.Rewrite.Instructions), len(inside))
 	}
@@ -81,7 +81,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", request.name, response.Code, response.Body.String())
 		}
-		if answer := apitest.DecodeBody[api.AskRewriteAnswerForTest](t, response); !answer.Started || answer.Rewrite.Instructions != "" {
+		if answer := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, response); !answer.Started || answer.Rewrite.Instructions != "" {
 			t.Fatalf("%s answered %+v, want a run started with no instructions", request.name, answer)
 		}
 		rig.WaitRewrite(asked, model.RewriteRewritten)
@@ -139,7 +139,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		if started.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", row.name, started.Code, started.Body.String())
 		}
-		if answer := apitest.DecodeBody[api.AskRewriteAnswerForTest](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
+		if answer := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
 			t.Fatalf("%s answered %+v, want a run started with no instructions", row.name, answer)
 		}
 		rig.WaitRewrite(id, model.RewriteRewritten)
@@ -286,14 +286,14 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	t.Parallel()
 	const instructions = "Make it shorter, and keep the term node."
 	rig := testserver.NewRewriteRig(t, []string{"btw", "aside", "steer"},
-		modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: withKept(t, apitest.RefineRule(t).Reply.Text)}},
-		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
+		modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: apitest.WithKept(t, apitest.RefineRule(t).Reply.Text)}},
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t)}})
 	id := rig.Ask(apitest.RewriteQuestion)
 	response := rig.RewriteWith(id, map[string]any{"instructions": "\n" + instructions + "  "})
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("the Rewrite with instructions: %d %s, want 202", response.Code, response.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.AskRewriteAnswerForTest](t, response); answer.Rewrite.Instructions != instructions {
+	if answer := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, response); answer.Rewrite.Instructions != instructions {
 		t.Fatalf("the Rewrite answered %+v, want its instructions", answer.Rewrite)
 	}
 	rig.WaitRewrite(id, model.RewriteRewritten)
@@ -352,7 +352,7 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	relabel := apitest.RewriteJSON(t, apitest.RewriteBody, false,
 		apitest.Option("Ship now", "Release it today, with the failing test."), apitest.Option("Do not file", "Wait until the test passes."))
 	rig := testserver.NewRewriteRig(t, []string{"steer"},
-		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: withKept(t, relabel)}},
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.WithKept(t, relabel)}},
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: relabel}})
 
 	plain := rig.Ask(apitest.RewriteQuestion)
@@ -389,25 +389,6 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	}
 }
 
-func withKept(t *testing.T, reply string, kept ...string) string {
-	t.Helper()
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(reply), &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["kept"] = append([]string{}, kept...)
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(encoded)
-}
-
-func keptAgainst(t *testing.T, kept ...string) string {
-	t.Helper()
-	return withKept(t, apitest.KeptRewrite(t), kept...)
-}
-
 // A run whose instructions ask for a change a rewrite does not make, and whose rewrite keeps what
 // it keeps and says so, is applied, and its rewrite says which rule it kept: its ask.edited names
 // the rule, and every ask read gives the rule's sentence as the written rewrite's reason, which
@@ -416,7 +397,7 @@ func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	t.Parallel()
 	const instructions = "Rename the option Ship it to Ship now."
 	rig := testserver.NewRewriteRig(t, []string{"steer"},
-		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t, "option_labels")}})
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t, "option_labels")}})
 
 	instructed := rig.Ask(apitest.RewriteQuestion)
 	if response := rig.RewriteWith(instructed, map[string]any{"instructions": instructions}); response.Code != http.StatusAccepted {

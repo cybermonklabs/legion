@@ -1,0 +1,117 @@
+{
+  "post": {
+    "description": "Ask whether this request's credential may make one command's call. command is a tool spec's name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the call's arguments that name an object to the reference the caller would send, unresolved; policy maps its other arguments to their values. Each argument takes the forms its tool documents, and is read as the dispatch command reads it: a document by its id, slug or file name on the issue or project the call names, or left out for the issue's own; an issue by its key or as owner/repo#n; and a comment, a message or an ask by its id or its link. A verdict is that of the /api/v2 call the step names: a command that still sends the /api/v1 call can get another answer, such as a 409 for a repeat. policy.actor is no argument: it is the acting session the write body takes for a credential that proves none, which the check puts only in a step whose body takes actor. Any other member, a step list among them, is ignored. The server derives the call's steps from the declarations it holds (the going catalogue's /api/v2 bindings of the tool, or the route's command binding) and judges each step, in one read-only transaction, with the checks the call itself runs, in their order: each step is allowed, denied with the code and message its call answers, or at-call with its reason: TARGET_NOT_READABLE for a target that is missing or that the caller cannot read, or a name that no one document has (the step then names no path, code or message), INPUT_REFUSED for a body the step's decoder refuses, naming the input, INPUT_NOT_RESOLVED for a value that only the command finds, by a read of its own or from the session it runs in, naming the input and what to send in its place, such as the row's id, and RULE_AT_CALL, with that rule's code, for a rule only the write itself or an outside read decides, and for one that reads a value the request leaves out. A step refused before its named target is looked up names no path. A reply that names only its comment goes on the issue or the document that holds that comment: it has the one step of that route, and a step on each of the two routes where the caller is refused before the comment is read, or cannot read it. Each gap is a part of the call no step covers: NO_DECLARATION for a command no declaration holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a comment, a message, an edit or a handoff, a new ask's question, the reason of an ask's resolution or of a retraction, an approval request's summary, a project's name, an issue's spec, and an upload's content may be left out: the verdict then assumes the call gives valid prose. The check never sees the file of an upload that names path, so the upload is denied only where a file of each kind meets the same refusal. An issue that only says where a document is found may be left out too, when the call names the document by its id, and so may the title of an issue that external imports, since the call then takes that reference as the title. Every credential class gets an answer; the answer is advice and authorizes no call. The route writes nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
+    "operationId": "postApiV2MeCapabilityChecks",
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/CapabilityCheckRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CapabilityCheckAnswer"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_BODY": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "SIGNIN_UNAVAILABLE": 503,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "session"
+  }
+}

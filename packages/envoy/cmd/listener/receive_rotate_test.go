@@ -107,7 +107,7 @@ func (b *releasedBuild) writePolicy(read natsgo.ConsumerConfig) error {
 }
 
 func (b *releasedBuild) bind() error {
-	binding, err := b.client.Subscribe("", bus.Stream, b.consumer, b.handle, natsgo.ManualAck())
+	binding, err := b.client.JS().Subscribe("", b.handle, natsgo.Bind(bus.Stream, b.consumer), natsgo.ManualAck())
 	if err != nil {
 		return err
 	}
@@ -462,7 +462,14 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 			relay := startListenerRelay(t, uri)
 			old := startReleasedBuild(t, relay.relayed, bus.ListenerDurable(row.machineID), "outstanding")
 			rolled := startRolledSession(t, uri, relay.relayed)
-			handle, received := recordingHandler()
+			record, received := recordingHandler()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if msg.Subject == bus.SessionResumeSubject(rolled.id) {
+					deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+					return
+				}
+				record(ctx, msg)
+			}
 			next := newReceiverRig(t, uri, row.machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming())
 			next.lease.now = clocktest.New(time.Now()).Now
 			next.receiver.relays = rolled.next.relays
@@ -1491,5 +1498,26 @@ func TestAFreshlyNamedDurableUnderAnOldBuildsPolicyMoves(t *testing.T) {
 					name, info.Config.DeliverSubject, info.Config.AckWait, report.Subject, subject)
 			}
 		})
+	}
+}
+
+func TestAReceiverClaimsNoConsumerOfAnotherName(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "claims-another-name", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	before, _, err := attemptListenerDurable(testwait.Context(t), rig.client, rig.consumer, durableRead, nil, "")
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	if err := rig.receiver.claimDurable(testwait.Context(t), rig.consumer+"-earlier", natsgo.NewInbox()); !errors.Is(err, errDurableHeld) {
+		t.Fatalf("the claim under the name of an earlier consumer = %v, want %v", err, errDurableHeld)
+	}
+	after, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
+	if err != nil {
+		t.Fatalf("read the durable after the claim: %v", err)
+	}
+	if after.Config.DeliverSubject != before.Config.DeliverSubject {
+		t.Fatalf("the claim moved the durable to %s, whose messages a term under the other name ignores", after.Config.DeliverSubject)
 	}
 }

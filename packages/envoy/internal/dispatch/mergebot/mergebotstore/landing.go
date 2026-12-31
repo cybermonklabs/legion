@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -148,9 +149,32 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
-		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
-	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		var repo string
+		var first bool
+		var layers []mergebot.MergeLayer
+		err := tx.QueryRow(ctx, `select repo,refused_reason='',layers from merge_bot_merges
+			where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))
+			for update`, id, kind, reason).Scan(&repo, &first, &layers)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("merge %d cannot record this refusal", id)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
+			where id=$1`, id, kind, reason); err != nil {
+			return err
+		}
+		if !first || kind == mergebot.RefusedMergedOutside {
+			return nil
+		}
+		numbers := make([]int, len(layers))
+		for i, layer := range layers {
+			numbers[i] = layer.Number
+		}
+		return delivery.DoubtApprovals(ctx, tx, repo, numbers, s.approval, "GitHub refused a merge")
+	})
 }
 
 // RecordLayerMerges records which of merge id's layers GitHub merged at their tested heads. Nothing

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's check of whether a credential may open a question refuses options that alone pass the
+  length limit, as the request itself does. The check and the routes of questions share one function
+  for each rule. The advice on an edited migration names Dispatch's store.
+time: 2026-12-29T08:43:00Z
+custom:
+    Issue: INFRA-8427

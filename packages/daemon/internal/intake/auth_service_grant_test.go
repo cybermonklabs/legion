@@ -47,6 +47,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
 	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "notifications.github.repository_cache", "watchRepositoryCache",
+		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 }
@@ -158,7 +160,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}
+	names := fixedNames(spec.Project)
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {

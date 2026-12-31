@@ -113,7 +113,7 @@ func mpAwaitAfterRenewal(t *testing.T, publisher *mpPublisher, moment time.Durat
 // reports itself anything but a standby. It catches a standby that binds the durable in the gap,
 // beside which the reconnected pod's nats.go then subscribes.
 func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
-	// Not parallel: pod-a must reconnect and renew inside leaseTTL (5 s) across its 2 s cut, and
+	// Not parallel: pod-a must reconnect and renew inside leaseTTL (5 s) across its 2 s cut.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -398,7 +398,7 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 // restarted it at a start read before the publish, would never send it and the row would wait
 // out its bound.
 func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *testing.T) {
-	// Not parallel: the publish must land inside the standby's leaseTTL (5 s) wait after the kill,
+	// Not parallel: the publish must land inside the standby's leaseTTL (5 s) wait after the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -434,7 +434,7 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 // comes back on its session's consumer and never to the machine's durable, so the hand-back rows
 // leave messages outstanding on the durable by another route (mpRetryOutstanding).
 func TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill(t *testing.T) {
-	// Not parallel: each refused message must reach its session within mpGracefulBound (10 s) of
+	// Not parallel: each refused message must reach its session within mpGracefulBound (10 s).
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -476,7 +476,7 @@ func TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill(t *testing.T) 
 // held across the cut, the standby never receives, and every message reaches its session once and
 // within 10 s of its publish.
 func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
-	// Not parallel: pod-a's receive connection must be back inside leaseReceiveLost (3 s) of its
+	// Not parallel: pod-a's receive connection must be back inside leaseReceiveLost (3 s).
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPod(t, binary, uri, "pod-a")
@@ -539,7 +539,7 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 // event id. It catches a stopping pod that keeps the durable bound for ~23 s, through its HTTP
 // shutdown and its NATS drain, while the messages wait.
 func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
-	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
+	// Not parallel: every message must reach its session within mpGracefulBound (10 s).
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -673,7 +673,7 @@ func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 // with Retry-After, and never 404 "no live session". The end-to-end resend is Dispatch's, not this
 // row's. It catches a standby whose cache has not seen the registration yet and answers 404.
 func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
-	// Not parallel: every send through the standby must answer within mpHTTP's 10 s, and the
+	// Not parallel: every send through the standby must answer within mpHTTP's 10 s.
 	binary := cmdtest.Build(t, "envoy-listener")
 	for _, stopping := range []struct {
 		name string
@@ -797,7 +797,7 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 // failed"; both pods come back, one active and one a standby. It catches a standby whose
 // pending bind is a subscription the recovery retries and logs that failure for.
 func TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure(t *testing.T) {
-	// Not parallel: the standby must see NATS go within 10 s of the server's stop, and the pods must
+	// Not parallel: the standby must see NATS go within 10 s of the server's stop.
 	server, uri := mpStartNATS(t, testnats.ListenerGrant)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -825,7 +825,7 @@ func TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure(t *testing.T) 
 // own instance, and internal/bus's text lines, which keep Go's positional format, name each pod's
 // NATS client. It catches records that carry only machine_id.
 func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
-	// Not parallel: each pod must log its reconnect within 10 s of its dropped link, and pod-b must
+	// Not parallel: each pod must log its reconnect within 10 s of its dropped link.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

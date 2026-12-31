@@ -41,6 +41,17 @@ type rankOrders struct {
 	before   []deliveryrank.ProjectOrder
 }
 
+func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
+	projects, err := rankOrderProjects(ctx, tx, seeds)
+	if err != nil {
+		return rankOrders{}, err
+	}
+	if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		return rankOrders{}, err
+	}
+	return readRankOrders(ctx, tx, projects)
+}
+
 func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrders, error) {
 	orders := rankOrders{projects: projects, before: make([]deliveryrank.ProjectOrder, len(projects))}
 	for index, project := range projects {
@@ -53,7 +64,7 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
-func (s *Server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
+func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
 	if len(orders.projects) == 0 {
 		return nil
 	}

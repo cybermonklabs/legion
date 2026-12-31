@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startHostAbiServer } from "../../../src/server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "../../../src/types";
@@ -57,7 +57,9 @@ const info = {
   sessions,
   started: new Date().toISOString(),
 };
-writeFileSync(join(dataDir, "envoy-info.json"), JSON.stringify(info, null, 2));
+const infoPath = join(dataDir, "envoy-info.json");
+writeFileSync(`${infoPath}.${process.pid}.tmp`, JSON.stringify(info, null, 2));
+renameSync(`${infoPath}.${process.pid}.tmp`, infoPath);
 process.stderr.write(
   `envoy-mcp: started pid=${process.pid} ppid=${process.ppid} socket=${server.socketPath}\n`
 );

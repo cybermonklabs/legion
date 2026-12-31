@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1221,6 +1222,88 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	}
 }
 
+// connectsTooLate is a publisher whose first send has no connection for as long as it waits: until
+// the deadline its window had as the wait began. As a window then does, it answers ErrUnavailable
+// where a renewal has moved that deadline on, and ErrWindowDeadline where none has. The probe and
+// each later send are answered, and the connection reports no change.
+type connectsTooLate struct {
+	recordingPublisher
+	holdClock clock.Clock
+	waited    atomic.Bool
+	began     chan time.Time
+	waitEnds  chan struct{}
+}
+
+func (p *connectsTooLate) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return connectsTooLateWindow{connectsTooLate: p, deadline: deadline}
+}
+
+type connectsTooLateWindow struct {
+	*connectsTooLate
+	deadline func() time.Time
+}
+
+func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	if !w.waited.CompareAndSwap(false, true) {
+		return w.recordingPublisher.PublishAsync(item)
+	}
+	w.began <- w.deadline()
+	answer := make(chan error, 1)
+	go func() {
+		<-w.waitEnds
+		cause := bus.ErrUnavailable
+		if !w.holdClock.Now().Before(w.deadline()) {
+			cause = bus.ErrWindowDeadline
+		}
+		answer <- fmt.Errorf("%w: %w", bus.ErrUnsent, cause)
+	}()
+	return answer
+}
+
+// TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake renews the hold while a send
+// waits for its connection, up to the deadline that the send began to wait under. The connection
+// answers the batch's probe and never changes, so nothing wakes the holder for the event the batch
+// released: only a timer of the holder's own can send it.
+func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testing.T) {
+	t.Parallel()
+	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	timers, holdClock := clocktest.New(epoch), clocktest.New(epoch)
+	database, move := databaseMoment(t, messageToSend(t), holdClock)
+	publisher := &connectsTooLate{holdClock: holdClock, began: make(chan time.Time, 1), waitEnds: make(chan struct{})}
+	endWait := sync.OnceFunc(func() { close(publisher.waitEnds) })
+	defer endWait()
+	outbox := New(Deps{Store: database, Publisher: publisher})
+	outbox.clock, outbox.holdClock = timers, holdClock
+	waiting := make(chan struct{}, 1)
+	outbox.afterServeWait = notify(waiting)
+	hold := takeHold(t, outbox)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan holdEnd, 1)
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
+
+	oldDeadline := testwait.Receive(t, "the send to wait for its connection", publisher.began)
+	for holdClock.Now().Before(oldDeadline) {
+		advanceRenewal(t, holdClock, move, hold, func() {})
+	}
+	endWait()
+
+	testwait.Receive(t, "the holder to wait after the scan that released the event", waiting)
+	retryAt := epoch.Add(retry.BaseDelay)
+	if armed := timers.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+		t.Fatalf("the holder waits with timers armed for %v and no wake due, want one for %s", armed, retryAt)
+	}
+	if left := unpublishedCount(t, database); left != 1 {
+		t.Fatalf("%d events are unpublished before the retry, want the one released", left)
+	}
+	timers.Set(retryAt)
+	waitFor(t, "the released event published at the retry", func() bool { return unpublishedCount(t, database) == 0 })
+	cancel()
+	if end := testwait.Receive(t, "serve to end once ctx ended", ended); end != stopping {
+		t.Fatalf("serve ended %s once ctx ended, want %s", end, stopping)
+	}
+}
+
 // A record that finds the publisher hold another's ends the holder as one that lost the hold,
 // with the hold's loss deadline still ahead. The holder stops that hold's renewal there and then:
 // its Lost is closed, it sends no renewal across the first tick that follows, and the other's row
@@ -1501,4 +1584,60 @@ func TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder(t *te
 
 	testwait.Receive(t, "the watcher to take its next channel", taken)
 	testwait.Receive(t, "a wake for the change that came while the watcher took its next channel", wake)
+}
+
+// lateWatcher is a publisher that is never connected and changes once, when first closes. A
+// goroutine that Outbox.Run starts gets no channel before that change, as one that the scheduler
+// starts late.
+type lateWatcher struct {
+	Publisher
+	first, next chan struct{}
+}
+
+func (*lateWatcher) Connected() bool { return false }
+
+func (p *lateWatcher) ConnectionChanged() <-chan struct{} {
+	if onRunsGoroutine() && !connectionReplaced(p.first) {
+		return p.first
+	}
+	<-p.first
+	return p.next
+}
+
+// onRunsGoroutine reports whether it is called on the goroutine that runs Outbox.Run, not on one
+// that Run started, whose stack begins at a function literal of Run.
+func onRunsGoroutine() bool {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*Outbox).Run") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox changes the connection once Run has
+// started and before the watcher's goroutine can ask for a channel. The change must still wake the
+// outbox, so Run takes the watcher's first channel itself.
+func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T) {
+	t.Parallel()
+	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
+	change := sync.OnceFunc(func() { close(publisher.first) })
+	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	waiting := make(chan struct{}, 1)
+	outbox.afterStandbyWait = notify(waiting)
+	stop := runOn(t, outbox)
+	defer stop()
+	defer change()
+
+	testwait.Receive(t, "the unconnected standby to wait", waiting)
+	change()
+	testwait.Receive(t, "a wake for the change that came before the watcher's first wait", outbox.wake)
 }

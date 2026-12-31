@@ -1,0 +1,96 @@
+a quiet pass
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 3abf4c1a5fff {"n0":1,"n1":3,"n2":5,"name":"widgets","owner":"acme"}
+  asks 93258ff369b4 {"n0":4,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows 5fe94b586c82
+  ready #2=false/checks/the checks of #2 at head-2 #4=false/checks/the checks of #4 at head-4
+a push whose event was lost
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-2:.github/CODEOWNERS","b":"base-2:CODEOWNERS","c":"base-2:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-2"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows 9286dbf99d11
+  ready #2=true// #4=true//
+GitHub has computed the conflicts
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-2:.github/CODEOWNERS","b":"base-2:CODEOWNERS","c":"base-2:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-2"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows c638ad262949
+  ready #2=true// #4=true//
+an approval in a repair pass
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 93258ff369b4 {"n0":3,"name":"widgets","owner":"acme"}
+  asks 438354b545bb {"n0":3,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=false
+  rows 91bd47f1e7fb
+  ready #2=true// #3=true// #4=true//
+a push
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-3:.github/CODEOWNERS","b":"base-3:CODEOWNERS","c":"base-3:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-3"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows 9a74824a9661
+  ready #2=true// #3=true// #4=true//
+a gap, and an approval in the pass after it
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-3:.github/CODEOWNERS","b":"base-3:CODEOWNERS","c":"base-3:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-3"}
+  asks 93258ff369b4 {"n0":5,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows e56f96d41c86
+  ready #2=true// #3=true// #4=true// #5=true//
+a new head
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 438354b545bb {"n0":4,"name":"widgets","owner":"acme"}
+  asks 93258ff369b4 {"n0":4,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[acme/widgets#4 x1] read_at is the complete read's=false
+  rows 42062285bd62
+  ready #2=true// #3=true// #4=true// #5=true//
+the hourly read, after a pull request closed and one opened with no event
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks 438354b545bb {"n0":1,"name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-3:.github/CODEOWNERS","b":"base-3:CODEOWNERS","c":"base-3:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-3"}
+  asks 93258ff369b4 {"n0":6,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[acme/widgets#1 x1 acme/widgets#6 x1] read_at is the complete read's=true
+  rows 135356c744ea
+  ready #2=true// #3=true// #4=true// #5=true// #6=true//
+a pass that ends in its list
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  repair failed=true refresh failed=false rest=[] read_at is the complete read's=true
+  rows 135356c744ea
+  ready #2=true// #3=true// #4=true// #5=true// #6=true//
+the pass after it
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"2","name":"widgets","owner":"acme"}
+  asks 60f4063edcf3 {"cursor":"4","name":"widgets","owner":"acme"}
+  asks b837ae77402f {"a":"base-3:.github/CODEOWNERS","b":"base-3:CODEOWNERS","c":"base-3:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base-3"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=true
+  rows 135356c744ea
+  ready #2=true// #3=true// #4=true// #5=true// #6=true//
+a process start
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  asks 83805c8ee596 {"n0":2,"n1":3,"n2":4,"n3":5,"n4":6,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=false
+  rows 1ac99c41b701
+  ready #2=true// #3=true// #4=true// #5=true// #6=true//
+a quiet pass after the start
+  asks d9beaddd1232 {"cursor":null,"name":"widgets","owner":"acme"}
+  repair failed=false refresh failed=false rest=[] read_at is the complete read's=false
+  rows ca853feb3a12
+  ready #2=true// #3=true// #4=true// #5=true// #6=true//

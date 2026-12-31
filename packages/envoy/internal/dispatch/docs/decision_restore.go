@@ -364,7 +364,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
-		select `+AskColumns+` from asks a
+		select `+asks.Columns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
 		order by a.id
 		for no key update
@@ -374,7 +374,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	}
 	r.rows = map[string]model.Ask{}
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			rows.Close()
 			return fmt.Errorf("read an ask of %s: %w", r.issue, err)
@@ -587,7 +587,7 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

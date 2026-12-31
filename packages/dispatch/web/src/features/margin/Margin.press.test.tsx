@@ -324,6 +324,73 @@ for (const failed of [
   });
 }
 
+test("a failed read of the comments during a press is drawn once the press has ended, after a thread was resolved with the keyboard and the next read began", async () => {
+  const { client, user, view } = drawMargin([first, second]);
+  const write = spyOn(api, "resolveComment").mockReturnValue(new Promise(() => {}));
+  const read = spyOn(api, "listCommentThreads").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const words = "Could not load this document's comments.";
+  try {
+    await user.click(openerOf(first));
+    const resolve = within(cardOf(first)).getByRole("button", { name: "Resolve" });
+    const opener = openerOf(second);
+    await user.pointer({ keys: "[MouseLeft>]", target: opener });
+    await act(() =>
+      client.refetchQueries({
+        queryKey: issueMarginCommentsKey(issue.key, specArtifact.id),
+        type: "active",
+      })
+    );
+    expect(read).toHaveBeenCalled();
+    resolve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(write).toHaveBeenCalled());
+    read.mockReturnValue(new Promise<never>(() => {}));
+    await act(async () => {
+      void client.refetchQueries({
+        queryKey: issueMarginCommentsKey(issue.key, specArtifact.id),
+        type: "active",
+      });
+    });
+    expect(
+      client.getQueryState(issueMarginCommentsKey(issue.key, specArtifact.id))?.fetchStatus
+    ).toBe("fetching");
+    expect(screen.queryByText(words)).toBeNull();
+    await user.pointer({ keys: "[/MouseLeft]", target: opener });
+    expect(await screen.findByText(words)).toBeVisible();
+  } finally {
+    read.mockRestore();
+    write.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a failed read of the asks during a press is drawn once the press has ended, after a write to the asks", async () => {
+  const { client, user, view } = drawMargin([first, second]);
+  const read = spyOn(api, "listIssueAsks").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const words = "Could not load this document's asks.";
+  try {
+    const opener = openerOf(second);
+    await user.pointer({ keys: "[MouseLeft>]", target: opener });
+    await act(() => client.refetchQueries({ queryKey: ["asks", issue.key], type: "active" }));
+    expect(read).toHaveBeenCalled();
+    await act(async () => {
+      for (const query of client.getQueryCache().findAll({ queryKey: ["asks", issue.key] })) {
+        client.setQueryData(query.queryKey, query.state.data);
+      }
+    });
+    expect(screen.queryByText(words)).toBeNull();
+    await user.pointer({ keys: "[/MouseLeft]", target: opener });
+    expect(await screen.findByText(words)).toBeVisible();
+  } finally {
+    read.mockRestore();
+    view.unmount();
+  }
+});
+
 test("a question withdrawn during a press adds Resolved under the cards once the press has ended", async () => {
   const { client, user, view } = drawMargin([first]);
   try {

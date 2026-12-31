@@ -90,7 +90,7 @@ func (l *listedClaims) oweLinkRead(t *testing.T, n int) {
 
 func (l *listedClaims) read(ctx context.Context) (*windowPassCost, error) {
 	cost := &windowPassCost{lane: githubapp.GraphQLBulk}
-	_, err := l.r.readRepository(ctx, callsRepo, true, nil, cost)
+	_, err := l.r.readRepository(ctx, callsRepo, true, windowTurn{}, cost)
 	return cost, err
 }
 

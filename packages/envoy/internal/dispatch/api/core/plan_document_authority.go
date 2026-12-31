@@ -74,12 +74,15 @@ func ManagedPlanDocument(ctx context.Context, q store.Queryer, artifact model.Ar
 	return plan != nil && plan.Document != nil && plan.Document.ArtifactID == artifact.ID, nil
 }
 
+func PlanDocumentWriteRefusal(ctx context.Context, q Queryer, writer IssueWriter, artifact model.Artifact) (managed bool, err error) {
+	if managed, err = ManagedPlanDocument(ctx, q, artifact); err != nil || !managed {
+		return false, err
+	}
+	return true, requireTaskPlanWrite(ctx, q, writer, *artifact.IssueKey, artifact.Project, "")
+}
+
 func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
 	ctx := r.Context()
-	protected, err := ManagedPlanDocument(ctx, tx, artifact)
-	if err != nil || !protected {
-		return err
-	}
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return ErrNoAdmittedCaller
@@ -89,8 +92,11 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 		return err
 	}
 	writer := IssueWriter{Actor: author, Caller: caller, Credential: caller.Credential, CallerProject: project}
+	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
+	if !managed {
+		return err
+	}
 	issue := *artifact.IssueKey
-	err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 	if err == nil {
 		held, readErr := ReadTaskPlanHolder(ctx, tx, issue)
 		if readErr != nil {
@@ -107,7 +113,7 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 		}
 	}
-	var refusal *ApiError
+	var refusal *apicode.Refused
 	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
 		switch refusal.Code {
 		case apicode.RunReportForbidden:

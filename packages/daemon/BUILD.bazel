@@ -113,6 +113,7 @@ harness_test(
     size = "small",
     src = "docker/worker-notice-sources-test.py",
     data = [
+        "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",

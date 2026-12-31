@@ -5,11 +5,11 @@
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
-# the named issues' claims), issue-architects (claims_issue, that issue's claims, and
-# claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
+# the named issues' claims), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), release-stopped (claims_release_stopped, the project's claims
 # its release stopped), shown (claims_live or claims_issue_lifecycle, claims_issue and
-# claims_tree, with indexed roots), launch-replay (the boot's replay of unapplied launches:
+# claims_tree, with indexed roots), project (claims_project, every claim of the project, which only
+# a boot may read), launch-replay (the boot's replay of unapplied launches:
 # claims_live, the project's live claims, and claims_pkey, each claim an open run of the project's
 # issues names), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
@@ -54,7 +54,7 @@ internal/record Postgres.SessionClaim 1 token
 internal/record Postgres.SessionClaimsTree 1 session
 internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
-internal/record Postgres.StepAgentClaims 1 issue-architects
+internal/record Postgres.StepAgentClaims 1 issue
 internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TreeIssues 1 token
@@ -79,6 +79,7 @@ internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
+internal/store Store.EveryShownIssueTx 1 project
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
@@ -112,7 +113,6 @@ internal/store issueStopFences 1 issue
 internal/store liveClaimsOf 1 live
 internal/store lockCompletionTarget 1 token
 internal/store lockedClaim 1 token
-internal/store lockedClaim 2 issue
 internal/store markClaimSignOffTx 1 token
 internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live

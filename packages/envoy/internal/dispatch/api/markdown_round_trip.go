@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -22,7 +23,7 @@ func (s *server) postFileRoundTrip(w http.ResponseWriter, r *http.Request) {
 	s.AnswerFileRoundTrip(w, r, input)
 }
 
-func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *core.ApiError, input any) bool {
+func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *apicode.Refused, input any) bool {
 	body, err := core.ReadJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

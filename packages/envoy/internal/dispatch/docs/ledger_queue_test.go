@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
@@ -26,6 +32,131 @@ func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
 	}
 	if err := ledger.AfterWrites(step); !errors.Is(err, writequeue.ErrSealed) {
 		t.Fatalf("a step queued after the writes, after Discard: %v, want ErrSealed", err)
+	}
+}
+
+func TestALedgerWithoutAQueueIsDiscardedAndRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	ledger := &Ledger{}
+	ledger.Discard()
+	if err := ledger.Queue(func(*store.WriteBatch) error { return nil }); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write queued without a queue: %v, want ErrNoQueue", err)
+	}
+	if err := ledger.writes.Write(context.Background(), nil); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write run without a queue: %v, want ErrNoQueue", err)
+	}
+}
+
+func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
+	t.Helper()
+	tx, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	_, ledger := service.Join(context.Background(), tx)
+	testcleanup.Add(t, ledger.Discard)
+	return tx, ledger
+}
+
+func openBlockAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, block askBlock, author model.Actor) (asks.Ask, error) {
+	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+	if err != nil {
+		return asks.Ask{}, err
+	}
+	owner, err := documentOwner(ctx, tx, artifactID)
+	if err != nil {
+		return asks.Ask{}, err
+	}
+	ask, opening, err := asks.Open(ctx, unsent, lock, asks.New{
+		IssueKey: owner.IssueKey, Author: author, Kind: "question", Question: block.question, Options: block.options, Urgency: block.urgency,
+		Block: &asks.Block{ID: block.id, Document: model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}},
+	})
+	if err != nil {
+		return asks.Ask{}, err
+	}
+	return ask, appendAskEvent(ctx, tx, broker, opening)
+}
+
+func TestMatchingPendingSiblingBlocksShareTheirQueuedAsk(t *testing.T) {
+	t.Parallel()
+	service, first := newTestService(t)
+	second := createIssueDocument(t, service.store, 1, "# Sibling")
+	tx, ledger := joinProbe(t, service)
+	ctx := ledger.ReadContext(context.Background())
+	owner, err := documentOwner(ctx, tx, first)
+	if err != nil {
+		t.Fatalf("read the first document owner: %v", err)
+	}
+	block := askBlock{id: "shared-pending", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
+	author := model.Actor{Kind: "user", ID: "alice"}
+	queued, err := openBlockAsk(ctx, tx, service.events, first, block, author)
+	if err != nil {
+		t.Fatalf("queue the first document's ask: %v", err)
+	}
+	ledger.RegisterArtifactOwner(first, ArtifactOwnerRow{IssueKey: owner.IssueKey, Project: owner.Project, Slug: owner.Slug, Name: owner.Name, Primary: owner.Primary})
+	sources, err := copiedAskSources(ctx, tx, second, owner, []askBlock{block}, []string{block.id})
+	if err != nil {
+		t.Fatalf("read the sibling's copied source: %v", err)
+	}
+	if source, found := sources[block.id]; !found || source.ask.ID != queued.ID || !source.ask.Author.SameAs(author) {
+		t.Fatalf("pending sibling sources = %+v, want the first queued ask %s credited to alice", sources, queued.ID)
+	}
+	block.question = "Ship it tomorrow?"
+	sources, err = copiedAskSources(ctx, tx, second, owner, []askBlock{block}, []string{block.id})
+	if err != nil {
+		t.Fatalf("read the reworded sibling's copied source: %v", err)
+	}
+	if len(sources) != 0 {
+		t.Fatalf("the differently worded sibling matched queued sources %+v", sources)
+	}
+}
+
+func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
+	t.Parallel()
+	service, first := newTestService(t)
+	second := createIssueDocument(t, service.store, 1, "# Second")
+	target := createIssueDocument(t, service.store, 1, "# Target")
+	other := createIssueDocument(t, service.store, 2, "# Other issue")
+	tx, ledger := joinProbe(t, service)
+	ctx := ledger.ReadContext(context.Background())
+	owner, err := documentOwner(ctx, tx, first)
+	if err != nil {
+		t.Fatalf("read the document owner: %v", err)
+	}
+	block := askBlock{id: "same-block", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
+	author := model.Actor{Kind: "user", ID: "alice"}
+	var queued []model.Ask
+	for _, document := range []string{first, second, other} {
+		ask, err := openBlockAsk(ctx, tx, service.events, document, block, author)
+		if err != nil {
+			t.Fatalf("queue a sibling ask: %v", err)
+		}
+		queued = append(queued, ask)
+	}
+	want := queued[0]
+	if queued[1].ID < want.ID {
+		want = queued[1]
+	}
+	sources, err := copiedAskSources(ctx, tx, target, owner, []askBlock{block}, []string{block.id})
+	if err != nil {
+		t.Fatalf("read pending sibling matches: %v", err)
+	}
+	if got := sources[block.id].ask.ID; got != want.ID {
+		t.Fatalf("the pending sibling source is %s, want %s: equal creation times are ordered by id inside this issue", got, want.ID)
+	}
+	for _, ask := range queued[:2] {
+		deleted := asks.NowWithdrawn(asks.Resolution(model.AskResolutionDocumentDeleted, "The document was deleted.", author, time.Now()))
+		if _, err := settleAsk(ctx, tx, service.events, *ask.BlockArtifactID, ask.ID, deleted); err != nil {
+			t.Fatalf("withdraw a queued ask by deletion: %v", err)
+		}
+	}
+	sources, err = copiedAskSources(ctx, tx, target, owner, []askBlock{block}, []string{block.id})
+	if err != nil {
+		t.Fatalf("read after both eligible asks are withdrawn by deletion: %v", err)
+	}
+	if len(sources) != 0 {
+		t.Fatalf("deleted or other-owner pending asks remained eligible: %+v", sources)
 	}
 }
 

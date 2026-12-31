@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apirefusal.go",
         "callersite.go",
+        "live.go",
         "logfields.go",
         "policy.go",
     ],
@@ -24,6 +25,7 @@ go_test(
     srcs = [
         "apirefusal_test.go",
         "callersite_test.go",
+        "live_test.go",
         "logfields_test.go",
         "policy_test.go",
     ],
