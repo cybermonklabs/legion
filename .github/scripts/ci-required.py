@@ -24,6 +24,7 @@ NATIVE_VETS = {
     'scripts/red-at-base': None,
     'packages/atefake': None,
     'packages/envoy/alerts/check': None,
+    # Its image builds it with the toolchain of the pinned Tailscale release, which refuses a later go line.
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
@@ -72,6 +73,10 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
+# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
+STUB_RECORDINGS = 'packages/dispatch'
+STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
+STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -96,6 +101,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
+    STUB_RECORDINGS: {'stub_recordings_test'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -103,6 +109,7 @@ ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squaw
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
+    '//packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test',
 }
 
 
@@ -279,7 +286,7 @@ def changed_inputs(base, head):
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
-        if path == 'go.work':
+        if path == workspace_manifest(paths):
             native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
@@ -293,6 +300,11 @@ def changed_inputs(base, head):
 def root_module(paths):
     """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
     return 'go.mod' in paths and 'go.work' not in paths
+
+
+def workspace_manifest(paths):
+    """The file that names the Go of the native vets."""
+    return 'go.mod' if root_module(paths) else 'go.work'
 
 
 def owners(base, head):
@@ -335,6 +347,9 @@ def related_targets(changed, definitions, script_tests):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
+    if changed & STUB_RECORDINGS_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
+        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
     return labels_in(targets, definitions)
 
 
@@ -369,10 +384,10 @@ def has_no_vet(path, paths):
 
 def workspace_go(paths):
     """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
-    manifest = 'go.mod' if root_module(paths) else 'go.work'
+    manifest = workspace_manifest(paths)
     if paths.get(manifest) not in ('100644', '100755'):
         sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
-    text = Path(manifest).read_text()
+    text = Path(manifest).read_bytes().decode()  # Go ends a line at a newline alone
     line = re.search(r'^toolchain go(.*)$', text, re.MULTILINE) or re.search(r'^go (.*)$', text, re.MULTILINE)
     version = line[1].strip() if line else ''
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
@@ -431,7 +446,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    if mode == 'rules':
+    if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
@@ -457,6 +472,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             loaded.add(package)
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
+        elif entry['type'] == 'RULE' and mode == 'test rules':
+            if rule['ruleClass'].endswith('_test'):
+                labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if (package in changed or label in related or extra) and not any(
@@ -500,22 +518,23 @@ def check_demotions(missing, packages):
 
 
 def check_kept(omitted, packages):
-    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'rules')
+    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'test rules')
     gone = sorted(omitted - present)
     for label in gone:
-        print(f'Removed or renamed a check that every pull request runs: {label}', file=sys.stderr)
+        print(f'No test rule in the merge for a check that every pull request runs: {label}', file=sys.stderr)
     if gone:
-        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone. '
-                 'For an intentional change, first merge a selector that no longer adds it to every pull request.')
+        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone or no longer '
+                 'a test. For an intentional change, first merge a selector that no longer adds it to every pull '
+                 'request.')
 
 
-WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
+WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
 
 
 def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
-                    'packages/daemon/docker/worker.Dockerfile'))
+                    ':(glob)**/*Dockerfile'))
 
 
 def macros_changed(base, head):

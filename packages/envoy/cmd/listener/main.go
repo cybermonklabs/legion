@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -410,7 +411,7 @@ var errCacheNeedsRead = errors.New("the cache does not follow its bucket and no 
 var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
 func roleLaneInactive(lane *bus.Client) bool {
-	return lane != nil && (!lane.Connected() || !lane.CoreSubOK())
+	return lane != nil && (!lane.Connected() || !lane.CoreSubOK(contracts.RoleTopicPrefix+">"))
 }
 
 func checkRoleLane(lane *bus.Client) error {
@@ -906,7 +907,7 @@ func main() {
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
-	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
 
@@ -942,7 +943,7 @@ func main() {
 		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
-	rolePassStands := newRolePassGauge(met)
+	rolePassStands, roleQuestionStands := newRolePassGauge(met), newRoleQuestionGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1508,10 +1509,17 @@ func main() {
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	if mergeStateReady != nil {
-		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
-			return mergestate.Open(ctx, client, cfg.NATSReplicas)
-		}, logger.Slog())
-		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
+				return mergestate.Open(ctx, client, cfg.NATSReplicas)
+			}, logger.Slog())
+			if mergeStateReady.listener.Load() != nil {
+				mergeState.WatchPushes(passesCtx, client)
+			}
+		}()
+		kvLoopsDone = append(kvLoopsDone, done)
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
@@ -1526,6 +1534,7 @@ func main() {
 		parts.endpoints = served
 	}
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
+	parts.roleQuestion = startRoleQuestion(ready, os.LookupEnv, roleQuestionStands, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
@@ -1651,25 +1660,26 @@ type listenerLoops struct {
 }
 
 type listenerParts struct {
-	server      *http.Server
-	profile     *http.Server
-	client      *bus.Client
-	lane        roleLane
-	rolePass    *rolePass
-	delivery    *sessionDelivery
-	relays      *sessionRelays
-	sockets     *relaySockets
-	caches      []listenerCache
-	known       *session.KnownSessions
-	stopPasses  func()
-	reports     *reportKeeper
-	records     *censusRecords
-	rewrites    *sessionRewrites
-	handovers   *roleKeepGuards
-	stopPrivate func()
-	privateDone <-chan struct{}
-	clock       clock.Clock
-	endpoints   *dispatchEndpoints
+	server       *http.Server
+	profile      *http.Server
+	client       *bus.Client
+	lane         roleLane
+	rolePass     *rolePass
+	roleQuestion *rolePass
+	delivery     *sessionDelivery
+	relays       *sessionRelays
+	sockets      *relaySockets
+	caches       []listenerCache
+	known        *session.KnownSessions
+	stopPasses   func()
+	reports      *reportKeeper
+	records      *censusRecords
+	rewrites     *sessionRewrites
+	handovers    *roleKeepGuards
+	stopPrivate  func()
+	privateDone  <-chan struct{}
+	clock        clock.Clock
+	endpoints    *dispatchEndpoints
 }
 
 const (
@@ -1714,6 +1724,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		loops.stop()
 	}
 	parts.rolePass.drain()
+	parts.roleQuestion.drain()
 	parts.rewrites.stopping()
 	if parts.stopPasses != nil {
 		parts.stopPasses()
@@ -1740,6 +1751,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
 		logger.Warn("role sends handed over still running at shutdown")
+	}
+	if !parts.roleQuestion.await(shutdownCtx) {
+		logger.Warn("questions who holds a role still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)

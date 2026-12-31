@@ -298,10 +298,10 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	handler := rig.Handler
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
-	privateIssue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private work"}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
+	privateIssue := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private work"}, "alice").Key
 
 	paragraphs := func(name string, count int) string {
 		var markdown strings.Builder
@@ -326,11 +326,11 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 			testserver.CreateProjectDocument(t, handler, "ACME", "Second notes", paragraphs("Second notes", 5))
 		}
 	}
-	privateChild := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private child", "parent": issue}, "alice").Key
+	privateChild := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private child", "parent": issue}, "alice").Key
 	for index := range 3 {
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
+		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
 	}
-	apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
+	apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
 	own := apitest.CreateReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
 	apitest.CreateReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
 	apitest.CreateReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")
@@ -463,9 +463,9 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 	const documents = 20
 	var refs []string
 	for index := range documents {
@@ -474,7 +474,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 		refs = append(refs, "dispatch://ACME/artifact/"+testserver.CreateProjectDocument(t, handler, "ACME", name, markdown).Slug)
 		apitest.CreateReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
 		if index%3 == 2 {
-			apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
+			apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
 		}
 	}
 	reader := referenceRowsPerson(handler, "alice", true)
@@ -513,12 +513,12 @@ func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptio
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
 	for _, project := range []string{"ACME", "PRIV"} {
 		for index := range 2 {
-			apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Issue %d of %s", index+1, project)}, "alice")
+			apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Issue %d of %s", index+1, project)}, "alice")
 		}
 	}
 	apitest.SeedExec(t, database, "each ACME issue's parent in PRIV", `update issues set parent_key = 'PRIV-' || number where project_key = 'ACME'`)
 	for index := 3; index <= 4; index++ {
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
+		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
 	}
 	apitest.SeedExec(t, database, "ACME-3's parent ACME-4", `update issues set parent_key = 'ACME-4' where key = 'ACME-3'`)
 	apitest.SeedExec(t, database, "ACME-2's and ACME-3's mentions of ACME-1",
@@ -641,7 +641,7 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			before[reader.login+" "+target] = read
 		}
 	}
-	source := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "A source of ACME-1 in PRIV"}, "alice").Key
+	source := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "A source of ACME-1 in PRIV"}, "alice").Key
 	apitest.SeedExec(t, database, source+"'s mention of ACME-1",
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', 'ACME-1', 'mentions', now())`, source)
 	for _, reader := range readers {
@@ -699,7 +699,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 					_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "PRIV", access.PrincipalPerson, erin, model.Actor{Kind: "user", ID: "alice"})
 					return err
 				})
-				source = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Written once the viewer was read"}, "alice").Key
+				source = apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Written once the viewer was read"}, "alice").Key
 				apitest.SeedExec(t, database, source+"'s mention of ACME-1",
 					`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', 'ACME-1', 'mentions', now())`, source)
 			}

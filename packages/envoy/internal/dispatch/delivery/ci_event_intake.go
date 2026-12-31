@@ -258,10 +258,10 @@ func (c *CIIntake) durableStands(ctx context.Context, hold *duty.Hold) bool {
 		if err == nil {
 			return true
 		}
-		if !errors.Is(err, errOldEnd) {
+		if !errors.Is(err, bus.ErrOldStreamEnd) {
 			c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
 		}
-		if !c.oldEnd.unsettled() {
+		if !c.oldEnd.Unsettled() {
 			return false
 		}
 		select {
@@ -281,7 +281,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	if c.stream != bus.Stream {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		_, err = c.nats.CIStreamInfo(bounded, c.stream)
+		_, err = c.dedicatedStreamInfo(bounded)
 		cancel()
 		if err != nil {
 			return err

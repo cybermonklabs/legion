@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -263,6 +264,9 @@ func refuseEnded(ask asks.Ask) error {
 // approval request that another session than who asked for. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
 func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
+	if err := apiform.RefuseLongWriter(who, graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}

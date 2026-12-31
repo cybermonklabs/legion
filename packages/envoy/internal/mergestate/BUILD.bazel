@@ -9,6 +9,7 @@ go_library(
         "github.go",
         "listener.go",
         "move.go",
+        "push_index.go",
         "read_counts.go",
         "reader.go",
         "record.go",
@@ -20,6 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -101,6 +103,7 @@ SMALL_PARTS = {
 go_test(
     name = "mergestate_test",
     srcs = [
+        "base_push_test.go",
         "callers_recovery_drive_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
@@ -140,9 +143,12 @@ go_test(
     embed = [":mergestate"],
     shared_inner = True,  # The model supplies its own selector.
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

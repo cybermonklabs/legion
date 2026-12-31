@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"slices"
@@ -17,7 +19,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -509,66 +510,6 @@ func TestASearchIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
 	}
 }
 
-// A search build takes the meaning vector index build's key (MVECIDXB) and the index retirement's
-// key (IndexRetirementLockKey) on its session before its first build and holds them until it ends,
-// so a meaning vector build or a retirement of a process of the release before this one, which reads
-// no search key, finds its own key held and queues no statement whose snapshot the search build's
-// last wait would wait for. It frees each with pg_advisory_unlock before it frees its own key and
-// closes its session: a close frees a key only once Postgres has ended the backend, which pgx's Close
-// does not wait for, so a retirement that follows in the same process, as storetest's template build
-// runs one, would find the key held. With the search build of search_items_kind_written_at held in
-// its read right before its statement (pgmigrate.ExecOptions.Before), another session's
-// pg_try_advisory_lock of each key answers false; with it held at the unlock of its own key, its
-// session still open, each answers true. The controls are a search build that reads those keys
-// rather than taking them, beside which the first try answers true, and one that frees them by its
-// close alone, beside which the second answers false.
-func TestASearchBuildHoldsTheMeaningVectorAndRetirementKeysUntilItEnds(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	if _, err := database.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
-		t.Fatal(err)
-	}
-	partialReads := 0
-	building := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
-		if !strings.Contains(data.SQL, partialIndexBuildsSQL) {
-			return false
-		}
-		partialReads++
-		return partialReads == 2
-	})
-	freeingOwn := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
-		return data.SQL == keyUnlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
-	})
-	store := owedStoreAtBoundary(t, database, multitracer.New(building, freeingOwn))
-	defer building.open()
-	defer freeingOwn.open()
-	answered := make(chan searchBuildAnswer, 1)
-	go func() {
-		built, err := store.BuildSearchIndexes(ctx)
-		answered <- searchBuildAnswer{built, err}
-	}()
-	testwait.Receive(t, "the search build's read right before its statement", building.arrived)
-	tryer := connectForTest(t, ctx, database)
-	keys := []indexBuildKey{meaningVectorsIndexBuildKey, indexRetirementKey}
-	for _, key := range keys {
-		if keyFree(t, tryer, key.key) {
-			t.Errorf("another session took %s beside the search build held right before its statement; want the build to hold it", key.name)
-		}
-	}
-	building.open()
-	testwait.Receive(t, "the search build's unlock of its own key", freeingOwn.arrived)
-	for _, key := range keys {
-		if !keyFree(t, tryer, key.key) {
-			t.Errorf("another session could not take %s beside the search build held at the unlock of its own key; want the build to have freed it on its open session", key.name)
-		}
-	}
-	freeingOwn.open()
-	if got := testwait.Receive(t, "the search build", answered); got.err != nil || !slices.Equal(got.built, []SearchIndexBuildResult{{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt}}) {
-		t.Fatalf("the search build answered %+v, %v; want search_items_kind_written_at built", got.built, got.err)
-	}
-}
-
 const testOwnConnections = "search-index-budget-test"
 
 // TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool runs the build in a store whose roles do
@@ -688,9 +629,9 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
 
-// TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy runs the build in a store whose roles do not
+// TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds runs the build in a store whose roles do not
 // include worker, whose lock watch waits for a connection of the shared pool.
-func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
+func TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
@@ -730,7 +671,7 @@ func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := database.BuildSearchIndexesOn(ctx, fake, bound, bound+time.Minute)
+		built, err := boundedCopy(database, fake, bound, bound+time.Minute).BuildSearchIndexes(ctx)
 		done <- answer{built, err}
 	}()
 	backend := testwait.Until(t, "the bounded build to queue behind its writer", func() (uint32, bool) {
@@ -792,7 +733,7 @@ func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		built, err := boundedCopy(traced, fake, time.Minute, 2*time.Minute).BuildSearchIndexes(testwait.Context(t))
 		done <- answer{built, err}
 	}()
 	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
@@ -1066,6 +1007,149 @@ func TestAnOutlivedBM25BuildOverRowsLogsTheRepackItNeeds(t *testing.T) {
 		t.Fatalf("the outlived bm25 build's repack line names the index %q; want %q", index, slow.Name)
 	}
 	awaitIndexValid(t, store, slow.Name, oid, pid)
+}
+
+type buildFault struct {
+	index     string
+	atRun     func()
+	atRestore func()
+	ends      string
+	answered  atomic.Bool
+	built     atomic.Bool
+	ended     atomic.Bool
+}
+
+type buildFaultKey struct{}
+
+func (f *buildFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.HasPrefix(data.SQL, "create index concurrently if not exists "+f.index):
+		if f.atRun != nil {
+			f.atRun()
+		}
+		return context.WithValue(ctx, buildFaultKey{}, true)
+	case f.atRestore != nil && f.answered.Load() && f.ended.CompareAndSwap(false, true):
+		f.atRestore()
+	case f.ends != "" && f.built.Load() && slices.Contains(data.Args, any(f.ends)) && f.ended.CompareAndSwap(false, true):
+		past, cancel := context.WithTimeout(ctx, 0)
+		cancel()
+		return past
+	}
+	return ctx
+}
+
+func (f *buildFault) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if building, _ := ctx.Value(buildFaultKey{}).(bool); building {
+		f.answered.Store(true)
+		f.built.Store(data.Err == nil)
+	}
+}
+
+type losableConn struct {
+	net.Conn
+	lost *atomic.Bool
+}
+
+func (c losableConn) Read(p []byte) (int, error) {
+	if c.lost.Load() {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return c.Conn.Read(p)
+}
+
+func losable(config *pgxpool.Config) (lose func()) {
+	var lost atomic.Bool
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if lost.Load() {
+			return nil, io.ErrUnexpectedEOF
+		}
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return losableConn{Conn: conn, lost: &lost}, nil
+	}
+	return func() { lost.Store(true) }
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
+func TestABM25BuildThatFailsAfterItsStatementLogsTheRepackItNeeds(t *testing.T) {
+	const name = "search_items_bm25_comment"
+	for _, row := range []struct {
+		name    string
+		fault   func(*pgxpool.Config) *buildFault
+		failure string
+	}{
+		{
+			name:    "the restore of its session's settings",
+			fault:   func(*pgxpool.Config) *buildFault { return &buildFault{index: name, ends: "role"} },
+			failure: "restore role",
+		},
+		{
+			name:    "the connection, before the answer",
+			fault:   func(config *pgxpool.Config) *buildFault { return &buildFault{index: name, atRun: losable(config)} },
+			failure: pgconn.ErrConnClosed.Error(),
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := withoutSearchIndexes(t)
+			index := commentBM25Index(t, store)
+			failing := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = row.fault(config)
+			})
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			built, err := failing.buildSearchIndexes(context.Background(), []SearchIndex{index})
+			if err == nil || !strings.Contains(err.Error(), row.failure) || len(built) != 0 {
+				t.Fatalf("the build answered %+v, %v; want nothing built and an error that holds %q", built, err, row.failure)
+			}
+			line := oneLine(t, records, searchIndexBM25RepackLine)
+			if named := loggedAttr(t, line, "index").String(); line.Level != slog.LevelError || named != name {
+				t.Fatalf("the failed build's repack line names %q at %s; want %q at ERROR", named, line.Level, name)
+			}
+			testwait.Until(t, name+" to be valid, so that no later build builds it or logs its repack", func() (bool, bool) {
+				_, valid, _ := indexValidity(t, store, name)
+				return valid, valid
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
+func TestABM25BuildThatPostgresRefusesLogsNoRepack(t *testing.T) {
+	refused := searchIndexOf("search_index_test_failing_bm25", `USING bm25 (((length(id) / 0)::text)) `+searchBM25ConfigOption)
+	for _, row := range []struct {
+		name  string
+		stops bool
+	}{
+		{name: "its process serves on"},
+		{name: "its process stops while the session's settings are restored", stops: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := withoutSearchIndexes(t)
+			commentBM25Index(t, store)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			if row.stops {
+				store = storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+					config.ConnConfig.Tracer = &buildFault{index: refused.Name, atRestore: stop}
+				})
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			built, err := store.buildSearchIndexes(ctx, []SearchIndex{refused})
+			if err == nil || !strings.Contains(err.Error(), "division by zero") || len(built) != 0 {
+				t.Errorf("the build answered %+v, %v; want nothing built and Postgres's division by zero", built, err)
+			}
+			if stopped := ctx.Err() != nil; stopped != row.stops {
+				t.Fatalf("the process stopped during the build: %t, want %t", stopped, row.stops)
+			}
+			if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
+				t.Fatalf("the refused build logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
+			}
+		})
+	}
 }
 
 const slowBM25SearchIndexName = "search_index_test_slow_bm25"

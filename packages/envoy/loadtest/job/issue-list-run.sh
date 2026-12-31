@@ -38,11 +38,7 @@
 #                 memory (its cgroup, at the start and at the end of the step), both commits and
 #                 the runtime, which report.md's head names: the Go release that built Dispatch's
 #                 server and the one that built loadgen (go version of each binary) and the kernel
-#                 (uname -sr: gVisor's or the node's). It writes the request lines the judge's
-#                 group test reads from the step's dispatch.log,
-#                 hosts and addresses made placeholders: at the base the priority page's lines, as
-#                 issue-list-base-advances.txt; at the head the forms' lines with first_byte_ms,
-#                 stream_end, status=499 or query_keys, as issue-list-stack.txt.
+#                 (uname -sr: gVisor's or the node's).
 #                 Its Job runs on build-nosandbox with its scratch on an emptyDir of the node's local
 #                 SSD (render_mode's disk). After stack.sh setup, disk.txt names the data
 #                 directory's device and pg_test_fsync.txt holds pg_test_fsync on it, and a device
@@ -284,8 +280,8 @@
 #   v1-tenfold    c-v1-tenfold, the /api/v1 list at ten times the data, in three parts, each of which
 #                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3, and one after another without it.
 #                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
-#                 template seed-finish vacuums and analyzes, Dispatch's shared pool set to 51
-#                 connections, and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
+#                 template seed-finish vacuums and analyzes, DISPATCH_POOL_SIZE_SHARED set to
+#                 51 (six of them the background index builds'), and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
 #                 in turn, load's sessions, writes and warm-up and a 30-minute window, in whose last
 #                 5 minutes four readers more take the largest project's list at 1 MB a second each.
 #                 The load client reads each body to its last byte and counts its issues. After the
@@ -1714,36 +1710,6 @@ explain_pass() {
 
 
 
-capture_fixture() {
-  local file pages
-  if [ "$side" = base ]; then
-    file=$out/issue-list-base-advances.txt
-    pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
-    [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\/[^ "]+/) { form = substr($0, RSTART, RLENGTH); sub(/^.*loadgen-issue-list\//, "", form); if (form ~ pages && ++n <= 20) print }' >"$file.raw"
-  else
-    file=$out/issue-list-stack.txt
-    request_lines "$step/dispatch.log" | awk '/ user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\// {
-        keep = 0
-        if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
-        if (index($0, " stream_end=") && ended++ < 5) keep = 1
-        if (index($0, " status=499 ") && left++ < 5) keep = 1
-        if (index($0, " query_keys=") && keys++ < 5) keep = 1
-        if (keep) print
-      }' >"$file.raw"
-  fi
-  sed -E 's/ host=[^ ]+/ host=<name>.<tailnet>.ts.net/; s/ address=[^ ]+/ address=192.0.2.1/; s/ peer=[^ ]+/ peer=192.0.2.1/' "$file.raw" >"$file"
-  rm -f -- "$file.raw"
-  [ -s "$file" ] || fail "the step's dispatch.log holds no line for $(basename -- "$file")"
-  upload "$file"
-}
-
-
-
-
-
-
-
 
 
 
@@ -1946,10 +1912,6 @@ run_load() {
   load_setup routes-INFRA-7548.txt production
   explain_forms "" "$(basename -- "$mix")" "$forms"
   load_step
-  capture_fixture
-
-
-
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge)
@@ -3778,7 +3740,7 @@ run_v1_load() {
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
     report_head "c-v1-tenfold's load," " ($from to $to)"
-    printf "Dispatch's shared pool: %s connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
+    printf "Dispatch's shared pool: DISPATCH_POOL_SIZE_SHARED is %s, less the background index builds' six connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     [ -z "$step_set_aside" ] || printf '%s\n\nThe rows below judge the answers of the base, which is the control. They prove nothing of the load it was given.\n\n' "$step_set_aside"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution

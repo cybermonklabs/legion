@@ -868,8 +868,7 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 // (searchItemsWorkerRuns), the worker runs beside the case (startSearchItemsWorker), and the copy
 // is sent once the worker has taken the issue, so the live count reads the issue's row. Nothing
 // walks the list in the case, and the case reads the project still on it after the create. A pick
-// that gave up on a listed project without counting, as one past the bound does, lets the copy in
-// unchecked.
+// that gave up on a listed project without counting lets the copy in unchecked.
 func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -893,6 +892,102 @@ func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	}
 	if !apitest.SearchWordsListed(t, database, "LISTED") {
 		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
+	}
+}
+
+// TestACutCountRefusesOnlyTheSameTitleAndText: a create of the same title and text as an open issue is
+// refused with each count, also where the gate's score runs into its own limit. A create with a sentence
+// more is refused with the whole count only. With a cut one it goes in, and the answer names the issue
+// that it copies, unless the score was cut too.
+func TestACutCountRefusesOnlyTheSameTitleAndText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Store = apitest.ReopenForCutCounts(t, storetest.Open(t))
+	handler, database, _ := testserver.NewTestServer(t, options)
+	for _, row := range []struct {
+		name, project   string
+		cut             func()
+		refuses, naming bool
+	}{
+		{"the whole count", "WHOLE", func() {}, true, false},
+		{"the count cut at its first word", "FIRST", func() { apitest.CutListedCounts(t, database, "") }, false, true},
+		{"the count cut half way", "HALF", func() { apitest.CutListedCounts(t, database, "subtract") }, false, true},
+		{"the count and the score cut", "SCORE", func() { apitest.CutListedCountsAndScores(t, database) }, false, false},
+	} {
+		apitest.CreateDuplicateTestProject(t, handler, row.project)
+		original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody(row.project)))
+		apitest.DrainSearchItems(t, ctx, database)
+		if err := database.RecountSearchWordCounts(ctx, row.project); err != nil {
+			t.Fatalf("put %s on the counts' list: %v", row.project, err)
+		}
+		row.cut()
+
+		requireNamesCandidate(t, "the copy with "+row.name,
+			apitest.RequireDuplicateRefusal(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody(row.project))), original.Key)
+		near := apitest.DuplicateCopyBody(row.project)
+		near["spec"] = apitest.DuplicateSpecAstrolabe + "\n\nZebras graze."
+		response := apitest.CreateIssueRequest(t, handler, near)
+		if row.refuses {
+			requireNamesCandidate(t, "the near copy with "+row.name, apitest.RequireDuplicateRefusal(t, response), original.Key)
+			continue
+		}
+		apitest.RequireCreatedIssue(t, response)
+		suggestions := testserver.CreatedSuggestions(t, response)
+		if named := suggestions.LikelyDuplicate; suggestions.NearCopyCheck != "" || (named != nil) != row.naming || (named != nil && named.Key != original.Key) {
+			t.Errorf("the near copy with %s: near_copy_check = %q, likely_duplicate = %#v, want an answered check that names %s: %t",
+				row.name, suggestions.NearCopyCheck, named, original.Key, row.naming)
+		}
+	}
+}
+
+// TestIssuesOfOneTemplateAreNoCopiesWithACutCount: an issue that differs from twelve others of its
+// template in a customer, a contact and a room goes in with each count. The last count stops after more
+// words than the gate picks, so that no word of the gate's score is an uncounted one.
+func TestIssuesOfOneTemplateAreNoCopiesWithACutCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Store = apitest.ReopenForCutCounts(t, storetest.Open(t))
+	handler, database, _ := testserver.NewTestServer(t, options)
+	body := func(project, customer, contact, room string) map[string]any {
+		return map[string]any{
+			"project": project, "title": "Rotate the signing certificate of customer " + customer,
+			"spec": "Compare the fingerprint of the intermediate in the keychain with the spreadsheet. " +
+				"Bootstrap the workstation, open the dashboard and copy the timestamp and the namespace from the clipboard into the checklist. " +
+				"Import the certificate into the truststore, restart the marketplace framework behind the switchboard and write the password in the notebook. " +
+				"Telephone the helpdesk on Wednesday afternoon, wipe the blackboard and add the handover to the changelog. " +
+				"Then tell the gateway team, keep the old key for a week and file the log.\n\n" +
+				"Ask for " + contact + " in room " + room + ".",
+		}
+	}
+	for _, row := range []struct {
+		name, project string
+		cut           func()
+	}{
+		{"the whole count", "WHOLE", func() {}},
+		{"the count cut at its first word", "FIRST", func() { apitest.CutListedCounts(t, database, "") }},
+		{"the count cut after more words than the check picks", "HALF", func() { apitest.CutListedCounts(t, database, "gateway") }},
+	} {
+		apitest.CreateDuplicateTestProject(t, handler, row.project)
+		for _, words := range [][3]string{
+			{"Ardent", "Ada", "Ash"}, {"Bexley", "Bob", "Bay"}, {"Corvid", "Cyd", "Cob"}, {"Dunlin", "Dee", "Dew"},
+			{"Ermine", "Eli", "Elm"}, {"Falcon", "Fay", "Fir"}, {"Gannet", "Gus", "Gum"}, {"Heron", "Hal", "Hop"},
+			{"Ibis", "Ian", "Ivy"}, {"Jackal", "Jim", "Jet"}, {"Kestrel", "Kay", "Kelp"}, {"Lapwing", "Lou", "Lime"},
+		} {
+			issue := body(row.project, words[0], words[1], words[2])
+			issue["force"] = true
+			apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, issue))
+		}
+		apitest.DrainSearchItems(t, ctx, database)
+		if err := database.RecountSearchWordCounts(ctx, row.project); err != nil {
+			t.Fatalf("put %s on the counts' list: %v", row.project, err)
+		}
+		row.cut()
+
+		if response := apitest.CreateIssueRequest(t, handler, body(row.project, "Merlin", "Max", "Moss")); response.Code != http.StatusCreated {
+			t.Errorf("another customer's issue with %s: status=%d body=%s, want it created", row.name, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -1219,7 +1314,7 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 		before := len(apitest.AccessLines(t, logged))
 		check(request())
 		line := apitest.OneAccessLogLine(t, logged, before)
-		if !strings.Contains(line, "route=/api/v1/issues ") {
+		if !strings.Contains(line, "route=/api/v2/issues ") {
 			t.Fatalf("%s: the line %q is no create's", what, line)
 		}
 		return line
