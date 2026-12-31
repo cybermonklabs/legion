@@ -116,9 +116,24 @@ func seedGateReply(t *testing.T, handler http.Handler, issue, kind string) strin
 
 func readIssueApprovalGate(t *testing.T, handler http.Handler, key string) json.RawMessage {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	apitest.RequireGateStatus(t, response, http.StatusOK)
-	return apitest.DecodeBody[apitest.GateReadRow](t, response).Gate
+	read := func(target string) json.RawMessage {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireGateStatus(t, response, http.StatusOK)
+		_, documents := apitest.DecodeBody[map[string]json.RawMessage](t, response)["artifacts"]
+		if left := strings.Contains(target, "exclude=artifacts"); documents == left {
+			t.Fatalf("GET %s: answers artifacts = %t, want %t", target, documents, !left)
+		}
+		return apitest.DecodeBody[apitest.GateReadRow](t, response).Gate
+	}
+	gate := read("/api/v1/issues/" + key)
+	for _, query := range []string{"?include=approval_gate", "?exclude=artifacts&include=approval_gate"} {
+		target := "/api/v2/issues/" + key + query
+		if got := read(target); !bytes.Equal(got, gate) {
+			t.Fatalf("GET %s: gate = %s, want the /api/v1 read's %s", target, got, gate)
+		}
+	}
+	return gate
 }
 
 func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate json.RawMessage) {

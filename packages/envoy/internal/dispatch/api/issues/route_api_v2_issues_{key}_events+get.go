@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       core.OwnerEventsV2Query{},
 		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
-		Refusals:    core.ListRefusals(core.PositionRefusal, core.IssueMissingRefusal, core.EventIDsPastCapRefusal),
+		Refusals:    core.ListRefusals(core.PositionRefusal, core.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })
