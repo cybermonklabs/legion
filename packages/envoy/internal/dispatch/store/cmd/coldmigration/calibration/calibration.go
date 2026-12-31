@@ -41,7 +41,7 @@ type Migration struct {
 
 var reference = Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008}
 
-const ciOverReference = 1.13
+const ciOverReference = 1.28
 
 func (m Migration) perBlock() float64 {
 	return m.Time.Seconds() / float64(m.Blocks)
