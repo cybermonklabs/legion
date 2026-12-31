@@ -669,6 +669,9 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 		"GET /api/v2/issues/{key}?include=open_asks":                detail.OpenAsks,
 		"GET /api/v2/issues/{key}/decisions?include=open_questions": decisions.OpenQuestions,
 	} {
+		if open == nil {
+			t.Errorf("%s: %s answers no list of asks", c.what, reader)
+		}
 		if slices.ContainsFunc(open, func(ask v2Ask) bool { return ask.ID == c.own }) {
 			t.Errorf("%s: %s lists ask %s, whose node holds it answered", c.what, reader, c.own)
 		}
