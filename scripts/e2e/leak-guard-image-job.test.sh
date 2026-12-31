@@ -39,7 +39,7 @@ SH
 printf '#!/bin/sh\n' >"$work/sleep"
 chmod +x "$work"/{kubectl,gcloud,sleep}
 image=registry.invalid/worker@sha256:$(printf 'a%.0s' {1..64})
-try() { # NAME WANT-EXIT WANT-TEXT ENV... -- ARGS...
+try() {
   local name=$1 want=$2 text=$3 rc=0
   local -a settings=()
   shift 3

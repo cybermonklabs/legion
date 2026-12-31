@@ -37,7 +37,8 @@ m() { kubectl --context "$mctx" -n "$NS" "$@"; }
 managed=$(m create --dry-run=server -f "$work/job.yaml" -o jsonpath='{.spec.managedBy}') || { note "the server dry run refused the Job"; exit 2; }
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { note "the dry run's spec.managedBy is '$managed', not kueue.x-k8s.io/multikueue; not creating"; exit 2; }
 [ -z "${BS_DRY_RUN:-}" ] || { note "BS_DRY_RUN is set: the dry run passed, nothing created"; exit 0; }
-job=$(m create -f "$work/job.yaml" -o jsonpath='{.metadata.name}')
+identity=$(m create -f "$work/job.yaml" -o jsonpath='{.metadata.name} {.metadata.uid}')
+job=${identity% *} uid=${identity#* }
 trap '
   if m delete job "$job" --ignore-not-found --wait=false > /dev/null 2>&1; then
     note "deleted Job $job on the manager"
@@ -50,15 +51,24 @@ trap 'exit 2' INT TERM
 created=$(date +%s)
 note "created Job $job in $NS on $mctx"
 
-job_state() { m get job "$job" -o jsonpath='{range .status.conditions[*]} {.type}={.status}{end}' 2> /dev/null || echo " NotFound"; }
+unread=0
+read_state() {
+  if state=$(m get job "$job" --ignore-not-found -o jsonpath='{.metadata.name}{range .status.conditions[*]} {.type}={.status}{end}' 2> "$work/state.err"); then
+    unread=0 state=${state:-"$job NotFound"}
+    state=${state#"$job"}
+    return 0
+  fi
+  state='' unread=$(( unread + 1 ))
+  note "could not read Job $job on the manager (try $unread of 40): $(head -c 300 "$work/state.err")"
+  [ "$unread" -lt 40 ] || { note "Job $job stays unread; its result is unknown"; exit 2; }
+}
 ended() { case "$1" in *" Complete=True"* | *" Failed=True"* | *NotFound*) return 0 ;; *) return 1 ;; esac; }
 
-uid=$(m get job "$job" -o jsonpath='{.metadata.uid}')
 cluster=
 while [ -z "$cluster" ]; do
   cluster=$(m get workloads.kueue.x-k8s.io -l "kueue.x-k8s.io/job-uid=$uid" -o jsonpath='{.items[0].status.clusterName}' 2> /dev/null) || cluster=
   [ -z "$cluster" ] || break
-  state=$(job_state)
+  read_state
   if ended "$state"; then note "Job $job ended before a worker admitted it:$state"; exit 2; fi
   if [ $(( $(date +%s) - created )) -ge "$queue_seconds" ]; then
     note "no worker admitted $job in $queue_seconds s; its Workload says:"
@@ -79,7 +89,7 @@ k() { [ -n "$wctx" ] && kubectl --context "$wctx" -n "$NS" "$@"; }
 followed=
 started=
 while :; do
-  state=$(job_state)
+  read_state
   pod=$(k get pods -l "batch.kubernetes.io/job-name=$job" --sort-by=.metadata.creationTimestamp -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | awk 'NF {p = $0} END {print p}') || pod=
   if [ -n "$pod" ] && [ "$pod" != "$followed" ]; then
     cstate=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="check")].state}' 2> /dev/null) || cstate=

@@ -32,9 +32,11 @@ context=$2
 shift 4
 case "$context:$*" in
   'manager:create --dry-run=server '*) cp "$4" "$HOME/job"; echo "${MANAGED_BY:-kueue.x-k8s.io/multikueue}" ;;
-  'manager:create '*) cmp "$3" "$HOME/job"; echo coverage ;;
-  'manager:get job coverage '*uid*) echo uid ;;
-  'manager:get job coverage '*) echo " ${JOB_END:-Complete}=True" ;;
+  'manager:create '*) cmp "$3" "$HOME/job"; echo coverage uid ;;
+  'manager:get job coverage '*)
+    echo >>"$HOME/looks"
+    if (($(wc -l <"$HOME/looks") <= ${UNREAD_STATES:-0})); then echo 'net/http: TLS handshake timeout' >&2; exit 1; fi
+    [[ -n ${JOB_GONE:-} ]] || echo "coverage ${JOB_END:-Complete}=True" ;;
   'manager:get workloads.kueue.x-k8s.io '*) echo worker ;;
   'worker-read:get pods '*) echo coverage-pod ;;
   'worker-read:get pod coverage-pod '*) echo terminated ;;
@@ -173,18 +175,19 @@ shard || rc=$?
 [[ $rc == 2 && -f $work/deleted ]] || fail 'accepted directory as result file or skipped cleanup'
 rmdir "$work/result-stub-1.json" || fail 'wrote inside result directory'
 unmapped_from_cloud() {
-  rm -f "$work/deleted" "$work/cloud"
+  rm -f "$work/deleted" "$work/cloud" "$work/looks"
   : >"$work/calls"
   env BS_LOG_PROJECT=example-logs BS_WORKER_CONTEXTS='{"other":"elsewhere"}' "$@" bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1
 }
-for late in UNNAMED_READS=0 UNNAMED_READS=2 PARTIAL_READS=3; do
+for late in UNNAMED_READS=0 UNNAMED_READS=2 PARTIAL_READS=3 UNREAD_STATES=1; do
   unmapped_from_cloud "$late" || fail "unmapped worker with its log in Cloud Logging, $late"
   cmp "$work/out.json" "$work/result-stub-1.json"
   [[ -f $work/deleted ]] || fail 'unmapped worker was not cleaned up'
   ! grep -v '^--context manager ' "$work/calls" || fail 'read a worker without its context'
   rm -f "$work/result-stub-1.json"
 done
-for unknown in UNNAMED_READS=99 PARTIAL_READS=99 JOB_END=Failed; do
+grep -q 'try 1 of 40.*TLS handshake timeout' "$work/output" || fail 'a failed read of the Job hid its error'
+for unknown in UNNAMED_READS=99 PARTIAL_READS=99 JOB_END=Failed UNREAD_STATES=99 JOB_GONE=1; do
   rc=0
   unmapped_from_cloud "$unknown" || rc=$?
   [[ $rc == 2 && -f $work/deleted && ! -e $work/result-stub-1.json ]] || fail "accepted an unmapped worker with $unknown or skipped cleanup"

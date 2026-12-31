@@ -390,7 +390,6 @@ logging() {
     --project="$log_project" --freshness=1d "${@:2}"
 }
 
-# The Job names its image by digest, so the container that wrote this log ran no other image.
 read_from_manager() {
   local arm=$1 conditions="" deadline=$((SECONDS + pod_wait + verdict_wait)) pod="" log=$work/$1.cloud-log n
   while :; do
