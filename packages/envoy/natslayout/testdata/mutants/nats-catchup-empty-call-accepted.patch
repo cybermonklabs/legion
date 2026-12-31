@@ -3,7 +3,7 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-call
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -85,8 +85,6 @@
+@@ -149,8 +149,6 @@
  	for _, c := range in.CatchupStorageCalls {
  		target, ok := targets[c.Target]
  		switch {
