@@ -604,7 +604,7 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 // ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked, for the
 // root's stop. A change of its parent in that history is part of it: the stop admits nothing.
 func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
-	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, false)
+	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, true)
 }
 
 func readTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64,
@@ -811,7 +811,7 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 // ReadUnobservedTaskCloseBeforeStop checks every revision between the root's record and its stop for a
 // verified close of the root. A change of its parent among them is part of that history: the stop admits nothing.
 func ReadUnobservedTaskCloseBeforeStop(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
-	return readUnobservedTaskClose(ctx, read, issue, after, through, false)
+	return readUnobservedTaskClose(ctx, read, issue, after, through, true)
 }
 
 func readUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
