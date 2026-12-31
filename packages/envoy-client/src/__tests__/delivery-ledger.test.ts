@@ -305,6 +305,29 @@ describe("the topics the ledger persists", () => {
     }
   );
 
+  test("are written as the host leaves while an unfollow that they have undone is still being written", async () => {
+    host.followed = [AGENT, ISSUE];
+    await ledger.followedChanged();
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+    host.followed = [AGENT];
+    const unfollowing = ledger.followedChanged([ISSUE]);
+    await settled("the write of the unfollow to start", writing.promise);
+    host.followed = [AGENT, ISSUE];
+    const following = ledger.followedChanged();
+    const left = ledger.leave();
+    host.session = undefined;
+    landing.resolve();
+
+    expect(await Promise.all([unfollowing, following, left])).toEqual([true, true, true]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
   test("are not written as the host leaves a session that never followed anything", async () => {
     expect(await ledger.leave()).toBe(true);
     expect(host.writes).toEqual([]);

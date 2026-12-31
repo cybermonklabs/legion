@@ -37,6 +37,7 @@ import {
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
@@ -209,7 +210,6 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
-  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   refusingEmptyTopics,
@@ -492,6 +492,7 @@ import {
   nativeUserTurn,
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -5769,7 +5770,7 @@ function installDelivery(
       }
       if (vars.hasRelayedSubagentTopics) {
         const mail = {
-          subject: interestSubject(frame.subject),
+          subject: publicForm(frame.subject),
           storedAtMs: frame.storedAtMs,
         };
         const forParent = isForMainConversation(
@@ -6212,6 +6213,7 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeFailure: replyFailure,
         describeTools: ompToolDescriber({
           branch: () => {
             const manager = vars.activeSessionContext?.sessionManager;
@@ -6831,6 +6833,7 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren({
+    describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();

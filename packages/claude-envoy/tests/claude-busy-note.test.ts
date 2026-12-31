@@ -7,6 +7,7 @@ import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import type { RecordView } from "@legion/envoy-client/host/records"
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
@@ -15,6 +16,7 @@ import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_NOTED_ROW_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModCallArguments,
   type ModRowAttribution,
@@ -42,7 +44,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { heldClock, startMod } from "./started-mod"
+import { heldClock, holdsRequest, startMod } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -1433,10 +1435,11 @@ async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}
     isLinked: () => link.connected(),
     writes: () => notes + waiting.length,
     taken: () => taken,
-    async enters(door: "delivery" | "prompt"): Promise<string> {
+    async enters(door: "delivery" | "prompt", { isAnsweredFirst = false } = {}): Promise<string> {
       const prompt = waiting.shift()
       if (prompt === undefined) throw new Error("no prompt waits")
       const { args, answer } = prompt
+      if (isAnsweredFirst) answer(args.text)
       const uuid = crypto.randomUUID()
       const text = await mod.enters({ text: args.text, uuid, door })
       const row = { sessionId, uuid, text }
@@ -1571,6 +1574,34 @@ test.each([
     expect(await host.server().outcomes()).toEqual(["conversation"])
   },
 )
+
+test("a message that waited for over a minute, and whose line waits for its save as the plugin's server starts again, comes again as no card and is handled once", async () => {
+  useRowGuard(30_000)
+  const host = await overARestart()
+  const { at, mod } = host
+  host.passes(A_LONG_WAIT_MS)
+  const save = holdsRequest(mod.engine, MOD_ROUTE_ROW_ATTRIBUTION, mod.server.socketPath)
+  const line = host.enters("delivery", { isAnsweredFirst: true })
+  await until("the line to wait for its save", save.isHeld)
+  await host.stops()
+  await host.starts()
+
+  const again = host.server().send(FIRST)
+  await until("the mod's answer to the message that comes again", () => host.taken() === 2)
+  expect((await host.server().runtime.read()).handOvers).toEqual([])
+
+  save.goesOn()
+  await line
+  await mod.request(TURN)
+  await until("the message's own row", () =>
+    mod.events.some((event) => event.kind === "append" && event.dispatchMessageId === FIRST),
+  )
+  await mod.request(TURN)
+  await again.settled
+  expect(again.state.done).toBe(true)
+  expect(await at.showing(WORDS)).toHaveLength(1)
+  expect(await host.server().outcomes()).toEqual(["conversation"])
+}, 30_000)
 
 test("a row that Claude Code heads as no user's says that the user wrote it, and is still known as the message", async () => {
   const at = await conversation()

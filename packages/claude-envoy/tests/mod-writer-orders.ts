@@ -784,7 +784,10 @@ export function createWorld(
 
   const kill = (): void => {
     for (const [own, kept] of conversations) {
-      conversations.set(own, kept.filter(({ waits }) => !waits))
+      conversations.set(
+        own,
+        kept.filter(({ waits }) => !waits),
+      )
     }
     queue = []
     sleepers = []
