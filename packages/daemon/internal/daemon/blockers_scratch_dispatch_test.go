@@ -78,6 +78,24 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.controllerFirstWake = time.Hour
 	d := startDaemon(t, cfg, o)
 	mark("daemon-ready") // timing-only
+	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's database: %v", err)
+	}
+	pool := testpg.ForProject(raw).(*store.Pool)
+	t.Cleanup(pool.Close)
+	progress := func() blockersStateVersion {
+		t.Helper()
+		var snapshot string
+		if err := pool.QueryRow(t.Context(), "select pg_current_snapshot()::text").Scan(&snapshot); err != nil {
+			t.Fatalf("read the scratch daemon's database snapshot: %v", err)
+		}
+		return blockersStateVersion{snapshot: snapshot, runtimeCalls: len(rt.Calls())}
+	}
+	settled := func(t *testing.T, d *daemon, what string, want func(api.State) bool) (api.State, string) {
+		t.Helper()
+		return settledWithProgress(t, d, what, want, progress)
+	}
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
 	fixture := &personHandoverRig{t: t, baseURL: baseURL}
 	selectPlan := func(issue string, tasks ...dispatch.WorkflowTask) {
@@ -285,12 +303,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return slices.Contains(s.Admission.Active, free) && s.Issues[free].Slot != nil
 	})
 	committed := *state.Issues[free].Slot
-	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the daemon's database: %v", err)
-	}
-	pool := testpg.ForProject(raw).(*store.Pool)
-	t.Cleanup(pool.Close)
 	startedBeforeLink := workerLaunches(free)
 	if !slices.Equal(startedBeforeLink, []claim.Role{claim.RolePlanner}) {
 		t.Fatalf("%s started %v before the design gate opened, want only its planner", free, startedBeforeLink)
@@ -878,6 +890,19 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (api.State, string) {
 	t.Helper()
+	return settledWithProgress(t, d, what, want, nil)
+}
+
+type blockersStateVersion struct {
+	snapshot     string
+	runtimeCalls int
+}
+
+func settledWithProgress(t *testing.T, d *daemon, what string, want func(api.State) bool, progress func() blockersStateVersion) (api.State, string) {
+	t.Helper()
+	var last blockersStateVersion
+	var lastRead time.Time
+	var skipped int
 	var state api.State
 	var body []byte
 	// DIAGNOSTIC
@@ -886,11 +911,20 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	var attempts int
 	if t.Name() == "TestBlockedIssuesAreNotStartedAgainstScratchDispatch" {
 		defer func() {
+			t.Logf("blocker-timing skipped %d full state reads", skipped)
 			t.Logf("blocker-timing settled %q elapsed=%s state=%s predicate=%s attempts=%d", what, time.Since(started), stateReads, predicates, attempts)
 		}()
 	}
 	// END DIAGNOSTIC
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		if progress != nil {
+			version := progress()
+			if version == last && time.Since(lastRead) < 200*time.Millisecond {
+				skipped++
+				return false
+			}
+			last = version
+		}
 		readStarted := time.Now() // timing-only
 		attempts++                // timing-only
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
@@ -900,8 +934,10 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 			t.Fatal(err)
 		}
 		if !answered {
+			lastRead = time.Time{}
 			return false
 		}
+		lastRead = time.Now()
 		state = api.State{}
 		if err := json.Unmarshal(body, &state); err != nil {
 			t.Fatalf("decode the state %s: %v", body, err)
