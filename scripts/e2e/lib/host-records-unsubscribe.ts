@@ -383,10 +383,15 @@ export interface GatedSession extends AskingSession {
  * after a restart, and `X.>` has ended. In one of the two orders the agent had ended `X` by its name before it asks for it again.
  */
 export async function askedWhileAPersonEnds(host: GatedSession): Promise<void> {
-  for (const order of ["ended-before-and-asked-again", "never-asked-before"] as const) await asksWhileItEnds(host, order);
+  const undecided: string[] = [];
+  for (const order of ["ended-before-and-asked-again", "never-asked-before"] as const) {
+    const said = await asksWhileItEnds(host, order);
+    if (said !== undefined) undecided.push(said);
+  }
+  if (undecided.length > 0) throw new Refusal(`The host did not take the removal during the hold: ${undecided.join("; ")}`);
 }
 
-async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-asked-again" | "never-asked-before"): Promise<void> {
+async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-asked-again" | "never-asked-before"): Promise<string | undefined> {
   const { relay, gate } = host;
   const issue = await relay.ensureIssue("UNSB", order);
   const seen: Json = { order };
@@ -448,7 +453,7 @@ async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-aske
     [seen.follows, seen.followsAfterARestart].every((topics: string[]) => topics.includes(bareOf(issue)) && !topics.includes(topicOf(issue))),
     `The listener holds other topics than the agent asked for: ${said}`
   );
-  if (!isDecided) throw new Refusal(`The host did not take the removal during the hold: ${said}`);
+  return isDecided ? undefined : said;
 }
 
 /** The claim of the unsubscribe, the list of follows, and what the relay may save between them. */
