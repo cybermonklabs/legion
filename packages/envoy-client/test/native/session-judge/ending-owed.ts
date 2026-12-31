@@ -233,8 +233,11 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
     return true;
   if (heldUntil(facts, "receipt", "receipt").least >= until) return false;
   if (isUnheard || elsewhereUntil(facts, "receipt", store).least > 0) return true;
-  if ([...gaps.values()].includes(false) || !isNamed(facts)) return true;
-  if (low !== undefined && duePlace(facts) <= sent) return low.since + pauseOf(low) < until;
+  const isPauseLong = low !== undefined && low.since + pauseOf(low) >= until;
+  const isOwed = ([name, isOver]: readonly [string, boolean]) =>
+    !isOver && !(isPauseLong && facts.namedGaps.has(name));
+  if ([...gaps].some(isOwed) || !isNamed(facts)) return true;
+  if (low !== undefined && duePlace(facts) <= sent) return !isPauseLong;
   return (
     facts.bad.has("receipt") ||
     sent > confirmedPlace ||

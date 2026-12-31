@@ -81,4 +81,20 @@ export const WALK_CONTROLS: readonly Control[] = [
     ],
     expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
   },
+  {
+    name: "278 a live copy goes on before the next page once the wait of the last one is over",
+    edits: [
+      ["mailbox.ts", "    copy.before !== state.number.seq ||\n    state.hasMore ||\n", "    copy.before !== state.number.seq ||\n"],
+      ["mailbox.ts", "    kind: gate.isKnown || isComplete(state, copy.message_id) ? \"known\" : \"give\",\n", "    kind: state.hasMore\n      ? \"read\"\n      : gate.isKnown || isComplete(state, copy.message_id)\n        ? \"known\"\n        : \"give\",\n"],
+    ],
+    expects: /^calls: beyond_reading \(mail\)/,
+  },
+  {
+    name: "279 a heartbeat ends a removal once the end has gone out",
+    edits: [
+      ["session.ts", "  if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;\n", "  if (event.fence.connection !== turn.state.version) return;\n"],
+      ["follows.ts", "  if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;\n", "  if (sent.answeredCall !== state.answeredCall) return state;\n"],
+    ],
+    expects: /^removals: the host hears of a removal that no answer that counts has named/,
+  },
 ];
