@@ -53,6 +53,29 @@ func writeAttributionFixture(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
+func placeAttributionFixture(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := placeSeedIssues(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+		select project, repo, dense_rank() over (order by repo) from (
+			select project_key, lower(repo) from issues where repo is not null
+			union
+			select key, lower(default_repo) from projects where default_repo is not null
+		) named(project, repo)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func databaseNow(t *testing.T, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
@@ -63,21 +86,36 @@ func databaseNow(t *testing.T, ctx context.Context, pool *store.Pool) time.Time 
 }
 
 // The staging writes stored pull requests that delivery reconcile's next attribution pass moves,
-// every one crediting the one seed issue that comes first among those of no repository (PRH-1, not
-// AAA-1, which holds): the server's own attributor, with a real broker, then commits one
-// transaction of 120 issue.pull_request_attribution_changed events, each moving a staged row from
-// PRH-1 to nobody, all of them PRH-1's, one outbox lane. The reader finds that transaction as one
-// pass of 120 events in its minute of the window, every event a staged row's, its largest lane
-// PRH-1's 120, and no staged row left unchecked. With nothing staged, the same pass commits no
-// event and the reader finds no pass and no staging.
+// every one crediting one issue: the first of those of no repository (PRH-1, not AAA-1, which
+// holds), and where each issue names a repository, as pr-heads leaves a seed's copy, the first of
+// all (AAA-1), by pull requests whose head is in a fork. The server's own attributor, with a real
+// broker, then commits one transaction of 120 issue.pull_request_attribution_changed events, one
+// for each staged row, each moving its row from that issue to nobody, all of them that issue's, one
+// outbox lane. The reader finds that transaction as one pass of 120 events in its minute of the
+// window, every event a staged row's, its largest lane the issue's 120, and no staged row left
+// unchecked, and the pass's line and the lane's line pass on it. With nothing staged, the same pass
+// commits no event and the reader finds no pass and no staging.
 func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 	t.Parallel()
-	for _, rows := range []int{120, 0} {
-		t.Run("rows="+strconv.Itoa(rows), func(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		rows          int
+		placed        bool
+		issue, reason string
+	}{
+		{name: "rows=120", rows: 120, issue: "PRH-1", reason: "but PRH-1 is not an issue of "},
+		{name: "rows=120,each-issue-of-a-repository", rows: 120, placed: true, issue: "AAA-1", reason: "the head branch is in "},
+		{name: "rows=0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			rows := c.rows
 			database := storetest.Open(t)
 			ctx := context.Background()
 			writeAttributionFixture(t, ctx, database.Pool)
+			if c.placed {
+				placeAttributionFixture(t, ctx, database.Pool)
+			}
 			if rows > 0 {
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
@@ -88,8 +126,8 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 				if err != nil {
 					t.Fatalf("stage %d rows: %v", rows, err)
 				}
-				if staged != "PRH-1" {
-					t.Errorf("the rows credit %s, want PRH-1, the first issue of no repository", staged)
+				if staged != c.issue {
+					t.Errorf("the rows credit %s, want %s", staged, c.issue)
 				}
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatal(err)
@@ -121,29 +159,36 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 				t.Fatalf("the reader found %d passes (%+v), want the one transaction of the pass", len(rec.Passes), rec.Passes)
 			}
 			p := rec.Passes[0]
-			if p.Events != rows || p.Staged != rows || p.LargestLane != (attributionLane{Owner: "PRH-1", Events: rows}) || len(p.EventIDs) != rows {
-				t.Errorf("the pass holds %d events (%d ids), %d of staged rows, its largest lane %+v, want %d, all staged, all PRH-1's", p.Events, len(p.EventIDs), p.Staged, p.LargestLane, rows)
+			if p.Events != rows || p.Staged != rows || p.LargestLane != (attributionLane{Owner: c.issue, Events: rows}) || len(p.EventIDs) != rows {
+				t.Errorf("the pass holds %d events (%d ids), %d of staged rows, its largest lane %+v, want %d, all staged, all %s's", p.Events, len(p.EventIDs), p.Staged, p.LargestLane, rows, c.issue)
+			}
+			for _, m := range []measure{attributionPassLine(rec, rec.largest(), nil), attributionLaneLine(rec.largest())} {
+				if m.State != measurePass || m.Value == nil || *m.Value != float64(rows) {
+					t.Errorf("the pass has the line %+v, want it passing at %d", m, rows)
+				}
 			}
 			if p.CreatedAt.Before(ws) || !p.CreatedAt.Before(we) || p.Minute.After(p.CreatedAt) || !p.CreatedAt.Before(p.Minute.Add(time.Minute)) ||
 				p.Minute.Before(ws) || (p.Minute.Sub(ws)%time.Minute) != 0 {
 				t.Errorf("the pass at %v is named in minute %v, want the window's minute [%v + k min) that holds it", p.CreatedAt, p.Minute, ws)
 			}
-			if s := rec.Staging; s == nil || s.Rows != rows || s.Issue != "PRH-1" || s.Unchecked != 0 || len(s.CheckedAt) != 1 || !s.CheckedAt[0].Equal(p.CreatedAt) {
-				t.Errorf("the staging is %+v, want %d rows crediting PRH-1, none unchecked, all checked by the pass at %v", s, rows, p.CreatedAt)
+			if s := rec.Staging; s == nil || s.Rows != rows || s.Issue != c.issue || s.Unchecked != 0 || len(s.CheckedAt) != 1 || !s.CheckedAt[0].Equal(p.CreatedAt) {
+				t.Errorf("the staging is %+v, want %d rows crediting %s, none unchecked, all checked by the pass at %v", s, rows, c.issue, p.CreatedAt)
 			}
-			var uncredited, owners int
+			var uncredited, moved, owners int
 			var ids []int64
 			if err := database.Pool.QueryRow(ctx, `
 				select count(*) filter (where e.issue_key = e.payload->>'from' and e.payload->'to' = 'null'::jsonb
-						and pr.issue_key is null and pr.attribution_body_trailer_keys = array[e.issue_key]),
-					count(distinct e.issue_key), array_agg(e.id order by e.id)
+						and pr.issue_key is null and pr.attribution_body_trailer_keys = array[e.issue_key]
+						and strpos(e.payload->>'reason', $2) > 0),
+					count(distinct (pr.repo, pr.number)), count(distinct e.issue_key), array_agg(e.id order by e.id)
 				from events e
 				join delivery_pull_requests pr on pr.repo = e.payload->>'repo' and pr.number = (e.payload->>'number')::int
-				where e.type = 'issue.pull_request_attribution_changed' and e.created_at = $1`, p.CreatedAt).Scan(&uncredited, &owners, &ids); err != nil {
+				where e.type = 'issue.pull_request_attribution_changed' and e.created_at = $1`, p.CreatedAt, c.reason).Scan(&uncredited, &moved, &owners, &ids); err != nil {
 				t.Fatal(err)
 			}
-			if uncredited != rows || owners != 1 || !slices.Equal(ids, p.EventIDs) {
-				t.Errorf("the pass's transaction holds %d events moving a staged row from the issue its trailer names to nobody, of %d issues, ids %v; want %d of one issue, ids %v", uncredited, owners, ids, rows, p.EventIDs)
+			if uncredited != rows || moved != rows || owners != 1 || !slices.Equal(ids, p.EventIDs) {
+				t.Errorf("the pass's transaction holds %d events moving a staged row from the issue its trailer names to nobody because %q, of %d rows and %d issues, ids %v; want %d, one of each row, of one issue, ids %v",
+					uncredited, c.reason, moved, owners, ids, rows, p.EventIDs)
 			}
 			var legion, infra []int
 			if err := database.Pool.QueryRow(ctx, `select array_agg(number order by number) filter (where repo = 'cybermonklabs/legion'),
@@ -155,6 +200,33 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 				t.Errorf("staged numbers %v in cybermonklabs/legion and %v in theorem-labs/agent-infra, want %d each from 66 and from 71, past every head and delivery row", legion, infra, rows/2)
 			}
 		})
+	}
+}
+
+// A copy whose only issues are the probe's has none that a staged pull request may credit, so the
+// staging is refused and says so.
+func TestAStagingWithNoIssueToCreditIsRefused(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, statement := range []string{
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
+		`insert into projects (key, name, next_number, default_assignee, default_repo) values ('` + probeProjectA + `', 'Probe fixture', 2, 'alice', 'cybermonklabs/legion')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('` + probeProjectA + `-1', '` + probeProjectA + `', 1, 'Probe issue', 'triage', '{"kind":"user","id":"alice"}'::jsonb, '` + rank.Between("", "") + `')`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const want = "which a staged pull request would credit"
+	if issue, err := stageAttributionRows(ctx, tx, attributionTestRepos, 120); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("staging on a copy with the probe's issues alone credits %q (%v), want a refusal saying %q", issue, err, want)
 	}
 }
 
