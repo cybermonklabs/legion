@@ -273,9 +273,7 @@ function TokenCard({
   const held = heldScopes(token.scopes);
   const tight = useLineForm(line, `${tokenPrefix(token)} ${held.join(" ")}`, 2) === 1;
   return (
-    <li
-      className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}
-    >
+    <li className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}>
       <div className="flex items-center gap-4">
         <div className="flex w-20 flex-1">
           <TextButton
