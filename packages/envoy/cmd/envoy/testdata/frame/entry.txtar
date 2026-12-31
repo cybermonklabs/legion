@@ -35,7 +35,8 @@ stderr 'source agent'
 ! exec $CLI_BINARY topic publish example --source human
 stderr 'source agent'
 ! exec $CLI_BINARY notify --source envoy example content
-stderr '(?m)^- envoy topic publish TOPIC --message TEXT$'
+stderr 'source agent'
+! stderr 'envoy topic publish'
 ! exec $CLI_BINARY notify --source human example content
 stderr 'source agent'
 ! exec $CLI_BINARY role example
