@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
-import { assembleTree } from "./assemble";
+import { type AssembledTree, assembleTree } from "./assemble";
 import { KEY, treeNode } from "./tree-fixtures";
 import { type LinesPage, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import {
@@ -28,17 +28,29 @@ const STORED = {
 const KINDS = Object.keys(STORED) as LineKind[];
 
 const ANSWERS = ["answer", "cut", "forbid", "forget", "lose"] as const;
-const PAGE_STEPS = ["hide", "leave", "others", "read", "remount", "reopen", "wait"] as const;
+const PAGE_STEPS = [
+  "hide",
+  "leave",
+  "others",
+  "read",
+  "readLate",
+  "remount",
+  "remountCached",
+  "reopen",
+  "wait",
+] as const;
 const TYPED = [
   "type:T0",
   "type:T1",
   "type:T2",
   "type:T1 ",
+  "type:Other 2",
   "type:",
   "negative:N0",
   "negative:N1",
   "negative:N2",
   "negative:N1 ",
+  "negative:Other 2",
   "negative:",
 ] as const;
 
@@ -71,6 +83,7 @@ interface Row {
   listed: boolean;
   readonly unseen: Set<Field>;
   readonly told: Map<Field, string>;
+  readonly typedBefore: Map<Field, string>;
 }
 
 interface Flight {
@@ -108,6 +121,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
   const faults: string[] = [];
   const rows: Row[] = [];
   const landed = { negative: new Set<string>(), text: new Set<string>(), whole: new Set<string>() };
+  const typed = { negative: new Set<string>(), text: new Set<string>() };
   const applied = new Map<string, unknown>();
   const sentAs = new Map<string, string>();
   const flights: Flight[] = [];
@@ -115,6 +129,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
   let timerId = 0;
   let readAt = 1;
   const clashed = new Map<Field, string>();
+  const wanted = new Map<Field, string>();
   let refused: string | undefined;
   let changedNoted = false;
 
@@ -126,6 +141,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       revision: 1,
       text,
       told: new Map<Field, string>(),
+      typedBefore: new Map<Field, string>(),
       unseen: new Set<Field>(),
     };
     rows.push(row);
@@ -186,12 +202,14 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     for (const row of rows) {
       const drawnWords = { negative: negative ?? "", text: drawn.text };
       row.told.clear();
+      row.typedBefore.clear();
       row.unseen.clear();
       for (const field of FIELDS) {
         if (isNode && row[field] !== drawnWords[field]) row.unseen.add(field);
       }
     }
     clashed.clear();
+    wanted.clear();
     refused = undefined;
     return true;
   };
@@ -234,7 +252,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       ["text", text],
     ] as const) {
       if (words === undefined) continue;
-      if (row.unseen.has(field)) {
+      if (row.unseen.has(field) && !typed[field].has(row[field])) {
         faults.push("another person's words were replaced and no note said so");
       }
       if (row.told.get(field) === words.trim()) {
@@ -242,9 +260,14 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
           "words refused as changed meanwhile replaced another person's, and nobody had changed them"
         );
       }
+      if (row.typedBefore.get(field) === words.trim()) {
+        faults.push("words typed before somebody else's change replaced it");
+      }
       row.unseen.delete(field);
       row.told.delete(field);
+      row.typedBefore.delete(field);
       clashed.delete(field);
+      wanted.delete(field);
       row[field] = words;
     }
     row.revision += 1;
@@ -261,15 +284,36 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       const held = outcome.error.code === "NODE_CHANGED" && line !== undefined;
       refused = held ? asSent(line) : flight.words;
       if (held) {
-        for (const field of FIELDS) clashed.set(field, (line[field] ?? "").trim());
+        const row = rowOf(line.stored);
+        const saved = { negative: line.savedNegative ?? "", text: line.savedText ?? "" };
+        wanted.clear();
+        for (const field of FIELDS) {
+          const words = (line[field] ?? "").trim();
+          clashed.set(field, words);
+          const isWanted = words !== saved[field].trim() && words !== row?.[field].trim();
+          if (isWanted) wanted.set(field, words);
+        }
       }
     }
     flight.settle(outcome);
   };
 
-  const readTree = () => {
+  let beforeTheirs: AssembledTree | undefined;
+  const readTree = (current = tree()) => {
     readAt += 1;
-    page.current = { ...page.current, readAt, treeNow: { current: tree() } };
+    page.current = { ...page.current, readAt, treeNow: { current } };
+  };
+
+  const openAgain = () => {
+    detach();
+    const line = lineNow();
+    const waits =
+      line !== undefined &&
+      (line.stored === undefined ||
+        (line.edit === undefined && line.failed === undefined && unsaved(line)));
+    page.current = { ...page.current, live: waits ? LINE : null };
+    detach = store.attach(page);
+    store.treeRead(readAt);
   };
 
   const act: Record<Exclude<Step, (typeof TYPED)[number]>, () => void> = {
@@ -305,28 +349,31 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     others: () => {
       const row = rowOf(lineNow()?.stored);
       if (!isNode || row === undefined) return;
+      beforeTheirs = tree();
       row.revision += 1;
       const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
       row[field] = `Other ${row.revision}`;
+      if (wanted.get(field) === row[field]) wanted.delete(field);
+      landed[field].add(row[field]);
       row.unseen.add(field);
       row.told.delete(field);
+      row.typedBefore.set(field, (lineNow()?.[field] ?? "").trim());
     },
     read: () => {
       readTree();
       store.treeRead(readAt);
     },
-    remount: () => {
-      detach();
-      readTree();
-      const line = lineNow();
-      const waits =
-        line !== undefined &&
-        (line.stored === undefined ||
-          (line.edit === undefined && line.failed === undefined && unsaved(line)));
-      page.current = { ...page.current, live: waits ? LINE : null };
-      detach = store.attach(page);
+    readLate: () => {
+      if (beforeTheirs === undefined) return;
+      readTree(beforeTheirs);
+      beforeTheirs = undefined;
       store.treeRead(readAt);
     },
+    remount: () => {
+      readTree();
+      openAgain();
+    },
+    remountCached: () => openAgain(),
     reopen: () => {
       if (page.current.live !== null) return;
       if (lineNow() !== undefined || openSaved()) page.current = { ...page.current, live: LINE };
@@ -348,6 +395,12 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     }
     if (page.current.live === null || lineNow() === undefined) return;
     const words = step.slice(at + 1);
+    const field = step.startsWith("type") ? "text" : "negative";
+    typed[field].add(words.trim());
+    for (const row of rows) {
+      if (row.typedBefore.get(field) !== words.trim()) row.typedBefore.delete(field);
+    }
+    if (wanted.get(field) !== words.trim()) wanted.delete(field);
     if (step.startsWith("type")) store.type(LINE, words);
     else if (kind === "check") store.setNegative(LINE, words);
   };
@@ -363,7 +416,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     if (isLost) faults.push("typed words are gone");
   };
 
-  const settled = async () => {
+  const settled = async (step: Step) => {
     for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
     const line = lineNow();
     const noted = line?.failed === TREE_WORDS.notes.textChanged;
@@ -379,6 +432,10 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       faults.push(
         "a note says that somebody changed the row, which holds no words the person has not seen"
       );
+    }
+    const isPutAway = line === undefined || !unsaved(line);
+    if (changedNoted && isPutAway && step.startsWith("re") && wanted.size > 0) {
+      faults.push("a read ended a note, and the refused words are stored nowhere");
     }
     changedNoted = noted;
     if (line !== undefined && noted) {
@@ -404,7 +461,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     const line = lineNow();
     const count = sent.length;
     take(step);
-    await settled();
+    await settled(step);
     if (step !== "leave") lookForLoss(line);
     if (sent.length - count > 2) faults.push("one step sent more than two writes");
   };
@@ -768,6 +825,127 @@ const CASES: readonly {
       "read",
     ],
     what: "after that, a field put back to the words it had at first is saved too",
+  },
+  {
+    kind: "check",
+    line: { failed: TREE_WORDS.notes.textChanged, negative: "N2", text: "T2" },
+    row: { negative: "Other 4", text: "T2" },
+    sent: [
+      {
+        ops: [
+          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          {
+            fields: { negative_control: "N1" },
+            node: "dispatch://check/n0",
+            op: "set",
+            revision: "1",
+          },
+        ],
+      },
+      setText("T2", "2"),
+    ],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "lose",
+      "remount",
+      "read",
+      "reopen",
+      "negative:N2",
+      "others",
+      "read",
+      "leave",
+      "answer",
+      "read",
+    ],
+    what: "a field typed before somebody else's change does not replace it, also when the row's revision is known only from a read",
+  },
+  {
+    kind: "requirement",
+    line: { failed: TREE_WORDS.notes.textChanged, text: "T1" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "3", text: "T1" }] },
+    ],
+    steps: [
+      "type:T1",
+      "leave",
+      "answer",
+      "read",
+      "reopen",
+      "type:T0",
+      "leave",
+      "reopen",
+      "answer",
+      "type:T1",
+      "leave",
+      "others",
+      "answer",
+      "remountCached",
+      "read",
+    ],
+    what: "refused words stay when the tree opens again with a read from before the refusal that happens to hold them",
+  },
+  {
+    kind: "check",
+    sent: [setText("T2"), setNegative("N2", "2"), setNegative("N2", "2")],
+    steps: [
+      "others",
+      "type:T2",
+      "leave",
+      "answer",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "read",
+      "lose",
+      "wait",
+    ],
+    what: "words written after a note that somebody changed the row go out at the revision of that note, and a retry after a read of the row at that revision sends them again under their key, with no second note",
+  },
+  {
+    kind: "post",
+    row: { text: "T1" },
+    sent: [{ body: "T2" }, { body: "T1" }],
+    steps: ["type:T2", "wait", "type:", "leave", "reopen", "type:T1", "leave", "answer", "answer"],
+    what: "words written after the person emptied a post whose edit was still out go out once that edit is answered, over the words it stored",
+  },
+  {
+    kind: "check",
+    sent: [setText("T1"), setNegative("", "2")],
+    steps: [
+      "type:T1",
+      "leave",
+      "lose",
+      "remount",
+      "read",
+      "reopen",
+      "negative:",
+      "leave",
+      "forbid",
+      "remount",
+      "wait",
+      "answer",
+      "read",
+    ],
+    what: "an edit refused outright is not sent again when the tree opens, also when the row's revision is known only from a read",
+  },
+  {
+    kind: "requirement",
+    line: { failed: TREE_WORDS.notes.textChanged, text: "Other 2" },
+    row: { text: "Other 3" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
+    ],
+    steps: ["type:Other 2", "others", "others", "leave", "answer", "readLate", "read"],
+    what: "a read of the row from before the refusal that comes after it settles nothing, though that old row held the same words",
   },
   {
     kind: "post",

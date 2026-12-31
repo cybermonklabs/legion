@@ -11,7 +11,14 @@ import {
 
 import type { AssembledTree } from "./assemble";
 import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
-import { type Line, type LineKind, newLineKey, type StoredNode, unsaved } from "./tree-lines";
+import {
+  type Line,
+  type LineKind,
+  newLineKey,
+  type StoredNode,
+  saysMore,
+  unsaved,
+} from "./tree-lines";
 
 export {
   type LiftPlace,
@@ -56,10 +63,10 @@ export function useTreeLines({
   const [live, setLive] = useState<string | null>(() => {
     const waiting = store
       .snapshot()
-      .lines.filter(
-        (line) =>
-          line.stored === undefined ||
-          (line.edit === undefined && line.failed === undefined && unsaved(line))
+      .lines.filter((line) =>
+        line.stored === undefined
+          ? line.create === undefined || saysMore(line, line.create)
+          : line.edit === undefined && line.failed === undefined && unsaved(line)
       );
     const neverSent = waiting.filter(
       (line) => line.stored === undefined && line.create === undefined && line.failed === undefined

@@ -239,6 +239,25 @@ for (const [what, answer] of [
   });
 }
 
+test("a row that was sent and has no more words does not open when the tree opens again: it goes out by itself", async () => {
+  const { restore, sent, state } = server(lost);
+  try {
+    const alice = open("alice");
+    writeOne(alice.view, "Alice's line.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    alice.view.unmount();
+
+    state.answer = () => Promise.resolve({ id: "c1" });
+    const again = open("alice");
+    expect(again.view.result.current.live).toBeNull();
+    await waitFor(() => expect(again.view.result.current.lines[0]?.stored?.id).toBe("c1"));
+    expect(sent[1]).toEqual(sent[0] as Sent);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
 for (const [status, code] of [
   [409, "LOGIN_CHANGED"],
   [401, "UNAUTHORIZED"],
