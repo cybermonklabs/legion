@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+load("//bazel/postgres:snapshot.bzl", "postgres_fixture")  # keep
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "go_test_fixture_binary", "skipped_tests", "test_parts")
 
 # gazelle:build_tags projection_native_parser
 # gazelle:build_tags testhooks
@@ -166,6 +167,17 @@ go_test(
     }),
 )
 
+# keep
+postgres_fixture(
+    name = "flat_cost_fixture",
+    testonly = True,
+    archive = "flat_cost_cluster.tar.zst",
+    builder = ":flat_cost_builder",
+    fingerprint = "flat_cost_fingerprint.json",
+    runner = "flat-cost-build.sh",
+    visibility = ["//bazel/postgres:__pkg__"],
+)
+
 test_parts(
     capped_parts = [
         "alone_test",
@@ -178,4 +190,17 @@ test_parts(
         "issue_list_scale_test",
         "issue_list_stream_test",
     ],
+    part_inputs = {
+        "norace_test": {
+            "data": [":flat_cost_fingerprint.json"],
+            "env": {"DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)"},
+            "services": ["postgres_dispatch_flat_cost"],
+        },
+    },
+)
+
+# keep
+go_test_fixture_binary(
+    name = "flat_cost_builder",
+    of = "alone_test",
 )

@@ -13,13 +13,9 @@ var AskEventKindsForTest = askEventKinds
 
 const EventPayloadPrefixForTest = eventPayloadPrefix
 
-var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
-
 func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPointer {
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
-
-var QueueApprovalGatesForTest = QueueApprovalGates
 
 type ReasoningAuthorForTest = ReasoningAuthor
 
@@ -36,10 +32,6 @@ type ReasoningPointerFieldsForTest struct {
 	Issue   string
 	Pointer graphstore.Tuple
 }
-
-var ScanCommentForTest = ScanComment
-
-var V2AskListForTest = V2AskList
 
 var WithGoingMutationForTest = withGoingMutation
 

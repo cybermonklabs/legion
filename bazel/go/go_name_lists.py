@@ -944,6 +944,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
         srcs = strings(attributes, "srcs")
         tags = strings(attributes, "tags")
+        if rule.get("ruleClass") == "go_test_binary" and "ci-fixture" in tags:
+            continue
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
                 and label.endswith("_test") and "ci-inner" not in tags):
             telemetry_parts += 1
