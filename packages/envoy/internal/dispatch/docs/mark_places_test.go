@@ -235,6 +235,30 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
 		},
 		{
+			name: "blue loses the mark and no text changes", kinds: placesOpen,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a [red]|separator:separator|own:the blue|tail:tail")
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the blue|tail"},
+		},
+		{
+			name: "one edit moves the mark from blue to red and changes no text", kinds: placesOpen,
+			steps: func(d *placesDocument) {
+				d.settles("red:a [red]|separator:separator|own:the blue|tail:tail")
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the blue|tail"},
+		},
+		{
+			name: "blue loses the mark and no text changes, and an upload changes the tail", kinds: []placesKind{placesOpenComment},
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a [red]|separator:separator|own:the blue|tail:tail")
+				d.uploads("red:a red|separator:separator|own:the blue|tail:tail one")
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", orphaned: true, marked: "a red|separator|the blue|tail one"},
+		},
+		{
 			name: "blue is deleted and its block stands", kinds: placesClosed,
 			steps: func(d *placesDocument) {
 				d.settles(placesBoth)
