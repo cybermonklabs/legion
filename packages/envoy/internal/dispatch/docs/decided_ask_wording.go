@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -68,33 +69,44 @@ func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, la
 	return nil, nil
 }
 
-func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (whole *pmdoc.Node, droppedLinks int, err error) {
-	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, searched, block.id, ask)
-	if err != nil || source == nil {
-		return nil, 0, err
-	}
-	whole = withDecidedContent(block.node, source.node)
-	droppedLinks = pmdoc.DropNewImageLinks(whole, tree)
-	if pmdoc.RefuseUncreatable(whole, tree) != nil {
-		// A write of whole would be refused at every try, and the document never settled.
-		return nil, 0, nil
-	}
-	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, whole); err != nil {
-		return nil, 0, err
-	}
-	nameItems(block.node, whole)
-	return whole, droppedLinks, nil
+type decidedContent struct {
+	block        *pmdoc.Node
+	version      int
+	droppedLinks int
 }
 
-func plainDecidedAsk(node *pmdoc.Node, ask asks.Ask) (*pmdoc.Node, error) {
+func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*decidedContent, error) {
+	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, searched, block.id, ask)
+	if err != nil || source == nil {
+		return nil, err
+	}
+	written, err := withDecidedContent(block.node, source.node)
+	if err != nil {
+		return nil, err
+	}
+	whole := &decidedContent{block: written, version: source.number, droppedLinks: pmdoc.DropNewImageLinks(written, tree)}
+	if pmdoc.RefuseUncreatable(written, tree) != nil {
+		return nil, nil
+	}
+	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, written); err != nil {
+		return nil, err
+	}
+	nameItems(block.node, written)
+	return whole, nil
+}
+
+func plainDecidedAsk(node *pmdoc.Node, ask asks.Ask) (*decidedContent, error) {
 	plain := attributesOf(node)
 	plain.Children = node.Children
 	if _, err := writeDecidedWording(plain, ask); err != nil {
 		return nil, err
 	}
-	whole := withDecidedContent(node, plain)
-	pmdoc.EnsureBlockIDs(whole)
-	return whole, nil
+	written, err := withDecidedContent(node, plain)
+	if err != nil {
+		return nil, err
+	}
+	pmdoc.EnsureBlockIDs(written)
+	return &decidedContent{block: written}, nil
 }
 
 func decidedWording(whole *pmdoc.Node, ask asks.Ask) func(*pmdoc.Node) bool {
@@ -113,56 +125,87 @@ func putDecidedWordingBack(node, whole *pmdoc.Node, ask asks.Ask) (bool, error) 
 	if current.asks(decided) {
 		return false, nil
 	}
-	if changed, err := writeDecidedChildren(node, withDecidedContent(node, whole).Children, decided); err == nil {
-		return changed, nil
+	written, err := withDecidedContent(node, whole)
+	if err != nil {
+		return false, err
 	}
-	return writeDecidedWording(node, ask)
+	return writeDecidedChildren(node, written.Children, decided)
 }
 
-func withDecidedContent(node, whole *pmdoc.Node) *pmdoc.Node {
+func withDecidedContent(node, whole *pmdoc.Node) (*pmdoc.Node, error) {
 	content, readings := pmdoc.TypedContent(node)
 	wholeContent, _ := pmdoc.TypedContent(whole)
-	children := heldOrWhole(askBlockParagraphs(content), askBlockParagraphs(wholeContent), questionWords)
+	children, err := heldOrWhole(askBlockParagraphs(content), askBlockParagraphs(wholeContent), questionWords)
+	if err != nil {
+		return nil, err
+	}
 	if wholeLists := askBlockLists(whole); len(wholeLists) > 0 {
 		list, lists := wholeLists[0], askBlockLists(node)
 		if len(lists) > 0 {
 			list = lists[0]
 		}
-		children = append(children, withChildren(list, heldOrWhole(listItems(lists), listItems(wholeLists), optionOfItem)))
+		items, err := heldOrWhole(listItems(lists), listItems(wholeLists), optionOfItem)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, withChildren(list, items))
 	}
 	written := attributesOf(node)
 	written.Children = append(children, readings...)
-	return written
+	return written, nil
 }
 
-func heldOrWhole[Words comparable](held, whole []*pmdoc.Node, words func(*pmdoc.Node) Words) []*pmdoc.Node {
-	heldWords := make([]Words, len(held))
-	for index, node := range held {
-		heldWords[index] = words(node)
+func heldOrWhole[Words comparable](held, whole []*pmdoc.Node, words func(*pmdoc.Node) Words) ([]*pmdoc.Node, error) {
+	type reading struct {
+		words      Words
+		formatting string
 	}
-	used := make([]bool, len(held))
+	alike := make(map[reading][]*pmdoc.Node, len(held))
+	sameWords := make(map[Words][]*pmdoc.Node, len(held))
+	for _, node := range held {
+		formatting, err := formattingOf(node)
+		if err != nil {
+			return nil, err
+		}
+		read := reading{words: words(node), formatting: formatting}
+		alike[read] = append(alike[read], node)
+		sameWords[read.words] = append(sameWords[read.words], node)
+	}
 	chosen := make([]*pmdoc.Node, len(whole))
-	for _, sameFormatting := range []bool{true, false} {
-		for at, node := range whole {
-			if chosen[at] != nil {
-				continue
-			}
-			want := words(node)
-			for index, candidate := range held {
-				if used[index] || heldWords[index] != want || sameFormatting && !pmdoc.StripAnchorMarks(candidate).Equal(pmdoc.StripAnchorMarks(node)) {
-					continue
-				}
-				chosen[at], used[index] = candidate, true
-				break
-			}
+	wanted := make([]Words, len(whole))
+	used := make(map[*pmdoc.Node]bool, len(held))
+	for at, node := range whole {
+		wanted[at] = words(node)
+		if len(sameWords[wanted[at]]) == 0 {
+			continue
+		}
+		formatting, err := formattingOf(node)
+		if err != nil {
+			return nil, err
+		}
+		read := reading{words: wanted[at], formatting: formatting}
+		if left := alike[read]; len(left) > 0 {
+			chosen[at], alike[read], used[left[0]] = left[0], left[1:], true
 		}
 	}
 	for at, node := range whole {
-		if chosen[at] == nil {
-			chosen[at] = node
+		if chosen[at] != nil {
+			continue
 		}
+		left := sameWords[wanted[at]]
+		for len(left) > 0 && used[left[0]] {
+			left = left[1:]
+		}
+		if chosen[at] = node; len(left) > 0 {
+			chosen[at], left = left[0], left[1:]
+		}
+		sameWords[wanted[at]] = left
 	}
-	return chosen
+	return chosen, nil
+}
+
+func formattingOf(node *pmdoc.Node) (string, error) {
+	return nodeToken(pmdoc.StripAnchorMarks(node))
 }
 
 func questionWords(paragraph *pmdoc.Node) string {
@@ -189,40 +232,67 @@ func blockIDsUnder(node *pmdoc.Node) map[string]bool {
 }
 
 func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
-	var restored []*pmdoc.Node
-	var sums []string
-	kept := map[string]bool{}
-	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
-		if sum, fromVersion := source.sumsByParsedID[node.ID()]; fromVersion {
-			restored, sums = append(restored, node), append(sums, sum)
-		} else {
-			kept[node.ID()] = true
+	inAsk := map[*pmdoc.Node]bool{}
+	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
+		inAsk[node] = true
+		return true
+	})
+	staying, taken := map[string]bool{}, blockIDsUnder(tree)
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if !inAsk[node] {
+			staying[node.ID()] = true
 		}
 		return true
 	})
+	restored := map[string][]*pmdoc.Node{}
+	var typed []*pmdoc.Node
+	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
+		sum, fromVersion := source.sumsByParsedID[node.ID()]
+		switch {
+		case fromVersion:
+			restored[sum] = append(restored[sum], node)
+		case node != whole && !inAsk[node] && pmdoc.IsTypedBlock(node.Type):
+			typed = append(typed, node)
+		default:
+			staying[node.ID()] = true
+		}
+		return true
+	})
+	for _, node := range typed {
+		if staying[node.ID()] {
+			node.Attrs.BlockID = pmdoc.Some(pmdoc.MintBlockID())
+		}
+	}
 	if len(restored) == 0 {
 		return nil
 	}
-	named, err := blockIDsAtVersion(ctx, tx, artifactID, source.number, sums)
+	named, err := blockIDsAtVersion(ctx, tx, artifactID, source.number, slices.Collect(maps.Keys(restored)))
 	if err != nil {
 		return err
 	}
-	taken := blockIDsUnder(tree)
-	var left []string
+	sumOf := map[string]string{}
+	for sum, ids := range named {
+		for _, id := range ids {
+			sumOf[id] = sum
+		}
+	}
+	left := map[string][]string{}
 	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
-		if id := node.ID(); id != "" && !kept[id] {
-			left = append(left, id)
+		if sum, known := sumOf[node.ID()]; known && !staying[node.ID()] {
+			left[sum] = append(left[sum], node.ID())
 		}
 		return true
 	})
-	for index, node := range restored {
-		sum := sums[index]
-		ids := named[sum]
-		if at := slices.IndexFunc(left, func(id string) bool { return slices.Contains(ids, id) }); at >= 0 {
-			node.Attrs.BlockID = pmdoc.Some(left[at])
-			left = slices.Delete(left, at, at+1)
-		} else if source.blocksWithSum[sum] == 1 && len(ids) == 1 && !taken[ids[0]] {
-			node.Attrs.BlockID = pmdoc.Some(ids[0])
+	for sum, nodes := range restored {
+		ids := left[sum]
+		if len(ids) == 0 && source.blocksWithSum[sum] == 1 && len(named[sum]) == 1 && !taken[named[sum][0]] {
+			ids = named[sum]
+		}
+		if len(ids) != len(nodes) {
+			continue
+		}
+		for index, node := range nodes {
+			node.Attrs.BlockID = pmdoc.Some(ids[index])
 		}
 	}
 	return nil

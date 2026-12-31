@@ -9,6 +9,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -20,39 +21,79 @@ type markPutBack struct {
 	made  MarkSpec
 }
 
-func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
-	left, restored := textblocksWithout(replaced, whole), textblocksWithout(whole, replaced)
+type anchorToPutBack struct {
+	row    anchoredMark
+	marked []pmdoc.MarkFound
+	stood  pmdoc.BlockSpan
+}
+
+func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced *pmdoc.Node, whole *decidedContent) error {
+	left, restored := textblocksWithout(replaced, whole.block), textblocksWithout(whole.block, replaced)
 	if len(restored) == 0 {
 		return nil
 	}
-	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
+	rows, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
-	keys := make([]pmdoc.MarkRef, len(anchors))
-	for index, anchored := range anchors {
-		keys[index] = anchored.markRef()
+	keys := make([]pmdoc.MarkRef, len(rows))
+	for index, row := range rows {
+		keys[index] = row.markRef()
 	}
 	standing := pmdoc.FindMarkPlaces(tree, keys)
-	inPlaceOf := textblocksReplacedInPlace(replaced, whole)
-	var back []*markPutBack
-	gone := map[string]*markPutBack{}
-	for index, anchored := range anchors {
-		anchor, places := anchored.anchor, standing[keys[index]]
-		if anchor.MarkID == "" || anchor.Orphaned {
+	stoodIn := onlyTextblocksOf(tree, standing)
+	var anchors []anchorToPutBack
+	var ids []string
+	for index, row := range rows {
+		at := anchorToPutBack{row: row, marked: standing[keys[index]]}
+		if row.anchor.MarkID == "" {
 			continue
 		}
-		named := ""
-		if anchor.BlockID != nil {
-			named = *anchor.BlockID
-		}
-		stood := left[named]
-		if len(places) > 0 {
-			block := onlyTextblockOf(tree, places)
-			if block == nil || left[block.ID()] != block {
+		if len(at.marked) > 0 {
+			at.stood = stoodIn[keys[index]]
+			if at.stood.Node == nil || left[at.stood.Node.ID()] != at.stood.Node {
 				continue
 			}
-			stood = block
+		} else if named := blockNamedBy(row.anchor); !row.anchor.Orphaned && left[named] == nil && restored[named] == nil {
+			continue
+		}
+		anchors, ids = append(anchors, at), append(ids, row.id)
+	}
+	if len(anchors) == 0 {
+		return nil
+	}
+	decidedOn, err := anchorsAtVersion(ctx, tx, artifactID, whole.version, ids)
+	if err != nil {
+		return err
+	}
+	inPlaceOf := textblocksReplacedInPlace(replaced, whole.block)
+	quotes := pmdoc.NewQuoteFinder(tree)
+	var back []*markPutBack
+	gone := map[string]*markPutBack{}
+	for _, at := range anchors {
+		row, anchor := at.row, at.row.anchor
+		was, known := decidedOn[row.id]
+		if known && was.Quote != anchor.Quote || anchor.Orphaned && (!known || was.Orphaned) {
+			continue
+		}
+		named := blockNamedBy(anchor)
+		if anchor.Orphaned {
+			named = blockNamedBy(was)
+		}
+		stood := left[named]
+		if len(at.marked) > 0 {
+			stood = at.stood.Node
+			if found, once, err := quotes.FindPlainIn(anchor.Quote, at.stood.Content); err != nil {
+				return err
+			} else if !once || found != at.marked[0].Range {
+				continue
+			}
+		} else if stood != nil {
+			if _, once, err := onlyPlaceIn(stood, anchor.Quote); err != nil {
+				return err
+			} else if !once {
+				continue
+			}
 		}
 		var block *pmdoc.Node
 		if stood != nil {
@@ -66,13 +107,6 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 		if block == nil {
 			continue
 		}
-		if stood != nil {
-			if _, once, err := onlyPlaceIn(stood, anchor.Quote); err != nil {
-				return err
-			} else if !once {
-				continue
-			}
-		}
 		place, once, err := onlyPlaceIn(block, anchor.Quote)
 		if err != nil {
 			return err
@@ -81,13 +115,13 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 			continue
 		}
 		put := &markPutBack{block: block, place: place}
-		if len(places) > 0 {
-			put.mark = pmdoc.Mark{Type: anchored.markType, Attrs: places[0].Attrs}
-		} else if anchored.markType == string(MarkSuggestion) && anchor.MarkID != anchored.id {
+		if len(at.marked) > 0 {
+			put.mark = pmdoc.Mark{Type: row.markType, Attrs: at.marked[0].Attrs}
+		} else if row.markType == string(MarkSuggestion) && anchor.MarkID != row.id {
 			continue
 		} else {
-			gone[anchored.id] = put
-			put.made = MarkSpec{Kind: MarkKind(anchored.markType), ID: anchor.MarkID}
+			gone[row.id] = put
+			put.made = MarkSpec{Kind: MarkKind(row.markType), ID: anchor.MarkID}
 		}
 		back = append(back, put)
 	}
@@ -96,6 +130,40 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	s.writeMarksBack(artifactID, back)
 	return nil
+}
+
+func blockNamedBy(anchor model.Anchor) string {
+	if anchor.BlockID == nil {
+		return ""
+	}
+	return *anchor.BlockID
+}
+
+func anchorsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, ids []string) (map[string]model.Anchor, error) {
+	if version == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, asof.AnchorsAtCut("$1::text[]", "(select v.created_at from public.artifact_versions v where v.artifact_id = $2 and v.number = $3)"),
+		ids, artifactID, version)
+	if err != nil {
+		return nil, fmt.Errorf("read the anchors at version %d of %s: %w", version, artifactID, err)
+	}
+	anchors := make(map[string]model.Anchor, len(ids))
+	var id string
+	var stored []byte
+	var orphaned bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &stored, &orphaned}, func() error {
+		var anchor model.Anchor
+		if err := model.DecodeAnchor(stored, &anchor); err != nil {
+			return err
+		}
+		anchor.Orphaned = orphaned
+		anchors[id] = anchor
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the anchors at version %d of %s: %w", version, artifactID, err)
+	}
+	return anchors, nil
 }
 
 func (s *Service) writeMarksBack(artifactID string, back []*markPutBack) {
@@ -132,18 +200,21 @@ func onlyPlaceIn(block *pmdoc.Node, quote string) (pmdoc.Range, bool, error) {
 	return pmdoc.NewQuoteFinder(document).FindPlainIn(quote, content)
 }
 
-func onlyTextblockOf(tree *pmdoc.Node, places []pmdoc.MarkFound) *pmdoc.Node {
-	ranges := make([]pmdoc.Range, len(places))
-	for index, place := range places {
-		ranges[index] = place.Range
+func onlyTextblocksOf(tree *pmdoc.Node, standing map[pmdoc.MarkRef][]pmdoc.MarkFound) map[pmdoc.MarkRef]pmdoc.BlockSpan {
+	var refs []pmdoc.MarkRef
+	var ranges []pmdoc.Range
+	for ref, places := range standing {
+		for _, place := range places {
+			refs, ranges = append(refs, ref), append(ranges, place.Range)
+		}
 	}
-	var only *pmdoc.Node
-	for _, blocks := range pmdoc.TextblocksForRanges(tree, ranges) {
+	only := make(map[pmdoc.MarkRef]pmdoc.BlockSpan, len(standing))
+	for index, blocks := range pmdoc.TextblocksForRanges(tree, ranges) {
 		for _, block := range blocks {
-			if only != nil && only != block.Node {
-				return nil
+			if first, found := only[refs[index]]; found && first.Node != block.Node {
+				block = pmdoc.BlockSpan{}
 			}
-			only = block.Node
+			only[refs[index]] = block
 		}
 	}
 	return only

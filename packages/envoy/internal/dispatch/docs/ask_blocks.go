@@ -528,14 +528,13 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		} else if decided {
 			through, _ := credit.state.wordingSearched.Load(ask.ID)
 			searched, _ := through.(int)
-			whole, droppedLinks, err := wholeDecidedAsk(ctx, tx, artifactID, latest, searched, tree, block, ask)
+			whole, err := wholeDecidedAsk(ctx, tx, artifactID, latest, searched, tree, block, ask)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
 			if whole == nil {
 				s.log().Info("dispatch: no earlier version holds a decided ask's words in a form that this build may write", "ask", ask.ID, "artifact", artifactID, "block", block.id)
 				if whole, err = plainDecidedAsk(block.node, ask); err != nil {
-					// The block stays as it is, so each later settlement comes here again and would read the same versions.
 					credit.state.wordingSearched.Store(ask.ID, latest.Number)
 				}
 			}
@@ -544,18 +543,18 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 				if err := s.putAnchorsBack(ctx, tx, artifactID, tree, block.node, whole); err != nil {
 					return settlementReconciliation{}, err
 				}
-				changed, err = putDecidedWordingBack(block.node, whole, ask)
+				changed, err = putDecidedWordingBack(block.node, whole.block, ask)
 			}
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(whole, ask)))
+				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(whole.block, ask)))
 				reworded = true
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
-				s.logStagedImageLinks(artifactID, droppedLinks)
+				s.logStagedImageLinks(artifactID, whole.droppedLinks)
 			}
 		} else if !issueClosed {
 			var edited *asks.Event
@@ -585,7 +584,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 	}
 
-	for _, ask := range rows {
+	standing := askBlockIDs(tree)
+	for blockID, ask := range rows {
+		if _, back := standing[blockID]; back {
+			continue
+		}
 		reconciled.answeredGone = reconciled.answeredGone || ask.State == "answered"
 		if ask.State != "open" || issueClosed {
 			continue
@@ -599,7 +602,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 	if len(credit.askSources.recorded) > 0 {
-		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, askBlockIDs(tree)); err != nil {
+		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, standing); err != nil {
 			return settlementReconciliation{}, err
 		}
 	}

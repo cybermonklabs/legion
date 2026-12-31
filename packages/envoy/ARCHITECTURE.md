@@ -400,7 +400,9 @@ The three share one module, which pins their dependency versions, and one image;
   What the write would be refused for does not come back, since each settlement would be refused again and the document would never settle: a picture comes back without its link, and where anything else is left, the plain words come back (`pmdoc.RefuseUncreatable`).
   Neither a version nor the ask's row holds a block id or a mark of a comment, so both are looked up, and only where they are certain: a link or a comment that follows a wrong one lands on other words.
   A block takes its old id from the block index, and a list item, which that index does not hold, from the item that it replaces.
-  A comment, an ask or a suggestion takes its place again where its quote stands once in the block that comes back and once in the block it stood in; else it reads orphaned.
+  Blocks of the same words take the ids that are left in the ask only where there is one for each of them, and a typed block, whose id its Markdown names, gets a new one where that id is in use.
+  A comment, an ask or a suggestion takes its place again where its quote stands once in the block that comes back and once in the block it stood in, where that one still stands; else it reads orphaned.
+  So does one that was orphaned already in the version from which its block comes back, or whose quote has changed since: its quote can stand there on words that it was never on (`asof.AnchorsAtCut`).
   The server gives its own marks their row's id, but only the mark itself says which kind of suggestion a page made, so such a suggestion whose mark is gone stays orphaned.
   An edit that changes such an ask is taken, and an agent's answer names the asks whose words will come back (`answered_asks_reverting`).
 

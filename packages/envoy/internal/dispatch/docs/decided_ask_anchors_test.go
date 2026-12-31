@@ -11,9 +11,72 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const anchorRowID = "00000000-0000-4000-8000-0000000000c1"
+
+func anchorTableOf(kind MarkKind) string {
+	if kind == MarkAsk {
+		return "asks"
+	}
+	return "comments"
+}
+
+func anchorOn(t *testing.T, service *Service, document string, kind MarkKind, quote string, occurrence int) (blockID string) {
+	t.Helper()
+	ctx, alice := context.Background(), model.Actor{Kind: "user", ID: "alice"}
+	anchored, err := joinedMarkQuote(service, document, MarkSpec{Kind: kind, ID: anchorRowID, By: alice}, quote, &occurrence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertAnchorRow(t, service, document, map[MarkKind]string{MarkAsk: "ask", MarkComment: "comment", MarkSuggestion: "suggestion"}[kind], anchorRowID, anchorRowID, quote)
+	table := anchorTableOf(kind)
+	var stored []byte
+	if err := service.store.Pool.QueryRow(ctx,
+		"update "+table+" set anchor = jsonb_set(anchor, '{block_id}', coalesce(to_jsonb(nullif($2, '')), 'null')) where id = $1 returning anchor",
+		anchorRowID, anchored.BlockID).Scan(&stored); err != nil {
+		t.Fatalf("name the block of the anchor: %v", err)
+	}
+	if kind == MarkAsk {
+		if _, err := service.store.Pool.Exec(ctx,
+			`update events set payload = jsonb_set(payload, '{anchor}', $2) where type = 'ask.opened' and payload->>'id' = $1`, anchorRowID, stored); err != nil {
+			t.Fatalf("record the anchor of the opened ask: %v", err)
+		}
+		return anchored.BlockID
+	}
+	var anchor model.Anchor
+	if err := model.DecodeAnchor(stored, &anchor); err != nil {
+		t.Fatalf("decode the anchor: %v", err)
+	}
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the comment's event: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := service.events.Append(ctx, tx, model.CommentCreated.New(model.Event{IssueKey: new("DOC-1")}, alice,
+		model.CommentEventPayload{Comment: model.Comment{ID: anchorRowID, Author: alice, Anchor: &anchor}})); err != nil {
+		t.Fatalf("append the comment's event: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the comment's event: %v", err)
+	}
+	return anchored.BlockID
+}
+
+func requireAnchorRow(t *testing.T, service *Service, kind MarkKind, quote, blockID string, orphaned bool) {
+	t.Helper()
+	var gotQuote, gotBlock string
+	var gotOrphaned bool
+	if err := service.store.Pool.QueryRow(context.Background(),
+		"select anchor->>'quote', coalesce(anchor->>'block_id', ''), (anchor->>'orphaned')::boolean from "+anchorTableOf(kind)+" where id = $1", anchorRowID).
+		Scan(&gotQuote, &gotBlock, &gotOrphaned); err != nil {
+		t.Fatalf("read the anchor's row: %v", err)
+	}
+	if gotQuote != quote || gotOrphaned != orphaned || !orphaned && gotBlock != blockID {
+		t.Errorf("the anchor's row says quote %q in block %s, orphaned %t, want %q in %s, %t", gotQuote, gotBlock, gotOrphaned, quote, blockID, orphaned)
+	}
+}
+
 func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing.T) {
 	t.Parallel()
-	const rowID = "00000000-0000-4000-8000-0000000000c1"
 	typed := func(run, old, word string) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, document string) {
 			typeWord(newRoomPeer(t, service, document, 1, typist, nil), run, old, word)
@@ -29,6 +92,10 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 		list.Children = slices.Delete(list.Children, 0, 1)
 	})
 	paragraphDeleted := changed(func(ask *pmdoc.Node) { ask.Children = slices.Delete(ask.Children, 3, 4) })
+	firstOptionDeletedByAnAgent := func(t *testing.T, service *Service, document string) {
+		ask := firstAsk(liveTree(t, service, document))
+		editAsAgent(t, service, document, model.EditOp{Op: "delete", Block: ask.Children[len(ask.Children)-1].Children[0].ID()})
+	}
 	uploaded := func(uploads ...[]string) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, document string) {
 			for _, pairs := range uploads {
@@ -37,6 +104,21 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 		}
 	}
 	oneUpload := uploaded([]string{"See the", "Read the", "at eight", "at nine", "**Decision:**", "Read this first.\n\n**Decision:**"})
+	firstOptionUploadedAway := uploaded([]string{"- Morning: Leaves at eight from [platform two](https://trains.example/platforms).\n", ""})
+	agentReplaces := func(old, word string) func(*testing.T, *Service, string) {
+		return func(t *testing.T, service *Service, document string) {
+			editAsAgent(t, service, document, replaceWords(old, word))
+		}
+	}
+	twoDays := strings.Replace(parcelsDocument, "Run `parcels --count` first.", "Ship on Monday, review on Tuesday.", 1)
+	replacedByAnAgentAnd := func(then ...func(*testing.T, *Service, string)) func(*testing.T, *Service, string) {
+		return func(t *testing.T, service *Service, document string) {
+			agentReplaces("Monday", "Tuesday")(t, service, document)
+			for _, change := range then {
+				change(t, service, document)
+			}
+		}
+	}
 	for name, test := range map[string]struct {
 		markdown  string
 		kind      MarkKind
@@ -46,11 +128,19 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 		rowQuote  string
 		announced int
 	}{
-		"a comment on a deleted option":                    {quote: "Leaves at eight", change: firstOptionDeleted},
+		"a comment on a deleted option":                  {quote: "Leaves at eight", change: firstOptionDeleted},
+		"a comment on an option that an upload took out": {quote: "Leaves at eight", change: firstOptionUploadedAway, announced: 1},
+		"a comment on an option that an agent deleted":   {quote: "Leaves at eight", change: firstOptionDeletedByAnAgent, announced: 1},
+		"an ask on an option that an upload took out":    {kind: MarkAsk, quote: "Leaves at eight", change: firstOptionUploadedAway, announced: 1},
+		"a suggestion on an option that an upload took out": {
+			kind: MarkSuggestion, quote: "Leaves at eight", change: firstOptionUploadedAway, announced: 1,
+		},
 		"a suggestion on a deleted option":                 {kind: MarkSuggestion, quote: "Leaves at eight", change: firstOptionDeleted},
 		"a comment on an untouched option":                 {quote: "Leaves at six", change: firstOptionDeleted},
 		"a comment beside the changed word of an option":   {quote: "Leaves at eight", change: typed("Morning:", "Morning", "Noon")},
 		"a comment on the changed word itself":             {quote: "Morning", change: typed("Morning:", "Morning", "Noon"), orphaned: true},
+		"a comment on the word that an upload changed":     {quote: "Morning", change: uploaded([]string{"- Morning:", "- Noon:"}), announced: 1},
+		"a comment on the word that an agent replaced":     {quote: "Morning", change: agentReplaces("Morning", "Noon"), orphaned: true, rowQuote: "Noon"},
 		"a comment beside the changed word of a paragraph": {quote: "before you", change: typed("See the", "See", "Read")},
 		"an ask beside the changed word of a paragraph":    {kind: MarkAsk, quote: "before you", change: typed("See the", "See", "Read")},
 		"a suggestion beside the changed word of a paragraph": {
@@ -81,11 +171,23 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			quote:    "before you", change: typed("See the", "See", "Read"), orphaned: true,
 		},
 		"a comment on a word that an agent replaces by another of the paragraph": {
-			markdown: strings.Replace(parcelsDocument, "Run `parcels --count` first.", "Ship on Monday, review on Tuesday.", 1),
-			quote:    "Monday", orphaned: true, rowQuote: "Tuesday",
-			change: func(t *testing.T, service *Service, document string) {
-				editAsAgent(t, service, document, replaceWords("Monday", "Tuesday"))
-			},
+			markdown: twoDays, quote: "Monday", orphaned: true, rowQuote: "Tuesday", change: replacedByAnAgentAnd(),
+		},
+		"a comment on a word that an agent replaces so and somebody types into": {
+			markdown: twoDays, quote: "Monday", orphaned: true, rowQuote: "Tuesday",
+			change: replacedByAnAgentAnd(typed("Ship on ", "ues", "hurs")),
+		},
+		"a comment on a word that an agent replaces so and somebody types over": {
+			markdown: twoDays, quote: "Monday", orphaned: true, rowQuote: "Tuesday",
+			change: replacedByAnAgentAnd(typed("Ship on ", "Tuesday", "Friday")),
+		},
+		"a comment on a word that an agent replaces so in a paragraph that somebody deletes": {
+			markdown: twoDays, quote: "Monday", orphaned: true, rowQuote: "Tuesday",
+			change: replacedByAnAgentAnd(changed(func(ask *pmdoc.Node) { ask.Children = slices.Delete(ask.Children, 2, 3) })),
+		},
+		"a comment on a word that an agent replaces so before it replaces the other": {
+			markdown: twoDays, quote: "Monday", orphaned: true, rowQuote: "Tuesday",
+			change: replacedByAnAgentAnd(agentReplaces("review on Tuesday", "review on Wednesday")),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -97,26 +199,10 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			if kind == "" {
 				kind = MarkComment
 			}
-			table, row := "comments", "comment"
-			switch kind {
-			case MarkAsk:
-				table, row = "asks", "ask"
-			case MarkSuggestion:
-				row = "suggestion"
-			}
 			service, document, _ := answeredParcelsIn(t, markdown)
-			occurrence := 0
-			anchored, err := joinedMarkQuote(service, document, MarkSpec{Kind: kind, ID: rowID, By: model.Actor{Kind: "user", ID: "alice"}}, test.quote, &occurrence)
-			if err != nil {
-				t.Fatal(err)
-			}
-			insertAnchorRow(t, service, document, row, rowID, rowID, test.quote)
-			if _, err := service.store.Pool.Exec(context.Background(),
-				"update "+table+" set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1", rowID, anchored.BlockID); err != nil {
-				t.Fatalf("name the block of the anchor: %v", err)
-			}
+			blockID := anchorOn(t, service, document, kind, test.quote, 0)
 			settleCurrentGeneration(t, service, document)
-			before := pmdoc.FindMarks(liveTree(t, service, document), []pmdoc.MarkRef{{Type: string(kind), ID: rowID}})
+			before := pmdoc.FindMarks(liveTree(t, service, document), []pmdoc.MarkRef{{Type: string(kind), ID: anchorRowID}})
 			refreshes := func() (count int) {
 				t.Helper()
 				if err := service.store.Pool.QueryRow(context.Background(), `select count(*) from events where type like '%.anchor_refreshed'`).Scan(&count); err != nil {
@@ -130,7 +216,7 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			for where, tree := range map[string]*pmdoc.Node{
 				"stored document": persistedProofTree(t, service.store, document), "room": liveTree(t, service, document),
 			} {
-				after := pmdoc.FindMarks(tree, []pmdoc.MarkRef{{Type: string(kind), ID: rowID}})
+				after := pmdoc.FindMarks(tree, []pmdoc.MarkRef{{Type: string(kind), ID: anchorRowID}})
 				if test.orphaned {
 					if len(after) != 0 {
 						t.Errorf("the %s holds the mark over %+v, want it gone", where, after)
@@ -147,15 +233,7 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			if rowQuote == "" {
 				rowQuote = test.quote
 			}
-			var quote, block string
-			var orphaned bool
-			if err := service.store.Pool.QueryRow(context.Background(),
-				"select anchor->>'quote', coalesce(anchor->>'block_id', ''), (anchor->>'orphaned')::boolean from "+table+" where id = $1", rowID).Scan(&quote, &block, &orphaned); err != nil {
-				t.Fatalf("read the anchor's row: %v", err)
-			}
-			if quote != rowQuote || orphaned != test.orphaned || !orphaned && block != anchored.BlockID {
-				t.Errorf("the anchor's row says quote %q in block %s, orphaned %t, want %q in %s, %t", quote, block, orphaned, rowQuote, anchored.BlockID, test.orphaned)
-			}
+			requireAnchorRow(t, service, kind, rowQuote, blockID, test.orphaned)
 			if after := refreshes(); !test.orphaned && after-refreshed != test.announced {
 				t.Errorf("the settlement announced %d refreshes of the anchor, want %d", after-refreshed, test.announced)
 			}
@@ -165,14 +243,66 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 					`select coalesce(payload->'anchor'->>'block_id', '') from events where type like '%.anchor_refreshed' order by id desc limit 1`).Scan(&told); err != nil {
 					t.Fatalf("read the settlement's refresh: %v", err)
 				}
-				if told != anchored.BlockID {
-					t.Errorf("the settlement's refresh names block %s, want the old %s", told, anchored.BlockID)
+				if told != blockID {
+					t.Errorf("the settlement's refresh names block %s, want the old %s", told, blockID)
 				}
 			}
 			events := eventCount(t, service)
 			settleCurrentGeneration(t, service, document)
 			if after := eventCount(t, service); after != events {
 				t.Errorf("the second settlement wrote %d events, want none", after-events)
+			}
+		})
+	}
+}
+
+func TestACommentThatWasOrphanedBeforeTheVersionItsBlockComesFromStaysOrphaned(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	openParcels(t, service, document, strings.Replace(parcelsDocument, "Leaves at eight from", "Leaves at eight, back at eight, from", 1))
+	anchorOn(t, service, document, MarkComment, "at eight", 1)
+	settleCurrentGeneration(t, service, document)
+	uploadVersion(t, service, document, replacing("at eight, back at eight, from", "at eight from"))
+	settleCurrentGeneration(t, service, document)
+	requireAnchorRow(t, service, MarkComment, "at eight", "", true)
+	decideParcels(t, service, document, true)
+	settleCurrentGeneration(t, service, document)
+	uploadVersion(t, service, document, replacing("- Morning: Leaves at eight from [platform two](https://trains.example/platforms).\n", ""))
+	settleCurrentGeneration(t, service, document)
+	if settled := storedAsk(t, service, document); !strings.Contains(settled.markdown, "- Morning: Leaves at eight from [platform two]") {
+		t.Fatalf("the settled ask reads\n%s\nwant its first option back", settled.markdown)
+	}
+	requireAnchorRow(t, service, MarkComment, "at eight", "", true)
+	if found := pmdoc.FindMarks(liveTree(t, service, document), []pmdoc.MarkRef{{Type: string(MarkComment), ID: anchorRowID}}); len(found) != 0 {
+		t.Errorf("the comment stands over %+v, words that it was never on", found)
+	}
+}
+
+func TestACommentOverTwoParagraphsStaysOnTheOneThatKeepsItsWords(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		elsewhere bool
+		rowQuote  string
+	}{
+		"the settlement stores a version":                                  {elsewhere: true, rowQuote: "first."},
+		"the settlement stores none, so the row keeps its quote until one": {rowQuote: "first. Both trains"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcels(t)
+			anchorOn(t, service, document, MarkComment, "first. Both trains", 0)
+			settleCurrentGeneration(t, service, document)
+			peer := newRoomPeer(t, service, document, 1, typist, nil)
+			typeWord(peer, "Both trains stop", "stop", "wait")
+			if test.elsewhere {
+				typeWord(peer, "Closing words.", "words", "lines")
+			}
+			settleCurrentGeneration(t, service, document)
+			settled := persistedProofTree(t, service.store, document)
+			requireAnchorRow(t, service, MarkComment, test.rowQuote, firstAsk(settled).Children[2].ID(), false)
+			ref := pmdoc.MarkRef{Type: string(MarkComment), ID: anchorRowID}
+			if places := pmdoc.FindMarkPlaces(settled, []pmdoc.MarkRef{ref})[ref]; len(places) != 1 || places[0].Quote != "first." {
+				t.Errorf("the comment stands over %+v, want \"first.\" alone", places)
 			}
 		})
 	}

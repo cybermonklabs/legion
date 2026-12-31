@@ -1,13 +1,15 @@
 kind: Fixed
 body: |-
-  A decided ask in a Dispatch document keeps its formatting when somebody changes its words. Dispatch
-  writes the decided words back, as before, and now leaves each paragraph and option that still has
-  them as it stands. It takes the others whole from the newest of the document's ten latest versions
-  that asks what was decided: bold, links, code and pictures, and the old block id where it is
-  certain. An open comment, ask or suggestion on those words stands there again, unless its words
-  stand twice in that block. Before, one changed word made the whole question plain text, gave its
-  paragraphs new block ids and took the comments off them. Where none of the ten versions asks what
-  was decided, those paragraphs and options come back as plain words.
+  A decided ask in a Dispatch document keeps its formatting when somebody changes its words.
+  Dispatch writes the decided words back, as before, and now leaves each paragraph and option that
+  still has them as it stands. It takes the others whole from the newest of the document's ten
+  latest versions that asks what was decided: bold, links, code and pictures, and the old block id
+  where it is certain. An open comment, ask or suggestion on those words stands there again, also
+  where an upload or an agent's edit took its paragraph or option out. One on words that somebody
+  typed over or an agent's edit replaced, or whose words stand twice in that block, stays orphaned.
+  Before, one changed word made the whole question plain text, gave its paragraphs new block ids and
+  took the comments off them. Where none of the ten versions asks what was decided, those paragraphs
+  and options come back as plain words.
   When an agent's edit changed an answered ask, the `advice` of the answer now names the ask in
   `answered_asks_reverting`, and `dispatch doc-edit` says that the decided words come back.
 time: 2026-12-30T20:30:00Z
