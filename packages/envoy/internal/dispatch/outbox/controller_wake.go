@@ -56,7 +56,14 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 		defer close(done)
 		wait, level := controllerWatchRetry, slog.LevelWarn
 		for {
-			err := watch(ctx, wakes.offer)
+			ended := make(chan error, 1)
+			go func() { ended <- watch(ctx, wakes.offer) }()
+			var err error
+			select {
+			case <-ctx.Done():
+				return
+			case err = <-ended:
+			}
 			if ctx.Err() != nil {
 				return
 			}
