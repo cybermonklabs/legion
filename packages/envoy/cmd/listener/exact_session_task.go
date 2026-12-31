@@ -308,7 +308,7 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 		return
 	}
 	claim.Answer = listenerwire.TaskSentAsMessage
-	if _, err := writeTaskClaim(writeCtx, store, key, claim, held); err != nil {
+	if _, err := writeTaskClaim(ctx, store, key, claim, held); err != nil {
 		logger.Warn("listener could not keep the answer of a task sent as a message; the hold keeps it off the native route",
 			slog.String("task_id", taskID))
 	}
