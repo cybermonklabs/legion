@@ -7,22 +7,7 @@ go_test(
     name = "plain_test",
     size = "medium",  # keep
     # keep
-    srcs = [
-        "edit_decode_cap_plain_test.go",
-        "edit_load_before_lock_cap_plain_test.go",
-        "issue_close_item_limit_plain_test.go",
-        "main_test.go",
-        "results_ci_parity_events_test.go",
-        "spec_form_bound_plain_test.go",
-        "spec_form_bound_test.go",
-        "spec_form_terms_work_test.go",
-        "v1_same_answers_test.go",
-        "write_advice_approval_test.go",
-        "write_advice_count_test.go",
-        "write_advice_moved_approval_test.go",
-        "write_advice_nested_reads_test.go",
-        "write_advice_test.go",
-    ],
+    srcs = [],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/plain/plain_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep

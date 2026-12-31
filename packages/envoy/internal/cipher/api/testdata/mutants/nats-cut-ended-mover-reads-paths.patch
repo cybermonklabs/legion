@@ -1,0 +1,15 @@
+# nats-cut-ended-mover-reads-paths: the routes of the sessions' paths take the token of a pod or an account that the operator has ended.
+# package: ./internal/cipher/api/
+# must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
+# must fail: TestAMoversEndedAccountNeedsATokenMadeSince
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -69,7 +69,7 @@
+ 	case err != nil:
+ 		logUnavailable(readCallerEnd, err)
+ 		refusePathForNow(w, "the broker could not read whether the caller's pod or account has ended")
+-	case ended:
++	case false && ended:
+ 		writePathRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, sessionpath.Changed{})
+ 	default:
+ 		return caller{path: who}, true
