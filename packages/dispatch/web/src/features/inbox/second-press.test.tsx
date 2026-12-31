@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { useAskSubmitGuard, useNotedPresses } from "./second-press";
+import { useAskSubmitGuard, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
 
@@ -222,17 +222,90 @@ test.each([
   }
 );
 
-test("a click near an old Cancel, away from the one that opened a question, sends at once", async () => {
+test("a refused click beside the one that sent does not let the next through when the question comes late", async () => {
   const { sent, show } = onePlace();
-  await press("Cancel first", { ...SPOT, clientX: 317 });
+  await press("Answer first");
+  await tick(150);
+  await pressBeside(280);
   show(undefined);
-  await tick(2_500);
-  await pressBeside(303);
+  await tick(2_850);
   show("second");
-  await tick(80);
-  await press("Answer second", { ...SPOT, clientX: 334 });
-  expect(sent).toEqual(["second"]);
+  await tick(100);
+  await press("Answer second", { ...SPOT, clientX: 312 });
+  expect(sent).toEqual(["first"]);
 });
+
+test.each([
+  ["with a Cancel just before", true],
+  ["with nothing just before", false],
+])(
+  "%s, a row that comes to Pending changes lets no click through beside the one that opened a question",
+  async (_, cancels) => {
+    const box = outbox();
+    let show: (askId: string | undefined) => void = () => {};
+    let comes = () => {};
+    function Row(): ReactNode {
+      useItemPress("late write");
+      return null;
+    }
+    function Page(): ReactNode {
+      const [askId, setAskId] = useState<string | undefined>("first");
+      const [row, setRow] = useState(false);
+      show = setAskId;
+      comes = () => setRow(true);
+      return (
+        <>
+          {askId === undefined ? null : <Card askId={askId} key={askId} {...box} />}
+          {row ? <Row /> : null}
+        </>
+      );
+    }
+    renderIn(<Page />);
+    if (cancels) await press("Cancel first");
+    act(() => show(undefined));
+    await tick(600);
+    await pressBeside(300);
+    act(() => show("second"));
+    await tick(200);
+    await press("Answer second", { ...SPOT, clientX: 277 });
+    await tick(300);
+    act(() => comes());
+    await tick(100);
+    await press("Answer second", { ...SPOT, clientX: 302 });
+    expect(box.sent).toEqual([]);
+  }
+);
+
+test("a click beside the first of a double click on a row does not send the question it opened", async () => {
+  const { sent, show } = onePlace();
+  show(undefined);
+  await pressBeside(300);
+  await tick(150);
+  await pressBeside(322);
+  await tick(150);
+  show("second");
+  await tick(50);
+  await press("Answer second", { ...SPOT, clientX: 290 });
+  expect(sent).toEqual([]);
+});
+
+test.each([
+  ["after going back", true],
+  ["straight from the list beside it", false],
+])(
+  "a click near an old Cancel, away from the one that opened a question %s, sends at once",
+  async (_, goesBack) => {
+    const { sent, show } = onePlace();
+    await press("Cancel first", { ...SPOT, clientX: 317 });
+    if (goesBack) show(undefined);
+    await tick(2_500);
+    await pressBeside(303);
+    show("second");
+    await tick(80);
+    await press("Answer second", { ...SPOT, clientX: 334 });
+    expect(sent).toEqual(["second"]);
+  }
+);
 
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
   const { sent, show } = onePlace();

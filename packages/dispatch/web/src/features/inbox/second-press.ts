@@ -18,6 +18,7 @@ interface Run {
 }
 
 interface Presses {
+  liveAt: number;
   run?: Run;
   sent?: { readonly item: string; readonly repeats: boolean; at: number } | undefined;
 }
@@ -36,15 +37,21 @@ function isSameAct(first: Act, second: Act): boolean {
 function pressesIn(queryClient: QueryClient): Presses {
   const known = pressesOf.get(queryClient);
   if (known !== undefined) return known;
-  const presses: Presses = {};
+  const presses: Presses = { liveAt: 0 };
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
-    const { run } = presses;
-    if (run !== undefined && [run.last, ...run.acted].some((known) => isSameAct(known, act))) {
+    const { liveAt, run } = presses;
+    const now = performance.now();
+    if (
+      run !== undefined &&
+      now - liveAt < SECOND_PRESS_MS &&
+      [run.last, ...run.acted].some((known) => isSameAct(known, act))
+    ) {
       run.last = act;
       return;
     }
     presses.run = { acted: [act], last: act };
+    presses.liveAt = now;
     presses.sent = undefined;
   };
   window.addEventListener(
@@ -65,7 +72,10 @@ function pressesIn(queryClient: QueryClient): Presses {
       }
       if (sent === undefined || run === undefined || !("key" in run.last)) return;
       const now = performance.now();
-      if (run.last.key === key && now - sent.at < SECOND_PRESS_MS) sent.at = now;
+      if (run.last.key === key && now - sent.at < SECOND_PRESS_MS) {
+        sent.at = now;
+        presses.liveAt = now;
+      }
     },
     true
   );
@@ -90,7 +100,8 @@ function useItemPresses(item: string) {
     const start = (repeats: boolean): void => {
       const { run } = presses;
       if (run !== undefined) run.acted = [run.last];
-      presses.sent = { at: performance.now(), item, repeats };
+      presses.liveAt = performance.now();
+      presses.sent = { at: presses.liveAt, item, repeats };
     };
     const isSecond = (repeats: boolean): boolean => {
       const { run, sent } = presses;
@@ -103,13 +114,12 @@ function useItemPresses(item: string) {
     };
     return {
       came: () => {
-        const { run, sent } = presses;
-        const now = performance.now();
-        if (run !== undefined) {
-          const justSent = sent !== undefined && now - sent.at < SECOND_PRESS_MS;
-          run.acted = justSent ? [...run.acted, run.last] : [run.last];
+        const { run } = presses;
+        if (run !== undefined && !run.acted.includes(run.last)) {
+          run.acted = [...run.acted, run.last];
         }
-        came.current = { at: now, by: run };
+        presses.liveAt = performance.now();
+        came.current = { at: presses.liveAt, by: run };
       },
       cancel: (fn: () => void) => {
         if (isSecond(false)) return;
@@ -124,7 +134,9 @@ function useItemPresses(item: string) {
         fn();
       },
       restart: () => {
-        if (presses.sent?.item === item) presses.sent.at = performance.now();
+        if (presses.sent?.item !== item) return;
+        presses.liveAt = performance.now();
+        presses.sent.at = presses.liveAt;
       },
       send: (fn: () => void) => {
         start(true);

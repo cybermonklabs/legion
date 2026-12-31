@@ -377,10 +377,10 @@ test.describe("on a phone", () => {
     );
     await POINTERS.click(page, spot);
     await expect(cancel).toHaveCount(0);
-    await page.waitForTimeout(AFTER_THE_HOLD_MS);
 
     await page.goBack();
     const row = await centreOf(page.locator(`[data-inbox-row="${next}"]`));
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
     await page.addStyleTag({
       content: `[data-inbox-row="${next}"] { transform: translateY(${spot.y - row.y}px); }`,
     });
