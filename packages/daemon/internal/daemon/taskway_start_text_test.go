@@ -1386,6 +1386,33 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 	}
 }
 
+func TestNothingIsComposedForAMessageThatWaitsForAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+	retro := record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token), Task: retroTaskLine(closed)}
+	first := w.start(retro)
+	w.refusedOnce(first)
+	reads := 0
+	w.planText = func(task string) string {
+		reads++
+		return task
+	}
+	second := w.queue(retro)
+	for range 2 {
+		w.run(second)
+	}
+	if _, kept, held := rowUnder(t, w.pool, second); reads != 0 || !held || !strings.Contains(kept, "wait for an earlier message") {
+		t.Fatalf("while an earlier message waits, the later one is held=%t (%q) and the plan's text was read %d times, want it kept and nothing read", held, kept, reads)
+	}
+	w.run(first)
+	w.run(second)
+	if reads != 1 || len(w.told.sent) != 2 {
+		t.Fatalf("after the earlier message was sent the plan's text was read %d times and Envoy has %+v, want one read and both messages", reads, w.told.sent)
+	}
+	wantRowDone(t, w.pool, second)
+}
+
 func TestAStartBesideWaitingNewsSaysEachThingOnce(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)

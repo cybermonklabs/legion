@@ -153,11 +153,20 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 // words while they hold, and the news its agent is owed at that moment, together with the marks that the agent was
 // told of it. Every later try has the same text, unless it holds words of the start alone that hold no more.
 func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
+	inOrder := func(ctx context.Context, tx pgx.Tx) error {
+		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
+		if err == nil && before {
+			err = wait.Routine(wait.Errorf("the words of a start wait for an earlier message to %s", of.Agent))
+		}
+		return err
+	}
 	said := ""
 	if first := row.FirstPublish; first != nil {
 		if said = first.Message; said == "" || first.Payload != noNews {
 			return said, nil
 		}
+	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, inOrder); err != nil {
+		return "", err
 	}
 	d, why, err := r.startWords(ctx, row.ID, of, machine, said)
 	if err != nil {
@@ -177,12 +186,8 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 	}
 	var written record.FirstPublish
 	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
-		if err != nil {
+		if err := inOrder(ctx, tx); err != nil {
 			return err
-		}
-		if before {
-			return wait.Routine(wait.Errorf("the words of a start wait for an earlier message to %s", of.Agent))
 		}
 		issue, err := r.records.Issue(ctx, tx, row.Issue)
 		if err != nil {

@@ -4765,10 +4765,8 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
-	byCommand := r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
-	if found {
-		byCommand = machine.TakesTasksByCommand()
-	}
+	byCommand := found && machine.TakesTasksByCommand() ||
+		!found && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
 	if payload.News {
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
