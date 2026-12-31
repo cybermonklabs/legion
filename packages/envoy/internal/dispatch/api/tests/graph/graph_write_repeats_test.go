@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -311,14 +313,20 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
 	})
 
-	t.Run("the other session's repeat of a refusal that an earlier build kept", func(t *testing.T) {
-		const key, probe = "repeat-earlier-kept-refusal", "repeat-earlier-login"
+	jobKeyLogin := func(t *testing.T, probe string) string {
+		t.Helper()
 		apitest.RequireTaken(t, "the writing session's keyed lens",
 			writer(t, http.MethodPost, under+"/lenses", probe, map[string]any{"on": spec, "kind": "botec"}), http.StatusCreated)
 		var login string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select login from request_keys where idempotency_key = $1`, probe).Scan(&login); err != nil {
 			t.Fatalf("read the login the job's keys are kept under: %v", err)
 		}
+		return login
+	}
+
+	t.Run("the other session's repeat of a refusal that an earlier build kept", func(t *testing.T) {
+		const key = "repeat-earlier-kept-refusal"
+		login := jobKeyLogin(t, "repeat-earlier-login")
 		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
 		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
 		body := map[string]any{"text": "Every reader of the project would see this, an earlier build kept.", "visibility": graphstore.VisibilityProject}
@@ -343,6 +351,41 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
 			t.Fatalf("the other session's repeat names the writer's refused finding under %s: %s", reserved.Address, repeat.Body.String())
 		}
+	})
+
+	t.Run("the other session's repeat found in flight, whose key an earlier build then answers with its refusal", func(t *testing.T) {
+		const key = "repeat-earlier-in-flight"
+		login := jobKeyLogin(t, "repeat-earlier-in-flight-login")
+		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
+		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
+		body := map[string]any{"text": "Every reader of the project would see this, while it ran.", "visibility": graphstore.VisibilityProject}
+		refused := writer(t, http.MethodPost, path, "", body)
+		refusedWider(t, "the writing session's project finding under its own lens", refused)
+		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings",
+			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + reserved.ID}),
+		})
+		var answered error
+		(*api.ServerRepeatFoundInFlightForTest(rig.Served)) = func() {
+			_, answered = rig.Database.Pool.Exec(context.Background(), `
+				update request_keys set status = 400, response = $3, leased_at = null where login = $1 and idempotency_key = $2
+			`, login, key, refused.Body.Bytes())
+		}
+		t.Cleanup(func() { (*api.ServerRepeatFoundInFlightForTest(rig.Served)) = nil })
+		repeat := other(t, http.MethodPost, path, key, body)
+		if answered != nil {
+			t.Fatalf("the earlier build's refusal under the key: %v", answered)
+		}
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
+			t.Fatalf("the other session's repeat found in flight: status=%d body=%s, want 409 %s, as for a key that holds nothing",
+				repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
+		}
+		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
+			t.Fatalf("the other session's repeat names the writer's refused finding under %s: %s", reserved.Address, repeat.Body.String())
+		}
+		fresh := other(t, http.MethodPost, path, "", body)
+		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
+		requireRunAgain(t, "the other session's next repeat", fresh, other(t, http.MethodPost, path, key, body))
 	})
 
 	t.Run("the other session's repeat of a lens whose finding a person then takes to gone", func(t *testing.T) {
