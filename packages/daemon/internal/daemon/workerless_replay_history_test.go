@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -37,10 +40,12 @@ func TestAWorkerlessReplayLeavesItsGiveUpOpenWithoutCurrentRootHistory(t *testin
 			given := rig.giveUp(t, backlog, 11)
 			earlierID := intake.DispatchEventID(1000 + earlier.Seq)
 			wantSeq := earlier.Seq
+			wantError := fmt.Sprintf("needs history starting at its current revision %d", earlier.Seq)
 			prepare := rig.w.prepareRepository
 			var completeLog []json.RawMessage
 			if test.gap {
 				wantSeq = earlier.Seq - 1
+				wantError = fmt.Sprintf("history of %s is unavailable at revision %d", reconcileRunning, earlier.Seq)
 				rig.client.mu.Lock()
 				completeLog = slices.Clone(rig.client.logs[reconcileRunning])
 				missing, found, err := storedEvent(completeLog, reconcileRunning, 1000+earlier.Seq)
@@ -58,10 +63,21 @@ func TestAWorkerlessReplayLeavesItsGiveUpOpenWithoutCurrentRootHistory(t *testin
 				prepare = func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
 					prepared, err := rig.w.prepareRepository(ctx, fact)
 					if err == nil {
-						if read := prepared.TaskRootHistory; read == nil || read.After != earlier.Seq-1 || read.Through != backlog.Seq {
+						read := prepared.TaskRootHistory
+						if read == nil || read.After != earlier.Seq-1 || read.Through != backlog.Seq {
 							t.Fatalf("preparation read %+v, want history from %d through %d", read, earlier.Seq-1, backlog.Seq)
 						}
-						rig.deliver(t, earlierID, earlier)
+						seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+							current, err := records.Issue(ctx, tx, earlier.Key)
+							if err != nil {
+								return err
+							}
+							if current == nil || current.LastDispatchSeq != read.After {
+								t.Fatalf("before the intervening write, want the issue at revision %d: %+v", read.After, current)
+							}
+							current.Title, current.LastDispatchSeq = earlier.Title, earlier.Seq
+							return recordtest.WriteIssue(ctx, tx, records, *current)
+						})
 					}
 					return prepared, err
 				}
@@ -96,6 +112,9 @@ func TestAWorkerlessReplayLeavesItsGiveUpOpenWithoutCurrentRootHistory(t *testin
 				applied[given.EventID] || !failures[index].ClosedAt.IsZero() {
 				t.Fatalf("replay with unusable history = %+v, event processed %t, give-up closed as %q; want failed, unprocessed, and open",
 					answer, applied[given.EventID], closed)
+			}
+			if reason := answer.Replayed[0].Error; !strings.Contains(reason, wantError) {
+				t.Fatalf("replay failed for %q, want %q", reason, wantError)
 			}
 			got := viewOf(t, rig.w.pool, reconcileRunning)
 			working(t, "the refused replay", got)
@@ -140,4 +159,13 @@ func TestAWorkerlessListingDoesNotReadmitOnAnOldTodo(t *testing.T) {
 	if proof.history == nil || proof.history.After != todo.Seq || proof.history.Through != renamed.Seq || proof.move != 0 {
 		t.Fatalf("a retitle after the recorded Todo gave proof %+v; want exact history over the retitle and no new Todo", proof)
 	}
+}
+
+func (d *droppingDispatch) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.logErrs[key]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, d.logs[key])
 }
