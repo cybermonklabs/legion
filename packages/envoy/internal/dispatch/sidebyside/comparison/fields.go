@@ -152,6 +152,11 @@ var firstUseTables = map[string]string{
 	"search_upkeep_window_slots": "whether the write is the first to take the slot, which follows from the slot's number",
 }
 
+// batchedTables are the tables the search index's batches write. A batch takes what the queue holds when it
+// starts, so the items that a request and the settlement after it queued go in one batch or in several, and
+// an item, or a count over the items, is then written once or several times on its way to the same row.
+var batchedTables = map[string]bool{"search_items": true, "search_word_counts": true, "search_word_projects": true}
+
 var leftOutColumnMembers = map[string]map[string]string{
 	"ask_rewrites.calls":   {"elapsed_ms": measured, "queued_ms": measured},
 	"definitions.calls":    {"elapsed_ms": measured, "queued_ms": measured},

@@ -617,10 +617,10 @@ func (r report) markdown() string {
 		}
 	}
 	line("")
-	line("## Rows written another number of times, or in other steps, by one transaction (%d)", len(r.Rewritten))
+	line("## Rows written another number of times, or in other steps, by one transaction or by the search index's batches (%d)", len(r.Rewritten))
 	line("")
 	if len(r.Rewritten) > 0 {
-		line("No difference. At each of these requests the run compared, once the transaction had ended, every row with all its values, the events with their order, and the answer: all are the same on both sides. %s holds both sides' writes there.", differingFile)
+		line("No difference. At each of these requests the run compared, once the transaction, or the last batch, had ended, every row with all its values, the events with their order, and the answer: all are the same on both sides. %s holds both sides' writes there.", differingFile)
 		line("")
 	}
 	for _, count := range r.Rewritten {

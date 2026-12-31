@@ -378,6 +378,45 @@ func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) 
 	}
 }
 
+// A batch of the search index takes what the queue holds when it starts, so one side can write in one batch
+// what the other writes in two. A row of the index is compared as the last batch leaves it.
+func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
+	t.Parallel()
+	const counts = "search_word_counts"
+	shapes := map[string]Table{counts: {Name: counts, Key: []string{"project_key", "word"}}}
+	first := func(xact string, items int) Change {
+		return Change{Table: counts, Op: "INSERT", Xact: xact, New: row("project_key", "ACME", "word", "east", "items", items)}
+	}
+	again := func(xact string, before, items int) Change {
+		return Change{Table: counts, Op: "UPDATE", Xact: xact, Old: row("project_key", "ACME", "word", "east", "items", before), New: row("project_key", "ACME", "word", "east", "items", items)}
+	}
+	for name, tc := range map[string]struct {
+		base, head []Change
+		want       []string
+		stepped    []Rewrite
+	}{
+		"in one batch and in two":                {base: []Change{first("7", 3)}, head: []Change{first("8", 2), again("9", 2, 3)}, stepped: []Rewrite{{Table: counts, Base: 1, Head: 2}}},
+		"in two batches that undo each other":    {head: []Change{again("8", 3, 2), again("9", 2, 3)}, stepped: []Rewrite{{Table: counts, Head: 2}}},
+		"in two batches that count another word": {base: []Change{first("7", 3)}, head: []Change{first("8", 2), again("9", 2, 4)}, want: []string{"table search_word_counts column items"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run := onePlainRequest()
+			run.SetRequest("", 0)
+			left, leftUndone := run.Fold(shapes, tc.base)
+			right, rightUndone := run.Fold(shapes, tc.head)
+			pairs := run.PairRows(shapes, left, right)
+			namedOnly(t, slices.Concat(run.RowDifferences(pairs), run.ByWrite(shapes, pairs, tc.base, tc.head)), tc.want...)
+			if len(tc.want) > 0 {
+				return
+			}
+			if stepped := run.SteppedOtherwise(pairs, [2]map[string][]int{leftUndone, rightUndone}); !slices.Equal(stepped, tc.stepped) {
+				t.Errorf("the rows written in other steps are %+v, want %+v", stepped, tc.stepped)
+			}
+		})
+	}
+}
+
 // Two transactions of a request that write one row in the other order write the same rows and leave another.
 func TestARowThatARequestLeavesOtherwiseIsNamed(t *testing.T) {
 	t.Parallel()

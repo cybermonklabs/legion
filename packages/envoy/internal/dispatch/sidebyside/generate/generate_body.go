@@ -337,6 +337,7 @@ func (g *generator) longText() {
 
 func (g *generator) oddValues() {
 	const why = "it declares no member of a JSON body"
+	before := len(g.variants)
 	body, err := decodeObject(g.valid.Body)
 	if err != nil || g.of.Body == BodyNone || isForm(g.valid) || len(g.members()) == 0 {
 		g.cannot(sidebyside.KindOddValue, "", why)
@@ -363,6 +364,9 @@ func (g *generator) oddValues() {
 		for _, said := range slices.Sorted(maps.Keys(g.of.OddTexts)) {
 			g.oddValue(steps, name, "("+said+")", g.of.OddTexts[said])
 		}
+	}
+	if len(g.variants) == before {
+		g.cannot(sidebyside.KindOddValue, "", "each member of its body is true or false")
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var recordKinds = []string{"artifacts", "asks", "comments", "messages"}
@@ -218,17 +219,25 @@ func injected(inject func(documents docs.API, ctx context.Context, document stri
 		}
 		testserver.AwaitQuietDatabase(t, w.database, false)
 		apitest.SeedExec(t, w.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
-		whole := storedWhole(t, w, document)
-		apitest.SeedExec(t, w.database, "the spoiled document's older updates taken away", `delete from doc_updates older using doc_updates newer
-			where older.artifact_id = $1 and newer.artifact_id = $1 and older.version < newer.version`, document)
-		apitest.SeedExec(t, w.database, "the spoiled document stored whole", `update doc_updates set update = $2 where artifact_id = $1`, document, whole)
+		storeInOneUpdate(t, w.database, document)
 		w.Set(t, sidebyside.State{Evicted: document})
 	}
 }
 
-func storedWhole(t *testing.T, w *callerWorld, document string) []byte {
+// storeInOneUpdate stores the document as one update that holds it whole. An update names what it changes by
+// ids that each server draws for itself, so a side can read a replayed one only where it names nothing before it.
+func storeInOneUpdate(t *testing.T, database *store.Store, document string) {
 	t.Helper()
-	whole, err := docs.NewPgVersioned(w.database).Load(t.Context(), document)
+	whole := storedWhole(t, database, document)
+	apitest.SeedExec(t, database, "the document's older updates taken away", `delete from doc_updates older using doc_updates newer
+		where older.artifact_id = $1 and newer.artifact_id = $1 and older.version < newer.version`, document)
+	apitest.SeedExec(t, database, "the document stored whole", `update doc_updates set update = $2 where artifact_id = $1`, document, whole)
+}
+
+
+func storedWhole(t *testing.T, database *store.Store, document string) []byte {
+	t.Helper()
+	whole, err := docs.NewPgVersioned(database).Load(t.Context(), document)
 	if err != nil {
 		t.Fatalf("read the stored document %s: %v", document, err)
 	}
@@ -246,7 +255,7 @@ func spoiledDocumentState(spoil func(t *testing.T, w *callerWorld, document stri
 			"name": "spoiled-" + uuid.NewString()[:8] + ".md", "content": "# A document the run spoils\n\nIts one passage.\n",
 		}, "alice"))
 		testserver.AwaitSettled(t, w.database, document.ID)
-		whole := storedWhole(t, w, document.ID)
+		whole := storedWhole(t, w.database, document.ID)
 		spoil(t, w, document.ID)
 		return named, "", func(t *testing.T) {
 			t.Helper()
