@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -15,21 +16,25 @@ import (
 // pass that finds that key held builds nothing and logs "dispatch: another session holds the
 // meaning vector index build's advisory lock …" at INFO, since another process's meaning-vector
 // build holds it, as a search index build does while it builds.
-func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store) {
-	c := clock.Real()
+func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
+	runMeaningVectorIndexBuildOn(ctx, clock.Real(), database, budget)
+}
+
+func runMeaningVectorIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, budget store.GraphBuildBudget) {
 	for ctx.Err() == nil {
-		runMeaningVectorIndexPass(ctx, database)
+		runMeaningVectorIndexPass(ctx, database, budget)
 		if c.Sleep(ctx, time.Minute) != nil {
 			return
 		}
 	}
 }
 
-func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
+func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}
-	built, err := database.BuildMeaningVectorIndexes(ctx)
+	budget.OwedFirst = platform.IndexBuildOverdueAfter
+	built, err := database.BuildMeaningVectorIndexes(ctx, budget)
 	switch {
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):

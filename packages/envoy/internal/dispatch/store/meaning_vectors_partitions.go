@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -44,7 +45,46 @@ const meaningVectorMoveSlice = 5 * time.Second
 // estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
 // projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx)
+	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
+		return err
+	}
+	return s.cleanMeaningVectorGraphsInEachVacuum(ctx)
+}
+
+const meaningVectorPartitionsWithoutIndexCleanup = `select c.relname
+	from pg_inherits i join pg_class c on c.oid = i.inhrelid
+	where i.inhparent = 'public.meaning_vectors'::regclass
+	  and not coalesce(c.reloptions, '{}') @> array['vacuum_index_cleanup=on']
+	order by c.relname`
+
+func (s *Store) cleanMeaningVectorGraphsInEachVacuum(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, meaningVectorPartitionsWithoutIndexCleanup)
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	for _, partition := range partitions {
+		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `alter table `+pgx.Identifier{"public", partition}.Sanitize()+` set (vacuum_index_cleanup = on)`)
+			return err
+		})
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+			slog.Info("dispatch: setting a meaning vector partition's vacuum timed out, and the next pass tries again", "partition", partition, "error", err)
+		default:
+			slog.Error("dispatch: setting a meaning vector partition's vacuum failed", "partition", partition, "error", err)
+		}
+	}
+	return nil
 }
 
 type meaningVectorPass struct {
@@ -233,7 +273,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	if !part.stands {
 		constraint := pgx.Identifier{part.table + "_project_check"}.Sanitize()
-		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all)`); err != nil {
+		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all) with (vacuum_index_cleanup = on)`); err != nil {
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `alter table `+part.sql()+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
@@ -251,9 +291,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			select ctid as at from public.meaning_vectors_default where project_key >= $1 and project_key <= $1 order by project_key, kind, id limit $2 + 1
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from waiting where (select count(*) from waiting) <= $2))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+` returning kind, id
 		), queued as (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
@@ -286,7 +326,8 @@ func moreMeaningVectorsWait(ctx context.Context, tx pgx.Tx, key string, batch in
 }
 
 const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
-	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding`
+	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding,
+		text_repeat = excluded.text_repeat`
 
 const meaningVectorBatchSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
@@ -305,7 +346,7 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			return err
 		}
 		if waiting {
-			if _, err := tx.Exec(ctx, `drop index `+pgx.Identifier{"public", part.table + "_hnsw"}.Sanitize()); err != nil {
+			if err := dropMeaningVectorGraphs(ctx, tx, part); err != nil {
 				return err
 			}
 		}
@@ -319,9 +360,9 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			order by project_key, kind, id limit $4 for update skip locked
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from picked))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+`
 		)
 		select count(*), coalesce(max(kind), ''), coalesce(max(id) filter (where kind = (select max(kind) from picked)), '') from picked`,

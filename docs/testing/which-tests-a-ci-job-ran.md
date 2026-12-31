@@ -21,7 +21,9 @@ The required check fails if a required test from the comparison base still exist
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
 The selector runs those two for changes in other packages, so removing or renaming one fails the check as a demotion does; first merge a selector that no longer names it, or get a `DEMOTION_EXCEPTIONS` entry.
-When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing.
+When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing or is not a small, non-manual test.
+An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
+To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
