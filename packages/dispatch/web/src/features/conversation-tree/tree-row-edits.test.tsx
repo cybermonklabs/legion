@@ -533,6 +533,50 @@ for (const { kind, row: id } of EDITS) {
     }));
 }
 
+for (const { kind, row: id } of EDITS.filter(
+  (each) => each.kind === "requirement" || each.kind === "check"
+)) {
+  for (const meanwhile of ["nobody else changes it", "somebody else changes it"] as const) {
+    test(`a saved ${kind} whose first edit is stored but not yet answered, and whose second words wait for that answer when the page is loaded again: ${meanwhile}, and after the load the second words ${meanwhile === "nobody else changes it" ? "go out at the revision the read brings" : "stand in the row with the note"}`, () =>
+      withServer(async (server) => {
+        const before = textOf(server, id);
+        const held = Promise.withResolvers<void>();
+        server.reply = async (now, request) => {
+          const answer = await stores(now, request);
+          await held.promise;
+          return answer;
+        };
+        const first = await openTree();
+        await first.user.type(await editRow(first, id), " One.");
+        await first.user.keyboard("{Escape}");
+        await waitFor(() => expect(textOf(server, id)).toBe(`${before} One.`));
+        await first.user.type(await editRow(first, id), " Two.");
+        await first.user.keyboard("{Escape}");
+        await rest(50);
+        expect(server.sent, "the second words did not wait for the first answer").toHaveLength(1);
+        leavePage(first);
+        forgetTreeLineStores();
+        if (meanwhile === "somebody else changes it") changed(server, id, "Somebody's words.");
+        const read = server.nodes.find((node) => rowOf(node) === id)?.revision;
+        server.reply = stores;
+
+        const again = await openTree();
+        if (meanwhile === "nobody else changes it") {
+          await waitFor(() => expect(textOf(server, id)).toBe(`${before} One. Two.`));
+          expect(opsOf(server.sent.at(-1)).map((op) => op.revision)).toEqual([read]);
+          await waitFor(() => expect(noteOf(again.row(id))).toBe(""));
+        } else {
+          await waitFor(() => expect(noteOf(again.row(id))).toBe(TREE_WORDS.notes.textChanged));
+          expect(textOf(server, id)).toBe("Somebody's words.");
+        }
+        expect(again.row(id).textContent).toContain(`${before} One. Two.`);
+        const count = server.sent.length;
+        await rest(50);
+        expect(server.sent).toHaveLength(count);
+      }));
+  }
+}
+
 test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note and sends nothing", () =>
   withServer(async (server) => {
     const post = textOf(server, POST);
