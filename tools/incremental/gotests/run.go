@@ -499,7 +499,7 @@ func (p *process) say(to *speaker, f *facts, b *analysed, name string, unitOf fu
 			// one that starts it again can hear all of that from a process that nobody listens to.
 			after := of([]question{own(kindBytes, b.Name), own(kindPaths, b.Name)})
 			r.Parts, r.Asked = []part{
-				{Files: []string{p.binary}, Asked: r.Asked, Start: true, After: after},
+				{Files: []string{p.binary}, Asked: r.Asked, Start: true, After: after[:0]},
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
