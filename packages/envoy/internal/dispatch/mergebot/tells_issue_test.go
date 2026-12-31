@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -139,7 +140,7 @@ func startIssueTellerOn(t *testing.T, r *stagingRig, now *clocktest.Fake) *pullR
 	if now != nil {
 		deps.Clock = now
 	}
-	r.b.Teller = api.NewMergeBotTeller(deps).WithPullRequestComments(comments)
+	r.b.Teller = delivery.NewMergeBotTeller(deps).WithPullRequestComments(comments)
 	return comments
 }
 

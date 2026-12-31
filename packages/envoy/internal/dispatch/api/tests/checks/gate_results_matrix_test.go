@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -78,7 +79,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		check := apitest.CheckOf(t, readResultsAt(t, r.handler, r.issue, apitest.HeadCommit), "c1")
 		requireMatrixCI(t, check, "not_derived_at", model.PassStandsNo, model.PassStandsReasonNoResult)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, nil, notPassed, c1, nil)
-		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
+		classified, _ := delivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, apitest.HeadCommit, 70, classified), notPassed, c1, nil)
 	})
@@ -97,7 +98,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
 			t.Fatalf("gate with no stored head for the issue: results=%+v error=%v; want the missing head of acme/widgets#70", results, err)
 		}
-		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
+		classified, _ := delivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, apitest.HeadCommit, 70, classified), notPassed, c1, nil)
 	})
@@ -320,7 +321,7 @@ func newMatrixLegacyGateRig(t *testing.T, verification string, checkRuns http.Ha
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: api.NewGateReader(*api.ServerDepsForTest(served), nil), issue: issue.Key, repo: repo}
+	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(*api.ServerDepsForTest(served), nil), issue: issue.Key, repo: repo}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }
@@ -334,7 +335,7 @@ func requireMatrixGate(t *testing.T, r gateRig, head string, number int, checks 
 	} else {
 		var err error
 		claims := &core.GateOpenHeads{Repo: r.repo, Number: number}
-		result, err = api.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, core.IssueCheckResults{Checks: checks}, claims, nil, nil)
+		result, err = delivery.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, core.IssueCheckResults{Checks: checks}, claims, nil, nil)
 		if err != nil {
 			t.Fatalf("classify checks at #%d's head %s: %v", number, head, err)
 		}
