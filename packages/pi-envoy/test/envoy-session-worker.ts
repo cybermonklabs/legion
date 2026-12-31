@@ -92,7 +92,12 @@ function startSubagent(transcript: string, sessionID: string) {
       if (render?.subagentIdentity === undefined) {
         throw new Error("a direct message came without its identity");
       }
-      await inbox.deliver(render.subagentIdentity, render.content, render.mayBeRepeat);
+      const { mayBeRepeat } = render;
+      await inbox.deliver(
+        render.subagentIdentity,
+        render.content,
+        mayBeRepeat === undefined ? undefined : { mayBeRepeat }
+      );
     },
   });
   if (link === undefined) throw new Error("no worker direct reply link");

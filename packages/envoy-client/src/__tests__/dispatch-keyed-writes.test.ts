@@ -332,7 +332,7 @@ describe("DispatchClient's writes", () => {
         })
       ),
       json(
-        routeAnswer("POST /api/v1/issues/{key}/handoffs/{phase}", {
+        routeAnswer("POST /api/v2/issues/{key}/handoffs", {
           issue_key: "DSP-1",
           phase: "implement",
         })
@@ -1053,7 +1053,7 @@ describe("DispatchClient's writes", () => {
             verdict: "pass",
             commit: "1111111111111111111111111111111111111111",
           }),
-        "http://dispatch.test/api/v1/issues/DSP-1/results/dry-run",
+        "http://dispatch.test/api/v2/issues/DSP-1/results/dry-run",
         dryRun,
         dryRun,
       ],

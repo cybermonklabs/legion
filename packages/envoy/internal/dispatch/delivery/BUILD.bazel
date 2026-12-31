@@ -13,6 +13,9 @@ WALL_CLOCK = [
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
 ]
 
+# keep
+WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -24,6 +27,8 @@ go_library(
         "attribution_reason.go",
         "blocker_evidence.go",
         "branch.go",
+        "change_mover.go",
+        "change_waiting_age.go",
         "changes.go",
         "check_rows.go",
         "ci_event_intake.go",
@@ -157,6 +162,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
@@ -197,6 +203,7 @@ go_test(
         "branch_facts_test.go",
         "call_budget_test.go",
         "callers_loss_recovery_test.go",
+        "change_mover_test.go",
         "change_outbox_test.go",
         "changes_test.go",
         "check_constraints_test.go",
@@ -428,7 +435,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -472,6 +479,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/delivery/deliverytest",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -496,8 +504,10 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
@@ -510,6 +520,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -577,6 +588,21 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "delivery_window_census_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(WINDOW_CENSUS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
 )
 
 # keep

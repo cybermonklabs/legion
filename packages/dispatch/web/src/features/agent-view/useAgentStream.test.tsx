@@ -430,6 +430,96 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
+test("another session id starts with none of the subagents the old view remembered", () => {
+  const { rerender, result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  replay(socket, PLANNER);
+  liveFrame(socket, PLANNER, {
+    kind: "subagents",
+    seq: 3,
+    subagents: [{ id: "Scout", state: "completed", title: "Map the relay", toolCallId: "c1" }],
+    v: 1,
+  });
+  expect(result.current.conversation.rememberedSubagents?.size).toBe(1);
+
+  rerender({ id: REVIEWER });
+  expect(result.current.conversation.rememberedSubagents).toBeUndefined();
+});
+
+test.each(["an earlier page", "the first replay", "a later replay"])(
+  "an end that the list shows and drops while %s is on its way stands against the older state it brings",
+  async (answer) => {
+    const call: AgentStreamFrame = {
+      kind: "message",
+      message: {
+        at: 1,
+        id: "a1",
+        parts: [{ argsText: "{}", toolCallId: "c1", toolName: "task", type: "tool-call" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const started: AgentStreamFrame = {
+      kind: "tool-result",
+      result: {
+        at: 2,
+        isError: false,
+        output: "",
+        toolCallId: "c1",
+        toolName: "task",
+        view: {
+          children: [{ id: "Scout", seq: 10, state: "running", title: "Map the relay" }],
+          kind: "subagent",
+        },
+      },
+      seq: 2,
+      v: 1,
+    };
+    const asked = Promise.withResolvers<HistoryAnswer>();
+    const read = spyOn(api, "getAgentStreamHistory").mockReturnValueOnce(asked.promise);
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      const listed = (seq: number, subagents: readonly object[]) =>
+        liveFrame(socket, PLANNER, { kind: "subagents", seq, subagents, v: 1 });
+      const scout = { id: "Scout", state: "completed", title: "Map the relay", toolCallId: "c1" };
+      if (answer !== "the first replay") {
+        replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 3, 3)] });
+      }
+      let loaded: Promise<void> | undefined;
+      if (answer === "an earlier page") {
+        act(() => {
+          loaded = pressEarlier(result.current);
+        });
+      } else {
+        responder(socket, PLANNER, false);
+      }
+      listed(20, [scout]);
+      listed(21, []);
+      if (answer === "an earlier page") {
+        await act(async () => {
+          asked.resolve(historyPage("before a1", [call, started]));
+          await loaded;
+        });
+      } else {
+        responder(socket, PLANNER, true);
+        replay(socket, PLANNER, { earlier: null, frames: [call, started] });
+      }
+      const states = () =>
+        [...(result.current.conversation.rememberedSubagents ?? [])].flatMap(([id, call]) =>
+          Array.from(call.children.values(), ({ subagent }) => [id, subagent.id, subagent.state])
+        );
+      expect(states()).toEqual([["c1", "Scout", "completed"]]);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
 test("a session nobody answers reads not-answering until it speaks, under a lost socket and a refusal", async () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();

@@ -5475,7 +5475,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-      expect(requests).toEqual(["/api/v1/limits"]);
+      expect(requests).toEqual(["/api/v2/limit-set"]);
       expect(result.details).toEqual(bounds);
       expect(result.text.split("\n")).toEqual([
         "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
@@ -5601,6 +5601,8 @@ describe("executeDispatchTool", () => {
       author,
       created_at: `2026-10-26T00:00:0${version}Z`,
     });
+    const page = (...items: unknown[]) =>
+      response({ items, total: items.length, limit: 200, offset: 0 });
     const run = (tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch) =>
       executeDispatchTool({
         tool,
@@ -5629,9 +5631,14 @@ describe("executeDispatchTool", () => {
         { issue: "DSP-1", phase: "implement", body },
         serve(requests, () => response(summary(handoffId, 2), 201))
       );
-      expect(requests[0]).toBe("POST /api/v1/issues/DSP-1/handoffs/implement");
-      const sent = JSON.parse(requests[1] ?? "{}") as { actor: unknown; body: unknown };
+      expect(requests[0]).toBe("POST /api/v2/issues/DSP-1/handoffs");
+      const sent = JSON.parse(requests[1] ?? "{}") as {
+        actor: unknown;
+        body: unknown;
+        phase: unknown;
+      };
       expect(sent.body).toBe(body);
+      expect(sent.phase).toBe("implement");
       expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
       expect(result.text).toBe(
         `Recorded the implement handoff of DSP-1, version 2 (id ${handoffId})`
@@ -5681,9 +5688,11 @@ describe("executeDispatchTool", () => {
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
-        serve(requests, () => response({ ...summary(handoffId, 2), body }))
+        serve(requests, () =>
+          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+        )
       );
-      expect(requests).toEqual(["GET /api/v1/issues/DSP-1/handoffs/implement/latest"]);
+      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -5702,18 +5711,18 @@ describe("executeDispatchTool", () => {
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement", version: 1 },
         serve(requests, (_method, pathname) =>
-          pathname === "/api/v1/issues/DSP-1/handoffs"
-            ? response([
+          pathname === "/api/v2/issues/DSP-1/handoffs"
+            ? page(
                 summary(handoffId, 2),
                 { ...summary(handoffId, 1), id: "plan-id", phase: "plan" },
-                summary(firstId, 1),
-              ])
+                summary(firstId, 1)
+              )
             : response({ ...summary(firstId, 1), body })
         )
       );
       expect(requests).toEqual([
-        "GET /api/v1/issues/DSP-1/handoffs",
-        `GET /api/v1/handoffs/${firstId}`,
+        "GET /api/v2/issues/DSP-1/handoffs",
+        `GET /api/v2/handoffs/${firstId}`,
       ]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 1 (id ${firstId}), written by session session-1 at 2026-10-26T00:00:01Z\n${body}`
@@ -5723,7 +5732,7 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test("dispatch_handoff_read refuses a version or phase that has no record with HANDOFF_NOT_FOUND", async () => {
       const requests: string[] = [];
-      const listed = serve(requests, () => response([summary(handoffId, 2), summary(firstId, 1)]));
+      const listed = serve(requests, () => page(summary(handoffId, 2), summary(firstId, 1)));
       await expect(
         run("dispatch_handoff_read", { issue: "DSP-1", phase: "implement", version: 3 }, listed)
       ).rejects.toThrow(
@@ -5735,16 +5744,21 @@ describe("executeDispatchTool", () => {
         "HANDOFF_NOT_FOUND: issue DSP-1 has no test handoff version 1; it has no test handoff at all"
       );
       expect(requests).toEqual([
-        "GET /api/v1/issues/DSP-1/handoffs",
-        "GET /api/v1/issues/DSP-1/handoffs",
+        "GET /api/v2/issues/DSP-1/handoffs",
+        "GET /api/v2/issues/DSP-1/handoffs",
       ]);
       await expect(
         run(
           "dispatch_handoff_read",
+          { issue: "DSP-404", phase: "plan", version: 1 },
+          serve([], () => response({ code: "ISSUE_NOT_FOUND", error: "no issue DSP-404" }, 404))
+        )
+      ).rejects.toThrow("ISSUE_NOT_FOUND: no issue DSP-404");
+      await expect(
+        run(
+          "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () =>
-            response({ code: "HANDOFF_NOT_FOUND", error: "issue DSP-1 has no plan handoff" }, 404)
-          )
+          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });
@@ -10205,7 +10219,7 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      expect(asked).toContain("POST /api/v1/issues/DSP-42/results");
+      expect(asked).toContain("POST /api/v2/issues/DSP-42/results");
       return result.text;
     };
     const line = `\n\nResult line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.\n\nThe pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue DSP-42\` and the head, and the role that owns the body writes it at its handoff.`;
@@ -10235,9 +10249,9 @@ describe("executeDispatchTool", () => {
       asked.push(`${init?.method ?? "GET"} ${pathname}`);
       return response(
         {
-          code: "NOT_FOUND",
+          code: "NO_ROUTE",
           error: `no route for ${init?.method ?? "GET"} ${pathname}`,
-          hint: "GET /api/v1 lists every route",
+          hint: "GET /api/v2 lists every route",
         },
         404
       );
@@ -10264,11 +10278,11 @@ describe("executeDispatchTool", () => {
         sleep: async () => {},
       })
     ).rejects.toThrow(
-      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
+      "answered no route for POST /api/v2/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
     );
     expect(asked.length).toBeGreaterThan(0);
     expect(
-      asked.filter((request) => request !== "POST /api/v1/issues/DSP-42/results/dry-run")
+      asked.filter((request) => request !== "POST /api/v2/issues/DSP-42/results/dry-run")
     ).toEqual([]);
   });
 
@@ -11161,20 +11175,20 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_result --retract records the retraction and prints what it holds", async () => {
-    const posts: Array<{ path: string; body: unknown }> = [];
+    const puts: Array<{ path: string; body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/results/res-2/retract") {
-        posts.push({ path: target.pathname, body: JSON.parse(String(init?.body)) });
+      if (init?.method === "PUT" && target.pathname === "/api/v2/results/res-2/state") {
+        puts.push({ path: target.pathname, body: JSON.parse(String(init.body)) });
         return response(
-          {
-            result_id: "res-2",
-            reason: "The reviewer read the tester's run, not their own.",
-            session: "session-1",
-            actor: { kind: "session", id: "session-1" },
-            created_at: "2026-11-10T12:00:00Z",
-          },
-          201
+          routeAnswer("PUT /api/v2/results/{id}/state", {
+            id: "res-2",
+            retracted: {
+              reason: "The reviewer read the tester's run, not their own.",
+              actor: { kind: "session", id: "session-1" },
+              created_at: "2026-11-10T12:00:00Z",
+            },
+          })
         );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -11192,9 +11206,10 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(posts).toHaveLength(1);
-    expect(posts[0]?.path).toBe("/api/v1/results/res-2/retract");
-    expect(posts[0]?.body).toMatchObject({
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.path).toBe("/api/v2/results/res-2/state");
+    expect(puts[0]?.body).toMatchObject({
+      state: "retracted",
       actor: { kind: "session", id: "session-1" },
       reason: "The reviewer read the tester's run, not their own.",
     });
@@ -22761,7 +22776,7 @@ test("a path value that names nothing, as a tool call gives it, is refused befor
     ["dispatch_read", { issue: ".." }, '/api/v1/issues/{".."}'],
     ["dispatch_claim", { issue: "" }, "/api/v1/issues/{empty}/claim"],
     ["dispatch_read", { issue: "." }, '/api/v1/issues/{"."}'],
-    ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v1/results/{" "}/retract'],
+    ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v2/results/{" "}/state'],
   ] as const) {
     const refusal = await call(tool, args);
     expect(refusal, tool).toBeInstanceOf(DispatchEmptyPathError);
@@ -23885,6 +23900,148 @@ for (const [name, args, issueStands, named] of [
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(named);
+  });
+}
+
+const missingId = "11111111-2222-4333-8444-555555555555";
+
+const refusedReads =
+  (codes: { readonly item: string; readonly issue?: string }) =>
+  async (url: RequestInfo | URL): Promise<Response> => {
+    const { pathname } = new URL(String(url));
+    const path = pathname.replace(/^\/api\/v\d+\//, "");
+    const refused = (code: string): Response =>
+      response(
+        { code, error: code === "NO_ROUTE" ? `no route for GET ${pathname}` : "refused" },
+        404
+      );
+    if (path === "projects/CORE/artifacts/runbook") {
+      return response({ id: "artifact-1", name: "Runbook", slug: "runbook" });
+    }
+    const ofIssue = /^issues\/[^/]+(\/asks)?$/.exec(path);
+    if (ofIssue === null) return refused(codes.item);
+    if (codes.issue !== undefined) return refused(codes.issue);
+    return response(
+      ofIssue[1] === undefined
+        ? { issue: { key: "CORE-1", title: "An issue", status: "todo" } }
+        : []
+    );
+  };
+
+const sentenceOf = (error: unknown): string => messageFor(error).replace(/^[A-Z_]+: /, "");
+
+for (const [kind, code] of [
+  ["ask", "ASK_NOT_FOUND"],
+  ["comment", "COMMENT_NOT_FOUND"],
+  ["message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `dispatch_read says that the issue holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        refusedReads({ item })
+      );
+
+      expect(sentenceOf(error)).toBe(`refused; CORE-1 holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    ["NOT_FOUND", "NOT_FOUND"],
+    [code, "ISSUE_NOT_FOUND"],
+  ])(`dispatch_read names the missing issue of the ${kind} on %s and %s`, async (item, issue) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://NOPE-9/${kind}/${missingId}` },
+      refusedReads({ item, issue })
+    );
+
+    expect(sentenceOf(error)).toBe("refused; this Dispatch holds no issue NOPE-9");
+  });
+
+  test.each(
+    ["PROJECT_NOT_FOUND", "ASK_NOT_FOUND", "COMMENT_NOT_FOUND", "MESSAGE_NOT_FOUND"].filter(
+      (other) => other !== code
+    )
+  )(`dispatch_read of the ${kind} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item })
+    );
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
+  });
+
+  test.each(["PROJECT_NOT_FOUND", code])(
+    `dispatch_read of the ${kind} does not call its issue missing on %s`,
+    async (issue) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        async (url) =>
+          refusedReads(
+            new URL(String(url)).pathname.endsWith("/asks") ? { item: code } : { item: code, issue }
+          )(url)
+      );
+
+      expect(messageFor(error)).toContain(
+        "the read of CORE-1 failed, so this does not say whether CORE-1 exists"
+      );
+      expect(messageFor(error)).not.toContain("holds no issue");
+    }
+  );
+
+  test(`dispatch_read does not take NO_ROUTE for a missing ${kind}`, async () => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item: "NO_ROUTE" })
+    );
+
+    expect(messageFor(error)).toContain("a new release of Dispatch is in progress");
+    expect(messageFor(error)).not.toContain("holds no");
+  });
+}
+
+test("dispatch_read of a comment on a project document keeps the server's own words on ISSUE_NOT_FOUND", async () => {
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: `dispatch://CORE/artifact/runbook/comment/${missingId}` },
+    refusedReads({ item: "ISSUE_NOT_FOUND" })
+  );
+
+  expect(error).toMatchObject({ code: "ISSUE_NOT_FOUND" });
+  expect(sentenceOf(error)).toBe("refused");
+});
+
+for (const [tool, args, kind, code] of [
+  ["dispatch_read", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_edit_comment", { comment: missingId, body: "x" }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_resolve_comment", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_delete_message", { message: missingId }, "message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `${tool} says that Dispatch holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+      expect(sentenceOf(error)).toBe(`refused; this Dispatch holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    "PROJECT_NOT_FOUND",
+    "ISSUE_NOT_FOUND",
+    kind === "comment" ? "MESSAGE_NOT_FOUND" : "COMMENT_NOT_FOUND",
+  ])(`${tool} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
   });
 }
 

@@ -2,25 +2,17 @@ import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-nati
 import type { RoleHost } from "../../src/native/host";
 import { openRoleMail, type SignedIn } from "../../src/native/role-links";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
+import { rightsTo } from "./rights";
 import { Timeline } from "./role-mail-runs/timeline";
 import { StandInRoleService, type Verb } from "./hub-service";
+
+export { rightsTo };
 
 export const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 export const REVIEWER = { role: "reviewer", project: "ACME" };
 export const TESTER = { role: "tester", project: "ACME" };
 
 const START_MS = 1_800_000_000_000;
-
-export function rightsTo(...projects: readonly string[]): CanonicalScope {
-  return {
-    scope: "named",
-    read_only: false,
-    approve_only: false,
-    projects,
-    binding_generation: 0,
-    on_behalf_of: "person:someone",
-  };
-}
 
 export class Bench {
   readonly clock = new Timeline(START_MS, 12);

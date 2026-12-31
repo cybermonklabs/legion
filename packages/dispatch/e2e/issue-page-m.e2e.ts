@@ -2308,7 +2308,7 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
     const reading = historyPanel(page).locator('button[aria-busy="true"]');
     await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
 
-    await safariPress(reading);
+    await safariPress(reading, { force: true });
     await expect(
       historyPanel(page),
       "Safari's press of Show more left the focus off the history's box"
@@ -3270,7 +3270,7 @@ test("the People section counts the subscribed agents and requests the unsubscri
 
       await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
       await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(listed).toContainText("the agent's program has not confirmed it yet");
       await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>

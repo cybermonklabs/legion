@@ -13,10 +13,11 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { controlBar } from "../../__tests__/chips-line";
+import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
@@ -678,6 +679,28 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   await screen.findByRole("row", { name: "#1 First" });
   expect(screen.queryByText("No priority has been written yet.")).toBeNull();
   expect(document.activeElement).toBe(tableNewPriority());
+});
+
+test("the first priority added from the empty page leaves the keyboard focus on More where the table's bar is narrower than 640 px", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const restore = layOutBar({ width: 342 });
+  try {
+    const view = page(EMPTY);
+    await screen.findByText(EMPTY_SAID);
+    const held = Promise.withResolvers<Priority>();
+    view.create.mockImplementation(() => held.promise);
+    await addFromEmptyPage(user, "First");
+    await landFirst(view, held);
+    const bar = controlBar(
+      "the priorities table",
+      screen.getByRole("region", { name: "Priorities" })
+    );
+    await waitFor(() => expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus());
+  } finally {
+    restore();
+    sizes.restore();
+  }
 });
 
 test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {

@@ -1279,7 +1279,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/deploys",
+          "path": "/api/v2/deploys",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1307,7 +1307,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/deploys?repo=acme/widgets",
+          "path": "/api/v2/deploys?limit=200&offset=0&repo=acme/widgets",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1921,7 +1921,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement/latest",
+          "path": "/api/v2/issues/DSP-1/handoffs?include=body&limit=1&phase=implement&sort=-version",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1947,7 +1947,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement",
+          "path": "/api/v2/issues/DSP-1/handoffs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1965,7 +1965,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}"
+            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}",
+            "phase": "implement"
           }
         }
       ],
@@ -2335,7 +2336,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/limits",
+          "path": "/api/v2/limit-set",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3781,7 +3782,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/results",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
