@@ -61,6 +61,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
@@ -236,7 +237,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(sharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}
@@ -320,6 +321,18 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -357,7 +370,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_fence_protocols",
 		"server_process_rank_lock_order",
+		"server_process_session_recording",
 		"events",
 		"event_horizon",
 		"event_recipients",
@@ -471,6 +486,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs_to",
 		"message_block_refs_from_node",
 		"comments_replies_to_block",
+		"comments_direct_session_created",
+		"comments_broadcast_position",
+		"comments_naming_no_node",
+		"comments_direct_roots",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -620,7 +639,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",
@@ -905,10 +924,30 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 		t.Fatalf("read hand-recorded version 8: %v", err)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
+	set, err := store.migrationSet()
+	if err != nil {
+		t.Fatalf("the store's migration set: %v", err)
+	}
+	store.migrations = slices.Clone(set)
+	marked := 0
+	for i := range store.migrations {
+		if store.migrations[i].Version == 8 {
+			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
+	}
+	if err := store.MigrateThrough(ctx, 9); err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
 	}
-	assertRecordsEveryVersion(t, store)
+	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
+		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
+	}
+	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
+		t.Errorf("recorded versions = %v, want %v", recorded, want)
+	}
 	var appliedAt time.Time
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read version 8 after migrate: %v", err)
@@ -979,7 +1018,18 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
+	databaseURL := copyOfTemplate(t, admin, template)
+	if withoutOwableIndexes {
+		checked, err := Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the copy of %s: %v", template, err)
+		}
+		func() {
+			defer checked.Pool.Close()
+			requireNoOwableIndexStands(t, checked, template)
+		}()
+	}
+	return storeWithPool(t, databaseURL, configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -1412,6 +1462,26 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range slices.Backward(migrations) {
+		if migration.Baseline != nil {
+			return migration
+		}
+	}
+	t.Fatal("the set holds no baseline")
+	return pgmigrate.Migration{}
+}
+
+func countBaselineRuns(store *Store) *int {
+	runs := new(int)
+	store.beforeBaseline = func(context.Context) error {
+		*runs++
+		return nil
+	}
+	return runs
+}
+
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
 // latestVersion) is a database Migrate has brought up to date.
 const latestVersion = math.MaxInt
@@ -1419,8 +1489,10 @@ const latestVersion = math.MaxInt
 type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
-	migrateHead func(t *testing.T, database *Store)
-	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
+	// head answers the template of latestVersion where the ladder does not build it.
+	head   func(t *testing.T) string
+	atEach func(t *testing.T, database *Store)
+	apply  func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
 	rungs map[int]*templateRung
@@ -1453,8 +1525,8 @@ var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, erro
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 })
 
-// migratedTemplates builds historical versions from the shipped migrations. For the current
-// version it uses Store.Migrate and builds the search indexes, as boot does.
+// migratedTemplates builds historical versions from the shipped migrations. The template of the
+// current version is the server's: every test process of the login copies the same one.
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
 		t.Helper()
@@ -1465,17 +1537,48 @@ var migratedTemplates = func() *templateLadder {
 		return migrations
 	})
 	ladder.useBaseline = true
-	ladder.migrateHead = func(t *testing.T, database *Store) {
+	ladder.head = func(t *testing.T) string {
 		t.Helper()
-		if err := database.Migrate(context.Background()); err != nil {
-			t.Fatalf("migrate the head template using the production baseline: %v", err)
+		var form strings.Builder
+		for _, index := range SearchIndexes() {
+			form.WriteString(index.Statement + "\n")
 		}
-		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
-			t.Fatalf("build the search indexes on the head template: %v", err)
-		}
+		return serverTemplate(t, "dispatch_store_v1_", form.String(), migrateHeadTemplate)
+	}
+	if withoutOwableIndexes {
+		ladder.atEach = dropOwableIndexesOfTemplate
 	}
 	return ladder
 }()
+
+// migrateHeadTemplate brings an empty database to the current version with Store.Migrate, whose
+// baseline supplies the old schema in one step, and builds the search indexes, as boot does.
+func migrateHeadTemplate(databaseURL string) error {
+	ctx := context.Background()
+	database, err := Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the head template: %w", err)
+	}
+	defer database.Pool.Close()
+	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
+	}
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the head template: %w", err)
+	}
+	return nil
+}
+
+func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+		t.Fatalf("the copy of %s: %v", template, err)
+	}
+}
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1485,7 +1588,9 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openTemplateCopy(t, admin, template)
+	store := openTemplateCopy(t, admin, template)
+	requireNoOwableIndexStands(t, store, template)
+	return store
 }
 
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
@@ -1515,6 +1620,9 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 func (l *templateLadder) template(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
+	if version == latestVersion && l.head != nil {
+		return l.head(t)
+	}
 	baseline := 0
 	if l.useBaseline && version != latestVersion {
 		for _, migration := range slices.Backward(l.migrations(t)) {
@@ -1537,11 +1645,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
 	l.rungs[version] = rung
 	var base *templateRung
-	if version != latestVersion || l.migrateHead == nil {
-		for _, other := range l.rungs {
-			if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
-				base = other
-			}
+	for _, other := range l.rungs {
+		if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
+			base = other
 		}
 	}
 	l.mu.Unlock()
@@ -1581,9 +1687,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	if l.migrateHead != nil && rung.version == latestVersion {
-		l.migrateHead(t, database)
-	} else if base == nil && useBaseline {
+	if base == nil && useBaseline {
 		migrations := l.migrations(t)
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
@@ -1604,6 +1708,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+	}
+	if l.atEach != nil {
+		l.atEach(t, database)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
@@ -1641,6 +1748,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 

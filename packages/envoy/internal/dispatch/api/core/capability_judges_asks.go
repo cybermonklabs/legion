@@ -3,8 +3,6 @@ package core
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
@@ -27,14 +25,12 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if _, err := IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := askroutes.RefuseNewAsk(input, step.MemberSent("question")); err != nil {
+	ask, err := askroutes.NewAskOf(input, step.MemberSent("question"))
+	if err != nil {
 		return nil, err
 	}
 	if input.AskedOf != nil {
 		if _, err := AllowedProjectLogin(ctx, q, *input.AskedOf, func() (string, error) {
-			if access.HidesTarget(ctx, step.Path.PathValue("id"), step.Path.PathValue("key")) {
-				return "", nil
-			}
 			return s.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
 		}); err != nil {
 			return nil, err
@@ -46,7 +42,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, own, input.Anchor, false)
 	}
-	_, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
-		threads.PeopleIn(lineending.ToLF(input.Question), s.Deps.Origins), nil)
+	_, err = VisiblePersonMentions(ctx, q, threads.Write{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
+		threads.PeopleIn(ask.Question, s.Deps.Origins), nil)
 	return nil, err
 }

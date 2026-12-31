@@ -6,6 +6,9 @@ import (
 	"context"
 	"net/http"
 
+	pgx "github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -13,16 +16,6 @@ import (
 // names has a package of its own.
 
 const ClosureSettingsForTest = closureSettings
-
-const CodeAskHoldsStateForTest = codeAskHoldsState
-
-const CodeInvalidPointerForTest = codeInvalidPointer
-
-const CodeNotProposedForTest = codeNotProposed
-
-const CodeSettleNotPermittedForTest = codeSettleNotPermitted
-
-const CodeStateNotWritableForTest = codeStateNotWritable
 
 var CommentEndsTheCutForTest = commentEndsTheCut
 
@@ -113,13 +106,41 @@ func NewMemberPanicForTest(f MemberPanicFieldsForTest) *memberPanic {
 	return &memberPanic{path: f.Path, value: f.Value}
 }
 
+func NewNodeSnapshotForTest(f NodeSnapshotFieldsForTest) *nodeSnapshot {
+	return &nodeSnapshot{
+		state: f.State, text: f.Text, underKind: f.UnderKind, underID: f.UnderID, place: f.Place, revision: f.Revision,
+		author: f.Author, fields: f.Fields, serves: f.Serves, informedBy: f.InformedBy,
+	}
+}
+
 var NoCheckGapForTest = noCheckGap
+
+func NodeActForTest(was *NodeSnapshotFieldsForTest, now NodeSnapshotFieldsForTest, writer model.Actor) string {
+	var before *nodeSnapshot
+	if was != nil {
+		before = NewNodeSnapshotForTest(*was)
+	}
+	return nodeAct(before, *NewNodeSnapshotForTest(now), writer)
+}
+
+type NodeSnapshotFieldsForTest struct {
+	Author                                           model.Actor
+	Fields                                           map[string]string
+	Place, Revision, State, Text, UnderID, UnderKind string
+	Serves, InformedBy                               []string
+}
+
+func QueueNodeStateChangedForTest(v *server, ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
+	return v.queueNodeStateChanged(ctx, tx, writer, issue, kind, id, previous)
+}
 
 var ReadLensesForTest = readLenses
 
 const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
 
 type ReferenceReadsQueryForTest = referenceReadsQuery
+
+type ReferencedByCountV2ForTest = referencedByCountV2
 
 var ReferencesQueryForForTest = referencesQueryFor
 

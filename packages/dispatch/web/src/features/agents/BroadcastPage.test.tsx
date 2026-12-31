@@ -325,6 +325,26 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
   }
 });
 
+test("a recipient that took the message as its turn is offered no retry once its attempt failed", async () => {
+  const taken = attempt({
+    accepted_as: "user_turn",
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    envelope_id: null,
+    error: "listener closed",
+    state: "failed",
+  });
+  const page = renderBroadcast(broadcast([taken]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(row.textContent).toContain("Failed: listener closed");
+    expect(within(row).queryByText(/deliver it twice/)).not.toBeInTheDocument();
+    expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test.each([
   ["Retry", "steer", "failed"],
   ["Use BTW instead", "steer", "failed"],

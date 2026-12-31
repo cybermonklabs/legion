@@ -461,7 +461,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
+		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
@@ -567,11 +568,11 @@ func Caller(t *testing.T, name string) api.Account {
 
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
-// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
 func WithJobAccounts(entries string) ProviderOption {
 	return func(c *providerConfig) { c.jobAccounts = entries }
 }
 
+// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
 const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
 	" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
 	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +

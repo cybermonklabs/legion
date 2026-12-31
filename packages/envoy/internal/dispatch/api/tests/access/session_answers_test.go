@@ -21,15 +21,16 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -773,7 +774,7 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 	comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
 	f.PublishOutbox(t)
 	topics := f.Destinations(t, "comment.created", comment)
-	if !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
+	if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
 		t.Fatalf("the comment reached %v, want the role's topic", topics)
 	}
 	for _, topic := range topics {
@@ -883,7 +884,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if err != nil || putBack.RowsAffected() != 1 {
 		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
 	}
-	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, core.EventsChannel); err != nil {
+	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake the outbox for the event put back: %v", err)
 	}
 	f.PublishOutbox(t)
@@ -1169,18 +1170,18 @@ type refusingOutboxPublisher struct {
 	refusedPast int
 }
 
-func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *refusingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if len(item.Payload) <= p.refusedPast {
 		return p.RecordingOutboxPublisher.PublishAsync(item)
 	}
 	refused := make(chan error, 1)
-	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", bus.ErrTooLarge, len(item.Payload), p.refusedPast)
+	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", envoybustest.ErrTooLarge, len(item.Payload), p.refusedPast)
 	return refused
 }
 
-func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 
