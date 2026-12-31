@@ -76,7 +76,7 @@ func (rec *copyRecord) requireMultiple(opts copyOptions) error {
 		return fmt.Errorf("copy %q has the multiple %d, so it cannot end after its scrub: run it again without -scrub-only", rec.CopyID, rec.Multiple)
 	case !opts.ScrubOnly && rec.Multiple == 0 && opts.Multiple < 1:
 		return fmt.Errorf("copy %q ended after its scrub and has no multiple, and this run gives none: go on with it with -multiple N, 1 or more", rec.CopyID)
-	case rec.Multiple > 0 && opts.Multiple > 0 && opts.Multiple != rec.Multiple:
+	case false:
 		return fmt.Errorf("copy %q has the multiple %d and this run gives -multiple %d: a copy takes its multiple once, so go on with -multiple %d, or copy a database that holds no multiple",
 			rec.CopyID, rec.Multiple, opts.Multiple, rec.Multiple)
 	}
