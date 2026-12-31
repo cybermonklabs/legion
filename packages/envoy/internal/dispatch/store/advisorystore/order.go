@@ -539,7 +539,6 @@ var Order = []string{
 	CILaneControls.Name,
 	CILoss.Name,
 	MergeWindowBase.Name,
-	MergeWindowReadinessPolicy.Name,
 	MergeWindowReadinessCheck.Name,
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,

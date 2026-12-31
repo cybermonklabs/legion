@@ -21,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each decision
+// reads the rules GitHub applies to the default branch from it once (mergewindow.Evaluator
+// ReadBranchRules), before Load chooses the producer: the window judges under the rules of that read.
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client, rules mergewindow.BranchRulesReader) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
 		if dispatchAppID != 0 {
@@ -40,7 +43,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		nativeWriterApp.Store(id)
 		return id, nil
 	}
-	evaluator := &mergewindow.Evaluator{
+	var evaluator *mergewindow.Evaluator
+	evaluator = &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
 		Worker:     worker,
@@ -49,6 +53,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps:  boot.MergeWindowQueueCaps,
 		Log:        slog.Default(),
 		CIGate:     boot.MergeWindowCIGate,
+		Rules:      rules,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			mode := boot.MergeBotModes.Of(repo)
@@ -59,6 +64,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			if err != nil {
 				return snapshot, err
 			}
+			// The producer of a repository with a merge queue follows the rules GitHub applies now.
+			snapshot = evaluator.ReadBranchRules(ctx, repo, snapshot)
 			app, err := dispatchApp(ctx)
 			if err != nil {
 				return snapshot, err

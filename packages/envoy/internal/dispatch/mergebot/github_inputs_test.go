@@ -583,7 +583,7 @@ func TestLandingWaitsWhenGitHubEvidenceIsReplacedAtSend(t *testing.T) {
 			pr.GitHubReadiness = replaced
 			reread, rules := *replaced, *replaced.Rules
 			at := time.Now().UTC()
-			reread.ReadAt, rules.ReadAt, rules.PolicyAt = at, at, at
+			reread.ReadAt, rules.ReadAt = at, at
 			reread.Rules = &rules
 			if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
 				where repo=$1 and number=1`, stagingRepo, &reread); err != nil || tag.RowsAffected() != 1 {

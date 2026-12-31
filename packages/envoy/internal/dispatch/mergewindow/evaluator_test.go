@@ -1581,8 +1581,10 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	}
 }
 
+// replica is another process's evaluator of e's repositories. It reads the rules GitHub applies from
+// the same GitHub, as each process's decision passes do.
 func replica(e *mergewindow.Evaluator) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build, FactWait: e.FactWait}
+	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build, FactWait: e.FactWait, Rules: e.Rules}
 }
 
 func TestCompleteSnapshotCannotHideStaleSuccess(t *testing.T) {

@@ -140,6 +140,14 @@ type Bot struct {
 	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
 	BuildTester      *BuildTester
 	NewStagingTester string
+	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
+	// once per step before it starts a staging, and again before each post and each merge of a
+	// landing, and acts only where they are the rules the window judged under (Version); where Rules
+	// is nil the judged rules answer.
+	Rules mergewindow.BranchRulesReader
+
+	rulesRead    map[string]*stepRules
+	rulesNoticed map[string]string
 
 	stagingLogs stagingLogState
 

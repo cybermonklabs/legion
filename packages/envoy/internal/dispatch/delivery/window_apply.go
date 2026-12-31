@@ -73,14 +73,12 @@ type windowSource struct {
 	owes            string
 	number          int
 	readinessStatus *windowReadinessStatus
-	readinessPolicy *windowReadinessPolicy
+	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
+	wakes []string
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
-	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
-		return windowSource{}, nil
-	}
 	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
@@ -111,6 +109,12 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		}
 		return windowSource{repo: repo, readinessStatus: &s}, nil
 	}
+	if payload["kind"] == "ruleset" {
+		if !readinessTopic {
+			return windowSource{}, nil
+		}
+		return windowRulesetSource(repos, envelope.Topic, payload), nil
+	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
@@ -132,9 +136,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !ok {
 			return windowSource{}, nil
 		}
-		if body.Event == "repository_ruleset" && payload["kind"] == "policy" {
-			return windowPayloadSource(repos, payload, fields), nil
-		}
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
@@ -146,7 +147,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{repo: repo, owes: windowRepairMarker, number: number}, nil
 	}
 	var p map[string]string
-	var policy *windowReadinessPolicy
 	switch body.Event {
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
@@ -166,22 +166,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPushFields(event)
-	case "repository_ruleset":
-		var event struct {
-			Action     string `json:"action"`
-			Repository struct {
-				FullName string `json:"full_name"`
-			} `json:"repository"`
-			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
-		}
-		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
-			return malformed(errors.New("a ruleset delivery names no ruleset"))
-		}
-		if event.Ruleset.Target != "branch" {
-			return windowSource{}, nil
-		}
-		p = map[string]string{"kind": "policy", "repo": event.Repository.FullName, "action": event.Action}
-		policy = &windowReadinessPolicy{Action: event.Action, BranchRulesetSnapshot: event.Ruleset}
 	default:
 		return windowPayloadSource(repos, payload, fields), nil
 	}
@@ -189,7 +173,40 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if !ok {
 		return windowSource{}, nil
 	}
-	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+	return windowSource{repo: repo, p: p}, nil
+}
+
+// windowRulesetSource is the wake-up of a ruleset delivery (contracts.GithubReadinessEnvelope): each
+// window repository that the changed ruleset can reach, the repository it names, or each of the
+// organization's. The delivery carries no rules: each decision it starts reads them from GitHub
+// (mergewindow.Evaluator.Rules), so a lost delivery only delays a decision.
+func windowRulesetSource(repos []string, topic string, payload map[string]string) windowSource {
+	var wakes []string
+	// The payload names the repository; the subject must be that repository's. Two repositories
+	// whose names differ only where the subject's segment sanitizes them (acme/a.b, acme/a_b) share
+	// a subject, so the subject alone cannot choose between them.
+	if repo, ok := windowRepoOf(repos, payload["repo"]); ok && windowSubjectNames(topic, repo) {
+		wakes = []string{repo}
+	} else if org := payload["org"]; org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
+		for _, repo := range repos {
+			if owner, _, ok := strings.Cut(repo, "/"); ok && strings.EqualFold(owner, org) {
+				wakes = append(wakes, repo)
+			}
+		}
+	}
+	if len(wakes) == 0 {
+		return windowSource{}
+	}
+	// Each delivery records the positions of its repositories in one order, so two wake-ups of
+	// one organization never wait on each other's positions.
+	slices.Sort(wakes)
+	return windowSource{repo: wakes[0], p: map[string]string{"kind": "ruleset"}, wakes: wakes}
+}
+
+// windowSubjectNames reports whether subject is a GitHub subject of repo (owner/name).
+func windowSubjectNames(subject, repo string) bool {
+	_, _, ok := windowSubjectOf([]string{repo}, subject)
+	return ok
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -203,7 +220,7 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 	return windowSource{repo: repo, p: payload, fields: fields}
 }
 
-var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true, "policy": true}
+var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true}
 
 func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
@@ -357,6 +374,18 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	return applyWindowSource(ctx, in.pool, in.windowCI, in.windowLog(), source, queueAt)
 }
 
+// ApplyWindowEnvelope applies envelope to the merge window's record of repos as the intake applies a
+// delivery it took from the bus (Intake.applyWindow), with no CI record and no GitHub reads: a
+// test's delivery of an event whose record needs neither, such as a ruleset's wake-up.
+func ApplyWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, envelope contracts.Envelope) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return fmt.Errorf("%w: %w", errWindowMalformed, err)
+	}
+	in := &Intake{pool: pool, windowRepos: repos}
+	return in.applyWindow(ctx, &envelope, flatPayload(fields), fields)
+}
+
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
 	if source.p["kind"] != "pr" || github == nil {
 		return nil
@@ -420,8 +449,14 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 		}
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
-	if err := recordWindowPosition(ctx, tx, source.repo); err != nil {
-		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+	positions := source.wakes
+	if len(positions) == 0 {
+		positions = []string{source.repo}
+	}
+	for _, repo := range positions {
+		if err := recordWindowPosition(ctx, tx, repo); err != nil {
+			return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -430,7 +465,43 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 }
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, source windowSource, queueAt *time.Time) error {
-	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
+	if len(source.wakes) > 0 {
+		// A ruleset change can change what each pull request's GitHub facts answer: a review
+		// decision or the runs a read kept answer the rules read with them. So the change drops the
+		// rules each observation was read under and GitHub's review decision, which no reader then
+		// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
+		// owes the task a new answer), and owes a readiness read of each pull request of the woken
+		// repositories, one with no observation yet too: the read stores facts only under rules
+		// read after this invalidation, and after the settle margin past it
+		// (storeReadinessSubject). Rows lock in key order, as every other writer of them takes
+		// them, facts rows first.
+		if _, err := tx.Exec(ctx, `with owed as (
+				select repo, number from pull_request_window_facts
+				where repo = any($3::text[])
+				order by repo, number for update),
+			invalidated as (
+				update pull_request_window_facts f
+				set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
+					github_readiness_invalidated_at = clock_timestamp()
+				from owed where f.repo = owed.repo and f.number = owed.number)
+			select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`,
+			MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
+			return err
+		}
+		// The repository's own fence holds the wake for a pull request with no facts row yet, whose
+		// first read may have begun before it, and times the settle margin. The rules recorded on
+		// the repository's row are unread until a read of them after the margin
+		// (mergewindow.recordBranchRules): until then the intake journals each status, not only
+		// those of the checks the old rules required.
+		_, err := tx.Exec(ctx, `with fenced as (
+				insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
+				select repo, 0, clock_timestamp(), '{}'::jsonb from unnest($1::text[]) repo
+				on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at))
+			update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
+			source.wakes)
+		return err
+	}
+	if source.owes != "" || source.readinessStatus != nil {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
 		}

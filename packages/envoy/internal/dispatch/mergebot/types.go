@@ -362,6 +362,12 @@ type Staging struct {
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
+
+	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
+	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
+	// it to be the current judgment: a bot that holds an older one starts no group that a later
+	// judgment, judged under other rules, chose.
+	HeldJudgement int64 `json:"-"`
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

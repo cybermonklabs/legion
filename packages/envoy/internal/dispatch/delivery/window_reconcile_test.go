@@ -106,6 +106,7 @@ type windowTestGitHub struct {
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
+	rulesRefused         bool
 	readinessReviewNode  map[string]any
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -127,7 +128,6 @@ type windowTestGitHub struct {
 	queueRateLimited     bool
 	restRateLimited      bool
 	limitedInstallation  int64
-	limitRules           bool
 	restRefused          bool
 	restForbidden        bool
 	restRead             map[string]int
@@ -289,7 +289,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		var errs []any
-		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
+		if state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation"}}})
@@ -452,23 +452,20 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
-		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		rules, refused := state.readinessBranchRules, state.rulesRefused
 		state.mu.Unlock()
+		if refused {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "the rules read was refused"})
+			return
+		}
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
 			return
 		}
 		if ruleTime != nil {
 			ruleTime(branch)
-		}
-		if limited {
-			w.Header().Set("X-RateLimit-Remaining", "0")
-			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
-			w.WriteHeader(http.StatusForbidden)
-			mustEncode(t, w, map[string]any{"message": "API rate limit exceeded for installation"})
-			return
 		}
 		if etag != "" {
 			w.Header().Set("ETag", etag)
@@ -693,8 +690,13 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 		t.Fatalf("notification = %v, %v; want one on %s", notification, err, mergewindow.MergeWindowChannel)
 	}
 	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
-	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || read.Repository.BaseSHA != "base" {
-		t.Fatalf("the repository after the pass = %+v, %v; want base and the required CodeQL and ci-ok", read.Repository, err)
+	if err != nil || read.Repository == nil || read.Repository.BaseSHA != "base" || len(read.Repository.RequiredChecks) != 0 {
+		t.Fatalf("the repository after the pass = %+v, %v; want base, and no rules: the pass reads none", read.Repository, err)
+	}
+	// Each decision reads the rules GitHub applies now.
+	rules, err := r.branchRules().ReadBranchRules(t.Context(), "acme/widgets", "main")
+	if err != nil || !slices.Equal(rules.Required, []string{"CodeQL", "ci-ok"}) {
+		t.Fatalf("the rules a decision reads = %+v, %v; want the required CodeQL and ci-ok", rules, err)
 	}
 }
 
@@ -874,18 +876,18 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		rules bool
 		scope string
 	}{
-		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
-		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
+		// The pass reads no rules: each decision reads them, and a limit there waits that
+		// decision alone (mergewindow's ReadBranchRules).
+		{"a GraphQL limit at the queue read", "graphql:installation:1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
 			onInstallationTwo(t, r, fake)
 			fake.mu.Lock()
-			fake.limitedInstallation, fake.limitRules = 1, row.rules
+			fake.limitedInstallation = 1
 			fake.mu.Unlock()
 
 			err := r.Pass(t.Context())
@@ -903,8 +905,8 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
-				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
+			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" {
+				t.Fatalf("acme/other's queue read = %+v, want main at base", other.Repository)
 			}
 			if len(other.PullRequests) != 1 || other.PullRequests[0].Head.Number != 7 || other.PullRequests[0].Facts == nil {
 				t.Fatalf("acme/other's pull requests = %+v, want #7 with its ordinary head facts", other.PullRequests)
@@ -1065,7 +1067,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	fake.spelling = "acme/widgets"
-	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
 	fake.pulls = append(fake.pulls, windowTestPull(11, "main"))
 	fake.rest[11] = map[string]any{
@@ -1077,7 +1078,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	const message = "dispatch: merge window reconcile pass"
-	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
 	want := [][]githubapp.RequestCount{
 		{
@@ -1085,12 +1085,10 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
 			{Endpoint: pull + "/commits", Repository: repo, Installation: "1", Answer: 200, Count: 1},
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: "POST /app/installations/{installation}/access_tokens", Repository: repo, Installation: "1", Answer: 201, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 		{
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 	}
@@ -1483,32 +1481,40 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
 		}
 	}
-	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
+	if recorded.Repository == nil || len(recorded.Repository.RequiredChecks) != 0 || recorded.Repository.Rules.Read {
+		t.Fatalf("the repository = %+v; the pass reads no rules, so it records them unread", recorded.Repository)
 	}
 	var closed *string
 	if err := pool.QueryRow(ctx, `select closed_head from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
 		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("revalidate unchanged branch rules: %v", err)
+		t.Fatalf("a second pass: %v", err)
 	}
-	if len(ruleResponses) != 2 {
-		t.Fatalf("branch rules got %d responses in two complete passes, want 2", len(ruleResponses))
+	if len(ruleResponses) != 0 {
+		t.Fatalf("two passes read the branch rules %d times, want none: each decision reads them", len(ruleResponses))
 	}
-	if first, second := <-ruleResponses, <-ruleResponses; first != http.StatusOK || second != http.StatusNotModified {
-		t.Fatalf("unchanged rules used response codes %d, %d; want 200, 304", first, second)
-	}
-	reread, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
-	}
-	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
-	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
-		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
-	}
-	if reread.Repository.Reviews.Approvals != 1 || !reread.Repository.Reviews.CodeOwners {
-		t.Fatalf("not modified rules lost captured review parameters: %+v", reread.Repository.Reviews)
+	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true, MergeMethods: []string{"squash"}}
+	var version string
+	for i, want := range []int{http.StatusOK, http.StatusNotModified} {
+		got, err := r.branchRules().ReadBranchRules(ctx, "cybermonklabs/legion", "main")
+		if err != nil || !slices.Equal(got.Required, []string{"CodeQL", "ci-ok", "pr-title"}) {
+			t.Fatalf("read %d of the captured rules = %+v, %v; want the required CodeQL, ci-ok and pr-title", i+1, got, err)
+		}
+		if status := <-ruleResponses; status != want {
+			t.Fatalf("read %d of unchanged rules got %d, want %d", i+1, status, want)
+		}
+		if got.Checks.Version == "" || version != "" && got.Checks.Version != version {
+			t.Fatalf("read %d gave version %q, want the first read's %q", i+1, got.Checks.Version, version)
+		}
+		version = got.Checks.Version
+		got.Checks.Version = ""
+		if !reflect.DeepEqual(got.Checks, wantRules) {
+			t.Fatalf("read %d gave branch rules %+v; want %+v", i+1, got.Checks, wantRules)
+		}
+		if got.Reviews.Approvals != 1 || !got.Reviews.CodeOwners {
+			t.Fatalf("read %d lost the captured review parameters: %+v", i+1, got.Reviews)
+		}
 	}
 }
 
@@ -1556,8 +1562,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got.required, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.Required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.Required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -1584,7 +1590,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other := newFakeGitHub(t)
 	other.installID = fake.installID + 1
 	other.handle(rulePath, serveRules)
-	r.github = other.newTestClient()
+	r.branchRules().github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
 }
 
