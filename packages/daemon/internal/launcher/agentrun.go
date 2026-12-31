@@ -19,6 +19,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
@@ -681,6 +683,10 @@ func (m *manager) agentSettings(
 			if err := claudelaunch.CheckModelKeyCommand(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
 				return agentrun.Settings{}, nil, err
 			}
+			// Codex reads the role's text itself, so it gets the file as the start brought it.
+			if err := writeAgain(roleText, command.Files[filepath.Base(roleText)]); err != nil {
+				return agentrun.Settings{}, nil, fmt.Errorf("write the text of the role again: %w", err)
+			}
 		}
 		program = prepared
 	case shimwire.AgentProgramOhMyPi:
@@ -698,6 +704,19 @@ func (m *manager) agentSettings(
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
 	}
 	return settings, program, err
+}
+
+// writeAgain writes a file of the start in place of whatever a command of the role left at its path.
+func writeAgain(path, content string) error {
+	if err := rolefile.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(content)
+	return errors.Join(err, file.Close())
 }
 
 func (m *manager) agentLog() *slog.Logger {

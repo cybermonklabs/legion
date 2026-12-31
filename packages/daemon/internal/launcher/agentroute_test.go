@@ -323,11 +323,24 @@ func TestTheModelKeyCommandCannotChangeTheTextOfTheRole(t *testing.T) {
 				t.Fatalf("UNKNOWN: the command did not replace the file: %v", err)
 			}
 			metaOfTheConversation(t, seen)
+			text := order.Files[filepath.Base(order.Agent.RoleTextFile)]
+			if order.Agent.Program == shimwire.AgentProgramCodex {
+				// Codex gets the path of the file and reads it at its start.
+				read, err := os.ReadFile(order.Agent.RoleTextFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(read) != text {
+					t.Errorf("the file that Codex reads holds %q, want the role's text %q", read, text)
+				}
+				a.conn.stop(generation)
+				return
+			}
 			messages, err := os.ReadFile(filepath.Join(seen, "messages"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := json.Marshal(order.Files[filepath.Base(order.Agent.RoleTextFile)])
+			want, err := json.Marshal(text)
 			if err != nil {
 				t.Fatal(err)
 			}
