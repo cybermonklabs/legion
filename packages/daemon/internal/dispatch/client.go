@@ -225,7 +225,18 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 
 func (c *HTTPClient) issueRowWithPath(ctx context.Context, key string) (Issue, string, error) {
 	var response issueResponse
-	path, err := c.readIssue(ctx, key, &response)
+	escaped := url.PathEscape(key)
+	path := issueReads[0].path(escaped)
+	err := c.request(ctx, http.MethodGet, path, nil, &response)
+	for _, next := range issueReads[1:] {
+		if !issueReadNotServed(err) {
+			break
+		}
+		nextPath := next.path(escaped)
+		c.log.Warn(issueRowFallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
+		path = nextPath
+		err = c.request(ctx, http.MethodGet, path, nil, &response)
+	}
 	if err != nil {
 		return Issue{}, "", err
 	}
@@ -241,21 +252,6 @@ func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue
 }
 
 const issueRowFallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
-
-func (c *HTTPClient) readIssue(ctx context.Context, key string, into any) (string, error) {
-	escaped := url.PathEscape(key)
-	path := issueReads[0].path(escaped)
-	for _, next := range issueReads[1:] {
-		err := c.request(ctx, http.MethodGet, path, nil, into)
-		if !issueReadNotServed(err) {
-			return path, err
-		}
-		nextPath := next.path(escaped)
-		c.log.Warn(issueRowFallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
-		path = nextPath
-	}
-	return path, c.request(ctx, http.MethodGet, path, nil, into)
-}
 
 type issueRead struct{ route, query string }
 
@@ -1048,7 +1044,7 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 }
 
 func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
+	payload, err := c.callWithHeaders(ctx, client, method, path, key, body, into != nil, nil)
 	if err != nil {
 		return err
 	}
@@ -1063,10 +1059,6 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 		return failure
 	}
 	return nil
-}
-
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
-	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
 }
 
 func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {

@@ -2,7 +2,7 @@
 
 Run `CHECK_STATES_E2E_CASES=ci-from-events bash scripts/e2e/check-states.sh`.
 
-The check states settler, both results routes and the daemon's read of an issue's results take a CI job's result only from Dispatch's CI record, which only its CI intake writes, from the CI lane described below, and never from GitHub (case group `ci-from-events`):
+The check states settler and both results routes take a CI job's result only from Dispatch's CI record, which only its CI intake writes, from the CI lane described below, and never from GitHub (case group `ci-from-events`):
 a terminal failure delivered whole reaches the lane and is published no, and both results routes read it failed, with no read of the head from GitHub;
 a run whose suite and workflow run arrive later reads unread until they do, and the suite's fact, as the delivery's copy or the CI repair's answer on the lane, marks the head's states owed, so the pass follows;
 a head no CI event reached is published unknown for `read_failed`, never yes, and the routes say the record holds no row of the head;

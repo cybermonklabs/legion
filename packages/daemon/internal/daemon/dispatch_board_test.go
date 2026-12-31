@@ -37,7 +37,7 @@ type liveDispatch struct {
 	mu                sync.Mutex
 	issues            map[string]liveDispatchIssue
 	posted            []liveDispatchWrite
-	handoffs          map[string]map[string]any
+	handoffVersions   map[string]int
 	reportReceipts    map[string]report.Receipt
 	latestReports     map[string]string
 	reportKeys        map[string]report.Receipt
@@ -271,7 +271,7 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
+	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
@@ -359,20 +359,6 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 		payload["changed"] = changed
 	}
 	b.keepEvent(key, seq, "issue.updated", actor, payload)
-}
-
-func (b *liveDispatch) keepHandoff(key, word, idempotencyKey string) map[string]any {
-	version := 1
-	for _, held := range b.handoffs {
-		if held["issue_key"] == key && held["phase"] == word {
-			version++
-		}
-	}
-	record := map[string]any{
-		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
-	}
-	b.handoffs[idempotencyKey] = record
-	return record
 }
 
 func (b *liveDispatch) logEvents(key string, events ...json.RawMessage) {
@@ -658,9 +644,9 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 		Launch: input.Launch, Session: input.Session, Status: report.Accepted, Facts: input.Facts}
 	role, _ := b.steps[run]["role"].(string)
 	if word := report.HandoffPhase(role); input.Body != "" && word != "" {
-		handoff := b.keepHandoff(issue, word, key)
-		receipt.HandoffID, _ = handoff["id"].(string)
-		receipt.HandoffVersion, _ = handoff["version"].(int)
+		b.handoffVersions[issue+"/"+word]++
+		receipt.HandoffID = fmt.Sprintf("00000000-0000-4000-8000-%012d", ordinal)
+		receipt.HandoffVersion = b.handoffVersions[issue+"/"+word]
 	}
 	b.reportReceipts[receipt.ID] = receipt
 	b.latestReports[runPath] = receipt.ID

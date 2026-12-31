@@ -19,7 +19,6 @@ type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
-	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
@@ -295,13 +294,6 @@ type PassStands struct {
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`
 	Commit   string              `json:"commit,omitempty"`
-	Deploy   *CheckDeploy        `json:"deploy,omitempty"`
-}
-
-type CheckDeploy struct {
-	Program    string    `json:"program"`
-	Commit     string    `json:"commit"`
-	DeployedAt time.Time `json:"deployed_at"`
 }
 
 type PassStandsSubject struct {
