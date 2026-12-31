@@ -1584,7 +1584,6 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	}
 	var scan missedStopScan
 	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
-		q.oweWaitingNotices(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision}, scan.waiting)
 		return false, err
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
