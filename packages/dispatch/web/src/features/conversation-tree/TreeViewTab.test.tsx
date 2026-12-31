@@ -1,9 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as assemble from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
@@ -22,7 +23,7 @@ const VIEWS: readonly TreeViewName[] = ["spec", "verification", "decisions"];
 
 test("a hidden view draws nothing when the tree changes, the tree is assembled once for all views, and a view is up to date and in its place the moment it is shown", async () => {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const seed = (nodes: readonly ConversationNode[]) =>
@@ -134,7 +135,7 @@ function drawSpec(nodes: readonly ConversationNode[] | undefined): FailingTree {
     if (refused) throw new Error("the tree read failed");
     return conversationPage(nodes ?? viewNodes());
   }) as never);
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
     },

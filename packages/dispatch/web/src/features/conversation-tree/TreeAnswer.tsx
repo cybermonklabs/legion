@@ -58,6 +58,7 @@ export function TreeAnswer({
     if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
       return;
     }
+    if (event.target.closest('[aria-modal="true"]') !== null) return;
     event.preventDefault();
     event.stopPropagation();
     onClose();
