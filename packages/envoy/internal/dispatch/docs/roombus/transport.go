@@ -8,8 +8,12 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 )
 
-// SealWindow bounds clock skew on a room message, so replay records must last twice as long.
-const SealWindow = envoybus.RoomSealWindow
+// SealWindow bounds the clock skew of a room message in either direction, so a copy of one still
+// opens for up to ReplayWindow after the first, and a record that refuses copies lasts that long.
+const (
+	SealWindow   = envoybus.RoomSealWindow
+	ReplayWindow = 2 * SealWindow
+)
 
 // Transport carries room messages. Over, None and Unreachable make one, and each of its methods acts
 // as the method of envoybus.Rooms with that name.

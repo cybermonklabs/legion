@@ -287,7 +287,7 @@ const outageRoom = "00000000-0000-0000-0000-000000000008"
 
 func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
 
-func (h *outageRelayHost) roomsWithReaders() []string {
+func (h *outageRelayHost) openRooms() []string {
 	if h.readers.Load() {
 		return []string{outageRoom}
 	}
@@ -341,6 +341,14 @@ func TestOnlyPostgresAwarenessMarksStartOutageResponses(t *testing.T) {
 			service.AwarenessHeard(context.Background(), outageRoom, payload)
 			require([]string{"bus"}, "after a marked bus message")
 			postgres := newRoomSync(service).awareness
+			for _, unreadable := range []string{
+				`{"r":"` + outageRoom + `","q":true,"o":true}`,
+				`{"s":"another-process","r":"` + outageRoom + `","o":true,"d":"not base64"}`,
+				`{"s":"another-process","r":"` + outageRoom + `","o":true,"d":"/w=="}`,
+			} {
+				postgres(context.Background(), unreadable)
+				require([]string{"bus"}, "after the unreadable marked Postgres message "+unreadable)
+			}
 			postgres(context.Background(), string(payload))
 			require([]string{"bus", "postgres"}, "after the same marked message arrived on Postgres")
 			now.Advance(25*time.Second - time.Nanosecond)
