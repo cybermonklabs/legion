@@ -818,11 +818,19 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); verdict.action != framePass {
 				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
 			}
-			for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
-				relays.repositories, relays.delivery = repositories, &sessionDelivery{}
-				relays.delivery.admissions.admit("ses_test", []string{project})
-				if _, verdict, err := relays.resolveCICopy(ctx, run, "stream", msg); err != nil || (verdict.action == framePass) != reads {
-					t.Fatalf("a session of project %s has the copy judged %+v err=%v, want resolved=%t", project, verdict, err, reads)
+			relays.repositories, relays.delivery = repositories, &sessionDelivery{}
+			relays.entries = &storedEntries{reading: true, through: storedMessagePlace{streamID: "notifications", seq: 7}}
+			for _, place := range []struct {
+				storedMessagePlace
+				ends bool
+			}{{storedMessagePlace{"notifications", 7}, true}, {storedMessagePlace{"notifications", 8}, false}, {storedMessagePlace{"copies", 7}, false}} {
+				msg.StreamSeq = place.seq
+				for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
+					relays.delivery.admissions.admitUnstored("ses_test", []string{project})()
+					if _, verdict, err := relays.resolveCICopy(ctx, run, place.streamID, msg); (verdict.action == framePass) != reads || (err == nil) != (reads || place.ends) {
+						t.Errorf("a session of project %s has the copy referenced at %+v judged %+v err=%v, want resolved=%t, and otherwise ended: %t",
+							project, place.storedMessagePlace, verdict, err, reads, place.ends)
+					}
 				}
 			}
 		})
