@@ -1658,12 +1658,30 @@ _GOING_BAR_TARGETS = {
         ],
         "specs": ["e2e/going-history.e2e.ts"],
     },
+    "e2e_going_new_issue": {
+        "projects": [
+            "chromium",
+            "iphone",
+        ],
+        "specs": ["e2e/going-new-issue.e2e.ts"],
+    },
+    "e2e_going_page_context": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-page-context.e2e.ts"],
+    },
     "e2e_going_page_parts": {
         "projects": [
             "chromium",
             "iphone",
         ],
         "specs": ["e2e/going-page-parts.e2e.ts"],
+    },
+    "e2e_going_plan_edits": {
+        "projects": [
+            "chromium",
+            "iphone",
+        ],
+        "specs": ["e2e/going-plan-edits.e2e.ts"],
     },
     "e2e_going_plan_split": {
         "projects": ["chromium"],

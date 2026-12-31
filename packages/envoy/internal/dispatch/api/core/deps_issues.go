@@ -5,11 +5,11 @@ import (
 )
 
 type IssuesDeps struct {
-	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
-	// from the words a person typed when those words match nothing it found
-	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
-	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
-	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
+	// NewIssueLabel and NewIssueSession configure the issue that the command bar files from its
+	// line File as a new issue (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue;
+	// cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is
+	// an issue that carries no label; NewIssueSession empty is an issue that gets no route. The
+	// command bar posts no message on the new issue.
 	NewIssueLabel   string
 	NewIssueSession string
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything

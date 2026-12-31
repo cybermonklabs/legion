@@ -193,10 +193,12 @@ function continueInPanel(conversation: GoingConversationRead, login: string): vo
         : {
             context: {
               block: context.block,
+              blocks: [],
               issue: context.issue,
               issues: [],
               path: context.path,
               project: context.project,
+              selection: "",
               session: "",
             },
             scope: undefined,

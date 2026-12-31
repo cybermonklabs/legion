@@ -4,13 +4,28 @@
     "block": {
       "type": "string"
     },
+    "blocks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "issue": {
       "type": "string"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "path": {
       "type": "string"
     },
     "project": {
+      "type": "string"
+    },
+    "selection": {
       "type": "string"
     },
     "session": {

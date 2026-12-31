@@ -2,8 +2,10 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
 import {
   ASKER,
@@ -15,16 +17,19 @@ import {
   panelBox,
   planned,
   runsStarted,
+  type Shell,
   searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
+  blocks: [],
   issue: "DEMO-1",
   issues: [],
   path: "/issues/DEMO-1",
   project: "DEMO",
+  selection: "",
   session: "",
 };
 
@@ -421,6 +426,67 @@ test("the panel's head links to History", async () => {
     const link = within(panel()).getByRole("link", { name: "History" });
     expect(link.getAttribute("href")).toBe("/command-bar");
   } finally {
+    shell.restore();
+  }
+});
+
+function selectOnThePage(words: readonly string[], from: number, to: number): void {
+  const article = document.createElement("article");
+  article.setAttribute(DOCUMENT_REF_ATTRIBUTE, "dispatch://DEMO-1/spec");
+  screen.getByTestId("page").append(article);
+  const blocks = words.map((text, at) => {
+    const paragraph = document.createElement("p");
+    paragraph.setAttribute(BLOCK_ID_ATTRIBUTE, `r${at + 1}`);
+    paragraph.textContent = text;
+    return paragraph;
+  });
+  article.append(...blocks);
+  const first = blocks[0]?.firstChild;
+  const last = blocks.at(-1)?.firstChild;
+  if (first == null || last == null) throw new Error("the page holds no selected text");
+  const range = document.createRange();
+  range.setStart(first, from);
+  range.setEnd(last, to);
+  act(() => {
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+}
+
+async function askFromThePanel(shell: Shell, words: string): Promise<RunContext> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
+  await flush();
+  return (runsStarted(shell).at(-1) as { context: RunContext }).context;
+}
+
+test("a question from the panel carries the text selected on the page and its blocks, and the page opened from the panel replaces them", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    selectOnThePage(["The ferry leaves at noon.", "It returns at dusk."], 4, 10);
+    expect(within(panel()).getByTestId("going-panel-chip").textContent).toMatch(
+      /^the selection “ferry leaves at noon\. ?It returns”$/u
+    );
+    const selected = await askFromThePanel(shell, "file this");
+    expect(selected.blocks).toEqual(["dispatch://DEMO-1/spec#b-r1", "dispatch://DEMO-1/spec#b-r2"]);
+    expect(selected.block).toBe("dispatch://DEMO-1/spec#b-r1");
+    expect(selected.selection.replace(/\s+/gu, " ")).toMatch(
+      /^ferry leaves at noon\. ?It returns$/u
+    );
+    await answered(shell, "run-2", "Filed DEMO-7.");
+    await shell.user.click(within(panel()).getByRole("link", { name: /DEMO-7/u }));
+    await flush();
+    const moved = await askFromThePanel(shell, "what holds this up");
+    expect(moved.path).toBe("/issues/DEMO-7");
+    expect(moved.blocks).toEqual([]);
+    expect(moved.block).toBe("");
+    expect(moved.selection).toBe("");
+  } finally {
+    window.getSelection()?.removeAllRanges();
     shell.restore();
   }
 });

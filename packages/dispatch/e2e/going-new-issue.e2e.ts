@@ -1,21 +1,25 @@
-/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
- *  and its results */
+/** @stack real the bar files an issue through a run of the server's planner, and the notice it
+ *  leaves names the issue and undoes it */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
   createProject,
   getIssue,
-  getIssueArtifactText,
-  getIssueResults,
   listIssueMessages,
   listIssues,
   setNewIssueSettings,
 } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const words = "the sextant rota is nowhere written down";
+
+const title = "Write down the sextant rota";
+
+const written = JSON.stringify({ spec: "The rota lives in nobody's head.", title });
 
 async function configure(settings: { label: string; session: string }): Promise<void> {
   try {
@@ -48,12 +52,10 @@ async function typeWords(page: Page): Promise<void> {
   await expect(bar(page).getByText(`No results for "${words}"`)).toBeVisible();
 }
 
-function keyOnPage(page: Page): string {
-  const key = new URL(page.url()).pathname.split("/")[2];
-  if (key === undefined) {
-    throw new Error(`the page is on ${page.url()}, which names no issue`);
-  }
-  return key;
+async function filedIssue(): Promise<string> {
+  const made = (await listIssues("CORE")).filter((issue) => issue.title !== "Hull plating survey");
+  expect(made).toHaveLength(1);
+  return made[0]?.key ?? "";
 }
 
 test.beforeEach(async () => {
@@ -62,12 +64,18 @@ test.beforeEach(async () => {
   await createIssue({ project: "CORE", title: "Hull plating survey" });
 });
 
-// SLOW(>=2s): the bar makes an issue, writes its criterion and routes it
-test("the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone", async ({
+// SLOW(>=2s): the run writes the title and the spec, files the issue, labels and routes it
+test("the bar offers unmatched words as a new issue, and one Enter files it with the words the agent wrote @phone", async ({
   browser,
 }) => {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "fake",
+    "the agent writes the title and the spec of a new issue: DISPATCH_E2E_MODELS=fake"
+  );
   await setLiveSessions([plannerSession]);
   await configure({ label, session });
+  await setDecisions({ picks: { "parent:$0": "none" }, yes: [] });
+  await setModelRules([{ reply: { text: written } }]);
   const context = await asUser(browser, "alice");
 
   try {
@@ -78,55 +86,53 @@ test("the bar offers unmatched words as a new issue, and accepting makes it, rou
     expect(await listIssues("CORE")).toHaveLength(1);
 
     await offer(page).click();
-    await expect(page).toHaveURL(/\/issues\/CORE-\d+$/);
-    const key = keyOnPage(page);
-    await expect(page.getByRole("heading", { name: words })).toBeVisible();
+    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("Filed");
 
-    const results = await getIssueResults(key);
-    expect((results.checks ?? []).map((check) => check.text)).toEqual([words]);
-    expect((await getIssueArtifactText(key, "spec")).markdown.trim()).toBe("");
+    const key = await filedIssue();
     const issue = await getIssue(key);
-    expect((issue.artifacts ?? []).map((artifact) => artifact.name).sort()).toEqual([
-      "spec.md",
-      "verification.md",
-    ]);
+    expect(issue.title).toBe(title);
+    expect(issue.parent).toBeNull();
     expect(issue.labels).toEqual([label]);
     expect(issue.route).toBe(`session:${session}`);
-
+    expect((issue.artifacts ?? []).map((artifact) => artifact.name)).not.toContain(
+      "verification.md"
+    );
     expect(
       await listIssueMessages(key),
       "the first message a new issue no longer writes"
     ).toHaveLength(0);
     expect(await getSentMessages(), "the messages sent to any session").toHaveLength(0);
+
+    await bar(page).getByRole("button", { name: "Undo" }).click();
+    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("closed it again");
+    await expect.poll(async () => (await getIssue(key)).status).toBe("done");
   } finally {
     await context.close();
   }
 });
 
-test("with the session cleared the issue is still made and the bar says no conversation was started @phone", async ({
+test("a filing that names no session still files the issue, and sends no first message @phone", async ({
   browser,
 }) => {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "fake",
+    "the agent writes the title and the spec of a new issue: DISPATCH_E2E_MODELS=fake"
+  );
   await setLiveSessions([plannerSession]);
   await configure({ label, session: "" });
+  await setDecisions({ picks: { "parent:$0": "none" }, yes: [] });
+  await setModelRules([{ reply: { text: written } }]);
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
     await typeWords(page);
     await offer(page).click();
+    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("Filed");
 
-    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText(
-      "No conversation was started"
-    );
-    const made = (await listIssues("CORE")).filter((issue) => issue.title === words);
-    expect(made).toHaveLength(1);
-    const key = made[0]?.key ?? "";
-    expect((await getIssue(key)).labels).toEqual([label]);
-    expect(((await getIssueResults(key)).checks ?? []).map((check) => check.text)).toEqual([words]);
-
-    expect(await listIssueMessages(key)).toHaveLength(0);
-    expect(await getSentMessages()).toHaveLength(0);
+    const key = await filedIssue();
     expect((await getIssue(key)).route).toBeNull();
+    expect(await getSentMessages()).toHaveLength(0);
   } finally {
     await context.close();
   }

@@ -61,6 +61,8 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-agent-fast-tier.e2e.ts` needs both switches: on an issue whose claim a live session of the fake Envoy holds, the bar's fast tier offers no line that sends the words to that session, and the fake Envoy gets no message. `//packages/dispatch:e2e_going_agent_fast_tier` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with this row.
 
+`e2e/going-new-issue.e2e.ts` needs `DISPATCH_E2E_MODELS=fake`: the stand-in writes the title and the spec of the issue that File as a new issue files, on a wide page and on a phone. `e2e/going-plan-edits.e2e.ts` needs both switches: a person edits the priority a plan row proposes before Approve, with a click on a wide page and a tap on a phone, and the approval carries that value and lands it. Their targets are `e2e_going_new_issue` and `e2e_going_plan_edits`.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
 Run the local harness with its isolated database available:

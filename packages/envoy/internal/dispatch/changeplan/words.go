@@ -243,6 +243,35 @@ func joined(keys []string) string {
 	}
 }
 
+const (
+	selectedUnseenStart = "Left out: "
+	selectedUnseenEnd   = ", which you selected and I cannot find"
+)
+
+func selectedUnseenNote(keys []string) string {
+	return selectedUnseenStart + joined(keys) + selectedUnseenEnd
+}
+
+// SelectedUnseen returns the keys that words names when words is the note on the ticked issues of a request
+// that the person cannot read. It names no more than the keys: a word of any other text answers false.
+func SelectedUnseen(words string) ([]string, bool) {
+	listed, started := strings.CutPrefix(words, selectedUnseenStart)
+	listed, ended := strings.CutSuffix(listed, selectedUnseenEnd)
+	keys := keyPattern.FindAllString(listed, -1)
+	if !started || !ended || len(keys) == 0 {
+		return nil, false
+	}
+	if listed == joined(keys) {
+		return keys, true
+	}
+	more, cut := strings.CutPrefix(listed, strings.Join(keys, ", ")+" and ")
+	more, counted := strings.CutSuffix(more, " more")
+	if n, err := strconv.Atoi(more); len(keys) != 2 || !cut || !counted || err != nil || n < 2 || strconv.Itoa(n) != more {
+		return nil, false
+	}
+	return keys, true
+}
+
 func listed(names []string) string {
 	last := len(names) - 1
 	if last == 0 {

@@ -67,7 +67,7 @@ test("a parent row reads as a move, and a new issue of an earlier row shows its 
   expect(shown(moved, [{ ...filed, created: "DEMO-41", state: "done" }, moved]).changes).toEqual([
     "Parent: “Footnotes in documents” DEMO-1 → “Parse footnotes” DEMO-41",
   ]);
-  expect(shown(moved, [filed, moved], { 0: "Parse the footnotes" }).changes).toEqual([
+  expect(shown(moved, [filed, moved], { 0: { title: "Parse the footnotes" } }).changes).toEqual([
     "Parent: “Footnotes in documents” DEMO-1 → “Parse the footnotes” (new)",
   ]);
 });
@@ -196,7 +196,7 @@ test("a new issue row names its project and parent, keeps its title to edit, and
   expect(partsText(waiting.view.newIssue?.parent ?? [])).toBe("“Footnotes in documents” DEMO-1");
   expect(waiting.changes).toEqual([]);
   expect(waiting.chips).toEqual(["Labels: parser", "Priority: P1"]);
-  expect(shown(filed, [filed], { 0: "Parse the footnotes" }).view.newIssue?.title).toBe(
+  expect(shown(filed, [filed], { 0: { title: "Parse the footnotes" } }).view.newIssue?.title).toBe(
     "Parse the footnotes"
   );
   expect(shown({ ...filed, created: "DEMO-41", state: "done" }).sentence).toBe(
@@ -289,7 +289,7 @@ test("words to post read as a sentence, with the words in full and a question an
     label: "The comment",
     text: "The drag handle should stay visible.",
   });
-  expect(shown(comment, [comment], { 0: "Keep the handle." }).view.body?.text).toBe(
+  expect(shown(comment, [comment], { 0: { body: "Keep the handle." } }).view.body?.text).toBe(
     "Keep the handle."
   );
   const reply = planRow(0, {
@@ -417,6 +417,102 @@ test("a document change gives its summary and the lines it takes out and puts in
     { kind: "same", text: "…" },
     { kind: "added", text: "New second." },
   ]);
+});
+
+const linked = planRow(0, {
+  after: {
+    external_links: [
+      { kind: "pull_request", url: "https://example.test/held" },
+      { url: "https://example.test/new" },
+    ],
+  },
+  arguments: { external_links: ["https://example.test/new"], issue: "DEMO-15" },
+  before: { external_links: [{ kind: "pull_request", url: "https://example.test/held" }] },
+  fields: ["external_links"],
+  tool: "dispatch_issue_update",
+});
+
+test("a links row shows the link it adds, and an edited link takes its place on the row", () => {
+  expect(shown(linked)).toMatchObject({
+    changes: ["Links:  → https://example.test/new"],
+    sentence: "Link “Export the board as CSV” DEMO-15",
+  });
+  expect(
+    shown(linked, [linked], { 0: { external_links: "https://example.test/edited" } }).changes
+  ).toEqual(["Links:  → https://example.test/edited"]);
+  expect(shown(linked, [linked], { 0: { external_links: "" } })).toMatchObject({
+    changes: ["Links: https://example.test/held → "],
+    sentence: "Remove links from “Export the board as CSV” DEMO-15",
+  });
+});
+
+test("an order row says above or below which issue, and an edited place shows on the row", () => {
+  const moved = planRow(0, {
+    after: { rank: { before: "DEMO-7" } },
+    arguments: { before: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(moved)).toMatchObject({
+    changes: ["Order:  → Above DEMO-7"],
+    sentence: "Reorder “Export the board as CSV” DEMO-15",
+  });
+  expect(shown(moved, [moved], { 0: { before: "DEMO-9" } }).changes).toEqual([
+    "Order:  → Above DEMO-9",
+  ]);
+  const below = planRow(0, {
+    after: { rank: { after: "DEMO-7" } },
+    arguments: { after: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(below, [below], { 0: { after: "DEMO-2" } }).changes).toEqual([
+    "Order:  → Below DEMO-2",
+  ]);
+});
+
+test("an order row between two issues names both, as proposed, with one side edited, and once carried out", () => {
+  const between = planRow(0, {
+    after: { rank: { after: "DEMO-8", before: "DEMO-7" } },
+    arguments: { after: "DEMO-8", before: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(between).changes).toEqual(["Order:  → Above DEMO-7 and below DEMO-8"]);
+  expect(shown(between, [between], { 0: { after: "DEMO-10" } }).changes).toEqual([
+    "Order:  → Above DEMO-7 and below DEMO-10",
+  ]);
+  expect(shown(between, [between], { 0: { after: "DEMO-10", before: "DEMO-9" } }).changes).toEqual([
+    "Order:  → Above DEMO-9 and below DEMO-10",
+  ]);
+  expect(shown({ ...between, after: { rank: "g0" }, state: "done" }).changes).toEqual([
+    "Order:  → Above DEMO-7 and below DEMO-8",
+  ]);
+});
+
+test("a components row shows where the components come from once that changes, and the reason for none", () => {
+  const listed = planRow(0, {
+    after: { components: { ids: ["web"], mode: "explicit" } },
+    arguments: { components: { ids: ["web"], mode: "explicit" }, issue: "DEMO-15" },
+    before: { components: { ids: ["old"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(listed).changes).toEqual(["Components: old → web"]);
+  expect(shown(listed, [listed], { 0: { components_mode: "inherit" } }).changes).toEqual([
+    "Components: old → Inherited",
+  ]);
+  expect(
+    shown(listed, [listed], { 0: { components_mode: "none", components_reason: "Process work" } })
+      .changes
+  ).toEqual(["Components: old → None — Process work"]);
+  const inherited = { components: { mode: "inherit" } };
+  expect(
+    shown({ ...listed, after: inherited, arguments: { ...inherited, issue: "DEMO-15" } }).changes
+  ).toEqual(["Components: old → Inherited"]);
 });
 
 function valueLine(value: ValueView): string {
