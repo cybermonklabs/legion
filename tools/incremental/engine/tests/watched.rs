@@ -391,7 +391,8 @@ fn a_right_that_a_unit_used_and_that_is_gone_or_given_runs_that_unit() {
     set_mode(&project, "tool", 0o755);
     set_mode(&project, "locked.txt", 0o444);
     assert_eq!(project.ran().len(), units.len());
-    assert_eq!(project.ran(), NONE);
+    let again = project.run();
+    assert!(again.values().all(|how| how.starts_with("kept")), "{again:#?}");
     for (unit, path, mode, back) in [
         ("writes", "data.txt", 0o444, 0o644),
         ("refused", "locked.txt", 0o644, 0o444),
