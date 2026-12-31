@@ -661,7 +661,7 @@ func (a *armBuilder) undecided(column string, leftOut ...string) string {
 	if !ok {
 		return ""
 	}
-	return "((" + strings.Join(leftOut, " or ") + ") and not " + editAdds(comment, column) + ")"
+	return "((" + strings.Join(leftOut, " or ") + ") and not (" + editAdds(comment, column) + " or " + a.attempted(comment, column, "d.state = 'failed'") + "))"
 }
 
 func editAdds(comment, column string) string {
