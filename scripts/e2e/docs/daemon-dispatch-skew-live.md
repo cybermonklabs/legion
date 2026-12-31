@@ -25,8 +25,8 @@ For each line, the redactor reads again the password that the wrapper kept for e
 It also replaces each run of exactly 32 lowercase hexadecimal digits, the form of a generated password, so a password in a line written before the wrapper kept its copy is redacted too.
 Longer runs, such as a 40-digit commit or a 64-digit image ID, stay as they are.
 Bazel's `test.log` gets only what the redactor prints.
-At exit, the launcher closes its side of the redactor and waits up to 5 s for it to finish;
-a redactor that still runs then fails the run.
+At exit, the launcher closes its side of the redactor and waits for it to finish, up to 5 s and no later than its close deadline [below](#at-exit).
+A redactor that still runs then, or one that exits with a status other than 0, fails the run.
 
 The launcher reads the memory of the Job container's cgroup root, `/sys/fs/cgroup`.
 That cgroup holds both the test's cgroup, `LEGION_TEST_NET_CGROUP`, and the test Docker's cgroup beside it, `/init/legion-test-net/dockerd`, so the guard below sees the tests and the Docker containers together, not the test container alone.
@@ -125,7 +125,18 @@ When a check of an arm fails, the launcher writes the last 80 lines of the scrip
 
 ## At exit
 
-At exit, also after a failure or a signal, the launcher:
+At exit, also after a failure or a signal, the launcher runs the steps below.
+A SIGTERM, SIGINT or SIGHUP during these steps does not stop them:
+the launcher appends `skew run interrupted during its exit; the exit goes on and the run fails` to `interrupted.txt`, finishes the steps, and exits 1.
+Steps 2 to 4 run in a child process that ignores those signals, and so does step 6, so a signal to the whole process group cannot end them either.
+
+Each step has a deadline.
+Without a signal before the exit, the census of step 2 ends 15 s after the exit began, steps 2 to 4 together end at 20 s, step 5 at 25 s and step 6 at 27 s.
+After a signal, the exit begins when the test's process group has stopped, at most 10 s after the signal.
+The census then ends 12 s after the exit began or 19 s after the signal, whichever comes first, steps 2 to 4 end 22 s after the signal, step 5 at 27 s and step 6 at 29 s.
+So all of them end before `bazel/sh/deadline.sh`, the target's outer runner, sends SIGKILL 30 s after its SIGTERM.
+Steps 2 to 4 and step 6 each get at least 2 s, even when the exit begins after their deadline.
+When steps 2 to 4 still run at their deadline, the launcher sends their child SIGKILL, fails the run, and goes on with steps 5 and 6, so the scratch directory and the private copies of the passwords are removed in any case.
 
 1. Stops the memory guard.
 
@@ -134,13 +145,14 @@ At exit, also after a failure or a signal, the launcher:
    a name of another form, or one it cannot read, is UNKNOWN and fails the run.
    `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its `docker run`.
    The launcher then lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
-   It lists again every second until Bash's `SECONDS` has grown by 15 since the exit began, which is 14 to 15 s, so a container whose create was still in flight when the run stopped is found too.
-   After a signal, the exit begins when the test's process group has stopped, at most 10 s after the signal.
-   It then lists until `SECONDS` has grown by 12 since the exit began, or by 25 since the signal, whichever comes first, and it always lists once.
-   So a create that lands after the first listing is still found, and the rest of the exit has time before `bazel/sh/deadline.sh`, the target's outer runner, sends SIGKILL 30 s after its SIGTERM.
-   Each listing has 2 s, and each removal 3 s.
+   It lists again every second, so a container whose create was still in flight when the run stopped is found too.
+   Each listing has 2 s and each removal 3 s, less when the census deadline is nearer:
+   a call gets the time left before that deadline less 1.1 s, which covers the 1 s between its SIGTERM and its SIGKILL, so no call runs past the deadline.
+   A listing that would get less than 0.2 s is UNKNOWN (`no time left in the census budget`), and a removal that would get less is not tried.
+   The census stops listing when less than 2.3 s is left, which is a 1 s pause and the shortest listing with its grace;
+   so without a signal it lists for about 13 of its 15 s.
    `final-census.txt` then records each listing that failed or found a container and each removal, and a last line `none in <n> listings over <s> s` or `FAILED` with the leftovers.
-   A leftover container, or a listing that fails, fails the run.
+   A leftover container, or a listing that fails or has no time left, fails the run.
 
 3. Records the cgroup readings again in `cgroups-final.txt`.
 
@@ -152,7 +164,7 @@ At exit, also after a failure or a signal, the launcher:
    `password-scan.txt` lists each file it searched as `scanned <path>`, relative to the outputs directory, then records `password scan: <n> files, <m> matches` and names each file that holds a password.
    A match, an arm that kept no password or a file the search cannot read fails the run.
 
-5. Closes its side of the redactor and waits for it, as [above](#the-test-log).
+5. Closes its side of the redactor and waits for it, as [above](#the-test-log), and reads its exit status.
 
 6. Removes its scratch directory, with the scratch repository, the arms' private directories and those copies of the passwords.
 

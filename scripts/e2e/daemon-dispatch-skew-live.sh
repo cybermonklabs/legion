@@ -73,7 +73,7 @@ stop_group() {
 
 interrupt_group() {
   interrupted=true
-  [[ -n $interrupted_at ]] || interrupted_at=$SECONDS
+  [[ -n $interrupted_at ]] || interrupted_at=${EPOCHREALTIME//[!0-9]/}
   [[ -n $group ]] || return 0
   trap '' INT TERM HUP
   echo 'skew run interrupted; sent SIGTERM to the test process group' | tee "$evidence/interrupted.txt" || true
@@ -81,8 +81,15 @@ interrupt_group() {
   exit 1
 }
 
+census_budget() {
+  local left=$((($1 - ${EPOCHREALTIME//[!0-9]/}) / 1000 - 1100))
+  ((left <= $2)) || left=$2
+  ((left >= 200)) || return 1
+  printf -v budget '%d.%03d' $((left / 1000)) $((left % 1000))
+}
+
 final_census() {
-  local until=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended=''
+  local end=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended='' budget
   if [[ ! -s $work/docker-cli ]]; then
     if [[ -d $work/pass || -d $work/failure ]]; then
       echo "final container census of $prefix*: UNKNOWN (the run recorded no Docker CLI)"
@@ -104,8 +111,13 @@ final_census() {
   done
   echo "intended containers:${intended:- none}"
   while true; do
+    if ! census_budget "$end" 2000; then
+      echo "listing $((listings + 1)) of $prefix*: UNKNOWN (no time left in the census budget)"
+      rc=1
+      break
+    fi
     status=0
-    listed=$(DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 2 "$cli" ps -a --filter "name=^/$prefix" --format '{{.Names}}') || status=$?
+    listed=$(DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 "$budget" "$cli" ps -a --filter "name=^/$prefix" --format '{{.Names}}') || status=$?
     listings=$((listings + 1))
     if ((status != 0)); then
       echo "listing $listings of $prefix*: UNKNOWN (docker ps exited $status)"
@@ -114,14 +126,14 @@ final_census() {
     while IFS= read -r name; do
       [[ -n $name ]] || continue
       seen+=" $name" rc=1
-      if [[ $name =~ ^$prefix(pass|failure)-[0-9a-f]{8}$ ]] &&
-        DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 3 "$cli" rm --force --volumes -- "$name" >/dev/null; then
+      if [[ $name =~ ^$prefix(pass|failure)-[0-9a-f]{8}$ ]] && census_budget "$end" 3000 &&
+        DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 "$budget" "$cli" rm --force --volumes -- "$name" >/dev/null; then
         echo "listing $listings: removed leftover container $name"
       else
         echo "listing $listings: could not remove leftover container $name"
       fi
     done <<<"$listed"
-    ((SECONDS < until)) || break
+    ((${EPOCHREALTIME//[!0-9]/} + 2300000 < end)) || break
     sleep 1
   done
   if [[ -z $seen ]] && ((rc == 0)); then
@@ -192,32 +204,66 @@ redact_stream() {
 }
 
 close_stream() {
-  local i
+  local end=$1 status=0
   [[ -n ${redactor:-} ]] || return 0
+  ((end <= ${EPOCHREALTIME//[!0-9]/} + 5000000)) || end=$((${EPOCHREALTIME//[!0-9]/} + 5000000))
   exec 1>&"$raw_out" 2>&"$raw_err"
-  for ((i = 0; i < 50; i++)); do
-    kill -0 "$redactor" 2>/dev/null || return 0
-    sleep 0.1
-  done
-  echo 'daemon-dispatch-skew live: the output redactor still ran 5 s after the launcher closed its output' >&2
-  return 1
+  while kill -0 "$redactor" 2>/dev/null && ((${EPOCHREALTIME//[!0-9]/} < end)); do sleep 0.1 || true; done
+  if kill -0 "$redactor" 2>/dev/null; then
+    echo 'daemon-dispatch-skew live: the output redactor still ran at the end of its close budget, at most 5 s after the launcher closed its output' >&2
+    return 1
+  fi
+  wait "$redactor" || status=$?
+  ((status == 0)) || { echo "daemon-dispatch-skew live: the output redactor exited $status" >&2; return 1; }
+}
+
+exit_signal() {
+  exit_cancelled=true
+  echo 'skew run interrupted during its exit; the exit goes on and the run fails' | tee -a "$evidence/interrupted.txt" || true
+}
+
+exit_steps() {
+  local rc=0
+  final_census "$1" | tee "$evidence/final-census.txt" || rc=1
+  parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
+  password_scan | tee "$evidence/password-scan.txt" || rc=1
+  return "$rc"
+}
+
+shielded() {
+  local end=$1 floor=$((${EPOCHREALTIME//[!0-9]/} + 2000000)) pid
+  shift
+  ((end >= floor)) || end=$floor
+  trap '' INT TERM HUP
+  "$@" &
+  pid=$!
+  trap exit_signal INT TERM HUP
+  while kill -0 "$pid" 2>/dev/null && ((${EPOCHREALTIME//[!0-9]/} < end)); do sleep 0.1 || true; done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "daemon-dispatch-skew live: $1 still ran at the end of its exit budget; sent SIGKILL" >&2
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 1
+  fi
+  wait "$pid"
 }
 
 finish() {
-  local rc=$? until=$((SECONDS + 15))
+  local rc=$? now=${EPOCHREALTIME//[!0-9]/} end steps_end close_end
   trap - EXIT
-  trap '' INT TERM HUP
+  trap exit_signal INT TERM HUP
+  end=$((now + 15000000)) steps_end=$((now + 20000000)) close_end=$((now + 25000000))
   if [[ -n $interrupted_at ]]; then
-    until=$((SECONDS + 12))
-    ((until <= interrupted_at + 25)) || until=$((interrupted_at + 25))
+    end=$((now + 12000000))
+    ((end <= interrupted_at + 19000000)) || end=$((interrupted_at + 19000000))
+    steps_end=$((interrupted_at + 22000000)) close_end=$((interrupted_at + 27000000))
   fi
   if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
   if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
-  final_census "$until" | tee "$evidence/final-census.txt" || rc=1
-  parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
-  password_scan | tee "$evidence/password-scan.txt" || rc=1
-  close_stream || rc=1
-  rm -rf -- "$work" || rc=1
+  shielded "$steps_end" exit_steps "$end" || rc=1
+  close_stream "$close_end" || rc=1
+  shielded "$((close_end + 2000000))" rm -rf -- "$work" || rc=1
+  [[ ${exit_cancelled:-false} == false ]] || rc=1
   exit "$rc"
 }
 
@@ -244,7 +290,7 @@ if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor=''
+  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false
   trap finish EXIT
   trap interrupt_group INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
