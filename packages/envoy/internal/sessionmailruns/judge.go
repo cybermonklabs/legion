@@ -111,7 +111,7 @@ func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < 
 func (p *pacing) fails(now time.Time) {
 	pause := ownPauses[min(max(p.tries, p.goes-1)+p.late, len(ownPauses)-1)]
 	p.late = 0
-	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[min(p.least, len(ownPauses)-1)])
+	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[max(min(p.least, len(ownPauses)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++
@@ -147,9 +147,13 @@ func (p *pacing) keepsHold() {
 // answered ends the pauses of a call. A wait that the service named for another try of it remains (rule 11).
 func (p *pacing) answered() {
 	from, until := p.heldFrom, p.heldUntil
-	if *p = (pacing{}); from.After(time.Now()) {
+	*p = pacing{}
+	switch now := time.Now(); {
+	case from.After(now):
 		p.heldFrom, p.heldUntil = from, until
 		p.keepsHold()
+	case until.After(now):
+		p.until = until
 	}
 }
 
@@ -182,7 +186,7 @@ func (w *world) judgeCall(c call) {
 	case isEnd:
 	case p.waits() && c.verb != callHeartbeat:
 		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
-	case c.verb == callHeartbeat && !w.regular.IsZero() && !now.Before(w.regular.Add(-regularSlack)):
+	case c.verb == callHeartbeat && !p.named && !w.regular.IsZero() && !now.Before(w.regular.Add(-regularSlack)):
 	case now.Before(p.from.Add(-clockGrain)) && !p.free && (p.named || !w.stepsForward(c)):
 		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
 	case p.unfit && !p.mayGoAnew && time.Now().Before(w.regular.Add(-regularSlack)) && !w.replacesOpenList(c):
@@ -246,11 +250,20 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if first && a.page != nil && w.data.Form.Tries == FirstPageEndsTheRead {
 			w.dropsPage(c, a.page)
 		}
+		if first && c.receipt != nil && a.places != nil && p.open != nil && p.open.receipt != nil && p.open.receipt.MailboxID == c.receipt.MailboxID && p.open.receipt.Places[sessionID] == c.receipt.Places[sessionID] && len(p.open.receipt.Gaps) == len(c.receipt.Gaps) {
+			w.hearsPlace(c, a.places)
+			w.olderAnswered = p.open.requestID
+		}
+		if first && a.heartbeat != nil && a.heartbeat.Mail != nil && a.heartbeat.Mail.MailboxID == w.box && a.heartbeat.Mail.Newest[sessionID] > w.number {
+			w.mayRead, w.mayReach = true, max(w.mayReach, a.heartbeat.Mail.Newest[sessionID])
+		}
 		if first && a.heartbeat != nil && c.heartbeat.End == "" {
 			w.mayConfirm(c, a.heartbeat.Mail)
 		}
 		if first && c.list != nil && a.list != nil && !p.named {
-			if p.least = 0; p.open == nil && !p.sent.IsZero() {
+			if p.least = 0; p.open != nil {
+				p.least = -1
+			} else if !p.sent.IsZero() {
 				p.from = p.sent.Add(ownPauses[0])
 			}
 		}
@@ -267,7 +280,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	}
 	switch {
 	case a.unreadable():
-		if latest {
+		if latest && w.olderAnswered != "" && w.olderAnswered == c.requestID {
+			p.answered()
+		} else if latest {
 			p.fails(now)
 		}
 		return
@@ -364,7 +379,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 }
 
 func (w *world) judgeUp() {
-	if !w.regular.IsZero() {
+	if !w.regular.IsZero() && w.regularBefore.IsZero() {
 		w.regularBefore = w.regular
 	}
 	w.known.conn, w.upAt, w.regular = w.conn, time.Now(), time.Time{}

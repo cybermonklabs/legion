@@ -309,7 +309,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	w.say("host gets %s with %d", c.name, number)
 	c.at = w.fault(callGive)
 	c.stale = number < w.back
-	c.at.waitsNo, c.at.unlike = c.stale, c.gap != nil || c.unread != nil
+	c.at.waitsNo, c.at.unlike = c.stale || c.message != nil && c.message.hostTakes >= w.data.World.SaveWaits.d(), c.gap != nil || c.unread != nil
 	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_ends" || c.at.due == "host_waits" && !c.stale {
 		w.takes(c.at)
 	}

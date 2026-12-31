@@ -79,6 +79,9 @@ func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 			if out.Missed {
 				t.Error("the run does not reach its fault")
 			}
+			if out.Idle {
+				t.Skip("the fault changes nothing here")
+			}
 		})
 	}
 }
@@ -114,14 +117,26 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 		plays := func(run runs.Run) runs.Outcome {
 			return playAs(t, &all, run, way)
 		}
+		for _, s := range all.Scripts {
+			if out := plays(runs.Run{Script: s}); len(out.Broken) > 0 {
+				t.Errorf("%s, without a fault: %q\n%s", way, out.Broken, strings.Join(out.Log, "\n"))
+			}
+		}
 		for i, run := range all.Single(func(s runs.Script) runs.Outcome { return plays(runs.Run{Script: s}) }) {
 			if i%wayShare != 0 && !*every {
 				continue
 			}
 			t.Run(way+"/"+run.String(), func(t *testing.T) {
 				t.Parallel()
-				if out := plays(run); len(out.Broken) > 0 {
+				out := plays(run)
+				if len(out.Broken) > 0 {
 					t.Errorf("%q\n%s", out.Broken, strings.Join(out.Log, "\n"))
+				}
+				if out.Missed {
+					t.Error("the run does not reach its fault")
+				}
+				if out.Idle {
+					t.Skip("the fault changes nothing here")
 				}
 			})
 		}

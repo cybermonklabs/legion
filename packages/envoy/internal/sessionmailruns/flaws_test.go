@@ -176,6 +176,7 @@ const (
 	takesTheFirstPageOfARead               = "takes the first page of any try of a read"
 	takesEachPageOfARead                   = "takes each page of a read by what it brings"
 	hearsLateAnswers                       = "takes the answer to a call after its five seconds"
+	confirmsWhatIsNotSaved                 = "counts a late heartbeat for a list that the host has not saved"
 	holdsTheEndForLater                    = "holds the end of a topic that has to wait"
 	sendsANewerFollowAtOnce                = "sends a newer follow of a topic that has to wait"
 	takesAFollowForAnExcuse                = "passes over a loss because a follow of the topic waits"
@@ -474,6 +475,7 @@ var flaws = []flaw{
 	{name: waitsFiveMinutes, statement: "read", says: "no read goes out, though", script: "the service is away"},
 	{name: waitsAMonth, statement: "read", says: "no read goes out, though", script: "a wait of a month"},
 	{name: namesBufferedCopies, statement: "heartbeat", says: ", and the highest copy that the host was given is", script: "the rights shrink"},
+	{name: confirmsWhatIsNotSaved, statement: "told", says: "that its list was confirmed at", script: "the newer of two pages shows a lower place", call: "save 1", fault: "save_waits"},
 	{name: takesALateHeartbeat, statement: "sign-in", says: "carries nothing, and nothing asks for it", script: "another list at the start", call: "heartbeat 2", fault: "answer_slow"},
 	{name: givesAfterStop, statement: "stop", says: "after its word to stop", script: "the program stops with a full row"},
 	{name: waitsPastTheBound, statement: "stop", says: "the presence does not end within the bound", script: "the program stops with a full row"},

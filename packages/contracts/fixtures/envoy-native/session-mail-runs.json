@@ -326,16 +326,16 @@
       "has_to": "Each kind reaches the host as what it is: `too_large` like a message, a newer format with its number, a broken one as unreadable. An order for another session reaches nobody."
     },
     "put off": {
-      "must_not": "The same copy or gap starts again less than 5 seconds after \"not now\", or a later one starts before it.",
-      "has_to": "It starts again after those 5 seconds: from memory on the same connection, by a read on a new one."
+      "must_not": "The same copy or gap starts again less than 5 seconds after \"not now\", or while the host still has a later one of its mailbox. A later copy starts before it.",
+      "has_to": "It starts again once those 5 seconds are over and the host has no later one of its mailbox: from memory on the same connection, by a read on a new one. A gap counts by its last number, and may start before a copy that was put off. A copy of a mailbox that is gone comes again only if the present one brings it."
     },
     "read": {
       "must_not": "A read goes without a reason: no number above the library's own, no `gaps` in a heartbeat sent after the last answered receipt, no `more`, no wait that ended, no new connection, no reset.",
-      "has_to": "With such a reason, and with nothing that rule 3 lets it wait for, it goes at once and not with the next heartbeat. It stays owed until its page has come. After a recovery's sign-in is stored one read goes, also with nothing unread. A word on a message that only a dropped page or a dropped live copy has shown asks for a read that goes out after it, until a page has gone over its number. Where the word came from another mailbox than the present one, it asks for one such read."
+      "has_to": "With such a reason, and with nothing that rule 3 lets it wait for, it goes at once and not with the next heartbeat. The first read of a connection may wait for a copy that was put off. It stays owed until its page has come. After a recovery's sign-in is stored one read goes, also with nothing unread. A word on a message that only a dropped page or a dropped live copy has shown asks for a read that goes out after it, until a page has gone over its number. Where the word came from another mailbox than the present one, it asks for one such read."
     },
     "reach": {
       "must_not": "`reach` is above every number heard of under this `mailbox_id`.",
-      "has_to": "It is the highest one heard of and not reached. That holds after a reset too, and for a copy that a reset dropped."
+      "has_to": "It is the highest one heard of and not reached. That holds after a reset too. The number of a copy that a reset dropped may count, and need not."
     },
     "after": {
       "must_not": "`after` is above a copy that was dropped, put off from an earlier connection, or never brought.",
@@ -346,12 +346,12 @@
       "has_to": "The first answer to a request counts, in either order of the two. The tries of one `list` are one call: the first definite answer to any try ends it, and settles only what that try carried. `unavailable`, `bad_request` and an answer that cannot be read end their own try alone. For two tries of `mail` or `receipt` the other rows decide."
     },
     "place": {
-      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. It passes no copy that the host still has, also where the copy itself is gone or the mailbox was left meanwhile, and no message of which the library has heard and which the host has not got. Judged on arrival, by the model's own record.",
+      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. It passes no copy that the host still has, also where the copy itself is gone or the mailbox was left meanwhile, and no message of which the library has heard and which the host has not got; only a gap may pass one that a dropped page alone has shown. Judged on arrival, by the model's own record.",
       "has_to": "Once the first unfinished copy changes, a receipt names the new place. It goes at once when no receipt is open, without waiting for another copy. A place that was sent and that an answer shows lower goes again with growing pauses, and a place never sent goes at once also in such a pause. A wait that the service named holds each receipt. On a new connection whose first copy is still open, a receipt for a gap alone can leave the place out."
     },
     "handled": {
       "must_not": "`handled` names a copy that this host has not handled: a refused, a hidden or an opened one.",
-      "has_to": "It names the newest one handled, also where that lies above the place, under its own log, and goes at once. A copy of the present log takes the place of one from a log that is gone, and never the other way round."
+      "has_to": "It names the newest one handled, also where that lies above the place, under its own log, and goes at once, unless the last page has named it already. A copy of the present log takes the place of one from a log that is gone, and never the other way round."
     },
     "first page": {
       "must_not": "A receipt or a refusal goes on a new connection before its first page has come.",
@@ -383,7 +383,7 @@
     },
     "told": {
       "must_not": "The host hears twice of the same refused, taken-off or added topic, or of one that nothing happened to.",
-      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. From the removal on, the saved list has the topic no more: a list is compared with what will be saved once the waiting saves are through, and an older list that comes later is saved without the topic. A `stored` answer to a try that added the topic itself always ends the removal, also under another log or with a lower number. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
+      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. `saved` names no removal that the host has not saved, and may name a saved one once a newer list has the topic again. A heartbeat confirms the list only if the host has saved it; one that is answered after a newer one has gone out, or while the session ends, may count and need not. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. From the removal on, the saved list has the topic no more: a list is compared with what will be saved once the waiting saves are through, and an older list that comes later is saved without the topic. A `stored` answer to a try that added the topic itself always ends the removal, also under another log or with a lower number. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
     },
     "add back": {
       "must_not": "A topic is added back that rule 7 does not add back. The sign-in waits for another save than the one that tells of the topic.",
@@ -406,8 +406,8 @@
       "has_to": "A call whose answer never comes is given up after 5 seconds, so that the next one can go."
     },
     "heartbeat": {
-      "must_not": "`at_host` names a copy that the host never got. A repeated answer or one that cannot be read starts a call.",
-      "has_to": "On a new connection it goes before the first read. After that a heartbeat goes in its period, with the highest number under which this mailbox has shown a message that the host has. Its mail part counts by itself, and a bad one leaves the presence as it is."
+      "must_not": "`at_host` names a copy that was never given to the host. A repeated answer or one that cannot be read starts a call.",
+      "has_to": "On a new connection it goes before the first read. After that a heartbeat goes in its period, with the highest number under which this mailbox has shown a message that the host has. A copy whose give failed may count, and need not. Its mail part counts by itself, and a bad one leaves the presence as it is."
     },
     "standstill": {
       "must_not": "The host is told that the mail stands still while it moves, before two minutes are over, or a second time for the same standstill.",
@@ -419,7 +419,7 @@
     },
     "end for good": {
       "must_not": "Another try of a `list` goes out after the host's word, or anything but the repeated end after the end, before the host opens the session again.",
-      "has_to": "The end names the list's own id. The end of the presence goes out beside it. Each of the two goes again until one of its tries is answered: 250 milliseconds after its last try at the earliest, and after a second at the latest, or after a quarter of the time that is left if that is shorter. `unavailable` is no answer to it, and the wait that it names holds neither. The end of the list waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
+      "has_to": "The end names the list's own id. The end of the presence goes out beside it. Each of the two goes again until one of its tries is answered: 250 milliseconds after its last try at the earliest, and after a second at the latest, or after a quarter of the time that is left if that is shorter. `unavailable` is no answer to it, and the wait that it names holds neither. The end of the presence may go once more where a heartbeat before it never had an answer. While no connection stands under new rights, both may state the old ones. The end of the list waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
     }
   },
   "scripts": [

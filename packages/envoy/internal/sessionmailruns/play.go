@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Outcome is what one run showed: the statements that did not hold, and all that happened. Missed says that the run did not reach its fault, which a library with
-// random pauses can do by chance.
+// Outcome is what one run showed: the statements that did not hold, and all that happened. Missed says that the run did
+// not reach its fault, which a library with random pauses can do by chance. Idle says that the fault changed nothing of
+// what happens, so that the run shows no more than its script.
 type Outcome struct {
 	Broken []string
 	Log    []string
 	Missed bool
+	Idle   bool
 	calls  []*at
 }
 
@@ -68,12 +70,22 @@ func Play(t *testing.T, runs *Runs, run Run, bound time.Duration, start Start) (
 		}
 		w.mu.Lock()
 		w.judgeQuiet()
-		out = Outcome{Broken: w.broken, Log: w.log, Missed: w.missed, calls: w.went}
+		out = Outcome{Broken: w.broken, Log: w.log, Missed: w.missed, Idle: run.changesNothing(w.log), calls: w.went}
 		w.halt()
 		w.mu.Unlock()
 		time.Sleep(time.Second)
 	})
 	return out
+}
+
+// changesNothing says that log is that of the script without the fault, but for the word on the fault itself. A call that
+// is taken in twice is another matter: only the service sees the second one, and it has to change nothing.
+func (r Run) changesNothing(log []string) bool {
+	if slices.ContainsFunc(r.Faults, func(f At) bool { return f.Fault.Name == "request_twice" }) {
+		return false
+	}
+	isFault := func(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " -.0123456789"), "fault: ") }
+	return r.asItStands != nil && slices.Equal(slices.DeleteFunc(slices.Clone(log), isFault), r.asItStands)
 }
 
 func (w *world) step(s Step) {

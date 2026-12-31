@@ -165,6 +165,8 @@ func (a At) String() string { return a.Call + ", " + a.Fault.Name }
 type Run struct {
 	Script Script
 	Faults []At
+	// asItStands is what happens in the script without the fault, where the runs were made from that.
+	asItStands []string
 }
 
 func (r Run) String() string {
@@ -321,12 +323,13 @@ func (r *Runs) faultsAt(a *at) []Fault {
 func (r *Runs) Single(base func(Script) Outcome) []Run {
 	var out []Run
 	for _, s := range r.Scripts {
-		for _, call := range base(s).calls {
+		plain := base(s)
+		for _, call := range plain.calls {
 			if kindOf(call.call) == callHeartbeat && call.at > r.World.BeatFaultsUntil.d() {
 				continue
 			}
 			for _, f := range r.faultsAt(call) {
-				out = append(out, Run{Script: s, Faults: []At{{call.call, f}}})
+				out = append(out, Run{Script: s, Faults: []At{{call.call, f}}, asItStands: plain.Log})
 			}
 		}
 	}
