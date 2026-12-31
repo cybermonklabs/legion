@@ -15,8 +15,8 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, upkeepBlockIndexWake())
-	current := builds.startCurrent(t, upkeepBlockIndexWake())
+	previous := builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
+	current := builds.startCurrent(t, map[string]string{blockIndexWakeSetting: "1"})
 	project := uniqueProjectKey(t, "BLK")
 	current.createProject(t, project, "Two builds' document blocks")
 	stated := func(artifact string) (blocks, values int) {
