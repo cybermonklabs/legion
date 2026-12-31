@@ -6,6 +6,9 @@ body: |-
   When a person links a running root under an issue whose tree is live, the root and the architect of that tree are told once that the root stays its own tree. Before, nobody was told.
   The start waits for a stop that Dispatch holds and the daemon has not taken yet, and the refusal names that stop.
   A stop of a root is taken also when the history before it does not settle, for example a verified close that a person reopened straight to `in_progress`. Before, the root kept running.
+  A person's `todo` after a verified close is taken also when a session moved the issue out of `done` before it. Before, that `todo` was lost.
+  A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it.
+  When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end. Before, the root lost its slot and its agents kept running.
 time: 2026-12-30T15:05:00Z
 custom:
   Issue: INFRA-8526
