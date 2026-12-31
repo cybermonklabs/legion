@@ -43,8 +43,8 @@ func (d *keywordListReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.C
 // TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime writes more comments of one score than
 // the first scan of the one keyword list reads, so the list takes a second scan. The server's clock
 // moves on at the start of each scan, as if the scan took that long. The second scan's statement_timeout
-// is what the first one left, of the search's bound or of the half that a broadened read has. Where the
-// first scan left nothing, no second one runs.
+// is what the scans before it left of the search's bound, those of a broadened read included. Where they
+// left nothing, no further one runs and the search says so: it does not answer with the empty first read.
 func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) {
 	t.Parallel()
 	ahead := &keywordListReadsAhead{StatementRecorder: &storetest.StatementRecorder{}}
@@ -69,12 +69,12 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	}{
 		{"a second scan in what is left of the bound", "aurora", bound / 4,
 			[]time.Duration{bound, bound - bound/4}, http.StatusOK, false},
-		{"a second scan of a broadened read in what is left of its half", `"zenith quarry" aurora`, bound / 8,
-			[]time.Duration{bound, (bound - bound/8) / 2, (bound-bound/8)/2 - bound/8}, http.StatusOK, true},
+		{"a second scan of a broadened read in what is left of the bound", `"zenith quarry" aurora`, bound / 4,
+			[]time.Duration{bound, bound - bound/4, bound - 2*(bound/4)}, http.StatusOK, true},
 		{"a first scan that takes the whole bound", "aurora", bound,
 			[]time.Duration{bound}, http.StatusServiceUnavailable, false},
-		{"a first scan of a broadened read that takes its whole half", `"zenith quarry" aurora`, 2 * bound / 5,
-			[]time.Duration{bound, (bound - 2*bound/5) / 2}, http.StatusOK, false},
+		{"a first scan of a broadened read that takes all that is left", `"zenith quarry" aurora`, bound / 2,
+			[]time.Duration{bound, bound - bound/2}, http.StatusServiceUnavailable, false},
 	} {
 		ahead.by.Store(int64(search.takes))
 		mark := len(ahead.Statements())
@@ -107,8 +107,8 @@ func requireListBounds(t *testing.T, name string, statements []string, most []ti
 		return
 	}
 	for at := range most {
-		if bounds[at] <= 0 || bounds[at] > most[at] {
-			t.Errorf("%s: scan %d ran within %s, want at most the %s that the scans before it left", name, at+1, bounds[at], most[at])
+		if bounds[at] <= most[at]/2 || bounds[at] > most[at] {
+			t.Errorf("%s: scan %d ran within %s, want what is left of the %s that the scans before it left, so more than half of it", name, at+1, bounds[at], most[at])
 		}
 	}
 }
