@@ -110,6 +110,7 @@ func (r *standbyTrial) await() {
 	r.t.Helper()
 	var last error
 	for range 20 {
+		r.exec(r.primary, "select pg_current_xact_id()")
 		position, err := flushedPosition(r.t.Context(), r.primary.Pool)
 		if err == nil {
 			err = awaitReplay(testwait.Context(r.t), r.standby.Pool, position)
@@ -171,7 +172,7 @@ func (r *standbyTrial) indexes(method string) []trialIndex {
 	return indexes
 }
 
-func (r *standbyTrial) rawKeywords(database *store.Store) map[string][]string {
+func (r *standbyTrial) rawKeywords(database *store.Store, cache string) map[string][]string {
 	read := map[string][]string{}
 	for _, index := range r.indexes("bm25") {
 		if index.Table != "search_items" {
@@ -179,7 +180,7 @@ func (r *standbyTrial) rawKeywords(database *store.Store) map[string][]string {
 		}
 		for _, words := range []string{"aurora tidewater", "tidewater"} {
 			score := index.Expression + ` <@> to_bm25query($1, '` + index.Name + `')`
-			read[index.Name+" "+words] = r.read(database, "set local enable_seqscan = off; set local enable_bitmapscan = off",
+			read[index.Name+" "+words] = r.read(database, "set local enable_seqscan = off; set local enable_bitmapscan = off; set local pg_textsearch.memtable_cache_enabled = "+cache,
 				`select kind || ' ' || id || ' ' || (`+score+`)::float8::text from search_items where `+index.Predicate+` order by `+score+` limit 100`, words)
 		}
 	}
@@ -191,8 +192,8 @@ func walkStatement(index trialIndex, rows int) string {
 	if index.Class == "bit_hamming_ops" {
 		operator = "<~>"
 	}
-	distance := index.Expression + " " + operator + " (select " + index.Expression + " from " + index.Table + " where " + index.Predicate + " order by id limit 1)"
-	return fmt.Sprintf("select id || ' ' || (%s)::text from %s where %s order by %s limit %d", distance, index.Table, index.Predicate, distance, rows)
+	distance := index.Expression + " " + operator + " (select " + index.Expression + " from " + index.Table + " where " + index.Predicate + " and " + index.Expression + " is not null order by id limit 1)"
+	return fmt.Sprintf("select id || ' ' || coalesce((%s)::text, 'none') from %s where %s order by %s limit %d", distance, index.Table, index.Predicate, distance, rows)
 }
 
 const walkSettings = "set local enable_seqscan = off; set local enable_sort = off; set local enable_bitmapscan = off; set local hnsw.ef_search = 200"
@@ -282,7 +283,8 @@ func (r *standbyTrial) row(phase, what string, primary, standby map[string][]str
 func (r *standbyTrial) compare(phase string) {
 	r.t.Helper()
 	r.await()
-	r.row(phase, "each bm25 index of search_items: rows, order, scores", r.rawKeywords(r.primary), r.rawKeywords(r.standby))
+	r.row(phase, "each bm25 index of search_items: rows, order, scores", r.rawKeywords(r.primary, "off"), r.rawKeywords(r.standby, "off"))
+	r.row(phase, "the same with the extension's cache on", r.rawKeywords(r.primary, "on"), r.rawKeywords(r.standby, "on"))
 	primary := r.searches(r.primary)
 	r.row(phase, "Dispatch keyword searches, both list settings", primary, r.searches(r.standby))
 	limited := r.limitedSearches(r.onPrimary)
@@ -436,35 +438,55 @@ func (r *standbyTrial) conflicts() {
 			r.conflict("an exclusive lock", savepoint, busy, lock)
 		}
 	}
-	var stop atomic.Bool
-	var churn sync.WaitGroup
-	rounds := 0
-	churn.Go(func() {
-		for !stop.Load() {
-			rounds++
-			for _, sql := range []string{"update standby_conflicts set n = n + 1", "vacuum standby_conflicts"} {
-				if _, err := r.primary.Pool.Exec(ctx, sql); err != nil {
-					return
+	beside := func(run func()) int {
+		var stop atomic.Bool
+		var churn sync.WaitGroup
+		rounds := 0
+		churn.Go(func() {
+			for !stop.Load() {
+				rounds++
+				for _, sql := range []string{"update standby_conflicts set n = n + 1", "vacuum standby_conflicts"} {
+					if _, err := r.primary.Pool.Exec(ctx, sql); err != nil {
+						return
+					}
 				}
 			}
-		}
-	})
-	answers, first := map[string]int{}, map[string]string{}
-	for at := range 80 {
-		target := "/api/v1/search?limit=50&keywords_only=true&q=aurora+tidewater"
-		if at%2 == 1 {
-			target = "/api/v1/search?limit=50&q=keel+varnish"
-		}
-		code, body := r.on(r.standby, target, "alice")
-		name := fmt.Sprintf("meaning %t: %d degraded %s", at%2 == 1, code, degradedOf(body))
-		answers[name]++
-		if code != http.StatusOK && first[name] == "" {
-			first[name] = body
-		}
+		})
+		run()
+		stop.Store(true)
+		churn.Wait()
+		return rounds
 	}
-	stop.Store(true)
-	churn.Wait()
-	r.note("80 searches on the standby with max_standby_streaming_delay = 0 beside %d rounds of update and vacuum: %v; first refusals %.700v", rounds, answers, first)
+	searches := func() (map[string]int, map[string]string) {
+		answers, first := map[string]int{}, map[string]string{}
+		for at := range 80 {
+			target := "/api/v1/search?limit=50&keywords_only=true&q=aurora+tidewater"
+			if at%2 == 1 {
+				target = "/api/v1/search?limit=50&q=keel+varnish"
+			}
+			code, body := r.on(r.standby, target, "alice")
+			name := fmt.Sprintf("meaning %t: %d degraded %s", at%2 == 1, code, degradedOf(body))
+			answers[name]++
+			if code != http.StatusOK && first[name] == "" {
+				first[name] = body
+			}
+		}
+		return answers, first
+	}
+	for _, feedback := range []string{"off", "on"} {
+		r.exec(r.standby, "alter system set hot_standby_feedback = "+feedback)
+		r.exec(r.standby, "select pg_reload_conf()")
+		testwait.Until(r.t, "the primary to hear of the standby's snapshots", func() (int, bool) {
+			var held int
+			err := r.primary.Pool.QueryRow(ctx, "select count(*) from pg_stat_replication where backend_xmin is not null").Scan(&held)
+			return held, err == nil && (held > 0) == (feedback == "on")
+		})
+		var answers map[string]int
+		var first map[string]string
+		rounds := beside(func() { answers, first = searches() })
+		r.note("80 searches on the standby with max_standby_streaming_delay = 0 and hot_standby_feedback %s, beside %d rounds of update and vacuum: %v; first refusals %.700v", feedback, rounds, answers, first)
+	}
+	r.exec(r.standby, "alter system set hot_standby_feedback = off")
 	r.delay("30s")
 }
 
@@ -491,7 +513,20 @@ func hitsOf(body string) string {
 	return fmt.Sprintf("degraded %q, hits by kind %v", answer.Degraded, kinds)
 }
 
-func (r *standbyTrial) meaning() {
+func plainRows(t *testing.T, rows []core.MeaningRowForTest) []string {
+	t.Helper()
+	plain := make([]string, len(rows))
+	for at, row := range rows {
+		written, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain[at] = string(written)
+	}
+	return plain
+}
+
+func (r *standbyTrial) meaningSearches(when string) {
 	r.t.Helper()
 	served := r.w.served
 	for _, way := range []struct {
@@ -499,27 +534,38 @@ func (r *standbyTrial) meaning() {
 		arms    bool
 		helpers int
 		one     bool
-	}{{"the vector queue", true, 0, false}, {"the vector queue, one keyword list", true, 0, true}, {"the vector queue with two helpers", true, 2, false}, {"no vector queue", false, 0, false}} {
+	}{{"the vector queue", true, 0, false}, {"the vector queue, one keyword list", true, 0, true}, {"the vector queue without helpers", true, -1, false}, {"no vector queue", false, 0, false}} {
 		served.Deps.MeaningVectorArms, served.MeaningQueueHelpers, served.Deps.SearchOneKeywordList = way.arms, way.helpers, way.one
 		for _, words := range []string{searchAtCutQuery, "keel varnish"} {
-			for name, database := range map[string]*store.Store{"primary": r.primary, "standby": r.standby} {
-				mark := len(r.sent.Statements())
-				code, body := r.on(database, "/api/v1/search/results?limit=50&q="+url.QueryEscape(words), "alice")
-				sent := r.sent.Statements()[mark:]
-				exported := slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, "pg_export_snapshot") })
-				r.note("search with meaning, %s, %q on the %s: %d, %s; %d statements on the standby, snapshot exported there %t", way.name, words, name, code, hitsOf(body), len(sent), exported)
+			target := "/api/v1/search/results?limit=50&q=" + url.QueryEscape(words)
+			code, body := r.on(r.primary, target, "alice")
+			mark := len(r.sent.Statements())
+			onStandby, standbyBody := r.on(r.standby, target, "alice")
+			sent := r.sent.Statements()[mark:]
+			helped := 0
+			for _, sql := range sent {
+				if strings.Contains(sql, "set transaction snapshot") {
+					helped++
+				}
 			}
+			r.row(when, "search with meaning, "+way.name+", "+words, map[string][]string{"answer": {fmt.Sprint(code), body}}, map[string][]string{"answer": {fmt.Sprint(onStandby), standbyBody}})
+			r.note("%s: search with meaning, %s, %q: primary %d %s; standby %d %s, %d helpers began there", when, way.name, words, code, hitsOf(body), onStandby, hitsOf(standbyBody), helped)
 		}
 	}
 	served.Deps.MeaningVectorArms, served.MeaningQueueHelpers, served.Deps.SearchOneKeywordList = true, 0, false
+}
+
+func (r *standbyTrial) meaning() {
+	r.t.Helper()
+	r.meaningSearches("as it is")
 	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: "ARM", Limit: core.SearchDefaultLimit,
 		Viewer: model.Viewer{Person: "alice", Sees: []string{"ARM"}}, Who: model.Actor{Kind: "user", ID: "alice"}}
 	for _, arm := range core.MeaningVectorFormArmsForTest {
 		item, settings := r.w.meaningItemOf(r.t, parameters, arm, core.MeaningWalkItemForTest, "ARM")
 		_, primary := runMeaningItem(r.t, r.primary, item, settings)
 		_, standby := runMeaningItem(r.t, r.standby, item, settings)
-		r.row("meaning", "Dispatch's own walk statement", map[string][]string{"walk": {fmt.Sprint(primary)}}, map[string][]string{"walk": {fmt.Sprint(standby)}})
-		r.note("Dispatch's own walk statement answers %d rows on the primary and %d on the standby", len(primary), len(standby))
+		r.row("meaning", "Dispatch's own walk statement", map[string][]string{"walk": plainRows(r.t, primary)}, map[string][]string{"walk": plainRows(r.t, standby)})
+		r.note("Dispatch's own walk statement answers on the standby %d rows: %.200v", len(standby), plainRows(r.t, standby))
 	}
 	conn, other := r.connect(), r.connect()
 	ctx := r.t.Context()
@@ -540,6 +586,13 @@ func (r *standbyTrial) meaning() {
 	r.note("tables that a standby cannot read (unlogged, temporary): %v", r.read(r.primary, "", `select relname || ' ' || relkind::text || ' ' || relpersistence::text from pg_class where relpersistence in ('u', 't') order by 1`))
 	r.note("the standby's reading of meaning_vectors_residency: %v", r.read(r.standby, "", `select count(*)::text from meaning_vectors_residency`))
 	r.note("the standby's reading of meaning_vectors_residency_epochs: %v", r.read(r.standby, "", `select count(*)::text from meaning_vectors_residency_epochs`))
+	r.exec(r.primary, "alter table meaning_vectors_residency_epochs set logged")
+	r.exec(r.primary, "alter table meaning_vectors_residency set logged")
+	r.await()
+	r.meaningSearches("both residency tables logged, every slice walked")
+	r.w.served.ForceMeaningVectorWalk = false
+	r.meaningSearches("both residency tables logged, small slices read exactly")
+	r.w.served.ForceMeaningVectorWalk = true
 }
 
 func (r *standbyTrial) restart() {
@@ -554,14 +607,13 @@ func (r *standbyTrial) warmth() {
 	r.t.Helper()
 	ctx := r.t.Context()
 	r.exec(r.primary, "create extension if not exists pg_prewarm")
+	r.exec(r.primary, "checkpoint")
 	r.await()
+	r.exec(r.standby, "checkpoint")
 	r.restart()
 	conn := r.connect()
 	graphs, texts := r.indexes("hnsw"), r.indexes("bm25")
 	var names []string
-	for _, index := range append(slices.Clone(graphs), texts...) {
-		names = append(names, index.Name)
-	}
 	read := func(moment string) {
 		if _, err := conn.Exec(ctx, "select pg_stat_force_next_flush()"); err != nil {
 			r.t.Fatal(err)
@@ -588,11 +640,15 @@ func (r *standbyTrial) warmth() {
 	}
 	graph := graphs[slices.IndexFunc(graphs, func(index trialIndex) bool { return index.Name == largest(graphs) })]
 	words := largest(texts)
+	names = []string{graph.Name, words}
 	use := func() {
 		for _, sql := range []string{"begin; " + walkSettings, walkStatement(graph, 100), "commit"} {
 			if _, err := conn.Exec(ctx, sql); err != nil {
 				r.note("the walk on the standby: %s", sqlState(err))
 			}
+		}
+		if _, err := conn.Exec(ctx, "select id from search_items order by text <@> to_bm25query('aurora tidewater', '"+words+"') limit 50"); err != nil {
+			r.note("the keyword read on the standby: %s", sqlState(err))
 		}
 	}
 	read("after the standby's restart")
@@ -691,7 +747,7 @@ func (r *standbyTrial) refusals() []string {
 	counts := map[string]int{}
 	for _, output := range r.logs {
 		var refused string
-		for line := range strings.SplitSeq(output, "\n") {
+		for line := range strings.SplitSeq(strings.ReplaceAll(output, "\n\t", " "), "\n") {
 			for _, level := range []string{"ERROR:  ", "FATAL:  "} {
 				if _, text, found := strings.Cut(line, level); found {
 					refused = level + text
