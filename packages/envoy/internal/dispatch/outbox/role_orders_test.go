@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -197,7 +198,7 @@ var impossibleOrders = []impossibleOrder{
 	{"f does not hold the role, so it has no post to reply to", orderCounts{}, func(o order) bool {
 		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves || o.then == thenAway)
 	}},
-	{"a Retry waits for the comment's own event, so its copies do not wait for the attempt that it replaces", orderCounts{}, func(o order) bool {
+	{"a Retry waits for the comment's own event, so copies that are still owed go before it, as where they go during the second try", orderCounts{}, func(o order) bool {
 		return o.next == nextRetry && o.copies == copiesLast && !o.ends()
 	}},
 	{"an order that stays at listener is not this rule's", orderCounts{}, func(o order) bool {
@@ -291,8 +292,10 @@ func (s shown) String() string {
 // id its subject holds already, and a session's host one whose dedupe key it holds.
 type orderWorld struct {
 	*relayRig
-	clock    *orderClock
-	atWay    map[bool]Deps
+	clock *orderClock
+	atWay map[bool]Deps
+	// serves is the API at each value of the setting.
+	serves   map[bool]http.Handler
 	root     string
 	role     string
 	route    string
@@ -346,12 +349,13 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	listener := newStandInListener(t, map[string]string{}, map[string]string{})
 	listener.took, listener.faultOf, listener.lacksMode = w.listenerTook, w.faultOf, w.lacksMode
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
-	_, atService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
+	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
 	deps := w.deps(t)
 	deps.Publisher = orderStream{w.published, w}
 	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
 	w.atWay[false] = deps
-	deps.Intents, deps.Undelivered, deps.RoleSender = atService.RelayIntent, atService.Undelivered, w
+	deps.Intents, deps.Undelivered, deps.RoleSender = relaysAtService.RelayIntent, relaysAtService.Undelivered, w
+	w.serves = map[bool]http.Handler{false: w.handler, true: atService}
 	w.atWay[true] = deps
 	w.root = createdID(t, "the thread's first comment", dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", map[string]any{"body": "The thread."}))
 	return w
@@ -581,7 +585,10 @@ func (w *orderWorld) reply(session string) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
-	w.handler.ServeHTTP(response, request)
+	w.mu.Lock()
+	serves := w.serves[w.service]
+	w.mu.Unlock()
+	serves.ServeHTTP(response, request)
 	if response.Code != http.StatusCreated {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -830,7 +837,7 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 			w.mu.Unlock()
 			w.pass(t)
 		}
-		answer := dispatchAs(t, w.handler, http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
+		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated && answer.Code != http.StatusConflict {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
 		}
@@ -932,8 +939,11 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 				switch {
 				case !drop[1].afterLoss:
 					wrong = append(wrong, session[:1]+" loses the post to a copy, and no answer was lost before it")
-				case drop[0].kept && drop[1].kept:
+				case drop[0].kept && drop[1].kept && strings.HasPrefix(ends, model.DeliveryStateQueued):
+					// Dispatch knew that the post was kept, so its copy had no need of the post's key.
 					wrong = append(wrong, session[:1]+" loses the kept post to a kept copy")
+				default:
+					wrong = append(wrong, session[:1]+" has the text of the post alone, by a copy")
 				}
 			}
 		}
@@ -1004,15 +1014,21 @@ var orderLimits = []struct {
 		return handsOn && (o.try == tryVanished && wrong == "a misses the comment" ||
 			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
 	}},
-	{"a refusal of the listener stands on the attempt's line alone, where no answer of the role service was lost", orderCounts{}, func(o order, wrong string) bool {
-		refused := !o.fromListener || o.read == readsNoMode
-		return refused && o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
+	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{}, func(o order, wrong string) bool {
+		if o.fromListener {
+			return o.turns() && o.read == readsNoMode && (strings.Contains(wrong, "and 0 comments tell of it") || wrong == "nobody has the post, and f holds the role")
+		}
+		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
 	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{}, func(o order, wrong string) bool {
-		return (o.try == tryKept || o.try == stoppedKept) && o.reader == aHoldsRoute && shownBoth(wrong)
+		kept := o.try == tryKept || o.try == stoppedKept || o.then == thenAway && !o.answerLost()
+		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
 	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
 		return o.answerLost() && o.try != stoppedKept && o.then == thenAway && o.reader == aHoldsRoute && shownBoth(wrong)
+	}},
+	{"after a lost answer a copy goes under the post's key, so a session that takes the copy first has its text alone, without its mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+		return o.answerLost() && strings.HasSuffix(wrong, "has the text of the post alone, by a copy")
 	}},
 	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")

@@ -339,6 +339,7 @@ const (
 
 	// tryBegins is what a try writes before its send. A process that stops during the send leaves no more.
 	tryBegins       = `update delivery_intents set first_tried_at = coalesce(first_tried_at, now()), last_error = null where post_id = $1`
+	tryIsUndone     = `update delivery_intents set first_tried_at = null where post_id = $1`
 	tryTookNothing  = `update delivery_intents set first_tried_at = now(), last_error = 'Envoy did not take it' where post_id = $1`
 	tryFoundNobody  = `with tried as (update delivery_intents set first_tried_at = now() where post_id = $1) update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`
 	keptForItsRole  = `with kept as (update delivery_intents set first_tried_at = now(), state = 'queued' where post_id = $1) update comment_deliveries set state = 'queued' where comment_id = $1`
@@ -387,6 +388,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "none: the role service keeps the mention for another session's role", mentions: onItsWay, meanwhile: keptForItsRole},
 		{name: "none: the first try is on its way", mentions: onItsWay, meanwhile: tryBegins},
 		{name: "none: a try is on its way after one that took nothing", mentions: onItsWay, arrange: tryTookNothing, meanwhile: tryBegins},
+		{name: "none: within the batch's read the intent pass makes a first try and undoes it", mentions: onItsWay, arrange: tryBegins, meanwhile: tryIsUndone},
 		{name: "none: the intent pass sends the first try", mentions: onItsWay, arrange: tryBegins, byTheIntentPass: true},
 		{name: "none: within the batch's read the intent pass delivers the mention", mentions: onItsWay, arrange: tryBegins, meanwhile: deliveredToNext},
 		{name: "none: within the batch's read the intent pass makes a try that takes nothing", mentions: onItsWay, arrange: tryBegins, meanwhile: tryTookNothing},

@@ -453,6 +453,7 @@ go_test_part(
         size = "small",
         timeout = "short",
         of = "outbox_test",
+        shared = True,
         args = [
             "-test.run",
             anchored([test]),
