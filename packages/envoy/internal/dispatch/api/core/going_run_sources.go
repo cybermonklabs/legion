@@ -79,7 +79,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v1/limits":                           {nothing: true},
 	"/api/v1/people":                           {nothing: true, unheld: true},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
-	"/api/v2/projects":                         {nothing: true, unheld: true, projects: true},
+	"/api/v2/projects":                         {projects: true},
 	"/api/v2/projects/{key}/labels":            {},
 	"/api/v2/projects/{key}/architecture":      {},
 	"/api/v2/projects/{key}/issues":            {},
@@ -126,7 +126,7 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 	if rows.unheld {
 		g.add(sourceOpenList, pattern)
 	}
-	if rows.nothing {
+	if rows.nothing || rows.projects {
 		return false
 	}
 	named := strings.Split(asked.Path, "/")
@@ -341,7 +341,7 @@ func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
 		if err != nil {
 			return err
 		}
-		l.passOn(words)
+		l.passOn(words.Words)
 	}
 	return nil
 }
@@ -431,7 +431,7 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	if !rows.projects || offer == nil {
 		read.addNames(names)
 	}
-	if !everyProject && !rows.unheld {
+	if !everyProject && !rows.unheld && (!rows.projects || offer == nil) {
 		return read, mentioned, nil
 	}
 	after, err := a.S.ViewerOf(ctx, reader)
@@ -668,7 +668,7 @@ func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.A
 	if err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
 	}
-	typed, said := map[string]string{}, map[string][]string{}
+	typed, said := map[string]string{}, map[string][]GoingSaid{}
 	var run, words string
 	var data []byte
 	if _, err := pgx.ForEachRow(rows, []any{&run, &words, &data}, func() error {
@@ -688,7 +688,7 @@ func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.A
 	names := &PlanBackend{server: s, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer)}
 	hidden := make(map[string]bool)
 	for run, frames := range said {
-		hides, err := names.NamesHidden(ctx, typed[run], frames)
+		hides, err := names.SaidHidden(ctx, typed[run], frames)
 		if err != nil {
 			return nil, err
 		}

@@ -19,9 +19,10 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Reply    string          `json:"reply,omitempty"`
-	Plan     *goingplan.Plan `json:"plan,omitempty"`
-	Undoable bool            `json:"undoable"`
+	Reply     string               `json:"reply,omitempty"`
+	Plan      *goingplan.Plan      `json:"plan,omitempty"`
+	Undoable  bool                 `json:"undoable"`
+	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -52,10 +53,19 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, login)
+	answer, err := s.goingRunFor(ctx, run, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
+	}
+	return answer, true
+}
+
+func (s *server) goingRunFor(ctx context.Context, run goingrun.Run, caller model.Actor) (goingRunWithPlan, error) {
+	pool := s.Deps.Store.Pool
+	plan, err := goingplan.PlanOf(ctx, pool, run.ID, model.CanonicalLogin(caller.ID))
+	if err != nil {
+		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
 		reader, err := s.GoingPlanReader(ctx, pool, caller)
@@ -70,16 +80,22 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		case errors.As(err, &refused):
 			plan = nil
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
+	landings, err := goingplan.Landings(ctx, pool, run.ID)
+	if err != nil {
+		return goingRunWithPlan{}, err
+	}
+	var reversals []goingplan.UndoLine
 	undoable := false
-	if plan != nil && goingrun.Ended(run.State) {
-		undoable, err = goingplan.UndoOf(ctx, pool, id)
+	if len(landings) != 0 {
+		reader, err := s.GoingPlanReader(ctx, pool, caller)
+		if err == nil {
+			reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State))
+		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
 	if run.StopReason != nil && !goingReasonDispatchWrote(*run.StopReason) {
@@ -87,11 +103,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		run.StopReason = &unknown
 	}
 	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
-	}
-	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, err
 }
 
 func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {

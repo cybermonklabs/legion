@@ -1,20 +1,20 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +30,7 @@ import (
 const (
 	goingRunStreamIdle   = 5 * time.Minute
 	goingRunStreamCheck  = 15 * time.Second
+	goingRunCallerCheck  = 200 * time.Millisecond
 	goingStoppedByPerson = "STOPPED: its person stopped it"
 	goingEndFrame        = "end"
 )
@@ -331,25 +332,27 @@ func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	return false
 }
 
-func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
-	s.whileCallerResolves(func(check *http.Request) error {
-		return s.callerStillResolves(check.WithContext(context.WithValue(check.Context(), core.ResolvedCallerKey{}, nil)))
-	}, nil, s.followGoingRunEvents)(w, r)
+func (s *server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) (goingrun.Run, bool) {
+	stop := core.AuthTimeOf(r.Context()).Span()
+	run, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
+	stop()
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeGoingRunNotFound(w, r)
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	}
+	return run, err == nil
 }
 
-func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
+func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	run, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.WriteHandlerError(w, r, err)
-		}
+	run, ok := s.requireOwnGoingRun(w, r, id, login)
+	if !ok {
 		return
 	}
 	release, refusal := s.GoingReaders.Admit(id, login)
@@ -362,18 +365,21 @@ func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil || after < 0 {
 		after = 0
 	}
+	r = core.ObserveAndClearAuthTime(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	stream := http.NewResponseController(w)
-	if err := stream.Flush(); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		return
 	}
-	idle := time.NewTimer(goingRunStreamIdle)
+	waits := cmp.Or[clock.Clock](s.Deps.GoingStreamPollClock, clock.Real())
+	idle := waits.NewTimer(goingRunStreamIdle)
 	defer idle.Stop()
-	check := time.NewTicker(goingRunStreamCheck)
+	check := clock.NewTicker(waits, goingRunStreamCheck, false)
 	defer check.Stop()
 	told := false
+	callerCheck := clock.NewTicker(waits, goingRunCallerCheck, false)
+	defer callerCheck.Stop()
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
@@ -388,22 +394,19 @@ func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			tell := lost && !told
 			if tell {
-				if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
-					question.FrameReplace, core.GoingReplyFrame, core.GoingWordsHidden); err != nil {
+				if !s.sendFrame(w, r, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
+					question.FrameReplace, core.GoingReplyFrame, core.GoingWordsHidden) {
 					return false
 				}
 				told = true
 			}
 			for _, frame := range readable {
-				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
+				if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
 					return false
 				}
 			}
 			after = frames[len(frames)-1].Sequence
 			if tell || len(readable) > 0 {
-				if err := stream.Flush(); err != nil {
-					return false
-				}
 				idle.Reset(goingRunStreamIdle)
 			}
 		}
@@ -413,19 +416,29 @@ func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if goingrun.Ended(state) {
 			return false
 		}
-		select {
-		case <-woken:
-		case <-check.C:
-		case <-idle.C:
-			_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
-			_ = stream.Flush()
-			return false
-		case <-r.Context().Done():
-			return false
-		case <-s.Lifetime.Done():
-			return false
+		for {
+			select {
+			case <-woken:
+				return true
+			case <-check.C():
+				check.Took()
+				check.Next()
+				return true
+			case <-callerCheck.C():
+				if s.CallerStillResolves(r) != nil {
+					return false
+				}
+				callerCheck.Took()
+				callerCheck.Next()
+			case <-idle.C():
+				s.sendFrame(w, r, "event: keepalive\ndata: {}\n\n")
+				return false
+			case <-r.Context().Done():
+				return false
+			case <-s.Lifetime.Done():
+				return false
+			}
 		}
-		return true
 	}
 	for pass() {
 	}
@@ -436,23 +449,27 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 	if err != nil {
 		return nil, false, err
 	}
-	sights, err := s.ListedRunSights(r.Context(), caller, []string{run.ID})
+	return s.goingFramesFor(r.Context(), caller, run, frames)
+}
+
+func (s *server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
+	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
 	if err != nil {
 		return nil, false, err
 	}
 	sight := sights[run.ID]
-	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, caller)
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
 	if err != nil {
 		return nil, false, err
 	}
 	reader.Run = run.ID
 	unread := false
 	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
-		if unread, err = reader.InputsHidden(r.Context(), run.ID); err != nil {
+		if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
 			return nil, false, err
 		}
 	}
-	texts := make([]string, len(frames))
+	texts := make([]core.GoingSaid, len(frames))
 	for at := range frames {
 		if frames[at].Name == goingEndFrame {
 			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
@@ -463,7 +480,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 			return nil, false, err
 		}
 	}
-	hides, err := reader.NamesHidden(r.Context(), run.Words, texts)
+	hides, err := reader.SaidHidden(ctx, run.Words, texts)
 	if err != nil {
 		return nil, false, err
 	}
@@ -509,7 +526,7 @@ func (s *server) goingStreamCaller(r *http.Request, admitted model.Actor) (model
 	if _, presented := ciphertoken.Presented(r); presented {
 		return admitted, s.BrokerTokenCheck(r)
 	}
-	current, _, err := s.OptionalActor(r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil)))
+	current, _, err := s.OptionalActor(core.WithoutResolvedCaller(r))
 	if err != nil {
 		return model.Actor{}, err
 	}

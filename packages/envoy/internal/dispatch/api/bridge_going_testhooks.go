@@ -56,8 +56,6 @@ type GoingRunWithPlanForTest = goingRunWithPlan
 
 var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
-const GoingStoppedByPersonForTest = goingStoppedByPerson
-
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
@@ -75,8 +73,6 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
-
-func ServerAgentSocketsForTest(v *server) *atomic.Int64 { return &v.AgentSockets }
 
 var ReleaseShortCardForTest = releaseShortCard
 
@@ -104,8 +100,6 @@ var ServerHidesRunWordsForTest = (*server).HidesRunWords
 
 var ServerHoldShortCardForTest = (*server).holdShortCard
 
-var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
-
 func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSettings] {
 	return &v.Hooks.NewIssueOverride
 }
@@ -115,7 +109,4 @@ var ServerReadFirstLineForTest = (*server).readFirstLine
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
-
-var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
-
 var V2DecoderArmOfForTest = (*v2Decoder).armOf

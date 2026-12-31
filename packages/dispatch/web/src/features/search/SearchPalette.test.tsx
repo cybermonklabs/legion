@@ -2664,6 +2664,40 @@ test("a server that says it answers nothing draws no answer box at all", async (
   expect(said.note).toBeNull();
 });
 
+test("a capability read that fails says in words that the bar only searches, and Retry reads it again", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "try later" })
+  );
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await searchFor(user, "set LEGION-3 to P1");
+    await settle();
+    const note = screen.getByTestId("search-capability-failed");
+    expect(note.textContent).toContain(
+      "Could not check whether the bar can ask or change things, so it only searches."
+    );
+    capability.mockResolvedValue({
+      answer: { configured: false, model: "" },
+      can_answer: false,
+      can_change: true,
+      model_configured: false,
+    });
+    await user.click(within(note).getByRole("button", { name: "Retry" }));
+    await tick(150);
+    await settle();
+    expect(capability).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("search-capability-failed")).toBeNull();
+    expect(document.getElementById("search-option-do")).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("the bar with no run keeps a Close for a reader with no keyboard", async () => {
   const closed = jest.fn();
   const view = renderPalette({ onClose: closed });
@@ -3156,3 +3190,116 @@ test("on a phone with no hidden hit, and on a desktop, the list has no row to sh
     wideView.queryClient.clear();
   }
 });
+
+const PARSER: SearchResult = {
+  ...issueHit("LEGION-8"),
+  owner: { key: "LEGION-8", kind: "issue", status: "todo", title: "Set the parser to P1" },
+  snippet: "Set the parser to P1",
+};
+
+function changingBar(hits: SearchResult[]): {
+  readonly search: Mock<typeof api.search>;
+  readonly sent: Mock<typeof api.send>;
+  readonly restore: () => void;
+} {
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: true,
+    model_configured: false,
+  });
+  const sent = spyOn(api, "send").mockImplementation(
+    (() => new Promise(() => undefined)) as typeof api.send
+  );
+  return {
+    restore: () => {
+      search.mockRestore();
+      capability.mockRestore();
+      sent.mockRestore();
+      resetKeptRun();
+    },
+    search,
+    sent,
+  };
+}
+
+test("an exact title that reads as a change, entered before its search answers, opens its issue and plans nothing", async () => {
+  const user = userOnFakeClock();
+  const bar = changingBar([issueHit("LEGION-3"), PARSER]);
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await tick(0);
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.click(input);
+    await user.paste("set the parser to P1");
+    expect(input).toHaveAttribute("aria-activedescendant", "search-option-do");
+    expect(bar.search).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await tick(KEYSTROKE_DEBOUNCE_MS);
+    expect(bar.sent.mock.calls).toEqual([]);
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-8");
+  } finally {
+    bar.restore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("change words entered before their search answers plan the change once it answers with no title that is the words", async () => {
+  const user = userOnFakeClock();
+  const bar = changingBar([]);
+  const searched = Promise.withResolvers<void>();
+  bar.search.mockImplementation(async () => {
+    await searched.promise;
+    return searchAnswer([issueHit("LEGION-3")]);
+  });
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await tick(0);
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.click(input);
+    await user.paste("set the parser to P1");
+    await user.keyboard("{Enter}");
+    await tick(KEYSTROKE_DEBOUNCE_MS);
+    expect(bar.search).toHaveBeenCalledTimes(1);
+    expect(bar.sent.mock.calls).toEqual([]);
+    await act(async () => searched.resolve());
+    await tick(0);
+    expect(bar.sent.mock.calls.map(([request]) => request.body)).toEqual([
+      expect.objectContaining({ line: "do", words: "set the parser to P1" }),
+    ]);
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    searched.resolve();
+    bar.restore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+for (const words of ["1042", "legion-1042", "LEGION 1042"]) {
+  test(`the issue that ${words} names goes before an issue titled ${words}, and Enter opens it`, async () => {
+    const user = userOnFakeClock();
+    const numbered = issueHit("LEGION-1042");
+    const other = issueHit("LEGION-3");
+    const titled: SearchResult = {
+      ...issueHit("LEGION-7"),
+      owner: { key: "LEGION-7", kind: "issue", status: "todo", title: words },
+      snippet: words,
+    };
+    const search = spyOn(api, "search").mockResolvedValue(searchAnswer([numbered, other, titled]));
+    const view = renderPalette();
+    try {
+      const input = await searchFor(user, words);
+      expect(optionIds()).toEqual([optionId(numbered), optionId(titled), optionId(other)]);
+      expect(input).toHaveAttribute("aria-activedescendant", optionId(numbered));
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-1042");
+    } finally {
+      search.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}

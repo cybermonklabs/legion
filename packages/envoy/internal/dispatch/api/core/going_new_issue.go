@@ -346,7 +346,7 @@ func (w *changeWork) heldSpec(ctx context.Context, key string) (string, error) {
 }
 
 func (w *changeWork) filingWrite(ctx context.Context, call goingplan.Call) (agentwire.CallAnswer, error) {
-	started := time.Now()
+	started, last := time.Now(), false
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
 		caller, err := w.filingCaller(ctx)
 		if err != nil {
@@ -354,7 +354,7 @@ func (w *changeWork) filingWrite(ctx context.Context, call goingplan.Call) (agen
 		}
 		answer, _ := w.a.S.ServeGoingWrite(ctx, caller, call, nil)
 		switch {
-		case !goingFilingAgain(answer), w.lastTry:
+		case !goingFilingAgain(answer), last:
 			return answer, nil
 		case time.Since(started) < w.a.rowTime:
 			if err := pauseFor(ctx, pause); err != nil {
@@ -369,7 +369,7 @@ func (w *changeWork) filingWrite(ctx context.Context, call goingplan.Call) (agen
 		if !ends {
 			return answer, fmt.Errorf("%w: %s %s answered %d", errRowsUnwritten, call.Method, call.Path, answer.Status)
 		}
-		w.lastTry = true
+		last = true
 	}
 }
 

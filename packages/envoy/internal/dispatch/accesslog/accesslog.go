@@ -756,7 +756,7 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 // one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
 // access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
-// Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
+// Note replaces the caller (as core.Server.BearerSessionActor does on writes), so search_records keeps holding
 // a broker token's search to the person it acts for. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
 func NoteBrokerToken(ctx context.Context, writer, session string) {
@@ -771,8 +771,9 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 
 // NoteActingSession notes the session that a request names, in its session parameter or as its
 // body's actor, where the server accepts that session for the request, or, for a repeat that a
-// request's key answers, the session that the keyed layer stored with the key (ActingSession). It
-// charges the request to that session in place of a credential that proved no session of its own.
+// request's key answers, the session that the keyed layer stored with the key (ActingSession).
+// It charges the request to that session in place of a personal token, a service-account token
+// or the shared token.
 // For a token that NoteToken noted, the access line writes caller_kind=session caller=<session>
 // credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges the session, while
 // Caller keeps returning the token's kind and id, so a search record and a command run's origin
@@ -806,9 +807,9 @@ func NoteActingSession(ctx context.Context, session string) {
 // session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
-// to a repeat whose content it has matched, by a token that proves no session, is charged to that
-// session. Where the key holds none, or the repeat's body was not read, the repeat is charged as
-// its own sender's request.
+// to a repeat whose content it has matched, sent with a personal token, a service-account token or
+// the shared token, is charged to that session. Where the key holds none, or the repeat's body was
+// not read, the repeat is charged as its own sender's request.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -894,17 +895,24 @@ func MarkedClosedByClient(ctx context.Context) bool {
 	return rec != nil && rec.closedByClient.Load()
 }
 
-// ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
-// request's own context has ended canceled: its client ended it while its handler ran
-// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
-// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
-// but never ends, answer false. A child of that last one, which the server cancels itself, answers
-// true once the client has left.
-// Once a stream's recorded deadline is reached, ClientEnded reports false.
+// ClientEnded reports whether ctx has itself ended canceled because the client it works for left. For
+// a request, ctx carries the request's line and the request's own context has ended canceled: its
+// client ended it while its handler ran (MarkClosedByClient), or net/http did once the handler
+// returned. For a socket, the context that ends with it has ended canceled (EndsWithItsClient). A
+// context no request made, one Detached masks, and a context.WithoutCancel of the request's context,
+// which carries its line but never ends, answer false. A child of that last one, which the server
+// cancels itself, answers true once the client has left.
+// Once a stream's recorded deadline is reached (Stream.Deadline), the end of its request is the server's
+// timeout, and ClientEnded reports false.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
+	socket, _ := ctx.Value(socketEndKey{}).(context.Context)
+	return requestEnded(ctx) || socket != nil && socket.Err() == context.Canceled
+}
+
+func requestEnded(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil || !errors.Is(rec.request.Err(), context.Canceled) {
 		return false
@@ -915,24 +923,36 @@ func ClientEnded(ctx context.Context) bool {
 	return deadline.IsZero() || time.Now().Before(deadline)
 }
 
-// MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
-// client ended the request while a statement ran on ctx, so the line says StatusClientClosed
-// whatever that statement then answers, a result included, and whatever the handler then writes.
-// store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
-// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
+type socketEndKey struct{}
+
+// EndsWithItsClient returns ctx, a context that ends when a socket ends, marked so that its end counts
+// as the client's (ClientEnded) for each statement that runs on it or on a child of it. net/http ends
+// no request's context while the handler that took over its connection runs, so a socket's own context
+// is the only sign that its client left. A child that the server cancels alone, as it does to stop one
+// subscription, has no such end.
+func EndsWithItsClient(ctx context.Context) context.Context {
+	return context.WithValue(ctx, socketEndKey{}, ctx)
+}
+
+// MarkClientEnded marks the line of ctx's request closed by its client when that client has ended the
+// request: it ended while a statement ran on ctx, so the line says StatusClientClosed whatever that
+// statement then answers, a result included, and whatever the handler then writes. The end of a socket
+// marks nothing, since its line names the upgrade. store's request-abort handler calls it, on pgx's
+// context-watcher goroutine, when it takes over such a statement; the mark is an atomic, so the line
+// reads it from the handler's goroutine.
 func MarkClientEnded(ctx context.Context) {
-	if ClientEnded(ctx) {
+	if ctx.Err() == context.Canceled && requestEnded(ctx) {
 		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
 	}
 }
 
-// Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on its credential check
+// Detached returns ctx with its request's recorder and its socket's end masked (ClientEnded), so a
+// caller resolved on it names no one on the line. A connection that resolves its caller again on its credential check
 // (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
-	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
+	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
@@ -1529,7 +1549,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
+// (core.KeyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
 // body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and

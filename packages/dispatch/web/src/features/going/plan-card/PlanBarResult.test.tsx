@@ -8,6 +8,7 @@ import {
   type Bar,
   flush,
   give,
+  message,
   openBar,
   planFoot,
   planRowElement,
@@ -17,7 +18,7 @@ import {
   startRun,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
-import type { PlanRow, UndoAnswer } from "./run-api";
+import type { ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -176,6 +177,107 @@ test("an Undo whose answer did not come back claims nothing", async () => {
   }
 });
 
+test("Undo's sentence counts only the changes that Undo can reverse", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        [
+          { ...planRow(0), state: "done" },
+          { ...message, state: "done" },
+          { ...planRow(2, { issue: "DEMO-16", item: "DEMO-16", undoable: false }), state: "done" },
+          { ...planRow(3, { issue: "DEMO-17", item: "DEMO-17" }), state: "done" },
+        ],
+        { state: "done" }
+      ),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planFoot().textContent).toBe(
+      "Made 4 changesUndo reverses 2 of the 4 changes that were made, newest first. Undo leaves a sent message sent.Undo"
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo that restored one value of a change and kept another says which was undone and which stays", async () => {
+  const bar = openBar();
+  const both = planRow(0, {
+    after: { priority: 1, status: "done" },
+    before: { priority: null, priority_from: null, resolved_priority: null, status: "todo" },
+    fields: ["priority", "status"],
+  });
+  try {
+    await undoWith(
+      bar,
+      {
+        lines: [{ fields: [reversed, { ...changed, field: "status" }], plan: 1, row: 0 }],
+        run: "run-1",
+      },
+      [{ ...both, state: "done" }]
+    );
+    expect(planFoot().textContent).toBe("Undone in part");
+    expect(spoken()).toBe("Undone in part");
+    expect(header()).toContain("Plan · undone in part");
+    expect(planRowElement(0).textContent).toContain("Undone in part");
+    expect(planRowElement(0).textContent).toContain("Priority undone.");
+    expect(planRowElement(0).textContent).toContain(
+      "Status stays: it changed after this run, by ben@example.com."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a screen reader hears each change that fails as it lands, and again in the result", async () => {
+  const bar = openBar();
+  const rows = [
+    planRow(0),
+    planRow(1, { issue: "DEMO-16", item: "DEMO-16" }),
+    planRow(2, { issue: "DEMO-17", item: "DEMO-17" }),
+  ];
+  const landing = (states: readonly Partial<PlanRow>[], shape: Partial<ChangeRun> = {}) =>
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        rows.map((row, at) => ({ ...row, state: "approved" as const, ...states[at] })),
+        { state: shape.state === "done" ? "done" : "approved" }
+      ),
+      ...shape,
+    });
+  const failed = { reason: "The issue is closed", state: "failed" as const };
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(
+      rows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  try {
+    await planSeen(bar, changePlan(rows));
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(spoken()).toBe("Making the changes");
+    landing([{ state: "done" }, failed]);
+    await give(bar, "run-1", "row", { plan: 1, row: 1 });
+    expect(spoken()).toStartWith("Making the changes. Not made: ");
+    expect(spoken()).toContain("DEMO-16");
+    expect(spoken()).not.toContain("DEMO-17");
+    landing([{ state: "done" }, failed, failed]);
+    await give(bar, "run-1", "row", { plan: 1, row: 2 });
+    expect(spoken()).toContain("DEMO-17");
+    landing([{ state: "done" }, failed, failed], { state: "done", undoable: true });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(spoken()).toStartWith("Made 1 of 3 changes. Not made, 2 changes: ");
+    expect(spoken()).toContain("DEMO-17");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a run that fails after approval says why under what it made", async () => {
   const bar = openBar();
   try {
@@ -247,6 +349,118 @@ test("each new issue's title box has a name of its own", async () => {
         name: "Title of the new issue in row 2",
       }).value
     ).toBe("Draw footnotes");
+  } finally {
+    bar.restore();
+  }
+});
+
+const REVERSAL = "/api/v2/going-runs/run-1/reversal";
+
+async function madeTwo(bar: Bar): Promise<void> {
+  await startRun(bar);
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    plan: changePlan(twoDone, { state: "done" }),
+    state: "done",
+    undoable: true,
+  });
+  await give(bar, "run-1", "end", { offers: [], state: "done" });
+}
+
+test("a run opened again after an Undo whose answer was lost shows what its reversals say", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVERSAL}`, () => new Promise(() => undefined));
+  try {
+    await madeTwo(bar);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [
+        { fields: [reversed], plan: 1, row: 0 },
+        { fields: [changed], plan: 1, row: 1 },
+      ],
+      undoable: false,
+    });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    expect(planFoot().textContent).toBe("Undone 1 of 2 changes");
+    expect(header()).toContain("Plan · undone in part");
+    expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
+    expect(planRowElement(1).textContent).toContain(
+      "Priority stays: it changed after this run, by ben@example.com."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Undo is offered again while the run can be undone, also after an Undo that kept a change", async () => {
+  const bar = openBar();
+  const closed = {
+    field: "priority",
+    message: "the issue is closed; open it again to undo this change",
+    ok: false,
+  };
+  bar.answers.set(`PUT ${REVERSAL}`, () => {
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [{ fields: [reversed], plan: 1, row: 0 }],
+      undoable: true,
+    });
+    return {
+      lines: [
+        { fields: [reversed], plan: 1, row: 0 },
+        { fields: [closed], plan: 1, row: 1 },
+      ],
+      run: "run-1",
+    };
+  });
+  try {
+    await madeTwo(bar);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(planFoot().textContent).toContain("Undone 1 of 2 changes");
+    expect(planRowElement(1).textContent).toContain(
+      "Priority stays: the issue is closed; open it again to undo this change."
+    );
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(bar.sent.filter((one) => one.path === REVERSAL)).toHaveLength(2);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run whose plan is hidden now but whose changes can be undone says so, and offers Undo", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVERSAL}`, () => ({
+    lines: [{ fields: [reversed], plan: 1, row: 0 }],
+    run: "run-1",
+  }));
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: undefined,
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().textContent).toContain(
+      "Something in this plan is hidden from you now, so Dispatch does not show it. Undo reverses the changes it made on the issues you can see."
+    );
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [{ fields: [reversed], plan: 1, row: 0 }],
+      undoable: false,
+    });
+    await bar.user.click(within(runView()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(bar.sent.filter((one) => one.path === REVERSAL)).toHaveLength(1);
+    expect(runView().textContent).toContain("Undone");
   } finally {
     bar.restore();
   }

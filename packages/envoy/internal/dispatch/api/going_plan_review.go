@@ -56,16 +56,11 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.WriteHandlerError(w, r, err)
-		}
+	if _, own := s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(person.ID)); !own {
 		return "", nil, false
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, pool, signIn, true, core.CurrentGoingMembership); err != nil {
+		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
 			var ended core.GoingGrantEnded
 			if errors.As(err, &ended) {
 				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -106,10 +101,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	reader.Run = id
-	said := []string{plan.Summary}
+	said := []core.GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
-		said = append(said, row.Reason)
+		said = append(said, core.GoingDispatchSaid(row.Reason))
 		before, after := row.Before, row.After
 		err := reader.ReleaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -147,7 +142,7 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	hides, err := reader.NamesHidden(r.Context(), "", append(said, written...))
+	hides, err := reader.PlanSaidHidden(r.Context(), append(said, written...))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -263,11 +258,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if lost && input.Decision != "reject" {
 		return nil, core.Errorf(apicode.GoingPlanSourceLost,
 			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
-	}
-	if input.Decision != "reject" && !s.worksRuns() {
-		return nil, core.Errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
-			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
-			"once both are set")
 	}
 	_, err = core.ReadGoingGrant(ctx, tx, id, true)
 	switch {

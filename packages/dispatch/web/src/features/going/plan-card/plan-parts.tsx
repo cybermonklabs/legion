@@ -116,6 +116,7 @@ export function Parts({
   readonly tone?: string;
 }): ReactNode {
   return parts.map((part, at) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: a sentence's parts are drawn once from the row and never reorder
     <span key={at}>
       {at === 0 ? null : " "}
       <PartView part={part} tone={tone} />

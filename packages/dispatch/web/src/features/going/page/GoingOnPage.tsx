@@ -11,7 +11,7 @@ import { forgetRun, keptChoices, keptRuns, subscribeKeptRuns } from "../plan-car
 import { useRun, useRunRead } from "../plan-card/useRun";
 import { chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
-import { drawnOnPage, setPagePlan, useDrawnOnPage } from "./page-plan";
+import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
 
 const NO_TICKS: Ticks = {};
@@ -58,7 +58,7 @@ export function GoingOnPage({
   const inReview = live.phase === "review";
   useEffect(() => {
     setDrewHere((held) => {
-      if (drawnOnPage().length > 0 && named !== undefined) {
+      if (drawn.length > 0 && named !== undefined) {
         return held?.named === named && held.path === pathname ? held : { named, path: pathname };
       }
       return inReview ? undefined : held;

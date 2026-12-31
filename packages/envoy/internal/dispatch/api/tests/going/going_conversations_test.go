@@ -5,12 +5,15 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestCommandBarConversationsAnswerOnlyTheirPerson(t *testing.T) {
@@ -155,5 +158,25 @@ func TestAFollowUpKeepsTheEarlierTurnsWithTheirPlanAndTheirUndo(t *testing.T) {
 	}
 	if undone.Turns[0].Undoable || undone.Turns[0].Plan == nil || len(undone.Turns[0].Plan.Rows) != 1 {
 		t.Fatalf("the undone turn is offered Undo again, or lost its plan: %+v", undone.Turns[0])
+	}
+}
+
+func TestASavedConversationLeavesOutWhatItsPersonLost(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
+	c := w.Converse(t, w.Bob)
+	c.Ask(t, "harbour code east gate", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
+	saved := func() string {
+		read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.GoingConversations+"/"+c.Last, nil, "")
+		apitest.RequireCommandStatus(t, "read the conversation", read, http.StatusOK)
+		return read.Body.String()
+	}
+	if kept := saved(); !strings.Contains(kept, apitest.HarbourCode) {
+		t.Fatalf("the conversation holds no answer while bob may read what it was made from: %s", kept)
+	}
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	if after := saved(); strings.Contains(after, apitest.HarbourCode) || strings.Contains(after, "VAULT") || !strings.Contains(after, core.GoingWordsHiddenForTest) {
+		t.Errorf("after bob lost the project, the conversation reads %s; want the sentence that its words are hidden", after)
 	}
 }

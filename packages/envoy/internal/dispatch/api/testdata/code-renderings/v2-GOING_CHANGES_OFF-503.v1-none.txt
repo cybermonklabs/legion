@@ -1,2 +1,0 @@
-v2 problem v2 GOING_CHANGES_OFF 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#going_changes_off","title":"Service Unavailable","status":503,"detail":"m","code":"GOING_CHANGES_OFF","error":"m"}
-v2 v2 GOING_CHANGES_OFF 503, v1 none	503	application/json	{}	{"code":"GOING_CHANGES_OFF","error":"m"}

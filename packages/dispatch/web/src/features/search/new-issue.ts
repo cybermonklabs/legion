@@ -16,7 +16,10 @@ export function fileNewIssue({
   login,
   words,
 }: NewIssueWrite): Promise<{ readonly id: string }> {
-  return startChangeRun({ context, key, kind: "new_issue", line: "file", words }, login);
+  return startChangeRun(
+    { context, key, kind: "new_issue", level: "fast", line: "file", words },
+    login
+  );
 }
 
 export function filedIssue(run: ChangeRun | undefined, said: string): string {

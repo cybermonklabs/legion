@@ -102,7 +102,6 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) Accept() {
 	defer close(a.Closed)
-	defer a.S.AgentSockets.Add(-1)
 	defer os.Remove(a.Dir)
 	defer a.wg.Wait()
 	for {
@@ -523,7 +522,8 @@ var GoingEndWords = map[string]string{
 	goingNewIssueSourceGone:        "you can no longer read a record that the issue was written from, so Dispatch created none",
 }
 
-var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
+var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
+	goingGrantSourceLost}
 
 func GoingEndReason(code string) (string, bool) {
 	switch {

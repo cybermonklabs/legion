@@ -139,19 +139,19 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &publicationLease{Leases: leases}
+	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
 			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 			return next
 		}})
 }
 
 func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	next := e.clock().Now().Add(2 * time.Second)
-	gate := &publicationLease{Leases: e.Pool}
-	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+	gate := &duty.HeldLease{Leases: e.Pool}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
 

@@ -5,6 +5,7 @@ import type {
   GoingReviewInput,
   GoingRunWithPlan,
   Undo,
+  UndoLine,
 } from "@legion/contracts/dispatch-api-v2";
 
 import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
@@ -14,6 +15,7 @@ import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
+import type { ApprovalMode, RunLevel } from "../RunControls";
 import { markGone, owesStop } from "./run-store";
 
 export interface RowSource {
@@ -28,9 +30,12 @@ export type PlanRow = Omit<GoingPlanRow, "class"> & {
   readonly undoable?: boolean;
 };
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
-export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
+export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & {
+  readonly plan?: ChangePlan;
+};
 export type PlanReview = GoingReviewInput;
 export type UndoAnswer = Undo;
+export type { UndoLine };
 
 export interface RunContext {
   readonly block: string;
@@ -50,12 +55,24 @@ export function wireContext(context: RunContext): Omit<RunContext, "blocks" | "i
   return { ...context, blocks: [...context.blocks], issues: [...context.issues] };
 }
 
+export interface PlaceName {
+  readonly lead: string;
+  readonly name: string;
+}
+
+export interface RunPlace {
+  readonly context: RunContext;
+  readonly scope: PlaceName | undefined;
+}
+
 export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
   readonly key: string;
   readonly kind?: "new_issue";
+  readonly level: RunLevel;
   readonly line: "ask" | "do" | "file";
+  readonly mode?: ApprovalMode;
   readonly words: string;
 }
 
@@ -88,7 +105,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, key, kind, line, words }: NewRun,
+  { context, continues, key, kind, level, line, mode, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -98,10 +115,12 @@ export function startChangeRun(
       {},
       {
         context: wireContext(context),
+        level,
         line,
         words,
         ...(continues === undefined ? {} : { continues }),
         ...(kind === undefined ? {} : { kind }),
+        ...(mode === undefined ? {} : { mode }),
       }
     ),
     { ...goingBounds(login), key }
@@ -117,35 +136,40 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
   );
 }
 
-export async function stopChangeRun(id: string, login: string | undefined): Promise<void> {
-  const stop = () =>
+export async function stopChangeRun(
+  id: string,
+  login: string | undefined
+): Promise<ChangeRun | undefined> {
+  const stop = (): Promise<ChangeRun> =>
     api.send(
       writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
       goingBounds(login)
     );
+  let ended: ChangeRun;
   try {
-    await stop();
+    ended = await stop();
   } catch (error) {
     if (runGone(error)) {
       markGone(id);
-      return;
+      return undefined;
     }
     if (isRefusal(error)) {
       owesStop(id, true);
       throw error;
     }
     try {
-      await stop();
+      ended = await stop();
     } catch (again) {
       if (runGone(again)) {
         markGone(id);
-        return;
+        return undefined;
       }
       owesStop(id, true);
       throw again;
     }
   }
   owesStop(id, false);
+  return ended;
 }
 
 function boundedPress<T>(

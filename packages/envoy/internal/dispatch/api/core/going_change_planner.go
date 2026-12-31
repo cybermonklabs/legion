@@ -117,7 +117,6 @@ type changeWork struct {
 	step      int
 	tokens    int
 	lastClaim bool
-	lastTry   bool
 	sources   goingSourceList
 	filed     string
 }
@@ -282,7 +281,7 @@ func (w *changeWork) keepPlanSources(ctx context.Context, request agentwire.Call
 		if err != nil {
 			return request, goingAgentFailed(agentwire.CallStep, err)
 		}
-		w.sources.passOn(words)
+		w.sources.passOn(words.Words)
 	}
 	if !w.sources.wantsSaving() {
 		return request, nil
@@ -396,13 +395,11 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 			try.named = refusal
 		}
 		switch {
-		case w.lastTry:
-			try.final = true
 		case time.Since(started) < w.a.rowTime && pauseFor(tries, pause) == nil:
 		case !w.lastClaim || errors.Is(ctx.Err(), context.Canceled):
 			return refusal
 		default:
-			w.lastTry, try.final = true, true
+			try.final = true
 		}
 	}
 }

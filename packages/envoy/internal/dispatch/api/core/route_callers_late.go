@@ -32,7 +32,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, _, err := s.ResolveRecordedActor(r, caller, human, supplied)
+		actor, _, err := s.resolveRecordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -354,6 +354,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
 	case OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)

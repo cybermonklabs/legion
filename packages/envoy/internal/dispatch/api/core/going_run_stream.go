@@ -98,30 +98,35 @@ func (g *GoingRunReaders) Admit(run, login string) (func(), string) {
 	}, ""
 }
 
-func GoingFrameWords(data []byte) (string, error) {
+func GoingFrameWords(data []byte) (GoingSaid, error) {
 	var held any
 	if err := json.Unmarshal(data, &held); err != nil {
-		return "", err
+		return GoingSaid{}, err
 	}
+	var said GoingSaid
 	var words []string
-	var read func(any)
-	read = func(value any) {
+	var read func(string, any)
+	read = func(field string, value any) {
 		switch value := value.(type) {
 		case string:
 			words = append(words, value)
+			if field != "" && !goingProseFields[field] && goingProjectWhole(value) {
+				said.Projects = append(said.Projects, value)
+			}
 		case []any:
 			for _, one := range value {
-				read(one)
+				read(field, one)
 			}
 		case map[string]any:
 			for name, one := range value {
 				if name != "text" {
 					words = append(words, name)
 				}
-				read(one)
+				read(name, one)
 			}
 		}
 	}
-	read(held)
-	return strings.Join(words, "\n"), nil
+	read("", held)
+	said.Words = strings.Join(words, "\n")
+	return said, nil
 }

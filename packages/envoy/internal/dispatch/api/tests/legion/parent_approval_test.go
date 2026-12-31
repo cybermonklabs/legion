@@ -41,7 +41,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 		}
 		if want, ok := wantVersions[payload.ArtifactID]; !ok || payload.Version != want ||
 			payload.Kind != "parent_owner" || payload.Actor.Kind != "session" || payload.Actor.ID != apitest.BrokerTestSession ||
-			payload.ContentSHA256 == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
+			payload.ContentSHA256.Value == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
 			t.Fatalf("unexpected approval event: %s", event.Payload)
 		}
 		delete(wantVersions, payload.ArtifactID)

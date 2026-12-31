@@ -28,7 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			{Condition: apicode.GoingPlanSourceUnseen, Code: apicode.GoingPlanSourceLost},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
-			{Condition: apicode.GoingNoRunWorker, Code: apicode.GoingChangesOff},
 			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal},
 	}
 })

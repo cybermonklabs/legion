@@ -16,6 +16,9 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" e2e/going-a
 env -u DISPATCH_E2E_MODELS -u DISPATCH_E2E_DECISIONS "${browser[@]}" e2e/going-answer.e2e.ts \
   --grep "$no_model" --output "$output/unconfigured" || failed+=(unconfigured)
 
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" \
+  e2e/going-run-controls.e2e.ts --output "$output/run-controls" || failed+=(run-controls)
+
 if ((${#failed[@]} > 0)); then
   echo "going-card-ci: these parts failed: ${failed[*]}" >&2
   exit 1

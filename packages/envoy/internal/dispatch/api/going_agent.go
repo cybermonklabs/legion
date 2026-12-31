@@ -39,7 +39,6 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener,
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
 		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots)}
-	s.AgentSockets.Add(1)
 	go a.Accept()
 	return a, nil
 }

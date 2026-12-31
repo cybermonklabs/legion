@@ -6,6 +6,7 @@ import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
 import type { RunContext } from "../plan-card/run-api";
+import type { RunLevel } from "../RunControls";
 import {
   answered,
   flush,
@@ -43,9 +44,11 @@ afterEach(() => {
   realClock();
 });
 
-async function askAtTheSide(words = ASKED): Promise<void> {
+async function askAtTheSide(words = ASKED, level?: RunLevel): Promise<void> {
   await flush();
-  act(() => askInPanel({ context: CONTEXT, line: "ask", words }));
+  act(() =>
+    askInPanel({ level, line: "ask", place: { context: CONTEXT, scope: undefined }, words })
+  );
   await flush();
 }
 
@@ -53,9 +56,28 @@ test("a question given to the panel runs once as an Ask and shows the conversati
   const shell = openShell();
   try {
     await askAtTheSide();
-    expect(runsStarted(shell)).toEqual([{ context: CONTEXT, line: "ask", words: ASKED }]);
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
     expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
     expect(panel().textContent).toContain(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a second question given to the panel while it shows the first opens the second's run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await askAtTheSide("what is open on DEMO-2");
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+      { context: CONTEXT, level: "standard", line: "ask", words: "what is open on DEMO-2" },
+    ]);
+    expect(panel().querySelector("h2")?.textContent).toBe("what is open on DEMO-2");
+    expect(panel().textContent).not.toContain("Two are open.");
   } finally {
     shell.restore();
   }
@@ -112,6 +134,22 @@ test("the panel shows the plan of a follow-up that asks for a change", async () 
     await planned(shell, "run-2", changePlan([planRow(0)], { run: "run-2" }));
     expect(within(panel()).getByRole("region", { name: "Plan" })).toBeTruthy();
     expect(runsStarted(shell).length).toBe(2);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question the bar hands over at Deep runs at Deep, and so does its follow-up", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide(ASKED, "deep");
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(panelBox());
+    await shell.user.paste("and which waits longest");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    const levels = runsStarted(shell).map((one) => (one as { level?: string }).level);
+    expect(levels).toEqual(["deep", "deep"]);
   } finally {
     shell.restore();
   }

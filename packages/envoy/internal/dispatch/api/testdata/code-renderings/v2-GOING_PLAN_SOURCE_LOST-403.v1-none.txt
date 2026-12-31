@@ -1,0 +1,2 @@
+v2 problem v2 GOING_PLAN_SOURCE_LOST 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#going_plan_source_lost","title":"Forbidden","status":403,"detail":"m","code":"GOING_PLAN_SOURCE_LOST","error":"m"}
+v2 v2 GOING_PLAN_SOURCE_LOST 403, v1 none	403	application/json	{}	{"code":"GOING_PLAN_SOURCE_LOST","error":"m"}

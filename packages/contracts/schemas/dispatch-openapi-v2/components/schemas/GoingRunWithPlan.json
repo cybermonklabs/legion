@@ -80,6 +80,12 @@
     "reply": {
       "type": "string"
     },
+    "reversals": {
+      "items": {
+        "$ref": "#/components/schemas/UndoLine"
+      },
+      "type": "array"
+    },
     "state": {
       "enum": [
         "queued",

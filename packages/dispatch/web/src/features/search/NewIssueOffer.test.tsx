@@ -96,6 +96,37 @@ test("words that match nothing are offered as a new issue, and pressing the row 
   }
 });
 
+test("Ctrl+Enter, Cmd+Enter, a Ctrl+click and a Cmd+click on File as a new issue file nothing and open no tab, and Enter files it", async () => {
+  const bar = openBar();
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  const started = () => bar.sent.filter((one) => one.path === "/api/v2/going-runs");
+
+  try {
+    await typeWords(bar, words);
+    const row = await screen.findByRole("option", { name: FILE_ROW });
+    const box = screen.getByRole("combobox", { name: "Search" });
+    await bar.user.keyboard("{ArrowDown}");
+    expect(box.getAttribute("aria-activedescendant")).toBe(row.id);
+    await bar.user.keyboard("{Control>}{Enter}{/Control}");
+    await bar.user.keyboard("{Meta>}{Enter}{/Meta}");
+    for (const key of ["Control", "Meta"]) {
+      await bar.user.keyboard(`{${key}>}`);
+      await bar.user.click(row);
+      await bar.user.keyboard(`{/${key}}`);
+    }
+    await flush();
+    expect(started()).toHaveLength(0);
+    expect(open).not.toHaveBeenCalled();
+    expect(box.getAttribute("aria-activedescendant")).toBe(row.id);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(started()).toHaveLength(1);
+  } finally {
+    open.mockRestore();
+    bar.restore();
+  }
+});
+
 test("the run that files the issue names it with its title, and the row then opens it", async () => {
   const bar = openBar();
 

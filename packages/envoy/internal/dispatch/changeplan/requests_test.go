@@ -85,7 +85,7 @@ func TestItsSubIssuesAreThePagesAlsoWhenAPlaceIsNamed(t *testing.T) {
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil)),
 		under:   map[string][]Issue{"DEMO-1": {demo("DEMO-3", nil)}},
 		yes:     map[string]bool{"op:parent": true, "this": true, "children": true, "moves": true, "DEMO-3": true},
-		choices: map[string]string{"parent:DEMO-3": "DEMO-2"},
+		choices: map[string]string{"parent:DEMO-3": "DEMO-2", "parent:" + group: "DEMO-2"},
 	}
 	got := planned(t, source, Request{Words: "move its sub-issues under DEMO-2", Issue: "DEMO-1", Project: "DEMO"})
 	if want := []string{`{"issue":"DEMO-3","parent":"DEMO-2"}`}; !slices.Equal(got, want) {
@@ -96,7 +96,7 @@ func TestItsSubIssuesAreThePagesAlsoWhenAPlaceIsNamed(t *testing.T) {
 func TestABlockIsRemovedBeforeItsReverseIsAdded(t *testing.T) {
 	t.Parallel()
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", func(i *Issue) { i.BlockedBy = []string{"DEMO-1"} })),
-		yes: map[string]bool{"op:block": true, "op:unblock": true, "wait:DEMO-1:DEMO-2": true, "unblock:DEMO-2:DEMO-1": true}}
+		yes: map[string]bool{"op:block": true, "op:unblock": true, "wait:DEMO-1:DEMO-2": true, "unblocked:DEMO-2": true, "unblock:DEMO-2:DEMO-1": true}}
 	got := planned(t, source, Request{Words: "DEMO-1 no longer blocks DEMO-2, DEMO-2 blocks DEMO-1"})
 	if want := []string{`{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`, `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want the removal first: %s", got, want)
@@ -108,7 +108,7 @@ func TestAnIssueIsOpenWhileItsOtherChangesAreWritten(t *testing.T) {
 	source := scripted{
 		issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", func(i *Issue) { i.Status, i.BlockedBy = "done", []string{"DEMO-2"} })), labels: []string{"wontfix"},
 		yes: map[string]bool{"op:status": true, "op:label_add": true, "op:block": true, "op:unblock": true, "add:DEMO-1:wontfix": true,
-			"wait:DEMO-1:DEMO-2": true, "unblock:DEMO-3:DEMO-2": true},
+			"wait:DEMO-1:DEMO-2": true, "unblocked:DEMO-3": true, "unblock:DEMO-3:DEMO-2": true},
 		choices: map[string]string{"status:DEMO-1": "done", "status:DEMO-3": "todo"},
 		scores:  map[string]float64{"itself:DEMO-1": 1, "itself:DEMO-2": 0, "itself:DEMO-3": 1},
 	}
@@ -203,7 +203,7 @@ func TestReleasingAnIssueNeitherClosesNorUnassignsIt(t *testing.T) {
 func TestOnlyTheParentMovesWhenOnlyItIsAskedFor(t *testing.T) {
 	t.Parallel()
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil)), under: map[string][]Issue{"DEMO-1": {demo("DEMO-3", nil)}},
-		yes:     map[string]bool{"op:parent": true, "op:status": true, "this": true, "children": true, "DEMO-3": true},
+		yes:     map[string]bool{"op:parent": true, "op:status": true, "this": true, "children": true, "DEMO-1": true, "DEMO-3": true},
 		scores:  map[string]float64{"moves": 0},
 		choices: map[string]string{"parent:DEMO-1": "DEMO-2", "parent:DEMO-3": "DEMO-2", "status:DEMO-3": "done"},
 	}
@@ -233,6 +233,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 	issues := board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil))
 	const block = `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`
 	for name, tc := range map[string]struct {
+		words   string
 		titles  string
 		scores  map[string]float64
 		choices map[string]string
@@ -250,6 +251,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6},
 		},
 		"the status of a new issue": {
+			words:  "DEMO-1, DEMO-2 and DEMO-3, and file a new one that is in progress",
 			titles: `{"issues":[{"title":"Search is slow"}]}`, scores: map[string]float64{"op:create": 1, "op:status": 1},
 			want: "Left out: a new issue cannot get its status in the plan that makes it",
 		},
@@ -262,7 +264,11 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 			t.Parallel()
 			var notes, left []string
 			source := scripted{issues: issues, titles: tc.titles, scores: tc.scores, choices: tc.choices, notes: &notes}
-			planned(t, source, Request{Words: "DEMO-1, DEMO-2 and DEMO-3", Project: "DEMO"})
+			words := tc.words
+			if words == "" {
+				words = "DEMO-1, DEMO-2 and DEMO-3"
+			}
+			planned(t, source, Request{Words: words, Project: "DEMO"})
 			for _, note := range notes {
 				if strings.HasPrefix(note, "Left out: ") {
 					left = append(left, note)

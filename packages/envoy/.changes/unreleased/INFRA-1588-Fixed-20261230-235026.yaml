@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar follow-up no longer takes an earlier change for undone when its Undo kept the change, or kept a part of it, because Dispatch refused the reversal or another writer had changed the field. The planner of the follow-up is told that the change stands."
+time: 2026-12-30T23:50:26Z
+custom:
+  Issue: INFRA-1588

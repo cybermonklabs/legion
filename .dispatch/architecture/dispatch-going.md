@@ -7,6 +7,7 @@ depends_on:
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-pmdoc: build
   dispatch-search: build
   dispatch-store: build

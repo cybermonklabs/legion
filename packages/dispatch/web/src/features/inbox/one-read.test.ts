@@ -52,6 +52,7 @@ function answerOf(
       asks_waiting: asks.length,
       by_type: {},
       needs_you: asks.length + unread,
+      plans_waiting: 0,
       threads_unread: unread,
     },
     items,
@@ -84,6 +85,7 @@ test("one response of the one read fills the asks and the threads, and the count
     asks_waiting: 1,
     by_type: {},
     needs_you: 2,
+    plans_waiting: 0,
     threads_unread: 1,
   });
 });
@@ -124,7 +126,7 @@ test("a person nobody signed in with waits on nothing: no asks, and the threads 
   expect(threads.rows?.map((row) => row.thread_id)).toEqual(["thread-1"]);
   expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "carol" }], [{}]]);
   const counts: unknown = client.getQueryData(myInboxCountQuery().queryKey);
-  expect(counts).toMatchObject({ asks_waiting: 1, threads_unread: 1 });
+  expect(counts).toMatchObject({ asks_waiting: 1, plans_waiting: 0, threads_unread: 1 });
 });
 
 test("any other refusal of a person's read is the read's refusal", async () => {
@@ -154,7 +156,7 @@ test.each([
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(
       myInboxCountQuery().queryKey,
-      { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+      { asks_waiting: 1, by_type: {}, needs_you: 1, plans_waiting: 0, threads_unread: 0 },
       { updatedAt: Date.now() - ageMs }
     );
     const stop = new QueryObserver(client, myInboxCountQuery()).subscribe(() => {});
@@ -219,6 +221,7 @@ test("an answer's event reads both halves again in one request, and both show th
     const counts: unknown = client.getQueryData(myInboxCountQuery().queryKey);
     expect(counts).toMatchObject({
       asks_waiting: 0,
+      plans_waiting: 0,
       threads_unread: 1,
     });
   } finally {
@@ -327,6 +330,7 @@ test("focus updates both active Inbox halves and the count with one list read", 
     expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
     expect(client.getQueryData(count.queryKey)).toMatchObject({
       asks_waiting: 1,
+      plans_waiting: 0,
       threads_unread: 1,
     });
   } finally {

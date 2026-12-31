@@ -3082,7 +3082,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	appendOn := func(tx pgx.Tx, key string) int64 {
 		t.Helper()
 		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: map[string]any{},
+			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: model.IssueEventPayload{},
 		})
 		if err != nil {
 			t.Fatalf("append on %s: %v", key, err)

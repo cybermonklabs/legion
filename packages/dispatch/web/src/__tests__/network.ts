@@ -241,6 +241,7 @@ async function answerMyInbox(
     asks_waiting: waiting.count,
     by_type: {},
     needs_you: waiting.count + unread.total,
+    plans_waiting: 0,
     threads_unread: unread.total,
   };
   if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };

@@ -15,6 +15,7 @@ import {
   comment,
   DO_ROW,
   flush,
+  focusOn,
   give,
   message,
   openBar,
@@ -65,7 +66,12 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     await flush();
 
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([
-      { context: expect.objectContaining({ path: PAGE }), line: "do", words: ASKED },
+      {
+        context: expect.objectContaining({ path: PAGE }),
+        level: "standard",
+        line: "do",
+        words: ASKED,
+      },
     ]);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
@@ -807,7 +813,7 @@ test("↑ from the empty box walks into the ticks, Space ticks, and Escape retur
   }
 });
 
-test("every way to approve waits 600 ms after a plan or a new version of it shows: the box, Approve, a tick and a title box", async () => {
+test("every way to approve waits 600 ms after a plan or a new version of it shows: the box, Approve and a tick", async () => {
   const bar = openBar();
   const moved = [
     planRow(0, { before: { priority: 2, priority_from: null, resolved_priority: 2 } }),
@@ -824,11 +830,9 @@ test("every way to approve waits 600 ms after a plan or a new version of it show
     );
   const everyWay = async () => {
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await bar.user.keyboard("{Enter}");
-    within(runView()).getByRole("textbox", { name: "Title of the new issue in row 2" }).focus();
-    await bar.user.keyboard("{Enter}");
-    box().focus();
+    await focusOn(box());
     await bar.user.keyboard("{Enter}");
     await flush();
   };
@@ -845,7 +849,7 @@ test("every way to approve waits 600 ms after a plan or a new version of it show
     await everyWay();
     expect(versions()).toEqual(["v1"]);
     await tick(600, 100);
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(versions()).toEqual(["v1", "v2"]);
@@ -1146,10 +1150,13 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
     { ...comment, state: "done" as const },
     { ...message, state: "done" as const },
   ];
-  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
-    lines: [{ fields: [{ field: "comment", message: "reversed", ok: true }], plan: 1, row: 0 }],
-    run: "run-1",
-  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return {
+      lines: [{ fields: [{ field: "comment", message: "reversed", ok: true }], plan: 1, row: 0 }],
+      run: "run-1",
+    };
+  });
   try {
     await startRun(bar);
     bar.runs.set("run-1", {
@@ -1305,10 +1312,10 @@ test("a filed issue's chips end its sentence, and an assignee who is the asker i
 
 test("a plan whose only row is a sent message says nothing was undone after Undo", async () => {
   const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
-    lines: [{ fields: [], plan: 1, row: 0 }],
-    run: "run-1",
-  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return { lines: [{ fields: [], plan: 1, row: 0 }], run: "run-1" };
+  });
   try {
     await startRun(bar);
     bar.runs.set("run-1", {

@@ -333,6 +333,10 @@ export function planRowElement(row: number): HTMLElement {
   return found;
 }
 
+export async function focusOn(target: HTMLElement | undefined): Promise<void> {
+  await act(async () => target?.focus());
+}
+
 export async function pressRepeatedEnter(target: HTMLElement): Promise<void> {
   await act(async () => {
     target.dispatchEvent(

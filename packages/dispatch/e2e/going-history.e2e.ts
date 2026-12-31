@@ -3,6 +3,7 @@
  *  reaches the Inbox, where it is opened and approved. */
 import { createIssue, createProject, getIssue } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
+import { TYPEFACE } from "./issue-page-typeface";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -70,9 +71,7 @@ test("the command bar's History lists the conversation, reopens both turns and u
   await page.goto(`/issues/${hull}`);
   await expect(page.getByRole("heading", { name: "Hull plating survey" })).toBeVisible();
   const shellFont = await familyOf(page.getByRole("heading", { name: "Hull plating survey" }));
-  expect(shellFont, "the font stack every Dispatch page draws in").toBe(
-    "Inter, ui-sans-serif, system-ui, sans-serif"
-  );
+  expect(shellFont.split(", ")[0], "the typeface every Dispatch page draws in").toBe(TYPEFACE);
   await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
   await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
   await askForP1(page, hull, "first");

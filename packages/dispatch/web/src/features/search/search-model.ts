@@ -19,6 +19,28 @@ export function searchResultTitle(hit: SearchResult): string | undefined {
   return undefined;
 }
 
+const NAMED_ISSUE = /^(?:([a-z][a-z0-9]{1,9})[-\s]+)?([0-9]{1,9})$/iu;
+
+function namesIssue(words: string, hit: SearchResult): boolean {
+  const named = NAMED_ISSUE.exec(words);
+  const key = hit.owner.kind === "issue" ? hit.owner.key : undefined;
+  const cut = key?.lastIndexOf("-") ?? -1;
+  if (named === null || key === undefined || cut === -1) return false;
+  const [, project, number] = named;
+  return (
+    Number(key.slice(cut + 1)) === Number(number) &&
+    (project === undefined || project.toUpperCase() === key.slice(0, cut).toUpperCase())
+  );
+}
+
+export function exactHits(results: readonly SearchResult[], words: string): SearchResult[] {
+  const needle = words.toLowerCase();
+  const titled = results.find((hit) => searchResultTitle(hit)?.toLowerCase() === needle);
+  if (titled === undefined) return [];
+  const named = results.filter((hit) => namesIssue(words, hit));
+  return named.includes(titled) ? named : [...named, titled];
+}
+
 export function snippetCut(tree: DisplayTree | undefined): { start: boolean; end: boolean } {
   const attrs = tree?.attrs;
   if (typeof attrs !== "object" || attrs === null) return { start: false, end: false };

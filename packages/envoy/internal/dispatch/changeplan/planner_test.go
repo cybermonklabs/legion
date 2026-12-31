@@ -170,7 +170,7 @@ func TestADescribedGroupIsPlannedBesideTheIssuesTheRequestNames(t *testing.T) {
 		},
 		"only the named issue": {
 			words:   "close DEMO-12",
-			yes:     map[string]bool{"op:status": true, "described": true, "DEMO-32": true},
+			yes:     map[string]bool{"op:status": true, "described": true, "DEMO-12": true, "DEMO-32": true},
 			choices: map[string]string{"status:DEMO-12": "done"},
 			want:    []string{`{"issue":"DEMO-12","status":"done"}`},
 		},
@@ -331,7 +331,7 @@ func TestABlockIsPlannedForAnIssueThatIsNotATarget(t *testing.T) {
 		},
 		"the page's issue no longer waits": {
 			words: "DEMO-2 does not block this any more", page: "DEMO-1", issues: []Issue{issue("DEMO-1", "DEMO-2"), issue("DEMO-2")},
-			scores: map[string]float64{"op:unblock": 1, "this": 0.4, "unblock:DEMO-1:DEMO-2": 0.9},
+			scores: map[string]float64{"op:unblock": 1, "this": 0.4, "unblocked:DEMO-1": 0.9, "unblock:DEMO-1:DEMO-2": 0.9},
 			want:   []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`},
 		},
 		"of several pairs, the likeliest holds when none is clear": {
@@ -397,7 +397,7 @@ func TestAValueTheModelIsNotSureOfIsNotPlanned(t *testing.T) {
 	t.Parallel()
 	source := scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", BlockedBy: []string{"DEMO-2"}}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
-		yes:     map[string]bool{"op:unblock": true, "op:status": true, "op:parent": true, "this": true, "itself:DEMO-1": true, "unblock:DEMO-1:DEMO-2": true},
+		yes:     map[string]bool{"op:unblock": true, "op:status": true, "op:parent": true, "this": true, "itself:DEMO-1": true, "unblocked:DEMO-1": true, "unblock:DEMO-1:DEMO-2": true},
 		choices: map[string]string{"status:DEMO-1": "in_progress", "parent:DEMO-1": "DEMO-2"},
 	}
 	request := Request{Words: "take DEMO-2 off this", Issue: "DEMO-1", Project: "DEMO"}
@@ -517,7 +517,7 @@ func TestTypingUnblockTakesAWeakYes(t *testing.T) {
 	t.Parallel()
 	source := scripted{
 		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Export page", BlockedBy: []string{"DEMO-2"}}},
-		scores: map[string]float64{"op:unblock": 0.45, "unblock:DEMO-1:DEMO-2": 0.9},
+		scores: map[string]float64{"op:unblock": 0.45, "unblocked:DEMO-1": 0.9, "unblock:DEMO-1:DEMO-2": 0.9},
 	}
 	remove := `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`
 	if got := planned(t, source, Request{Words: "unblock DEMO-1"})[0]; got != remove {

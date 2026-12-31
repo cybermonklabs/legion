@@ -1,7 +1,7 @@
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { ApiError } from "../../../api/client";
+import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
@@ -31,6 +31,7 @@ import {
   runGone,
   stopChangeRun,
   type UndoAnswer,
+  type UndoLine,
   unanswered,
   undoChangeRun,
 } from "./run-api";
@@ -73,10 +74,11 @@ export const LANDING_READ_MS = 1000;
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
 export const BOUND_CODES: Readonly<Record<string, true>> = {
+  AGENT_LOST: true,
   CALL_BUDGET: true,
+  MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
-  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -96,15 +98,28 @@ export function errorWords(error: unknown, whenSilent: string): string {
   return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
 }
 
+const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
+
+function readFailedWords(error: unknown): string {
+  if (error instanceof ApiError && BUSY_STATUSES.has(error.status)) {
+    return "Dispatch is busy. Trying again…";
+  }
+  return isRefusal(error) ? "Dispatch refused to show this change. Trying again…" : LOST_WORDS;
+}
+
 export type StuckWay = "leave" | "new";
 
 interface Refusal {
+  readonly ownWords: boolean;
   readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
   readonly unanswered: string;
 }
 
 const APPROVAL: Refusal = {
+  ownWords: true,
   signIn: {
     way: "new",
     words:
@@ -116,6 +131,7 @@ const APPROVAL: Refusal = {
 };
 
 const REJECTION: Refusal = {
+  ownWords: false,
   signIn: {
     way: "leave",
     words:
@@ -126,6 +142,7 @@ const REJECTION: Refusal = {
 };
 
 const UNDO: Refusal = {
+  ownWords: false,
   signIn: undefined,
   silent: "The undo did not reach Dispatch.",
   unanswered: "Dispatch did not answer the undo.",
@@ -145,6 +162,8 @@ export interface Phase {
 const PERSON_STOP = "STOPPED";
 
 export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
+
+export const STOPPED = "Stopped";
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",
@@ -168,7 +187,9 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
   const state = run.state;
   const reason = run.stop_reason ?? "";
   const code = reasonCode(reason);
-  const made = (plan?.rows ?? []).some((row) => row.state === "done");
+  const made =
+    (plan === undefined && (run.undoable || (run.reversals ?? []).length > 0)) ||
+    (plan?.rows ?? []).some((row) => row.state === "done");
   if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
     return { ended, failure: undefined, own: false, phase: made ? "result" : "rejected" };
   }
@@ -185,12 +206,26 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             ""
           );
   const failure =
-    own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
-  if (plan !== undefined && (plan.state === "done" || plan.state === "approved" || made)) {
+    own && !made && ending !== undefined
+      ? { ...ending, text: plan === undefined ? STOPPED : STOPPED_BEFORE_CHANGES }
+      : ending;
+  if (made || (plan !== undefined && (plan.state === "done" || plan.state === "approved"))) {
     return { ended, failure, own, phase: "result" };
   }
   if (state === "done") return { ended, failure: undefined, own: false, phase: "question" };
   return { ended, failure, own, phase: "failure" };
+}
+
+const FAILURE_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type FailureKept = "expired" | "kept" | undefined;
+
+export function failureKept(run: ChangeRun | undefined): FailureKept {
+  if (run === undefined) return undefined;
+  const { ended, own, phase } = phaseOf(run);
+  if (!ended || own || phase !== "failure") return undefined;
+  const failedAt = Date.parse(run.finished_at ?? run.created_at);
+  return Date.now() - failedAt < FAILURE_KEPT_MS ? "kept" : "expired";
 }
 
 function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefined) {
@@ -206,29 +241,50 @@ function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefine
   return returned.length === 0 ? moved : new Set([...moved, ...returned]);
 }
 
+function lineKey(line: UndoLine): string {
+  return `${line.plan}:${line.row}`;
+}
+
+export function undoShown(
+  run: ChangeRun | undefined,
+  answer: UndoAnswer | undefined
+): UndoAnswer | undefined {
+  const stored = run?.reversals ?? [];
+  if (answer === undefined && stored.length === 0) return undefined;
+  const kept = new Set(stored.map(lineKey));
+  const fresh = (answer?.lines ?? []).filter((line) => !kept.has(lineKey(line)));
+  return { lines: [...stored, ...fresh], run: answer?.run ?? run?.id ?? "" };
+}
+
+export interface Ended {
+  readonly undoable: boolean;
+}
+
 export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
   readonly edit: (row: number, field: string, words: string) => void;
   readonly edits: RowEdits;
-  readonly endBeforeNext: () => Promise<boolean>;
+  readonly endBeforeNext: () => Promise<Ended | undefined>;
   readonly fresh: boolean;
   readonly gone: boolean;
   readonly holdRead: () => void;
   readonly local: RunLocal;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
   readonly reject: () => void;
+  readonly reply: string | undefined;
   readonly reread: () => void;
   readonly run: ChangeRun | undefined;
   readonly stop: () => void;
   readonly ticks: Ticks;
   readonly toggle: (row: number, tick: boolean) => void;
+  readonly undo: UndoAnswer | undefined;
   readonly undoRun: () => void;
 }
 
@@ -243,7 +299,7 @@ function isOnline(): boolean {
 export interface RunRead {
   readonly fresh: boolean;
   readonly gone: boolean;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly run: ChangeRun | undefined;
 }
@@ -268,7 +324,14 @@ export function useRunRead(id: string | undefined): RunRead {
   return {
     fresh: read.isFetchedAfterMount,
     gone,
-    lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    lost:
+      id === undefined || gone
+        ? undefined
+        : read.failureCount > 0
+          ? readFailedWords(read.failureReason)
+          : online
+            ? undefined
+            : LOST_WORDS,
     reading: id !== undefined && read.isFetching,
     run: id === undefined ? undefined : read.data,
   };
@@ -292,7 +355,19 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     if (id === undefined) return;
     const controller = new AbortController();
     const key = ["going-run", id];
-    const reread = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const invalidate = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const reread = () => {
+      const joins =
+        queryClient.getQueryData(key) === undefined &&
+        queryClient.isFetching({ exact: true, queryKey: key }) > 0;
+      if (!joins) {
+        invalidate();
+        return;
+      }
+      void queryClient
+        .refetchQueries({ exact: true, queryKey: key }, { cancelRefetch: false })
+        .then(invalidate);
+    };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
     void followChangeRun(
@@ -350,7 +425,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const ticks = fits ? choices.ticks : NO_TICKS;
   const edits = fits ? choices.edits : NO_EDITS;
   const choose = (change: (now: Choices) => Partial<Choices>) => {
-    if (id === undefined || plan === undefined) return;
+    if (id === undefined || plan === undefined || local.busy === "approve") return;
     const now: Choices = fits
       ? choices
       : { edits: NO_EDITS, notKept: NOTHING_LOST, on: choicePlan(plan), ticks: NO_TICKS };
@@ -386,7 +461,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     const told = (moved: boolean) =>
       patchOf(forId, () => ({
         busy: undefined,
-        note: moved ? undefined : (refusal.signIn?.words ?? refusalWords(error, refusal)),
+        note: moved
+          ? undefined
+          : refusal.ownWords
+            ? errorWords(error, refusal.signIn?.words ?? refusal.silent)
+            : (refusal.signIn?.words ?? refusalWords(error, refusal)),
         stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
     queryClient
@@ -423,7 +502,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       (next) => {
         if (next !== null) {
           queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
-            old?.plan?.state === "waiting" ? { ...old, plan: next } : old
+            old?.plan?.state === "waiting" &&
+            old.plan.plan === shownPlan.plan &&
+            old.plan.version === shownPlan.version
+              ? { ...old, plan: next }
+              : old
           );
         }
         patchOf(id, () => ({ busy: undefined }));
@@ -483,21 +566,23 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     );
   };
 
-  const endBeforeNext = (): Promise<boolean> => {
-    if (id === undefined) return Promise.resolve(true);
-    const ending = phase.ended || gone ? Promise.resolve() : stopChangeRun(id, login);
-    patchOf(id, () => ({ busy: "follow", note: undefined }));
-    return ending.then(
-      () => true,
-      (error: unknown) => {
-        patchOf(id, () => ({
-          busy: undefined,
-          note: errorWords(error, "Dispatch could not end the change before the next one."),
-        }));
-        reread();
-        return false;
-      }
-    );
+  const endBeforeNext = (): Promise<Ended | undefined> => {
+    if (id === undefined) return Promise.resolve({ undoable: false });
+    const forId = id;
+    patchOf(forId, () => ({ busy: "follow", note: undefined }));
+    if (gone) return Promise.resolve({ undoable: false });
+    if (phase.ended) return Promise.resolve({ undoable: run?.undoable === true });
+    const readEnded = (ended: ChangeRun | undefined): Ended => ({
+      undoable: ended?.undoable === true,
+    });
+    return stopChangeRun(forId, login).then(readEnded, (error: unknown) => {
+      patchOf(forId, () => ({
+        busy: undefined,
+        note: errorWords(error, "Dispatch could not end the change before the next one."),
+      }));
+      reread();
+      return undefined;
+    });
   };
 
   return {
@@ -525,11 +610,13 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     readable,
     reading,
     reject,
+    reply: local.reply ?? (run?.reply === "" ? undefined : run?.reply),
     reread,
     run,
     stop,
     ticks,
     toggle: (at, tick) => choose((now) => ({ ticks: setTick(rows, now.ticks, at, tick) })),
+    undo: undoShown(run, local.undo),
     undoRun,
   };
 }

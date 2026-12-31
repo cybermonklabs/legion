@@ -1,18 +1,14 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { usePageAddress } from "../../../lib/page-address";
+import { useThreadsHere } from "../../conversation-tree/tree-here";
 import { useProjectArtifact } from "../../document/useProjectArtifact";
-import { useIssuePageChoice } from "../../issue-page/choice";
-import {
-  documentRouteOf,
-  parseAgentLivePath,
-  routeProjectOf,
-  unknownToShell,
-} from "../../refs/page-routes";
+import { documentRouteOf, parseAgentLivePath } from "../../refs/page-routes";
 import {
   issueOfPage,
   leavePageSelection,
   notePageSelection,
+  projectOfPage,
   readHeldSelection,
   readSelectedIssues,
   scopeOfPage,
@@ -20,11 +16,11 @@ import {
   selectionContext,
   watchHeldSelection,
 } from "../../search/bar-scope";
-import type { RunContext } from "../plan-card/run-api";
+import type { RunPlace } from "../plan-card/run-api";
 
 export interface PanelScope {
   readonly chip: string;
-  readonly context: RunContext;
+  readonly place: RunPlace;
 }
 
 export function useWatchPageSelection(): void {
@@ -40,30 +36,28 @@ export function useWatchPageSelection(): void {
 
 export function usePanelScope(): PanelScope {
   const address = usePageAddress();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const unknown = unknownToShell(address.pathname, newPage);
+  const { unknownToShell } = useThreadsHere(address.pathname, address.search);
   const documentName = useProjectArtifact(documentRouteOf(address.pathname, address.search)).data
     ?.name;
   const held = useSyncExternalStore(watchHeldSelection, readHeldSelection);
   const selected = held?.at === `${address.pathname}${address.search}` ? held.scope : undefined;
   const carried = selectionContext(selected, address.pathname, address.search);
-  const scope = scopeOfPage(address.pathname, address.search, documentName, newPage);
-  const issue = issueOfPage(address.pathname, address.search, newPage);
-  const project = unknown ? undefined : routeProjectOf(address.pathname);
+  const pageScope = scopeOfPage(address.pathname, address.search, documentName, unknownToShell);
+  const scope = selected !== undefined && carried.blocks.length > 0 ? selected.name : pageScope;
+  const issue = issueOfPage(address.pathname, address.search, unknownToShell);
+  const project = projectOfPage(address.pathname, unknownToShell);
   return {
-    chip:
-      selected !== undefined && carried.blocks.length > 0
-        ? scopeWords(selected.name)
-        : scope === undefined
-          ? "this page"
-          : scopeWords(scope),
-    context: {
-      ...carried,
-      issue: issue ?? "",
-      issues: readSelectedIssues(),
-      path: address.pathname,
-      project: project ?? "",
-      session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",
+    chip: scope === undefined ? "this page" : scopeWords(scope),
+    place: {
+      context: {
+        ...carried,
+        issue: issue ?? "",
+        issues: readSelectedIssues(),
+        path: address.pathname,
+        project: project ?? "",
+        session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",
+      },
+      scope,
     },
   };
 }
