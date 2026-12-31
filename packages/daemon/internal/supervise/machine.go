@@ -414,6 +414,7 @@ type Deps struct {
 	PodStarts               *PodStarts
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
+	ExitAwaits              func(ctx context.Context, c Claim) (bool, error)
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
