@@ -352,7 +352,7 @@ func relatedUnreadRowsOf(viewer, seen string) string {
      and ` + refs.StatusCommentAuthorSQL("s.author") + ` and ` + refs.ViewerHidesProjectsSQL(viewer) + `
      and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, seen) + `
      and ` + notHeld
-	picked := `exists (select from unnest(tsvector_to_array(s.search)) w (lexeme) where w.lexeme = any($1::text[]))`
+	picked := `cardinality(` + relatedTermPickedOf("tsvector_to_array(s.search)") + `) > 0`
 	return `unread as materialized (
   ` + status + `
      and s.search @@ (select h.query from hidden_keys h)
