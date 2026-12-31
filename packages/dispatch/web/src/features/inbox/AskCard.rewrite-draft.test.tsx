@@ -86,7 +86,7 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     await waitFor(() =>
       expect(streams.reads.map((read) => read.path)).toEqual([
-        `/api/v1/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A04%3A00Z`,
+        `/api/v2/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A04%3A00Z`,
       ])
     );
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
@@ -526,7 +526,7 @@ test("a draft stream opens only for a run that a press on this page started", as
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
     expect(await card().findByText("Ship the rel")).toBeTruthy();
     expect(streams.reads.map((read) => read.path)).toEqual([
-      `/api/v1/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A08%3A00Z`,
+      `/api/v2/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A08%3A00Z`,
     ]);
   } finally {
     view.unmount();
@@ -581,7 +581,7 @@ test("every card of the ask on the page draws the draft of a run a press there s
 });
 
 test("a second accepted run keeps its draft while the first stream finishes on the same path", async () => {
-  const path = "/api/v1/asks/ask-1/rewrites/stream";
+  const path = "/api/v2/asks/ask-1/rewrites/stream";
   const firstRun = "2026-10-08T00:04:00Z";
   const secondRun = "2026-10-08T00:06:00Z";
   const firstRefresh = Promise.withResolvers<void>();

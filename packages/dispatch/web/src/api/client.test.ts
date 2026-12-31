@@ -72,7 +72,7 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-const RUN_STREAM = "/api/v1/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
+const RUN_STREAM = "/api/v2/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
 
 test("a Rewrite stream refused by the old server retries with the same run selector", async () => {
   const frame = 'event: draft\ndata: {"body":"Read the second run."}\n\n';

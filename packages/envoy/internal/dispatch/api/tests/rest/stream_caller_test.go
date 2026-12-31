@@ -161,7 +161,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		rig.Rewrite(id)
 		apitest.WaitUntil(t, "the model's call, before which the run clears its draft", func() bool { return len(rig.RewriteRequests()) == 1 })
-		return stream{rig.Served, rig.Handler, "/api/v1/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
+		return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
 	}
 	const runFrames = "select sequence, name, data from going_run_events"
 

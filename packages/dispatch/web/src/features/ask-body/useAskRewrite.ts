@@ -13,6 +13,7 @@ import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
 
 interface RewritePress extends AskPress {
@@ -94,7 +95,9 @@ export function useAskRewrite({
   const changeBox = (change: (held: HeldBox) => HeldBox) =>
     setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
   const rewriting = useKeyedWrite({
+    detail: (press: RewritePress) => press.instructions ?? null,
     inline: true,
+    kind: askRewriteWrite,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
@@ -150,7 +153,7 @@ export function useAskRewrite({
     shownRewrite?.state === "rewriting" &&
     typeof startedRun === "string" &&
     compareTimestamps(shownRewrite.at, startedRun) === 0
-      ? `/api/v1/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
+      ? `/api/v2/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
       : null;
   const refreshWording = () => readAgain(ask);
   const streamed = useModelDraft<{ readonly body: string } | null>(
