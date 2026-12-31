@@ -274,7 +274,11 @@ func TestWhatACallerHears(t *testing.T) {
 
 	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
 	require.NoError(t, err)
-	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
+	everything, err := natsgrant.RoleListenerScope("listener-a", true, nil)
+	require.NoError(t, err)
+	contextID, err := native.ListenerContextID("listener-a", everything)
+	require.NoError(t, err)
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, "listener-a", contextID)
 	require.NoError(t, err)
 	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_holder"}
 	request, err := native.EncodeRoleChainRequest(ask)

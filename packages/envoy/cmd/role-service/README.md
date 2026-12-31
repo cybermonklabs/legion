@@ -282,11 +282,9 @@ For a message that it forwards, the listener logs `listener role send does not w
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch, and `successors` from a listener and from `catchup`.
-On a hub neither of the last two hears an answer to `successors` yet:
-
-- A listener: the service may publish into its inbox only under `_INBOX_envoy.listener.<machine id>.roles.`, and it gives no answer to a `successors` whose reply subject lies there.
-
-- `catchup`: no grant lets the service publish into its inbox.
+A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
+A listener of some projects may not ask, and gets no answer: a chain names sessions of other projects.
+On a hub `catchup` hears no answer to `successors` yet: no grant lets the service publish into its inbox.
 
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.

@@ -120,8 +120,8 @@ func Presence() []string {
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
-// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes (edgeSelectionWrites), holds no
+// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host, Dispatch and
+// Edge hold no call of the successors. Edge narrows the selection writes (edgeSelectionWrites), holds no
 // repair-bucket create and no call on the waiting items, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
@@ -169,13 +169,17 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
-	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
 
 const migrationNames = bus.StreamConsumerNamesSubject
+
+func successorsRead(machineID string) []string {
+	return roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))
+}
 
 func ListenerHost(machineID string, storeWords []string) Permissions {
 	grant := Listener(machineID, storeWords)
@@ -300,8 +304,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // It instead publishes bus.EdgeWaitingSubject(machineID) and subscribes bus.EdgeWaitingMachineReplyPrefix(machineID),
 // so the cluster can keep an item for it without giving the edge a read or write of the waiting store.
 //
-// It holds the read of the successors of a role's holder under its own machine id, as Listener holds
-// it under its own.
+// It holds no read of the successors of a role's holder: a chain names sessions of projects that the edge
+// does not serve, and the role service gives an edge listener no answer to it.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
@@ -415,6 +419,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, migrationNames)
 	removed = append(removed, WaitingItems()...)
 	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
+	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -775,9 +780,10 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
-// leader reads of the records of moves (TransferReads), the addresses of the server's answers about
-// those records and about the stored privacy answer, its own account replies, for storeWords as
-// Listener takes them, and the listener's side of the endpoints for the Dispatch of its
+// leader reads of the records of moves (TransferReads), the read of the successors of a role's holder,
+// whose answer lies below its account replies, the addresses of the server's answers about those records
+// and about the stored privacy answer, its own account replies, for storeWords as Listener takes them,
+// and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It holds no call on a session's presence record: no session
 // registers at this listener, and no program ends one through it.
@@ -793,7 +799,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), successorsRead(machineID))
 	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
