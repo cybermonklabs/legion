@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -20,7 +21,11 @@ func TestABatchOfAnOlderVersionLeavesTheDecisionWrittenSince(t *testing.T) {
 	t.Parallel()
 	database, service := batchService(t)
 	service.blockBatchSize = 1
-	for _, typ := range []string{refs.DecisionSupertag, refs.ReadingSupertag} {
+	for _, retype := range []struct{ typ, markdown string }{
+		{refs.DecisionSupertag, ":::decision{}\nIt is one now.\n:::"},
+		{refs.ReadingSupertag, "::::decision{#around}\nWe chose it.\n\n:::reading{}\nIt is one now.\n:::\n::::"},
+	} {
+		typ := retype.typ
 		d := newBatchedDocument(t, database, service, "since-"+typ, "One.\n\nTwo.\n\nThree.\n\nFour.\n")
 		retyped, batches := "", 0
 		supertag := func() (stands string) {
@@ -50,8 +55,12 @@ func TestABatchOfAnOlderVersionLeavesTheDecisionWrittenSince(t *testing.T) {
 				for position, node := range tree.Children {
 					if !slices.Contains(written, node.ID()) {
 						retyped = node.ID()
-						tree.Children[position] = parsedNodes(t, fmt.Sprintf(":::%s{}\nIt is one now.\n:::", typ))[0]
-						tree.Children[position].SetID(retyped)
+						tree.Children[position] = parsedNodes(t, retype.markdown)[0]
+						block := tree.Children[position]
+						for block.Type != typ {
+							block = block.Children[len(block.Children)-1]
+						}
+						block.SetID(retyped)
 						break
 					}
 				}
