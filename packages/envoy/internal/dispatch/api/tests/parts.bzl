@@ -111,6 +111,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -124,6 +125,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -156,11 +158,6 @@ _PARTS = {
     )
     for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
 } | {
-    "access_cases_test": _part(
-        ["access_cases"],
-        limit = _limit("medium", "long", 900),
-        check = _SKIPS_CHECK,
-    ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
@@ -319,6 +316,10 @@ _PARTS = {
         ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
@@ -389,6 +390,14 @@ _PARTS = {
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
+    ),
+    "access_cases_test": _part(
+        ["access_cases", "sight_walk"],
+        limit = _limit("medium", "long", 900),
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        plain = True,
+        tags = ["cpu:6", "resources:memory:4000"],
     ),
     "alone_test": _part(
         ["alone"],
@@ -668,7 +677,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel", str(part.parallel)] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
