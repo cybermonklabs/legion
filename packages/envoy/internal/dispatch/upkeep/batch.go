@@ -123,10 +123,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if !active {
 			return errGateChanged
 		}
-		if r.beforeBatchCommit != nil {
-			return r.beforeBatchCommit(ctx)
-		}
-		return nil
+		return r.runBeforeBatchCommit(ctx)
 	})
 	full := err == nil && selected == size
 	if err == nil {

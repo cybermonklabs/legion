@@ -472,7 +472,7 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	outbox := wiredOutbox(t, database, client, client, broker)
 	outbox.clock = timers
 	standby := make(chan struct{}, 1)
-	outbox.afterStandbyWait = notify(standby)
+	setBeforeStandbyWait(t, outbox, notify(standby))
 	stop := runOn(t, outbox)
 	defer stop()
 	testwait.Receive(t, "the standby waiting while NATS is disconnected", standby)
@@ -520,11 +520,9 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	stop := runOutbox(t, database, client, broker)
 	defer stop()
 
-	deployed := func(key string, run int) model.Event {
-		return model.Event{
-			IssueKey: new(key), Type: "issue.deployed", Actor: model.Actor{Kind: "system", ID: "delivery-timeline"},
-			Payload: map[string]any{"repo": "acme/widgets", "number": 501, "run_id": run, "completed_at": "2024-01-01T02:10:00Z"},
-		}
+	deployed := func(key string, run int64) model.Event {
+		return model.IssueDeployed.New(model.Event{IssueKey: new(key)}, model.Actor{Kind: "system", ID: "delivery-timeline"},
+			model.IssueDeployedEventPayload{Repo: "acme/widgets", Number: 501, RunID: run, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC)})
 	}
 	committed := func(event model.Event) model.Event {
 		t.Helper()
@@ -802,7 +800,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	standbyRegistry, standbyCount := publishedCounter()
 	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	stop = runOn(t, standby)
 	defer stop()
 	lapseTimer := testwait.Until(t, "the standby's timer for the still-live dead holder", func() (time.Time, bool) {

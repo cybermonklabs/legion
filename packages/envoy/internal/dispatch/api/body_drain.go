@@ -30,8 +30,7 @@ func expectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-// any layer behind it answers (refuseLimitedToken).
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", core.TokenExpiresHeader}
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form := route.RefusalFormForAPI()
@@ -41,7 +40,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			handler(w, r)
 			return
 		}
-		body := &drainedBody{ReadCloser: r.Body}
+		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.lateBodyAsk(r)}
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
@@ -52,6 +51,10 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
+			refuse: func(refusal error) {
+				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
+				s.WriteAuthenticationError(w, r, refusal)
+			},
 		}, r)
 	}
 }
@@ -70,12 +73,27 @@ func bodyBoundKeepsStatus(status int) bool {
 
 type drainedBody struct {
 	io.ReadCloser
+	ask     func() error
+	refusal error
 	read    int64
 	touched bool
 	ended   bool
 }
 
 func (b *drainedBody) Read(p []byte) (int, error) {
+	if b.refusal != nil {
+		return 0, b.refusal
+	}
+	n, err := b.receive(p)
+	if n > 0 || err == nil || errors.Is(err, io.EOF) {
+		if b.refusal = b.ask(); b.refusal != nil {
+			return 0, b.refusal
+		}
+	}
+	return n, err
+}
+
+func (b *drainedBody) receive(p []byte) (int, error) {
 	b.touched = true
 	n, err := b.ReadCloser.Read(p)
 	b.read += int64(n)
@@ -85,8 +103,58 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type drainedRest struct{ *drainedBody }
+
+func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
+
+func (s *server) lateBodyAsk(r *http.Request) func() error {
+	asked := s.Clock().Now()
+	return func() error {
+		now := s.Clock().Now()
+		if now.Sub(asked) < s.Deps.CredentialCheck || core.GoingMutation(r.Context()) != nil {
+			return nil
+		}
+		asked = now
+		return s.callerResolvesAgain(r)
+	}
+}
+
+type fixedTextBody struct{ io.ReadCloser }
+
+func (b fixedTextBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	return n, withFixedText(err)
+}
+
+func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
+	if form != apirefusal.V2Problem {
+		return body
+	}
+	return fixedTextBody{body}
+}
+
+func withFixedText(err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return io.ErrUnexpectedEOF
+	}
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLarge
+	}
+	return bodyReadFailure{cause: err}
+}
+
+type bodyReadFailure struct{ cause error }
+
+func (bodyReadFailure) Error() string { return "could not read the request body" }
+
+func (f bodyReadFailure) Unwrap() error { return f.cause }
+
 type drainingWriter struct {
 	http.ResponseWriter
+	refuse        func(refusal error)
 	req           *http.Request
 	form          apirefusal.Form
 	body          *drainedBody
@@ -104,21 +172,29 @@ func (w *drainingWriter) begin(status int) {
 	}
 	w.begun = true
 	body := w.body
-	if body.ended || body.read > w.limit || (w.askedContinue && !body.touched) {
-		return
+	var err error
+	unread := !body.ended && body.read <= w.limit && (!w.askedContinue || body.touched)
+	if unread {
+		lift := w.readFor(w.ResponseWriter)
+		_, err = io.CopyN(io.Discard, drainedRest{body}, w.limit-body.read+1)
+		if errors.Is(err, io.EOF) {
+			lift()
+		}
 	}
-	lift := w.readFor(w.ResponseWriter)
-	_, err := io.CopyN(io.Discard, body, w.limit-body.read+1)
+	lost := err != nil && !errors.Is(err, io.EOF)
 	switch {
-	case errors.Is(err, io.EOF):
-		lift()
-		return
-	case err != nil:
+	case body.refusal != nil:
+		w.replace(func() { w.refuse(body.refusal) }, lost)
+	case lost:
 		w.ResponseWriter.Header().Set("Connection", "close")
-		return
-	case bodyBoundKeepsStatus(status):
-		return
+	case unread && err == nil && !bodyBoundKeepsStatus(status):
+		w.replace(func() {
+			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+		}, false)
 	}
+}
+
+func (w *drainingWriter) replace(write func(), closes bool) {
 	header := w.ResponseWriter.Header()
 	var kept [len(drainKeptHeaders)][]string
 	for index, name := range drainKeptHeaders {
@@ -130,7 +206,10 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+	if closes {
+		header.Set("Connection", "close")
+	}
+	write()
 	w.replaced = true
 }
 

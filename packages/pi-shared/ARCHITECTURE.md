@@ -58,7 +58,7 @@ This file owns the interface between those two plugins and the rules both follow
   Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals.
   It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
   A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
-  A notice is known again only by its words, so a plugin that reads what a Stop told, as pi-envoy does, sends the texts of that file, and a changed wording adds one to its list.
+  A notice is known again only by its words, so a host that reads what a Stop told sends the texts of that file, and a changed wording adds one to its list.
   An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.

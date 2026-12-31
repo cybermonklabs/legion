@@ -55,8 +55,14 @@ func TestExcerptStatementPlans(t *testing.T) {
 		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
 		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
-	runner.After(t, "reference excerpts: StoredExcerpts of the most cited issue",
-		storedExcerptsRead(t, runner, "StoredExcerpts", StoredExcerpts, issue))
+	citing, err := citingDocuments(ctx, runner.Conn(), "issue", issue)
+	if err != nil {
+		t.Fatalf("read the documents citing %s: %v", issue, err)
+	}
+	runner.After(t, "reference excerpts: StoredExcerptsOf of the most cited issue, given every document citing it",
+		storedExcerptsRead(t, runner, "StoredExcerptsOf", func(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+			return StoredExcerptsOf(ctx, q, who, toKind, toID, citing)
+		}, issue))
 	var stamped int64
 	if err := runner.Conn().QueryRow(ctx, `
 		select count(*) from refs r
