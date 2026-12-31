@@ -695,7 +695,7 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			// Todo and the move that set it from the child's own event log.
 			listed := dispatch.IssueSummary{Key: moved.Key, Title: moved.Title, Status: "todo", Rank: moved.Rank,
 				Parent: moved.Parent, HandedOver: moved.HandedOver, LastSeq: moved.LastDispatchSeq, ResolvedRepo: moved.Repo}
-			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{provenListing(listed, moved.LastDispatchSeq)}, 1, 1, true)
+			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{intake.ListedIssue(listed)}, 1, 1, true)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
 				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
