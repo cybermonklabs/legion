@@ -400,9 +400,6 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
-			if p.watch.conn.IsConnected() && p.watch.lostRequest() {
-				return SessionMessage{}, p.lostErr()
-			}
 			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
@@ -438,11 +435,9 @@ func (p *SessionPull) untaken(ctx context.Context) error {
 	if p.untakenSince.IsZero() {
 		p.untakenSince, p.untakenWait = p.clock.Now(), sessionPullUntakenWait
 	}
-	bound, endBound := p.watch.bound(ctx)
-	asked, endAsk := p.clock.WithTimeout(bound, sessionPullUntakenReadWait)
+	asked, endAsk := p.clock.WithTimeout(ctx, sessionPullUntakenReadWait)
 	read := p.stands(asked)
 	endAsk()
-	endBound()
 	if errors.Is(read, ErrSessionConsumerNotFound) {
 		return read
 	}
@@ -458,23 +453,18 @@ func (p *SessionPull) untaken(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if p.watch.lost() {
-			return p.lostErr()
+		if waited {
+			return nil
 		}
 		if untaken := p.clock.Now().Sub(p.untakenSince); untaken >= 2*p.heartbeat {
 			if read != nil {
-				return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, and the last read of the consumer failed: %v", ErrSessionPullStalled, p.name, untaken, read)
+				return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, and the last read of the consumer failed: %w", ErrSessionPullStalled, p.name, untaken, read)
 			}
 			return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, while the server held the consumer", ErrSessionPullStalled, p.name, untaken)
-		}
-		if waited {
-			return nil
 		}
 		select {
 		case <-timer.C():
 			waited = true
-		case <-p.watch.life:
-		case <-p.watch.changed:
 		case <-ctx.Done():
 		}
 	}
