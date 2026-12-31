@@ -189,6 +189,7 @@ go_library(
         "deploys_token.go",
         "design_gate_changes.go",
         "direct_messages.go",
+        "direct_schema_writes.go",
         "display_trees.go",
         "display_trees_routes.go",
         "display_trees_routes_seed.go",

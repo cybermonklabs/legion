@@ -1,0 +1,11 @@
+# nats-mailrules-last-write-names-repeated-list: last_write names a handover's of_write.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListFromBeforeAHandoverRepeatingAnOwnEndCannotUndoIt
+# must fail: TestAHandoverFromARenewedListHasItsOwnLastWriting
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -35,3 +35,3 @@
+ 	}
+-	return firstWrite(*entry)
++	return listWriteName(*entry)
+ }
