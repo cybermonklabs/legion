@@ -265,8 +265,7 @@ type meaningQueue struct {
 	conn0Own                []*meaningItem
 	running, takers, held   int
 	firstHeld               bool
-	readerReleased          bool
-	readerKept              bool
+	readerLost              bool
 	coldFrom                time.Time
 	coldSpent               time.Duration
 	coldRunning             int
@@ -390,7 +389,14 @@ func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *q
 	if !ok {
 		return
 	}
-	defer func() { q.released(role, release()) }()
+	defer func() {
+		err := release()
+		if role == meaningFirstHelper {
+			q.mu.Lock()
+			q.readerLost = err != nil || q.ending
+			q.mu.Unlock()
+		}
+	}()
 	defer q.leave(role)
 	if role == meaningFirstHelper {
 		read, err := q.readReach(ctx, conn, meaningFirstHelper)
@@ -459,7 +465,7 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, q.timingRelease(opening, func() error { return tx.Rollback(context.WithoutCancel(ctx)) }), nil
+		return tx, q.timingHold(opening, func() error { return tx.Rollback(context.WithoutCancel(ctx)) }), nil
 	}
 	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
 	defer stopAcquiring()
@@ -483,21 +489,13 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 		_ = release()
 		return nil, nil, err
 	}
-	return conn, q.timingRelease(acquired, release), nil
+	return conn, q.timingHold(acquired, release), nil
 }
 
-func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
-	return func() {
-		release()
-		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
-	}
-}
-
-func (q *meaningQueue) timingRelease(from time.Time, release func() error) func() error {
-	var err error
-	timed := q.timingHold(from, func() { err = release() })
+func (q *meaningQueue) timingHold(from time.Time, release func() error) func() error {
 	return func() error {
-		timed()
+		err := release()
+		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
 		return err
 	}
 }
@@ -517,30 +515,9 @@ func (q *meaningQueue) leave(role meaningRole) {
 	q.changed.Broadcast()
 }
 
-func (q *meaningQueue) released(role meaningRole, err error) {
-	if role != meaningFirstHelper {
-		return
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.readerReleased, q.readerKept = true, err == nil && !q.ending
-	q.changed.Broadcast()
-}
-
-func (q *meaningQueue) readerLost() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.cutItems != nil || q.reader != meaningFirstHelper {
-		return false
-	}
-	for !q.readerReleased {
-		q.changed.Wait()
-	}
-	return !q.readerKept
-}
-
 func (q *meaningQueue) markMoved(ctx context.Context, tx pgx.Tx) {
-	if !q.readerLost() {
+	q.stop()
+	if q.cutItems != nil || q.reader != meaningFirstHelper || !q.readerLost {
 		return
 	}
 	var moved bool

@@ -30,11 +30,6 @@ const (
 	relatedCountBound    = 500 * time.Millisecond
 )
 
-type relatedTermReader interface {
-	Queryer
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
-
 const SearchTermStatsInterval = 10 * time.Minute
 
 func relatedQOpener(seen int) string {
@@ -409,10 +404,10 @@ const (
 )
 
 func (s *Server) PickRelatedTerms(
-	ctx context.Context, q relatedTermReader, project, text, title string, exclude relatedExclusion,
+	ctx context.Context, tx pgx.Tx, project, text, title string, exclude relatedExclusion,
 	viewer model.Viewer, drop bool,
 ) (relatedTerms, error) {
-	rows, err := q.Query(ctx, relatedTermsSQL, text, title)
+	rows, err := tx.Query(ctx, relatedTermsSQL, text, title)
 	if err != nil {
 		return relatedTerms{}, err
 	}
@@ -442,7 +437,7 @@ func (s *Server) PickRelatedTerms(
 	for index, candidate := range candidates {
 		lexemes[index] = candidate.Lexeme
 	}
-	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	counts, err := readRelatedTermCounts(ctx, tx, project, lexemes, exclude, viewer)
 	if err != nil {
 		return relatedTerms{}, err
 	}
@@ -456,27 +451,27 @@ func (s *Server) PickRelatedTerms(
 }
 
 func readRelatedTermCounts(
-	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	ctx context.Context, tx pgx.Tx, project string, lexemes []string, exclude relatedExclusion,
 	viewer model.Viewer,
 ) (relatedTermCounts, error) {
 	if !viewer.Reads(project) {
 		return relatedTermCounts{}, nil
 	}
 	arguments := []any{pgx.QueryExecModeCacheDescribe, lexemes, project, exclude.issueKey, exclude.artifact()}
-	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, arguments...)
+	items, df, err := queryRelatedTermCounts(ctx, tx, relatedTermSetSQL, arguments...)
 	switch {
 	case err != nil:
 		return relatedTermCounts{}, err
 	case items == nil:
-		return countRelatedTerms(ctx, q, arguments)
+		return countRelatedTerms(ctx, tx, arguments)
 	}
 	return relatedTermCounts{items: *items, df: df}, nil
 }
 
-func countRelatedTerms(ctx context.Context, q relatedTermReader, arguments []any) (relatedTermCounts, error) {
+func countRelatedTerms(ctx context.Context, tx pgx.Tx, arguments []any) (relatedTermCounts, error) {
 	var items *int
 	var df map[string]int
-	cut, err := readWithin(ctx, q, relatedCountBound, func(tx pgx.Tx) (err error) {
+	cut, err := readWithin(ctx, tx, relatedCountBound, func(tx pgx.Tx) (err error) {
 		items, df, err = queryRelatedTermCounts(ctx, tx, relatedTermCountsSQL, arguments...)
 		return err
 	})
@@ -489,20 +484,17 @@ func countRelatedTerms(ctx context.Context, q relatedTermReader, arguments []any
 	return relatedTermCounts{items: *items, df: df}, nil
 }
 
-func readWithin(ctx context.Context, q relatedTermReader, limit time.Duration, read func(tx pgx.Tx) error) (cut bool, err error) {
-	tx, err := q.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limit)); err != nil {
-		return false, err
-	}
-	err = read(tx)
-	if ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+func readWithin(ctx context.Context, tx pgx.Tx, limit time.Duration, read func(tx pgx.Tx) error) (cut bool, err error) {
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limit)); err != nil {
+			return err
+		}
+		return read(tx)
+	})
+	if lostErr == nil && ctx.Err() == nil && store.ReadSQLState(readErr).Is(pgerrcode.QueryCanceled) {
 		return true, nil
 	}
-	return false, err
+	return false, errors.Join(readErr, lostErr)
 }
 
 func queryRelatedTermCounts(ctx context.Context, q Queryer, statement string, arguments ...any) (*int, map[string]int, error) {

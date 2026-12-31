@@ -134,6 +134,8 @@ func ReadyEmbeddingForTest(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
 
+var ReadWithinForTest = readWithin
+
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
 
 const RelatedCommonFloorForTest = relatedCommonFloor
@@ -685,10 +687,10 @@ const (
 type RelatedCandidateForTest = relatedCandidate
 
 func ReadRelatedTermCountsForTest(
-	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	ctx context.Context, tx pgx.Tx, project string, lexemes []string, exclude relatedExclusion,
 	viewer model.Viewer,
 ) (int, map[string]int, error) {
-	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	counts, err := readRelatedTermCounts(ctx, tx, project, lexemes, exclude, viewer)
 	return counts.items, counts.df, err
 }
 
@@ -853,15 +855,6 @@ func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.h
 var MeaningQueueItemArgumentsForTest = (*meaningQueue).itemArguments
 
 var MeaningQueueJoinForTest = (*meaningQueue).join
-
-// MeaningQueueMarkMovedForTest runs the look of a search over projects that lost its first reader,
-// on the search's transaction tx, and returns the causes it marks the page with.
-func MeaningQueueMarkMovedForTest(ctx context.Context, s *Server, tx pgx.Tx, projects []string, deadline time.Time) []string {
-	q := s.newMeaningQueue(SearchParameters{}, nil, projects, deadline, "", nil)
-	q.reader, q.readerReleased = meaningFirstHelper, true
-	q.markMoved(ctx, tx)
-	return q.degraded()
-}
 
 var MeaningQueueMergeForTest = (*meaningQueue).merge
 
