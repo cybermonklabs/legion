@@ -294,6 +294,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(choicesPath))); err != nil {
 		t.Fatal(err)
 	}
+	c.goesOn([]string{commitRecordLine, "a baseline of 3 migrations"}, []string{commitCutLine, pushScratchLine}, "--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 400_000), recordOf(nextName, 3, 450_000)))
 }
 
 func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {

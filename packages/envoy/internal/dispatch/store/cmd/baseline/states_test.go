@@ -904,16 +904,25 @@ func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
 		ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 	}
 	const failed, passed = "The tests of the new baseline failed at 1111111 in example-run: //example:a_test", "The tests of the new baseline passed at 2222222: example-run"
-	for _, row := range []struct {
+	type reading struct {
 		name     string
 		comments []comment
 		want     string
-	}{
+	}
+	var printed []reading
+	for _, line := range strings.Split(stdout, "gh pr comment --body \"")[1:] {
+		body, _, _ := strings.Cut(line, "\"\n")
+		printed = append(printed, reading{"the comment " + body, []comment{{"The tests of an older baseline.", true}, {body, true}}, body})
+	}
+	if len(printed) != 4 {
+		t.Errorf("the run prints %d comments; want one for each result of the tests", len(printed))
+	}
+	for _, row := range append(printed, []reading{
 		{"no comment", nil, ""},
 		{"the session's own results", []comment{{failed, true}, {passed, true}, {"Another matter.", true}}, passed},
 		{"a result of another login after the session's own", []comment{{failed, true}, {passed, false}}, failed},
 		{"a result of another login alone", []comment{{passed, false}}, ""},
-	} {
+	}...) {
 		text, err := json.Marshal(map[string][]comment{"comments": append([]comment{}, row.comments...)})
 		if err != nil {
 			t.Fatal(err)

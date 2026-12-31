@@ -220,7 +220,7 @@ func needsServer(problem string) string {
      server=%[3]s
      mkdir -p "$server"
      [ -e "$server/data/PG_VERSION" ] || /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
-     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch" start
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch -c autovacuum=off" start
    Then give its URL:
      %[1]s "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
    After the cut, the command prints how to stop each of these servers.`, urlFlag, because(problem), serverDir)
@@ -613,6 +613,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git diff --stat <commit> HEAD -- {{.migrations}}/{{.name}} {{.pins}}
    If these two lines print nothing, only merges of main came after that commit, and they left the baseline and the pins as they were. Then this step is done. Go to step 6.
    If the answer says that they failed, and it names the commit that git rev-parse HEAD prints, do not run all tests again. Go on with its targets at the lines below: after "failed at", run the failed targets again. After "failed again", run them at the commit of main.
+   If the answer says that the new baseline is wrong, and it names that commit, run no test. Undo the cut, correct the cause that the answer gives, and make a new cut.
    In each other case, push the branch and run the tests:
      git push origin HEAD
      set --{{range .tests}} \
@@ -651,6 +652,9 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      - A target of store_test that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
      - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
+     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
+   When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
+     gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
    After a correction, commit it and push the branch. Then run all tests of this step again.
    When all tests pass, or when no failed test needs a correction, write that on the pull request. Put the name of each run and the count of its tests in place of <result>:
      gh pr comment --body "The tests of the new baseline passed at $(git rev-parse HEAD): <result>"
