@@ -69,6 +69,14 @@ type dumpSource struct {
 	Instance      string `json:"instance"`
 	Database      string `json:"database"`
 	ServerVersion string `json:"server_version"`
+	Seed          bool   `json:"seed,omitempty"`
+}
+
+func (s dumpSource) copyKind() string {
+	if s.Seed {
+		return copySourceSeed
+	}
+	return copySourceDump
 }
 
 type dumpRelease struct {
@@ -231,22 +239,30 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
+func sumDumpPart(dir, name string) (string, int64, error) {
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(name)))
+	if err != nil {
+		return "", 0, fmt.Errorf("part %s: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, fmt.Errorf("part %s: %w", name, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
 func verifyDumpParts(dir string, m *dumpManifest) error {
 	for _, p := range m.Parts {
-		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
+		sum, n, err := sumDumpPart(dir, p.Name)
 		if err != nil {
-			return fmt.Errorf("part %s: %w", p.Name, err)
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, f)
-		_ = f.Close()
-		if err != nil {
-			return fmt.Errorf("part %s: %w", p.Name, err)
+			return err
 		}
 		if n != *p.Bytes {
 			return fmt.Errorf("part %s holds %d bytes; the manifest says %d", p.Name, n, *p.Bytes)
 		}
-		if sum := hex.EncodeToString(h.Sum(nil)); sum != p.SHA256 {
+		if sum != p.SHA256 {
 			return fmt.Errorf("part %s has SHA-256 %s; the manifest says %s", p.Name, sum, p.SHA256)
 		}
 	}
@@ -509,7 +525,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	sum := sha256.Sum256(raw)
 	restored := time.Now().UTC()
 	src := copySource{
-		Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
+		Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
 		AcceptedDump: source.AcceptedDump,
 	}
@@ -665,12 +681,26 @@ func readRestoreSource(ctx context.Context, q interface {
 	return src, true, nil
 }
 
+func readDSNFile(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read -dsn-file: %w", err)
+	}
+	dsn := strings.TrimSpace(string(raw))
+	if dsn == "" {
+		return "", fmt.Errorf("-dsn-file %s is empty", path)
+	}
+	return dsn, nil
+}
+
 func runRestore(args []string) error {
 	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
-manifest.json and every part it lists.
+manifest.json and every part it lists. A dump that loadgen dump wrote of a seeded database is
+restored in the same way; its manifest says that its source is a seed (source.seed), so the copy's
+source is recorded as a seed, not as a dump of production.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or does not
 name each column of the masking decision as masked, while more masked columns are taken; a part
@@ -736,13 +766,9 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 		return errors.New("-accept-dump goes with -dump: a seed is taken at any age")
 	}
 	start := time.Now().UTC()
-	raw, err := os.ReadFile(*dsnFile)
+	dsn, err := readDSNFile(*dsnFile)
 	if err != nil {
-		return fmt.Errorf("read -dsn-file: %w", err)
-	}
-	dsn := strings.TrimSpace(string(raw))
-	if dsn == "" {
-		return fmt.Errorf("-dsn-file %s is empty", *dsnFile)
+		return err
 	}
 	ctx := context.Background()
 	logger := newLogger("restore")

@@ -406,6 +406,7 @@ go_library(
         "dashboard.go",
         "delivery.go",
         "delivery_settings.go",
+        "dump_write.go",
         "durable_probe.go",
         "editors.go",
         "effects.go",
@@ -1823,6 +1824,7 @@ go_test(
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude copy_row_text_test.go
 # gazelle:exclude copy_seed_test.go
+# gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_accept_dump_test.go
 # gazelle:exclude restore_output_test.go
 # gazelle:exclude restore_seed_test.go
@@ -1841,6 +1843,7 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
+        "dump_write_test.go",
         "own_postgres_test.go",
         "restore_accept_dump_test.go",
         "restore_output_test.go",
