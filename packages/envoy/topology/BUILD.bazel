@@ -22,6 +22,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -45,6 +46,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
