@@ -638,6 +638,73 @@ func TestDoubtAModuleThatBeginsBetweenAPackageAndItsRoot(t *testing.T) {
 	}.run(t)
 }
 
+// go test does not compile the test files of a package that a test only imports, and yet it builds nothing where it can't take one of them in.
+// So an edit there can take the result of the importer away, and no other edit there may start it.
+func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {
+	const test, file, fine = "TestAnswer", "inner/deep/deep_test.go", "package deep\n\nimport \"testing\"\n\nfunc TestDeep(t *testing.T) { t.Log(Answer()) }\n"
+	engine, store := program(t), t.TempDir()
+	h := only(t, map[string]string{
+		"inner/deep/deep.go": "package deep\n\nfunc Answer() int { return 42 }\n",
+		file:                 fine,
+		"p_test.go":          "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/inner/deep\"\n)\n\nfunc TestAnswer(t *testing.T) { t.Log(deep.Answer()) }\n",
+	})
+	settled := func(t *testing.T, when string) {
+		t.Helper()
+		for range 6 {
+			if held, analysed := h.keptBy(engine, store, test); held && analysed == 0 {
+				return
+			}
+		}
+		t.Fatalf("%s %s is never kept without an analysis", when, test)
+	}
+	settled(t, "with no edit")
+	const refused, kept, unasked = "go refuses it", "kept", "kept without an analysis"
+	for _, edit := range []struct{ name, want, file, text string }{
+		{"empty", refused, file, ""},
+		{"no Go", refused, file, "hello\n"},
+		{"of another package", refused, file, "package other\n"},
+		{"with an import that does not end", refused, file, "package deep\n\nimport \"\n"},
+		{"with a constraint that does not end", refused, file, "//go:build (\n\n" + fine},
+		{"with code of C", refused, file, "package deep\n\nimport \"C\"\n"},
+		{"with a pattern to embed that does not end", refused, file, "package deep\n\nimport _ \"embed\"\n\n//go:embed \"x\nvar x string\n"},
+		{"new and of another package", refused, "inner/deep/new_test.go", "package other\n"},
+		{"with another body", unasked, file, strings.Replace(fine, "Answer()", "1", 1)},
+		{"with a body that is no Go", unasked, file, strings.Replace(fine, "TestDeep(", "{", 1)},
+		{"with an import that is not there", unasked, file, strings.Replace(fine, "import ", "import _ \"example.com/none\"\nimport ", 1)},
+		{"with a comment at its top", unasked, file, "// Words.\n\n" + fine},
+		{"left out by a constraint", kept, file, "//go:build never\n\n" + fine},
+		{"new", kept, "inner/deep/new_test.go", strings.Replace(fine, "TestDeep", "TestNew", 1)},
+		{"gone", kept, file, "gone"},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			h.t = t
+			if edit.text == "gone" {
+				h.remove(edit.file)
+			} else {
+				h.write(edit.file, edit.text)
+			}
+			held, analysed := h.keptBy(engine, store, test)
+			now := h.goTest(test)
+			if (now == "PASS") != (edit.want != refused) {
+				t.Fatalf("go test says %s of the importer, so this edit does not show what it is here for", now)
+			}
+			switch {
+			case held && edit.want == refused:
+				t.Errorf("WRONG KEEP: go test said PASS of %s before the edit and says %s now", test, now)
+			case !held && edit.want != refused:
+				t.Errorf("%s ran again for an edit that is nothing to it", test)
+			case analysed > 0 && edit.want == unasked:
+				t.Errorf("%d analyses for an edit that is nothing to the importer", analysed)
+			}
+			if edit.file != file {
+				h.remove(edit.file)
+			}
+			h.write(file, fine)
+			settled(t, "once the edit is taken back")
+		})
+	}
+}
+
 // The toolchain line of go.mod says which Go builds the test, and the analysis asks the one that is installed
 // (golist.go sets GOTOOLCHAIN=local). The script stands for that other Go: it is this one with one more build tag, as a
 // newer release has other code in the standard library.
