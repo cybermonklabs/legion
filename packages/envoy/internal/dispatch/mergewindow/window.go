@@ -548,11 +548,12 @@ func (w *window) draft(i int) bool {
 }
 
 // readDraft is whether pull request i is a draft the queue does not hold whose GitHub facts and
-// stack are read (settledDraft, no read owed, stackReadNow): no read can make it ready or show it
-// as a layer of another pull request's stack, so it takes no queue place, holds nobody, and at a
-// head with a ready pull request shows the verdict of the head's top subjects.
+// stack are read, and whose stack shows its landing run (settledDraft, no read owed, stackReadNow,
+// stackRun): no read of it can make it ready or show it as a layer of another pull request's
+// stack, so it holds nobody, and at a head with a ready pull request it shows the verdict of the
+// head's top subjects.
 func (w *window) readDraft(i int) bool {
-	return w.settledDraft(i) && w.readiness[i].Unread == "" && stackReadNow(w.prs[i])
+	return w.settledDraft(i) && w.readiness[i].Unread == "" && stackReadNow(w.prs[i]) && w.chain[i] != nil && !w.stackUnread(i)
 }
 
 func (w *window) mayLandOnDefault(i int) bool {
