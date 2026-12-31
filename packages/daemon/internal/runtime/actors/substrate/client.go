@@ -122,9 +122,10 @@ type FormEntry struct{ Key, Value string }
 // ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
 //
 // CreateActor creates a suspended actor from a template in the same atespace; a second create of
-// the name is ErrExists. The client sends each call once. After an answer that does not say
-// whether the actor was made, such as UNAVAILABLE or DEADLINE_EXCEEDED, the caller may create
-// again, and must then read ErrExists as an actor that may be its own.
+// the name is ErrExists. When its connection has no retry policy, as a DialControl connection has
+// none (see New), the client never sends again a call that the server may have acted on. After an
+// answer that does not say whether the actor was made, such as UNAVAILABLE or DEADLINE_EXCEEDED,
+// the caller may create again, and must then read ErrExists as an actor that may be its own.
 //
 // CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
 // create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132
