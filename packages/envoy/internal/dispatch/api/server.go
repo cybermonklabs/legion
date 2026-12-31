@@ -1019,7 +1019,7 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// credential's project (readsRoom), which is statements, runs on a timer of its own, once each
+// credential's project (readsRoom), which is a statement, runs on a timer of its own, once each
 // roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), so none waits
 // beside the upgrade's own read of the project, on the same tables, and refuses a sound upgrade at
 // its bound. It runs on a goroutine of its own and at most one at a time. The
@@ -1284,9 +1284,12 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
 // it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
-// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
-// checks, which judge the credential every CredentialCheck from memory.
-const roomReadInterval = 15 * time.Second
+// its own (whileCallerResolves). A read ends within defaultSocketCheckBound, so a change that hides
+// the project while the socket is open closes it within nine seconds, which leaves the close one
+// second to reach the page within the ten seconds that a reader who lost the project may still read.
+// The project read is a statement, so it keeps that pace beside the checks, which judge the
+// credential every CredentialCheck from memory.
+const roomReadInterval = 6 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
 	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
