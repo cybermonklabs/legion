@@ -826,6 +826,21 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 	where r.repo = f.repo and r.number = f.number and ` + unconfirmedReview + `)`
 
 func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
+	// Control for PR #18658 (not for merge): the pass sends its largest read twice more and
+	// drops the rows, so the deciding pass touches about 54,000 more blocks in warm_700 and
+	// sends 2 more statements.
+	for range 2 {
+		extra, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
+			mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
+		if err != nil {
+			return nil, err
+		}
+		for extra.Next() {
+		}
+		if err := extra.Err(); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
 		mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
 	if err != nil {
