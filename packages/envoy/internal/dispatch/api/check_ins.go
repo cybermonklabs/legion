@@ -99,10 +99,7 @@ type checkInReminderRecord struct {
 	ID         string    `json:"id"`
 	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
 	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
-	Text       string    `json:"text" description:"The check-in's prompt at the record."`
-	ThreadURL  string    `json:"thread_url"`
-	IssueKey   string    `json:"issue_key"`
-	ThreadID   string    `json:"thread_id"`
+	Message    string    `json:"message" description:"The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
 }
 
 type recordedCheckInReminder struct {
@@ -116,10 +113,6 @@ type checkInNotDueBody struct {
 	Error string    `json:"error"`
 	DueAt time.Time `json:"due_at" description:"The due time the record is early for, by Dispatch's check-in clock."`
 	Now   time.Time `json:"now" description:"Dispatch's check-in clock at the refusal: ask again after due_at - now, not by a time of your own clock."`
-}
-
-func checkInThreadURL(issueKey, thread string) string {
-	return "dispatch://" + issueKey + "/comment/" + thread
 }
 
 func checkInInputError(format string, args ...any) error {
@@ -593,7 +586,7 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		row := one.row
 		_, next := checkins.Judge(row, nil, now)
 		answer.CheckIns = append(answer.CheckIns, sessionCheckInView{
-			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, ThreadURL: checkInThreadURL(row.IssueKey, row.ThreadID),
+			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, ThreadURL: checkins.ThreadURL(row.IssueKey, row.ThreadID),
 			State: row.State, IssueOpen: row.IssueOpen, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next,
 		})
 	}
@@ -648,7 +641,7 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reminder := checkInReminderRecord{
-		DueAt: due, RecordedAt: now, Text: row.Prompt, ThreadURL: checkInThreadURL(row.IssueKey, row.ThreadID), IssueKey: row.IssueKey, ThreadID: row.ThreadID,
+		DueAt: due, RecordedAt: now, Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
 	}
 	// A reminder is a record of its issue that no issue owns, as a Legion run's records are: an event
 	// the issue owned would move the issue's last_seq and update time, and so mark it unread for

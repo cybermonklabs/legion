@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -41,10 +42,7 @@ type recordedReminder struct {
 		ID         string    `json:"id"`
 		DueAt      time.Time `json:"due_at"`
 		RecordedAt time.Time `json:"recorded_at"`
-		Text       string    `json:"text"`
-		ThreadURL  string    `json:"thread_url"`
-		IssueKey   string    `json:"issue_key"`
-		ThreadID   string    `json:"thread_id"`
+		Message    string    `json:"message"`
 	} `json:"reminder"`
 	NextDueAt time.Time `json:"next_due_at"`
 	Now       time.Time `json:"now"`
@@ -542,8 +540,8 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	}
 	requireStatus(t, "the second agent's reminder", f.record(t, view.ID, apitest.AnswersOther), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	reminded := f.recorded(t, "the first agent's reminder", view.ID, apitest.AnswersSession)
-	if reminded.Reminder.Text != prompt {
-		t.Fatalf("the reminder holds %q, want the check-in's prompt %q", reminded.Reminder.Text, prompt)
+	if want := reminderMessage(f.Issue, thread, prompt); reminded.Reminder.Message != want {
+		t.Fatalf("the reminder's message reads %q, want %q", reminded.Reminder.Message, want)
 	}
 	if rows := f.reminderRows(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders, want the first agent's one", rows)
@@ -735,8 +733,8 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2*time.Hour + time.Minute))
 	first := f.recorded(t, "the first reminder", view.ID, apitest.AnswersSession)
-	if first.Reminder.Text != approvedDefaultPrompt || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
-		t.Fatalf("the first reminder is due %s with %q, want %s with the default prompt", first.Reminder.DueAt, first.Reminder.Text, checkInStart.Add(2*time.Hour))
+	if first.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, approvedDefaultPrompt) || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
+		t.Fatalf("the first reminder is due %s with %q, want %s with the default prompt", first.Reminder.DueAt, first.Reminder.Message, checkInStart.Add(2*time.Hour))
 	}
 
 	const prompt = "Say what merged since the last reminder, with links."
@@ -751,12 +749,62 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	}
 	f.clock.Set(due)
 	second := f.recorded(t, "the record at the new due time", view.ID, apitest.AnswersSession)
-	if second.Reminder.Text != prompt || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
+	if second.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, prompt) || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
 		t.Fatalf("the second reminder is due %s with %q and next due %s, want %s with %q and four hours later",
-			second.Reminder.DueAt, second.Reminder.Text, second.NextDueAt, due, prompt)
+			second.Reminder.DueAt, second.Reminder.Message, second.NextDueAt, due, prompt)
 	}
 	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 1 || listed[0].Prompt != prompt || listed[0].IntervalHours != 4 {
 		t.Fatalf("the session lists %+v, want its one check-in with the new prompt every 4 hours", listed)
+	}
+}
+
+func reminderMessage(issue, thread, prompt string) string {
+	return "Check-in for the thread dispatch://" + issue + "/comment/" + thread + ". Answer in that thread: dispatch comment --issue " +
+		issue + " --reply-to " + thread + " --body '<your answer>'\n\n" + prompt
+}
+
+func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here every two hours.")
+	reply := f.reply(t, thread, "A reply in the thread.", "alice")
+	const prompt = "Say what you'd ship next.\nRun `dispatch results` and quote the \"why\"."
+	requireStatus(t, "bob turns the check-in on", f.send(t, http.MethodPut, checkInTarget(f.Issue),
+		map[string]any{"thread_id": reply, "session_id": apitest.AnswersSession, "prompt": prompt}, "bob"), http.StatusCreated, "")
+	view := f.readIssue(t, f.Issue, "bob").CheckIn
+	f.clock.Set(checkInStart.Add(2 * time.Hour))
+	answer := f.record(t, view.ID, apitest.AnswersSession)
+	requireStatus(t, "the record", answer, http.StatusCreated, "")
+	var body struct {
+		Reminder map[string]json.RawMessage `json:"reminder"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the record's answer %s: %v", answer.Body.String(), err)
+	}
+	members := slices.Sorted(maps.Keys(body.Reminder))
+	if want := []string{"due_at", "id", "message", "recorded_at"}; !slices.Equal(members, want) {
+		t.Fatalf("the record's reminder has the members %v, want %v", members, want)
+	}
+	var message string
+	if err := json.Unmarshal(body.Reminder["message"], &message); err != nil || message != reminderMessage(f.Issue, thread, prompt) {
+		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt))
+	}
+
+	read := f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
+	requireStatus(t, "alice reads the issue's check-in", read, http.StatusOK, "")
+	var lines struct {
+		Reminders []map[string]json.RawMessage `json:"reminders"`
+	}
+	if err := json.Unmarshal(read.Body.Bytes(), &lines); err != nil || len(lines.Reminders) != 1 {
+		t.Fatalf("the issue's check-in reads %s (%v), want one reminder", read.Body.String(), err)
+	}
+	var text string
+	if _, shown := lines.Reminders[0]["message"]; shown || json.Unmarshal(lines.Reminders[0]["text"], &text) != nil || text != prompt {
+		t.Fatalf("the thread's reminder line reads %s, want the text %q and no message", read.Body.String(), prompt)
+	}
+	var stored string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select text from check_in_reminders where check_in_id = $1::uuid`, view.ID).Scan(&stored); err != nil || stored != prompt {
+		t.Fatalf("the stored reminder holds %q (%v), want the prompt %q", stored, err, prompt)
 	}
 }
 
@@ -851,8 +899,7 @@ func TestRecordRefusals(t *testing.T) {
 	}
 	recorded := apitest.DecodeBody[recordedReminder](t, first)
 	wantURL := "dispatch://" + f.Issue + "/comment/" + early.ThreadID
-	if recorded.Reminder.ThreadURL != wantURL || recorded.Reminder.IssueKey != f.Issue || recorded.Reminder.ThreadID != early.ThreadID ||
-		recorded.Reminder.Text != checkins.DefaultPrompt || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
+	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
 	}

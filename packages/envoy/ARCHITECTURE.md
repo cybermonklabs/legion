@@ -986,6 +986,8 @@ The three share one module, which pins their dependency versions, and one image;
   An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and a person reads, turns on, changes and removes it at `/api/v2/issues/{key}/check-in`.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   The session's plugin reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval.
+  Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the plugin to give the agent unchanged, so a change of that text needs no new plugin.
+  The reminder stores the person's prompt as its `text`, and the thread and `GET /api/v2/issues/{key}/check-in` show that text alone.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row: the owner's thread stays read until the agent posts, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.

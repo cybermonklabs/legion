@@ -167,3 +167,22 @@ func changedRows(ctx context.Context, tx pgx.Tx, statement, change, previous str
 		return payload, err
 	})
 }
+
+// ThreadURL is the address of a check-in's thread, which the agent's texts link to.
+func ThreadURL(issueKey, threadID string) string {
+	return "dispatch://" + issueKey + "/comment/" + threadID
+}
+
+// MessageInput holds what Message composes a reminder's text for the agent from.
+type MessageInput struct {
+	IssueKey string
+	ThreadID string
+	Prompt   string
+}
+
+// Message is the whole text that a reminder gives the agent session: the thread's address and the
+// command that answers in it, an empty line, then the check-in's prompt as the person wrote it.
+func Message(in MessageInput) string {
+	return "Check-in for the thread " + ThreadURL(in.IssueKey, in.ThreadID) + ". Answer in that thread: dispatch comment --issue " +
+		in.IssueKey + " --reply-to " + in.ThreadID + " --body '<your answer>'\n\n" + in.Prompt
+}

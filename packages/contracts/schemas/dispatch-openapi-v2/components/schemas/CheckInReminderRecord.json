@@ -9,22 +9,13 @@
     "id": {
       "type": "string"
     },
-    "issue_key": {
+    "message": {
+      "description": "The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged.",
       "type": "string"
     },
     "recorded_at": {
       "description": "Dispatch's check-in clock at the record; the next interval starts here.",
       "format": "date-time",
-      "type": "string"
-    },
-    "text": {
-      "description": "The check-in's prompt at the record.",
-      "type": "string"
-    },
-    "thread_id": {
-      "type": "string"
-    },
-    "thread_url": {
       "type": "string"
     }
   },
@@ -32,10 +23,7 @@
     "id",
     "due_at",
     "recorded_at",
-    "text",
-    "thread_url",
-    "issue_key",
-    "thread_id"
+    "message"
   ],
   "type": "object"
 }
