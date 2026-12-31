@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -474,7 +474,6 @@
+ 		if seq <= passed+s.cfg.lookAhead {
+ 			return nil
+ 		}
+-		s.lines.markThrough(passed + s.cfg.lookAhead/2)
+ 		select {
+ 		case <-moved:
+ 		case <-s.ctx.Done():

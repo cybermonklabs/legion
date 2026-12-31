@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -144,7 +144,7 @@
+ 
+ func (msg *mail) encode(kind, text string, item contracts.Envelope) ([]byte, error) {
+ 	body := msg.common
+-	body.Body, body.MentionDedupeKeys = text, item.MentionDedupeKeys
++	body.Body, body.MentionDedupeKeys = text, msg.envelope.MentionDedupeKeys
+ 	encoded, err := body.Encode(kind)
+ 	if err != nil && len(body.MentionDedupeKeys) > 0 {
+ 		body.MentionDedupeKeys = map[string]string{}
