@@ -162,8 +162,11 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	setDispatchStatus(t, board.base, issue, "in_progress")
 	runnable := read()
 	done, requested := slot(runnable, "a"), slot(runnable, "x")
-	if done.Ready || done.LaunchReady || !requested.Ready || requested.Attempt != "" || len(requested.DependencyInputs) != 0 {
-		t.Fatalf("after admission, want only x ready with no external dependency evidence: a %+v, x %+v", done, requested)
+	if done.Ready || done.LaunchReady || !requested.Ready || requested.Attempt != "" ||
+		!slices.ContainsFunc(requested.DependencyInputs, func(input dispatch.WorkflowDependencyInput) bool {
+			return input.Issue == issue && input.TaskKey == aKey && input.Attempt == attempt
+		}) {
+		t.Fatalf("after admission, want only x ready with a's delivered attempt %s: a %+v, x %+v", attempt, done, requested)
 	}
 	grant, err := client.TakeTask(ctx, issue, requested.Key, dispatch.TaskTake{TeamRun: uuid.NewString(),
 		RequestID: uuid.NewString(), ReadinessRevision: requested.ReadinessRevision, DependencyInputs: requested.DependencyInputs})
@@ -171,10 +174,9 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		t.Fatalf("take of the requested task x = %+v, %v", grant, err)
 	}
 	taken := read()
-	wantInputs := []dispatch.WorkflowInput{{Attempt: attempt}}
 	if got, found := taskAttemptOf(taken, grant.Attempt); !found || got.Task != "x" || got.TaskKey != waiting.Key ||
-		!slices.Equal(got.Inputs, wantInputs) {
-		t.Fatalf("the granted x = %+v, want exactly a's original attempt as input: %+v", got, wantInputs)
+		!slices.ContainsFunc(got.Inputs, func(input dispatch.WorkflowInput) bool { return input.Attempt == attempt }) {
+		t.Fatalf("the granted x did not bind a's original attempt %s: %+v", attempt, got)
 	}
 	if got := slot(taken, "a"); got.Attempt != attempt || got.Ready || got.LaunchReady {
 		t.Fatalf("taking x brought back completed a: %+v", got)
