@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,9 +125,10 @@ func repeatQueue(t *testing.T, ctx context.Context, db *Store) []string {
 
 // Each write that can make a document or comment window a repeat of another window of its owner,
 // or end it being one, queues the owner for the repeat pass, in the write's own transaction: a
-// copy's insert, delete and change of its vector, model or owner, and a change of a window's text in
-// embeddings, which leaves the vector as it was until the window is embedded again. A write that
-// changes none of them, and a write of another kind's copy, queues nothing.
+// copy's insert, delete and change of its vector, model or owner, a change of a window's text in
+// embeddings, which leaves the vector as it was until the window is embedded again, and the end of
+// that embedding where it stores the vector that stood, which writes no copy. A write that changes
+// none of them, and a write of another kind's copy, queues nothing.
 func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -161,6 +163,13 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 			[]string{"LABL comment_block " + textRepeatComment, "LABL document_block " + textRepeatDocument}},
 		{"change an issue's text", `insert into embeddings (kind, id, text_snapshot, content_hash, project_key) values ('issue', 'LABL-9', 'first', 'h1', 'LABL');
 			update embeddings set content_hash = 'h2' where kind = 'issue' and id = 'LABL-9'`, nil},
+		{"give each window the vector of its older text", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = 'h1'
+			where project_key = 'LABL'`, nil},
+		{"embed each window's text to the vector that stood", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = content_hash
+			where project_key = 'LABL'`,
+			[]string{"LABL comment_block " + textRepeatComment, "LABL document_block " + textRepeatDocument}},
+		{"embed the same text again", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = content_hash
+			where project_key = 'LABL'`, nil},
 	} {
 		execFixture(t, ctx, db, "clear the queue", `delete from meaning_vectors_repeat_queue`)
 		execFixture(t, ctx, db, step.what, step.sql)
@@ -248,6 +257,34 @@ func TestSetRepeatsMarksEachWindowThatRepeatsAnEarlierCurrentWindowOfItsOwner(t 
 	want("before the changed document's owner is set", "comment/"+textRepeatComment+"#b2", textRepeatDocument+"#b2", textRepeatOtherDocument+"#b2")
 	set("the changed document alone", text(textRepeatDocument), nil, nil, 1)
 	want("after b1 stopped being current", "comment/"+textRepeatComment+"#b2", textRepeatOtherDocument+"#b2")
+}
+
+// A window whose text comes to repeat an earlier window's is marked although its new vector is the
+// one that stood, and although a pass ran before the text was embedded: the vector's copy does not
+// change then, so only the window's becoming current says that its owner's repeats changed.
+func TestARepeatThatIsEmbeddedToTheSameVectorIsMarked(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	readyMeaningFill(t, ctx, db)
+	(partitionedProject{db: db, key: "LABL", partition: "meaning_vectors_p_labl"}).jobs(t)
+	pass := func() {
+		t.Helper()
+		if _, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const window = textRepeatDocument + "#b3"
+	execFixture(t, ctx, db, "write b1's text into b3", `update embeddings set content_hash = 'same' where id = $1`, window)
+	pass()
+	if got := repeats(t, ctx, db); slices.Contains(got, window) {
+		t.Fatalf("control: b3 is marked before its text is embedded: %q", got)
+	}
+	execFixture(t, ctx, db, "embed b3's text to the same vector", `update embeddings set embedded_hash = content_hash, embedding = `+readableCopiesVector+` where id = $1`, window)
+	pass()
+	if got := repeats(t, ctx, db); !slices.Contains(got, window) {
+		t.Errorf("once b3's text is embedded the marked copies are %q, want b3 among them", got)
+	}
 }
 
 // The repeat pass takes each queued owner of a partition that has had its first graph build, in a

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -155,4 +156,112 @@ func TestACrossProjectLegWhoseMeaningQueueLeftSlicesOutFails(t *testing.T) {
 	restore()
 	failTheReachRead(t, database)
 	fails("the leg whose meaning queue left slices out")
+}
+
+// TestAMovingProjectAloneIsLeftOutOfTheRelatedCheck holds the related-item check of a question of
+// HOME, while MOVE's vectors stand outside meaning_vectors, to three rules. It leaves out MOVE alone
+// and still offers what the other projects answered. Its record counts the project it left out, and
+// one line of the log names it. A reader who may not read MOVE is offered what they were offered
+// before, and neither the record of their check nor the log shows that anything moves.
+//
+// alice may read every project, rita HOME and OTHER, and mona HOME and MOVE. MOVE's answered
+// question stands nearest. A check in MOVE itself falls back to keywords while its vectors move.
+func TestAMovingProjectAloneIsLeftOutOfTheRelatedCheck(t *testing.T) {
+	t.Parallel()
+	const alice, rita, mona = "alice", "rita@example.com", "mona@example.com"
+	embedder := apitest.NewCrossProjectEmbedder()
+	for _, text := range apitest.CrossProjectQueryTexts() {
+		embedder.Vectors[text] = apitest.QueryVector()
+	}
+	logged, logger := apitest.ServerLog()
+	options := relatedQueueOptions(embedder)
+	options.Logger, options.RelatedBound = logger, apitest.MeaningVerdictBound(t)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	testserver.CrossProjectAsker(t, handler, database, embedder, "HOME")
+	seeded := func(project, title, question, answer string, similarity float64) string {
+		t.Helper()
+		apitest.CreateSuggestionProject(t, handler, project)
+		owner := apitest.CreateSearchIssue(t, handler, project, title, "What to do when the backlog grows.")
+		return testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner, question, answer, similarity, 2)
+	}
+	other := seeded("OTHER", "Backlog runbook", "When the backlog grows, which store do we empty first?",
+		"Empty the page store first; the index store costs more to rebuild.", 0.8)
+	moving := seeded("MOVE", "Drain notes", "Which queue do we drain first at peak?",
+		"Drain the mail queue first; the audit queue can wait.", 0.9)
+	testserver.SeedMember(t, database, deps, rita, "restricted", "HOME")
+	testserver.SeedMember(t, database, deps, rita, "restricted", "OTHER")
+	testserver.SeedMember(t, database, deps, mona, "restricted", "HOME")
+	testserver.SeedMember(t, database, deps, mona, "restricted", "MOVE")
+	apitest.ProcessAllPending(t, database, embedder)
+	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	graphs(t, database)
+
+	hosts := 0
+	ask := func(login string) (offered []string, record string, lines []string) {
+		t.Helper()
+		hosts++
+		spec := "# Spec\n\nThe rota of the week.\n"
+		host := testserver.CreateAdviceIssue(t, handler, "HOME", fmt.Sprintf("Weekly rota %d", hosts), &spec).Key
+		testserver.AwaitBackgroundWrites(t, served)
+		before := len(logged.String())
+		suggestions := apitest.CrossAdvice(t, login+"'s ask create", apitest.DispatchRequest(t, handler, http.MethodPost,
+			"/api/v1/issues/"+host+"/asks", map[string]any{"question": apitest.CrossProjectQuestion}, login))
+		testserver.AwaitBackgroundWrites(t, served)
+		if suggestions.Search != core.RelatedMeaningAndKeywords {
+			t.Errorf("%s's check searched by %q (%s), want %q", login, suggestions.Search, suggestions.SearchNote, core.RelatedMeaningAndKeywords)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select format('dropped %s, reason %s, left out %s',
+				coalesce(kept.of->>'cross_project_dropped', 'null'), coalesce(kept.of->>'cross_project_drop_reason', 'null'), coalesce(kept.of->>'cross_project_left_out', 'null'))
+			from (select to_jsonb(r) as of from related_checks r where source_issue_key = $1 and source_kind = 'ask') kept`, host).Scan(&record); err != nil {
+			t.Fatalf("read the record of %s's check: %v", login, err)
+		}
+		for line := range strings.Lines(logged.String()[before:]) {
+			if strings.Contains(line, "MOVE") || strings.Contains(line, "related-item check") {
+				lines = append(lines, line)
+			}
+		}
+		return apitest.CrossProjectItemIDs(suggestions.OtherProjects), record, lines
+	}
+	const whole = "dropped false, reason null, left out 0"
+	requireWhole := func(stage, login string, want ...string) {
+		t.Helper()
+		if offered, record, lines := ask(login); !slices.Equal(offered, want) || record != whole || len(lines) != 0 {
+			t.Errorf("%s: %s is offered %v, recorded as %q, with the log lines %q; want %v, %q and no line", stage, login, offered, record, lines, want, whole)
+		}
+	}
+	requireLeftOut := func(login string, want ...string) {
+		t.Helper()
+		offered, record, lines := ask(login)
+		if !slices.Equal(offered, want) || record != "dropped false, reason null, left out 1" {
+			t.Errorf("while MOVE moves %s is offered %v, recorded as %q; want %v and one project left out", login, offered, record, want)
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") || !strings.Contains(lines[0], "MOVE") {
+			t.Errorf("while MOVE moves %s's check logs %q, want one warning that names MOVE", login, lines)
+		}
+	}
+	every := func(stage string) {
+		t.Helper()
+		requireWhole(stage, alice, moving, other)
+		requireWhole(stage, rita, other)
+		requireWhole(stage, mona, moving)
+	}
+	inMove := func(stage, want string) {
+		t.Helper()
+		if got := apitest.CrossRouteSuggestions(t, stage+": the check in MOVE", apitest.DispatchRequest(t, handler, http.MethodPost,
+			"/api/v1/projects/MOVE/related", map[string]any{"title": apitest.CrossProjectQuestion}, alice)); got.Search != want {
+			t.Errorf("%s: the check in MOVE searched by %q, want %q", stage, got.Search, want)
+		}
+	}
+
+	every("control: before the move")
+	inMove("control: before the move", core.RelatedMeaningAndKeywords)
+	apitest.SeedExec(t, database, "detach MOVE's partition", `alter table public.meaning_vectors detach partition public.meaning_vectors_p_move`)
+	requireLeftOut(alice, other)
+	requireLeftOut(mona)
+	requireWhole("while MOVE moves", rita, other)
+	inMove("while MOVE moves", core.RelatedKeywordsOnly)
+	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatalf("end the move: %v", err)
+	}
+	every("after the move")
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -369,4 +370,61 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAFilteredSearchFindsAWindowThatRepeatsNothingAnyMore changes the first of a document's two
+// windows of one text, once the document's project is public again and before its graphs are built.
+// The second window then stands alone, so a search with a filter over more windows than it reads
+// exactly has to find the document by it.
+func TestAFilteredSearchFindsAWindowThatRepeatsNothingAnyMore(t *testing.T) {
+	t.Parallel()
+	const words = "zebraquill"
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
+	options := relatedQueueOptions(embedder)
+	options.MeaningVectorExactWindows = 1
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, options)
+	apitest.CreateSuggestionProject(t, handler, "BACK")
+	document := testserver.CreateProjectDocument(t, handler, "BACK", "harbour-notes.md", "# North\n\nThe north harbour.\n\n# South\n\nThe south harbour.\n").ID
+	testserver.WindowOwedOwners(t, deps)
+	apitest.ProcessAllPending(t, database, embedder)
+	apitest.SeedExec(t, database, "give the document's windows one text", `update embeddings set content_hash = 'same', embedded_hash = 'same', embedding = $2::vector
+		where kind = 'document_block' and split_part(id, '#', 1) = $1`, document, embed.Literal(apitest.QueryVector()))
+	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	graphs(t, database)
+	marked := func(stage string, want int) {
+		t.Helper()
+		var windows, repeats int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where text_repeat) from meaning_vectors where owner_id = $1`, document).Scan(&windows, &repeats); err != nil {
+			t.Fatal(err)
+		}
+		if windows != 2 || repeats != want {
+			t.Fatalf("control: %s the document has %d windows, %d of them marked, want 2 and %d", stage, windows, repeats, want)
+		}
+	}
+	finds := func(stage string) {
+		t.Helper()
+		response := apitest.WantStatus(t, "the search "+stage, apitest.DispatchRequest(t, handler, http.MethodGet,
+			"/api/v1/search/results?kind=document&author=alice&q="+words, nil, "alice"), http.StatusOK)
+		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		if !slices.ContainsFunc(found.Results, func(result displaymodel.SearchResult) bool { return result.ID == document }) {
+			t.Errorf("%s the search finds %d results, marked %q, without the document", stage, len(found.Results), found.Degraded)
+		}
+	}
+	marked("after its first graphs", 1)
+	finds("after its first graphs")
+	for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
+		apitest.SeedExec(t, database, "make BACK "+visibility, `update projects set visibility = $1 where key = 'BACK'`, visibility)
+		if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+			t.Fatalf("move BACK's vectors: %v", err)
+		}
+	}
+	marked("back in its partition", 1)
+	finds("back in its partition")
+
+	apitest.SeedExec(t, database, "write another text into the first window", `update embeddings set content_hash = 'new', embedded_hash = 'new', embedding = $2::vector
+		where kind = 'document_block' and id = (select min(id) from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1)`, document, embed.Literal(apitest.DefaultVector()))
+	if _, err := store.MarkMeaningVectorRepeats(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	finds("once the first window has another text")
 }
