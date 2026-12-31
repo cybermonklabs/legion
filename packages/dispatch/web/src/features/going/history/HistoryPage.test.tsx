@@ -206,14 +206,14 @@ test("History lists only the person's own conversations, each with its state, pa
     expect(screen.getByRole("heading", { name: "Command bar" })).toBeTruthy();
     expect(screen.getByTestId("command-bar-history").textContent).toContain(HISTORY_LEAD);
     expect([stateOf("run-1"), stateOf("run-2"), stateOf("run-3")]).toEqual([
-      "running",
-      "waits for you",
-      "done",
+      "Running",
+      "Waits for you",
+      "Done",
     ]);
     expect([stateOf("run-4"), stateOf("run-5"), stateOf("run-6")]).toEqual([
-      "stopped at its budget",
-      "stopped",
-      "failed",
+      "Stopped at its budget",
+      "Stopped",
+      "Failed",
     ]);
     expect(row("run-1").textContent).toContain("on DEMO-15");
     expect(row("run-1").textContent).toContain("Deep");
@@ -379,6 +379,18 @@ test("a conversation Dispatch no longer holds says it is kept for seven days", a
   try {
     await flush();
     expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("on a phone a conversation's title keeps a readable width, and its state, page, level and time wrap under it", async () => {
+  const page = open({ listed: [conversation()] });
+  try {
+    await flush();
+    const title = within(row("run-1")).getByText("Summarise this week's reviews in BET");
+    expect(title.className.split(/\s+/u)).toContain("min-w-[min(100%,16rem)]");
+    expect(title.parentElement?.className.split(/\s+/u)).toContain("flex-wrap");
   } finally {
     page.restore();
   }
