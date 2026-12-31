@@ -393,10 +393,11 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn("command > command took 101.8 s, within the 86400 s deadline its command report records", output)
 
-    def test_a_row_over_a_day_is_malformed_with_the_readers_own_message(self):
+    def test_a_row_over_a_day_or_in_other_digits_is_malformed_with_the_readers_own_message(self):
         for seconds, shown in (("86401", "'86401'"), ("1" + "0" * 400, f"{'1' + '0' * 39!r}... (401 characters)"),
-                               ("9" * 5000, f"{'9' * 40!r}... (5000 characters)")):
-            with self.subTest(digits=len(seconds)), tempfile.TemporaryDirectory() as top:
+                               ("9" * 5000, f"{'9' * 40!r}... (5000 characters)"),
+                               ("1\u0660", "'1\u0660'")):  # an Arabic-Indic zero: int() reads it as 10
+            with self.subTest(seconds=seconds[:12]), tempfile.TemporaryDirectory() as top:
                 Path(top, "logs/pkg/go_test").mkdir(parents=True)
                 Path(top, "logs/pkg/go_test/test.xml").write_text(go_report(75, ("TestSlow", 75)))
                 Path(top, "rows.tsv").write_text(f"//pkg:go_test\tTestSlow\t{seconds}\tINFRA-0 cuts it\n")

@@ -54,7 +54,7 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
 It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
-A command case, the one case of the report a command-result writer writes, with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
+A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
 If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
 If Bazel failed the target, the step names such a report and does not judge it.
 This step fails the job on its own, and does not change the result of `Build and test`.

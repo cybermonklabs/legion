@@ -205,6 +205,18 @@ class DeadlineTimeoutsTest(unittest.TestCase):
                           "(its first arg), so it may run past the deadline its tag gives, the limit the ratchet "
                           "compares: give deadline.sh the deadline as its first arg", out)
         self.assertNotIn("//a:given_test", out)
+        self.assertIn("2 of the 3 tests with a deadline carry one shorter than deadline.sh's first arg", out)
+        self.assertNotIn("run under a timeout shorter than it", out)
+
+    def test_each_kind_of_deadline_fault_is_counted_apart(self):
+        status, out, _ = self.run_check([
+            rule("//a:cut_run_test", deadline=900, timeout="long", wrapper=600),
+            rule("//a:loose_run_test", deadline=600, timeout="long", wrapper=900),
+            rule("//a:given_test", deadline=600, timeout="long", wrapper=600),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn("1 of the 3 tests with a deadline run under a timeout shorter than it; 1 of the 3 tests with a "
+                      "deadline carry one shorter than deadline.sh's first arg", out)
 
     def test_an_unreadable_deadline_sh_argument_fails_as_unreadable(self):
         status, _, err = self.run_check([rule("//a:odd_test", deadline=60, timeout="short", wrapper="$(SECONDS)")])

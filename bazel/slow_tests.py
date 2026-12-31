@@ -96,7 +96,7 @@ def read_rows(text, source):
             raise ValueError(f"{source}:{number}: expected label, case, seconds and note, separated by tabs")
         if fields[1] == TARGET and fields[2] != TARGET:
             raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
-        if fields[1] != TARGET and not (re.fullmatch(r"[1-9]\d{0,4}", fields[2]) and int(fields[2]) <= MOST_SECONDS):
+        if fields[1] != TARGET and not (re.fullmatch(r"[1-9][0-9]{0,4}", fields[2]) and int(fields[2]) <= MOST_SECONDS):
             raise ValueError(f"{source}:{number}: {shown(fields[2])} is no whole number of seconds above 0 and up to "
                              f"{MOST_SECONDS}")
         if fields[1] != TARGET and re.search(SHARD_PART, fields[0]):
