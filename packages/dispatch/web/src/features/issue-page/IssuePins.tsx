@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
+import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -27,7 +27,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -88,6 +88,7 @@ export function IssuePins({
     return post === undefined
       ? undefined
       : {
+          authorKind: post.author.kind,
           deleted: postDeletion(post),
           edited: post.edited_at,
           questionDocument: post.question_document,
@@ -207,6 +208,7 @@ export function IssuePins({
 }
 
 interface PinnedRecord {
+  readonly authorKind?: Actor["kind"];
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
   readonly questionDocument: string | null | undefined;
@@ -225,10 +227,16 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads } = useNodeLine(
+  const title = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey, record.questionDocument),
+      source: textSourceOf(
+        textSourceKind(kind),
+        id,
+        issueKey,
+        record.questionDocument,
+        record.authorKind
+      ),
       text: record.text,
       tree: record.tree,
       type: kind,
@@ -237,8 +245,10 @@ function PinLine({
   );
   return (
     <>
-      {reads}
-      <span {...(line === "" ? pageChrome : authorText)}>{lineOrKindWord(line, kind)}</span>
+      {title.reads}
+      <span {...(title.line === "" ? pageChrome : authorText)}>
+        {renderNodeLineName(title, kind)}
+      </span>
     </>
   );
 }

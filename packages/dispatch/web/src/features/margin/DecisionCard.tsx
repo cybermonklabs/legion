@@ -81,6 +81,7 @@ export function DecisionCard({
     route !== undefined && "key" in route ? route.key : undefined
   );
   const {
+    content: headingContent,
     reads,
     taskComments,
     tree: headingTree,
@@ -101,6 +102,7 @@ export function DecisionCard({
     ),
     decision: shown,
     heading,
+    headingContent,
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
       <MarginDecisionText
