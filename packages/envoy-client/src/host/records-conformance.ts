@@ -1,5 +1,5 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
-import type { SessionGiven, SessionItem, SessionNews, TopicChange } from "../native/host";
+import type { TopicChange } from "../native/session-news";
 import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator, createStoreHold } from "./record-delivery";
 import {
@@ -16,6 +16,7 @@ import {
 import { T0 } from "./records-test-fixtures";
 import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
 import { savedFollows } from "./saved-follows";
+import type { SessionGiven, SessionItem, SessionNews } from "./session-mail";
 import {
   type HostMessage,
   NeverShownError,
@@ -495,7 +496,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
     });
     const numbered = {
       topics: ["notifications.team.deploys"],
-      at: { logId: "log-a", listSeq: "9007199254740993" },
+      at: { logId: "log-a", listSeq: "9007199254740993", write: "write-a" },
     };
     const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" as const });
     const followedBefore = (id: string, topic: string) => ({
@@ -602,7 +603,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
     const noNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
     const listOf = (...topics: readonly string[]): SessionNews => ({
       ...noNews,
-      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 5n } },
+      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 5n, write: "write-a" } },
     });
     const topicsOf = (changes: Iterable<{ readonly topic: string }>) =>
       [...changes].map(({ topic }) => topic);
@@ -619,7 +620,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
     const savedListOf = (...topics: readonly string[]) => ({
       topics,
       leavesOut: [],
-      at: { logId: "log-a", listSeq: "5" },
+      at: { logId: "log-a", listSeq: "5", write: "write-a" },
     });
     register("a removal that ends its follow and leaves the saved list", async (harness) => {
       for (const when of ["before", "after"] as const) {
@@ -734,7 +735,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         const second = await startMailHost(harness);
         expect(second.options.savedList).toEqual({
           topics: [],
-          at: { logId: "log-a", listSeq: 5n },
+          at: { logId: "log-a", listSeq: 5n, write: "write-a" },
         });
         expect(second.options.changes).toEqual(made);
         expect(await second.host.wholeList()).toEqual(made);

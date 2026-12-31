@@ -1,16 +1,9 @@
+import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type {
-  LeftOut,
-  ReplacedAnswer,
-  RoleName,
-  RoleNotice,
-  SessionGap,
-  SessionItem,
-  SessionMailNotice,
-  SessionNews,
-  SessionWord,
-} from "../native/host";
-import type { MissingSince } from "./records-native";
+import type { RoleName, RoleNotice } from "../native/host";
+import type { SessionMailNotice } from "../native/session-state";
+import type { MissingSince, ReplacedAnswer } from "./records-native";
+import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
@@ -36,6 +29,7 @@ const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   ci_not_yet: "Envoy's new path does not bring CI events yet",
   no_right: "this session may not follow it",
   list_full: "this session's list of topics is full",
+  list_too_large: "it does not fit into this session's list of topics",
   not_taken_over:
     "it was followed before, and Envoy did not take it over. Follow it again if you need it",
 };
@@ -106,7 +100,7 @@ export interface Loss {
   readonly followsSlept: boolean;
 }
 
-export function startOf({ since, open_start }: SessionGap, own: MissingSince): Start {
+export function startOf({ since, open_start }: SessionMailPageGap, own: MissingSince): Start {
   if (open_start !== true) return { since, orEarlier: false };
   if (own === undefined || own === "not-known") return { since, orEarlier: true };
   return { since: Math.min(since, own.since), orEarlier: own.orEarlier };
@@ -131,7 +125,7 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
   return words.join(" ");
 }
 
-export function gapWords(gap: SessionGap, sessionId: string): string {
+export function gapWords(gap: SessionMailPageGap, sessionId: string): string {
   const { kind, session, since, to } = gap;
   switch (kind) {
     case "went_to":
@@ -186,7 +180,7 @@ export function refusedWords({ topic, reason, instead }: SessionNews["refused"][
   return `This session does not follow ${topic}: ${because}.${instead === undefined ? "" : ` Follow ${instead} instead.`}`;
 }
 
-export function leavesOutWords({ topic, what }: LeftOut): string {
+export function leavesOutWords({ topic, what }: SessionTopicGap): string {
   return `${topic} is followed. It does not bring ${what.map((word) => said(NOT_BROUGHT, word)).join(", or ")}.`;
 }
 
