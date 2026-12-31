@@ -2603,43 +2603,60 @@ test("under Agents, an open handoff leaves the list with the others when the con
   }
 });
 
-test("under Agents, a list of nothing but handoffs shows that it loads, not that it is empty, until they are read again", () => {
-  const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
-  client.setQueryData(
-    issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
-    page([], false)
-  );
-  const list = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client)).result;
-  expect(list.current.rows.map(entryRecord)).toEqual(["handoff-5"]);
-  expect(list.current.pending).toBe(false);
+const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
+  handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
+);
 
-  const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
-  try {
-    act(() => refreshQueries(client, accessSensitiveReads));
-    expect(list.current.rows).toEqual([]);
-    expect(list.current.pending).toBe(true);
-  } finally {
-    reads.mockRestore();
-  }
-});
+for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.entries<{
+  readonly empty: string;
+  readonly handoffs: readonly HandoffSummary[];
+  readonly messages?: boolean;
+  readonly search?: string;
+}>({
+  "a list of nothing but handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    messages: false,
+  },
+  "a list whose newest rows are all handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS,
+  },
+  "a search that only a handoff matches": {
+    empty: "Nothing matches this text",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    search: "&q=implementer",
+  },
+})) {
+  test(`under Agents, ${name} shows that it loads while the handoffs are read again, not that it is empty`, async () => {
+    const again = Promise.withResolvers<HandoffSummary[]>();
+    const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
+    try {
+      const client = seededClient({ handoffs });
+      if (!messages) {
+        client.setQueryData(
+          issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+          page([], false)
+        );
+      }
+      readSeeds(client);
+      drawThreads(client, `&section=agents${search}`);
+      await rowDrawn("handoff:handoff-5");
 
-test("under Agents, a list whose newest rows are all handoffs shows that it loads until they are read again", () => {
-  const handoffs = Array.from({ length: 20 }, (_, index) =>
-    handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
-  );
-  const client = seededClient({ handoffs });
-  const list = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client)).result;
-  expect(list.current.rows.map(entryRecord)).toEqual(handoffs.map((row) => row.id));
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
+      expect(screen.queryByText("Loading threads…")).toBeVisible();
+      expect(screen.queryByText(empty)).toBeNull();
 
-  const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
-  try {
-    act(() => refreshQueries(client, accessSensitiveReads));
-    expect(list.current.rows).toEqual([]);
-    expect(list.current.pending).toBe(true);
-  } finally {
-    reads.mockRestore();
-  }
-});
+      await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+      await act(async () => again.resolve([...handoffs]));
+      await rowDrawn("handoff:handoff-5");
+      expect(screen.queryByText("Loading threads…")).toBeNull();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+}
 
 test("under Agents, an open handoff whose list is lost at once leaves the list too", () => {
   const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
