@@ -49,7 +49,7 @@ A comment or document meaning arm over `embeddings` would have to scan its kind'
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
-A search of the present finds an uploaded text file of an issue or a project by the words of the first 1 MiB of its latest version, and not by its name, where `DISPATCH_FILE_SEARCH` lets the file into the search table.
+Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 1 MiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
