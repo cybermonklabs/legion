@@ -269,8 +269,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 					})
 				case roundTripNoReplies:
 					t.Run(string(read.extra), func(t *testing.T) {
-						seed, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
-						testRoundTripAsksWithoutReplies(t, rig, seed, n, when, table, counts)
+						testRoundTripAsksWithoutReplies(t, rig, n, when, table, counts)
 					})
 				case roundTripDeletedPosts:
 					t.Run(string(read.extra), func(t *testing.T) {
@@ -318,12 +317,14 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 	}
 }
 
-func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, seed http.Handler, n int, when string, table *strings.Builder, counts map[string]readCounts) {
+func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n int, when string, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
+	seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
 	for i := range n {
 		apitest.CreateAnswerListAsk(t, seed, issue, fmt.Sprintf("Question %04d without a reply?", i))
 	}
+	testserver.AwaitBackgroundWrites(t, served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	names, descriptions := testserver.RoundTripStatementNames(t, cut)
 	for _, form := range []struct{ pattern, query, target string }{
