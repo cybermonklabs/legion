@@ -562,6 +562,7 @@ go_library(
         "routecensus.go",
         "routecost.go",
         "routes.go",
+        "row_text.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -1085,6 +1086,7 @@ go_test(
         "route_counts_test.go",
         "routecensus_test.go",
         "routecost_test.go",
+        "row_text_test.go",
         "run_minutes_test.go",
         "run_test.go",
         "scrape_processes_test.go",
@@ -1259,6 +1261,7 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//encoding",
@@ -1667,6 +1670,7 @@ go_test(
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude copy_seed_test.go
+# gazelle:exclude restore_output_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
@@ -1683,6 +1687,7 @@ go_test(
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
         "own_postgres_test.go",
+        "restore_output_test.go",
         "restore_seed_test.go",
         "restore_test.go",
         "shape_fixture_test.go",
@@ -1718,6 +1723,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
