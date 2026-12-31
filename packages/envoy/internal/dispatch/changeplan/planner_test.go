@@ -534,14 +534,15 @@ func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
 	t.Parallel()
 	source := scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}},
-		labels:  []string{"bug"},
-		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true},
+		labels:  []string{"bug", "sev-0"},
+		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true, "add:DEMO-1:sev-0": true},
 		choices: map[string]string{},
 	}
 	for words, want := range map[string][]string{
 		"make DEMO-1 P1":       {"I found nothing to change on DEMO-1. What should be different?"},
 		"DEMO-1 is a P1 bug":   {`{"issue":"DEMO-1","labels_add":["bug"]}`},
 		"label DEMO-1 with P1": {`{"issue":"DEMO-1","labels_add":["P1"]}`},
+		"add sev-0 to DEMO-1":  {`{"issue":"DEMO-1","labels_add":["sev-0"]}`},
 	} {
 		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, want) {
 			t.Errorf("%q plans %s, want %s", words, got, want)

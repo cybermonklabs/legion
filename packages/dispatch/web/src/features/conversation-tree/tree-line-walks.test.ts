@@ -5,7 +5,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree } from "./assemble";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
-import { IDS, KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import { type LinesPage, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import {
   isAtRest,
@@ -21,8 +21,6 @@ import { TREE_WORDS } from "./tree-words";
 
 const LINE = "line:walk";
 
-const nodeId = (made: number): string =>
-  `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
 const FIRST = nodeId(0);
 
 type Start = "saved" | "new" | "opened";

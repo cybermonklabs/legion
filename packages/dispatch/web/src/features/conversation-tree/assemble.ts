@@ -3,7 +3,8 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { firstLineOf } from "../issue-page/first-line";
+import { storedReading } from "../decision-card/stored-reading";
+import { firstSentenceOf } from "../issue-page/first-line";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
   type ConversationNode,
@@ -251,11 +252,11 @@ export function checksServingOnly(tree: AssembledTree, requirement: string): rea
 
 type WordedRow = Pick<TreeRow, "chosen" | "text" | "tree">;
 
-function firstLineOfRow({ chosen, text, tree }: WordedRow): string {
-  const block = tree === undefined ? undefined : firstWordedBlock(tree);
-  const words = tree === undefined ? text : block === undefined ? "" : linkedWordsOf(block);
-  const said = words.trim() === "" ? chosen.join(", ") : words;
-  return firstLineOf(said, "", Number.POSITIVE_INFINITY).line;
+function firstLineOfRow(row: WordedRow): string {
+  const block = firstWordedBlock(row.tree ?? storedReading(row.text, row));
+  const words = block === undefined ? "" : linkedWordsOf(block);
+  const said = words.trim() === "" ? row.chosen.join(", ") : words;
+  return firstSentenceOf(said);
 }
 
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {

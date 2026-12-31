@@ -66,10 +66,15 @@ function abbreviationEndsAt(text: string, at: number): boolean {
   return NUMBER_ABBREVIATIONS.has(text.slice(start, at).toLowerCase());
 }
 
+export function firstSentenceOf(text: string): string {
+  const whole = text.replace(/\s+/gu, " ").trim();
+  const length = firstSentenceLength(whole);
+  return length === undefined ? whole : whole.slice(0, length);
+}
+
 export function firstLineOf(
   text: string,
-  lead = "",
-  limit = FIRST_LINE_LIMIT
+  lead = ""
 ): {
   readonly cut: boolean;
   readonly line: string;
@@ -82,18 +87,18 @@ export function firstLineOf(
   const sentenceLength = firstSentenceLength(own);
   const first =
     sentenceLength === undefined ? undefined : whole.slice(0, opening.length + sentenceLength);
-  if (first !== undefined && first.length <= limit) {
+  if (first !== undefined && first.length <= FIRST_LINE_LIMIT) {
     return { cut: first.length < whole.length, line: first, sentence: true };
   }
-  if (whole.length <= limit) {
+  if (whole.length <= FIRST_LINE_LIMIT) {
     return { cut: false, line: whole, sentence: false };
   }
-  const window = whole.slice(0, limit + 1);
+  const window = whole.slice(0, FIRST_LINE_LIMIT + 1);
   const lastSpace = window.lastIndexOf(" ");
   if (lastSpace > head.length) {
     return { cut: true, line: window.slice(0, lastSpace), sentence: false };
   }
-  return { cut: true, line: cutText(whole, limit), sentence: false };
+  return { cut: true, line: cutText(whole, FIRST_LINE_LIMIT), sentence: false };
 }
 
 export function drawnLine({

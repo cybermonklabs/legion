@@ -730,6 +730,9 @@ test("a row's first line is its first sentence in the first block of its words, 
     ["x".repeat(81), `${"x".repeat(79)}…`],
   ] as const) {
     expect(firstLineIn(tree, worded(text)), text).toBe(line);
+    expect(firstLineIn(tree, { chosen: [], text, tree: undefined }), `${text}, no tree yet`).toBe(
+      line
+    );
   }
   expect(firstLineIn(tree, worded("x".repeat(61)), 60)).toBe(`${"x".repeat(59)}…`);
   expect(firstLineIn(tree, worded(`${"x".repeat(58)}😀yy`), 60)).toBe(`${"x".repeat(58)}…`);

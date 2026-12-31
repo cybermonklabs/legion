@@ -92,7 +92,12 @@ func newTitles(words string) []string {
 }
 
 func labelWords(words string) []string {
-	bare := keyPattern.ReplaceAllString(words, " ")
+	bare := keyPattern.ReplaceAllStringFunc(words, func(found string) string {
+		if _, isKey := text.WrittenIssueKey(found); isKey {
+			return " "
+		}
+		return found
+	})
 	var found []string
 	for _, word := range labelPattern.FindAllString(bare, -1) {
 		word = strings.TrimRight(word, ".:/-_")

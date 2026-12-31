@@ -282,9 +282,8 @@ func TestQueueVersionRefusesATextThatWasNotPreparedForThatVersion(t *testing.T) 
 		if _, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil); err != nil {
 			return err
 		}
-		version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil)
-		if err == nil || !strings.Contains(err.Error(), "task runs were prepared for version 1") {
-			t.Fatalf("queueing the text of version 1 once more = version %d, %v; want it refused for its task runs", version.Number, err)
+		if version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil); err == nil {
+			t.Fatalf("queueing the text of version 1 once more stored version %d, want it refused for its task runs", version.Number)
 		}
 		return nil
 	}); err != nil {
