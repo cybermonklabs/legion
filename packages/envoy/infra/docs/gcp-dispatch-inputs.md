@@ -675,37 +675,63 @@ runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener does all of this:
+image whose listener does all of this, and where its deployment meets the last two items
+(dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4 lists items 4 to 7):
 
-- It holds a delivery lease (cybermonklabs/legion#2404). A standby pod is then ready and serves
-  `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease
-  over in about a second, and a killed holder's lease is taken over in about six.
-- Its session relays and its consumer deletes end with the pod's delivery term
-  (cybermonklabs/legion#17818, which supersedes #6206).
-- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
-  still deletes the consumer stores the session's floor first. The pod that takes over finishes a
-  restart that a stop cut before its create (cybermonklabs/legion#17887).
-- After a take-over from a lost node, an idle session gets its next message in time and in order: the
-  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop";
-  cybermonklabs/legion#17842).
+1. It holds a delivery lease (cybermonklabs/legion#2404). A standby pod is then ready and serves
+   `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease
+   over in about a second, and a killed holder's lease is taken over in about six.
+2. Its session relays and its consumer deletes end with the pod's delivery term
+   (cybermonklabs/legion#17818, which supersedes #6206).
+3. Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), a restart that
+   still deletes the consumer stores the session's floor first (cybermonklabs/legion#16509), and the
+   pod that takes over finishes a restart that a stop cut before its create
+   (cybermonklabs/legion#17887).
+4. After a take-over from a lost node, an idle session gets its next message in time and in order:
+   the lost pod's pull requests deliver to the new holder (cybermonklabs/legion#17842, which adds
+   "A lost pod's relay pull requests" to `packages/envoy/cmd/listener/README.md`).
+5. A take-over that loses one answer of NATS still delivers within 15 seconds
+   (cybermonklabs/legion#17757).
+6. Every pod agrees on which projects are private after the private-projects bucket is lost. The
+   listener counts a missing bucket as unread from its first read only when
+   `ENVOY_STREAMS_OPERATOR_MADE=1` or `ENVOY_DISPATCH_ENDPOINTS=on` is set (`privateProjectsFor`,
+   `cmd/listener/private_projects.go`). Without either, a pod that starts after the loss reads no
+   project as private, and a take-over by that pod relays the frames that the old pod held back.
+7. The guard that keeps a role with its live holder sees every pod's failed renewals. Today each
+   pod counts them in its own memory (`renewalFailures`, `internal/store/role_renewal.go`, read by
+   `roleOwnSessionVerdict`, `cmd/listener/role_holder.go`), so a second process of a session can
+   claim the role at a pod that saw no failure.
 
-This repository's listener holds the lease and keeps the consumer on a restart (#2404 and #14818).
-The other conditions wait for #17818, #17887 and #17842. Until a released envoy image holds all
-four, keep one replica per machine id in production. A pod that stops while it restarts a relay
-can leave that session without messages until its next registration
-(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener"). A staging deployment may
-run two pods on an image with the lease, to measure the hand-over and the take-over, and is open
-to the faults the missing conditions fix.
+This repository's listener meets 1, 5 and the first two parts of 3 (#2404, #14818, #16509 and
+#17757). Items 2, 4 and the last part of 3 wait for #17818, #17842 and #17887. Item 6 is a
+setting of the deployment, and this repository does not meet item 7. Until a released envoy
+image meets 1 to 5 and the deployment meets 6 and 7, keep one replica per machine id in
+production. A pod that stops while it restarts a relay can leave that session without messages
+until its next registration (`packages/envoy/cmd/listener/README.md`, "Two builds of the
+listener").
+
+A staging deployment may run two pods on an image with the delivery lease, to measure the
+hand-over and the take-over (dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
+Such a deployment is open to the faults of the items it does not meet. An image without the
+delivery lease runs a second pod that waits 135 seconds to bind the durable, exits, and restarts
+again and again (`nats-hub.md`, "The session listener").
 
 With two or more pods, one is active and the others are Ready standbys when:
 
 - The Deployment rolls with `maxSurge` 1 and `maxUnavailable` 0, so a new pod is Ready before an
-  old one stops. The component gives the listener that strategy above one replica (The pods).
-- `listenerPdbMinAvailable` keeps a PodDisruptionBudget, so a node drain evicts one pod at a time.
-- The pods run on different nodes. Every Dispatch pod carries pod anti-affinity.
+  old one stops. The component gives the listener that strategy above one replica, unless
+  `replaceUnderHold` applies, which recreates every pod at once (The pods).
+- `listenerPdbMinAvailable` is `listenerReplicas` less 1, so a node drain evicts one pod at a time.
+  At `listenerReplicas` the budget refuses every eviction.
+- The pods run on different nodes and spread over two zones or more: every Dispatch pod carries
+  pod anti-affinity on `kubernetes.io/hostname` and a spread on `topology.kubernetes.io/zone` with
+  `maxSkew` 1, `minDomains` 2 and `DoNotSchedule` (`dispatchSpread`, `gcp/dispatch_kube.go`).
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
   the lease, the hand-back marks, the delivery ledger and, from #17818, the standby marks
-  (`natsgrant.ListenerState`).
+  (`natsgrant.ListenerState`), and the bucket `envoy_last_seen` (`natsgrant.LastSeen`). The
+  envoy-infra release that renders the hub's users gives these grants, not the envoy image
+  (`nats-hub.md`, "Updating a hub"). A pod that starts before its user holds the grant logs
+  `listener lease unavailable` once and delivers without a lease until it restarts.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
