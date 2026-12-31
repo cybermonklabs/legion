@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// Reader is who a message is cut for.
+// Reader is who a message is cut for. What names a session of Replaced counts as naming the reader.
 type Reader struct {
 	Session           string
+	Replaced          []string
 	Sees              func(project string) bool
 	SeesUnplaced      func() bool
 	SeesUnknownQuote  func() bool
@@ -30,10 +31,12 @@ type Reader struct {
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-func (r Reader) seesSession(id string) bool { return id == r.Session || r.seesUnplaced() }
+func (r Reader) is(id string) bool { return id == r.Session || slices.Contains(r.Replaced, id) }
+
+func (r Reader) seesSession(id string) bool { return r.is(id) || r.seesUnplaced() }
 
 func (r Reader) knowsSession(id string) bool {
-	return id == r.Session || r.seesListed != nil && r.seesListed(id)
+	return r.is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
 // HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
@@ -198,15 +201,13 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 	if err == nil && len(raw) != 0 {
 		err = json.Unmarshal(raw, &keys)
 	}
-	own, named := keys[r.Session]
-	if err == nil && (len(keys) == 0 || named && len(keys) == 1) || r.seesUnplaced() {
+	kept = maps.Clone(keys)
+	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.is(id) })
+	if err == nil && len(kept) == len(keys) || r.seesUnplaced() {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
-	}
-	if named {
-		kept = map[string]string{r.Session: own}
 	}
 	return kept, true, nil
 }
