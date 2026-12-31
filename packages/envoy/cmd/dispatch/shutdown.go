@@ -9,8 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -257,8 +254,6 @@ func shutdown(progress *stopProgress, server *http.Server, documentService *docs
 	}
 }
 
-const stopReportAfter = time.Second
-
 type stopStep struct {
 	name string
 	wait func()
@@ -268,73 +263,6 @@ func waitAll(steps []stopStep) {
 	for _, step := range steps {
 		step.wait()
 	}
-}
-
-type stopProgress struct {
-	clock        clock.Clock
-	registration *processes.Registration
-
-	mu    sync.Mutex
-	name  func() string
-	began time.Time
-	late  clock.Timer
-}
-
-func (p *stopProgress) begin(name string) { p.beginNamed(func() string { return name }) }
-
-func (p *stopProgress) beginNamed(name func() string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.name, p.began = name, p.clock.Now()
-}
-
-func (p *stopProgress) wait(name string, wait func()) {
-	p.begin(name)
-	wait()
-}
-
-func (p *stopProgress) reportPast(exitDeadline time.Time, pool *store.Pool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.late = p.clock.AfterFunc(exitDeadline.Add(stopReportAfter).Sub(p.clock.Now()), func() { p.report(exitDeadline, pool) })
-}
-
-func (p *stopProgress) end() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.late != nil {
-		p.late.Stop()
-	}
-}
-
-func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
-	p.mu.Lock()
-	name, began := p.name, p.began
-	p.mu.Unlock()
-	var inUse []string
-	for _, stats := range collectPoolStats(pool, p.registration) {
-		if n := stats.Stat.AcquiredConns(); n > 0 && stats.Name != store.HealthPoolName {
-			inUse = append(inUse, fmt.Sprintf("%s=%d", stats.Name, n))
-		}
-	}
-	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name(), "waited", p.clock.Now().Sub(began).String(),
-		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
-}
-
-func stillOpen(drained <-chan struct{}, pool *store.Pool) string {
-	var open []string
-	select {
-	case <-drained:
-	default:
-		open = append(open, "requests in flight")
-	}
-	if pool.Use().InUse > 0 {
-		open = append(open, "connections in use")
-	}
-	if len(open) == 0 {
-		return "the next look at requests and connections"
-	}
-	return strings.Join(open, ", ")
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
