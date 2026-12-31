@@ -22,9 +22,11 @@ def assigned(text, name, value):
     return ''.join(lines[:nodes[0].lineno - 1]) + f'{name} = {value}\n' + ''.join(lines[nodes[0].end_lineno:])
 
 
-def selector_text(*failures, always_required=False):
+def selector_text(*failures, always_required=False, demotion_exceptions=()):
     text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
-    text = assigned(text, 'DEMOTION_EXCEPTIONS', 'set()')
+    text = assigned(text, 'DEMOTION_EXCEPTIONS', repr(set(demotion_exceptions)))
+    text = assigned(text, 'GAZELLE_TEST', repr('//:gazelle_test'))
+    text = assigned(text, 'NOTE_CHECK', repr('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'))
     return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
@@ -92,7 +94,7 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', selector_text('//scripts:known_failure'))
+        self.write_selector()
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -102,6 +104,10 @@ exit "${STATUS:-0}"
         notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
         self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
+
+    def write_selector(self, *, known_failures=('//scripts:known_failure',), demotion_exceptions=()):
+        self.write('.github/scripts/ci-required.py',
+                   selector_text(*known_failures, demotion_exceptions=demotion_exceptions))
 
     def write(self, path, data=''):
         file = self.root / path
@@ -231,8 +237,85 @@ class RequiredTest(RequiredFixture):
         head = self.commit()
         self.comparison(root)
         result = self.select(head, root, fails=True)
-        self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertNotIn('Removed or renamed required test:', result.stderr)
         self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+
+    def test_changing_a_note_requires_a_small_notes_test_even_when_the_base_has_no_small_test(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write(f'{package}/BUILD.bazel', 'test_suite(name = "notes_front_matter_test")\n')
+        (self.root / 'notes').unlink()
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\nsh_test rule //:other_test\n'
+        self.comparison(rows)
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+
+    def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        build = f'source file //{package}:BUILD.bazel\n'
+        old = f'//{package}:notes_front_matter_test'
+        new = f'//{package}:renamed_notes_test'
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the new test only\n')
+        head = self.commit()
+        self.comparison(build + f'sh_test rule {old}\n')
+        rows = build + f'sh_test rule {new}\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {old}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+        self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
+
+    def test_a_known_failure_cannot_hide_the_removal_of_the_notes_test(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write_selector(known_failures=(label,))
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the replacement only\n')
+        head = self.commit()
+        build = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(build + f'sh_test rule {label}\n')
+        rows = build + f'sh_test rule //{package}:replacement_test\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+
+    def test_a_directory_with_a_go_suffix_does_not_select_gazelle(self):
+        self.write('pkg/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.write('pkg/added')
+        without_go = self.commit()
+        self.write('pkg/real.go', 'package pkg\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        self.assertEqual('//:gazelle_test\n', self.select(with_go, build).stdout)
+
+    def test_replacing_a_go_file_with_a_submodule_selects_gazelle(self):
+        changed = runpy.run_path(str(SCRIPT))['gazelle_changed']
+        path = 'pkg/x.go'
+        self.write(path, 'package pkg\n')
+        with_go = self.commit()
+        (self.root / path).unlink()
+        self.git('update-index', '--cacheinfo', f'160000,{self.base},{path}')
+        self.git('commit', '-qm', 'replace Go file with submodule')
+        with_gitlink = self.git('rev-parse', 'HEAD')
+        self.assertEqual(f'T\t{path}', self.git('diff', '--name-status', with_go, with_gitlink))
+        with contextlib.chdir(self.root):
+            self.assertFalse(changed(self.base, with_gitlink))
+            self.assertTrue(changed(with_go, with_gitlink))
 
     def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
@@ -250,6 +333,26 @@ class RequiredTest(RequiredFixture):
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+
+    def test_head_queries_give_build_and_tests_heap_at_the_build_service(self):
+        # Where Build and test signs in to the build service, it gives the tested checkout's Bazel server an 8 GiB heap.
+        # A query there with other startup options starts a server that Bazel restarts for the tests.
+        self.write('pkg/a.txt', 'changed')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:a_test\n'
+        workspace = self.comparison(rows)
+        url, token = 'https://token.invalid', 'token'
+        for tested, plan, oidc_url, oidc_token, startup in (
+                ('true', 'true', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'false', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'true', '', token, []), ('true', 'true', url, '', []),
+                ('false', 'true', url, token, [])):
+            with self.subTest(tested=tested, plan=plan, url=oidc_url, token=oidc_token):
+                self.env.update(LEGION_TESTED_BUILD_SERVICE=tested, LEGION_BUILD_SERVICE=plan,
+                                ACTIONS_ID_TOKEN_REQUEST_URL=oidc_url, ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc_token)
+                self.select(head, rows)
+                self.assertEqual(startup + ['query'], (self.root / 'query').read_text().splitlines()[:len(startup) + 1])
+                self.assertEqual('query', (workspace / 'query').read_text().splitlines()[0])
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
@@ -299,6 +402,66 @@ class RequiredTest(RequiredFixture):
 
 
 class SelectionGuardTest(RequiredFixture):
+    def test_medium_selects_every_admit_shard(self):
+        package = 'packages/daemon/internal/admit'
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit()
+        self.write(f'{package}/admit.go')
+        self.write('docs/testing.md')
+        labels = [f'//{package}:admit_test', *(
+            f'//{package}:admit_test_shard_{number}' for number in range(2, 9)
+        )]
+        rows = '\n'.join([f'source file //{package}:BUILD.bazel', *(
+            f'go_test rule {label}' for label in reversed(labels)
+        )])
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), labels)
+        query = (self.root / 'query').read_text()
+        self.assertIn('attr(size, "^medium$"', query)
+        self.assertIn(f'set(//{package}:*)', query)
+
+    def test_medium_reports_each_target_the_train_pod_cannot_run(self):
+        self.write('pkg/changed.go')
+        head = self.commit()
+        rows = '''source file //pkg:BUILD.bazel
+go_test rule //pkg:userns_test_shard_2
+go_test rule //pkg:docker_test
+go_test rule //pkg:native_test
+go_test rule //pkg:userns_test
+'''
+        tags = {
+            '//pkg:docker_test': ['requires-docker'],
+            '//pkg:userns_test': ['requires-userns'],
+            '//pkg:userns_test_shard_2': ['requires-userns'],
+        }
+        result = self.select(head, rows, tags=tags, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), ['//pkg:native_test'])
+        self.assertIn('Not run in train pod: //pkg:docker_test (requires-docker)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test (requires-userns)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test_shard_2 (requires-userns)', result.stderr)
+        self.assertIn('Medium: 1 targets', result.stderr)
+
+        larger = self.select(head, rows, tags=tags, mode=('larger',))
+        self.assertEqual(larger.stdout.splitlines(), [
+            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test', '//pkg:userns_test_shard_2',
+        ])
+        self.assertNotIn('Not run in train pod', larger.stderr)
+
+    def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
+        self.write('docs/testing.md')
+        rows = 'source file //:BUILD.bazel\ntool_harness_test rule //:release_push_test\n'
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout, '')
+        self.assertIn('Medium: 0 targets', result.stderr)
+        self.assertNotIn('UNKNOWN', result.stderr)
+        self.assertFalse((self.root / 'query').exists())
+
+    def test_medium_empty_query_cannot_pass_without_package_evidence(self):
+        self.write('pkg/changed.go')
+        result = self.select(self.commit(), mode=('medium',), fails=True)
+        self.assertIn('UNKNOWN:', result.stderr)
+        self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
+
     def test_known_failures_cannot_hide_a_deleted_migration_check(self):
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))
@@ -324,3 +487,27 @@ class SelectionGuardTest(RequiredFixture):
                 rejected = self.select(head, survivors, fails=True)
                 self.assertIn(f'No test rule in the merge for a check that every pull request runs: {check}\n',
                               rejected.stderr)
+
+
+class NativeVetTest(RequiredFixture):
+    def setUp(self):
+        super().setUp()
+        self.write('go.work', 'go 1.30.1\n')
+        self.base = self.commit()
+
+    def test_a_directory_with_a_go_suffix_does_not_require_native_vet(self):
+        self.write('scripts/new-module/go.mod', 'module example.com/new-module\n')
+        self.write('scripts/new-module/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //scripts:BUILD\n'
+        self.write('scripts/new-module/readme')
+        without_go = self.commit()
+        self.write('scripts/new-module/real.go', 'package newmodule\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        result = self.select(with_go, build, fails=True)
+        self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
+        self.assertIn('scripts/new-module/real.go', result.stderr)

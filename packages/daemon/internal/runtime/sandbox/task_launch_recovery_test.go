@@ -41,6 +41,34 @@ func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
 	}
 }
 
+func TestOnlyTheClustersOwnAnswerSaysThatATaskHasNoSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	sandboxes := schema.GroupResource{Group: sandboxGVR.Group, Resource: sandboxGVR.Resource}
+	var answer error
+	g.dyn.PrependReactor("get", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return answer != nil, nil, answer
+	})
+	for _, tc := range []struct {
+		name          string
+		answer        error
+		found, failed bool
+	}{
+		{name: "the cluster knows it", found: true},
+		{name: "a proxy answers 404", failed: true,
+			answer: apierrors.NewGenericServerResponse(http.StatusNotFound, "get", sandboxes, loc.Sandbox.Name, "404 page not found", 0, true)},
+		{name: "the cluster does not know it", answer: apierrors.NewNotFound(sandboxes, loc.Sandbox.Name)},
+	} {
+		answer = tc.answer
+		if _, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation); found != tc.found || (err != nil) != tc.failed {
+			t.Errorf("%s: the process of a connected launcher is found %t with error %v, want %t and an error %t", tc.name, found, err, tc.found, tc.failed)
+		}
+	}
+}
+
 func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

@@ -146,10 +146,14 @@ func TestV2DeclaredAuthority(t *testing.T) {
 	t.Run("an approval without approve, and a dismissal with person alone", func(t *testing.T) {
 		route := tour.RequireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 		record := uuid.NewString()
-		testserver.AssertGateRefused(t, "a person's token without approve approving", tour.Send(t, route, testserver.TourRequest{
-			Path: map[string]string{"id": record}, Body: map[string]any{"state": "approved", "code": "ABCD-1234"},
-			As: testserver.TourBearer(tour.PersonToken),
-		}, ""), model.ScopeApprove, "state approved")
+		for what, body := range map[string]map[string]any{
+			"approving":             {"state": "approved", "code": "ABCD-1234"},
+			"approving with scopes": {"state": "approved", "code": "ABCD-1234", "scopes": []string{model.ScopePerson}},
+		} {
+			testserver.AssertGateRefused(t, "a person's token without approve "+what, tour.Send(t, route, testserver.TourRequest{
+				Path: map[string]string{"id": record}, Body: body, As: testserver.TourBearer(tour.PersonToken),
+			}, ""), model.ScopeApprove, "state approved")
+		}
 		if relayed := tour.Secrets.CallsTo(http.MethodPost, "/v1/credential-requests/"+record+"/approve"); relayed != 0 {
 			t.Errorf("the refused approval reached the broker %d times, want never", relayed)
 		}
