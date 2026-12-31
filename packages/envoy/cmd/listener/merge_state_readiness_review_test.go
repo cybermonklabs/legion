@@ -106,6 +106,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 					t.Fatalf("webhook before or after readiness: %v", err)
 				}
 			}
+			if err := listener.WorkPushes(t.Context()); err != nil {
+				t.Fatalf("work off the pushes noted so far: %v", err)
+			}
 			if readyBeforeTrigger {
 				if after := retained().OwedSeq; after != before+1 {
 					t.Fatalf("the ready gate's %s delivery added %d owed reads, want 1: the gate must pass it to the listener", tc.event, after-before)
@@ -275,9 +278,14 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			if err := gate.Observe(t.Context(), "push", body); err != nil {
 				t.Fatalf("answer a push after the store opened: %v", err)
 			}
-			if record := retained(); !record.Owed || record.OwedSeq != wantSeq+1 {
-				t.Fatalf("the open store left owed=%v owed_seq=%d after a push, want owed=true owed_seq=%d", record.Owed, record.OwedSeq, wantSeq+1)
-			}
+			working, stop := context.WithCancel(t.Context())
+			worked := gate.startPushes(working, client)
+			testwait.Until(t, "a pod that holds no delivery lease to mark the pull request of the push it answered", func() (mergestate.Record, bool) {
+				record := retained()
+				return record, record.Owed && record.OwedSeq == wantSeq+1
+			})
+			stop()
+			testwait.Receive(t, "the work on pushes to end with its context", worked)
 		})
 	}
 }

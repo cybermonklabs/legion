@@ -1244,6 +1244,7 @@ func main() {
 	handOver := context.AfterFunc(stopping, leaveOnSignal)
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
+	pushesCtx, stopPushes := context.WithCancel(context.Background())
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1414,6 +1415,7 @@ func main() {
 		caches:      caches,
 		known:       known,
 		stopPasses:  stopPasses,
+		stopPushes:  stopPushes,
 		reports:     reports,
 		records:     records,
 		rewrites:    rewrites,
@@ -1516,11 +1518,8 @@ func main() {
 			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 				return mergestate.Open(ctx, client, cfg.NATSReplicas)
 			}, logger.Slog())
-			if mergeStateReady.listener.Load() != nil {
-				mergeState.WatchPushes(passesCtx, client)
-			}
 		}()
-		kvLoopsDone = append(kvLoopsDone, done)
+		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
@@ -1671,6 +1670,7 @@ type listenerParts struct {
 	caches      []listenerCache
 	known       *session.KnownSessions
 	stopPasses  func()
+	stopPushes  func()
 	reports     *reportKeeper
 	records     *censusRecords
 	rewrites    *sessionRewrites
@@ -1745,6 +1745,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	shutdownErr := parts.server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
+	}
+	if parts.stopPushes != nil {
+		parts.stopPushes()
 	}
 	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
