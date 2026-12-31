@@ -8,13 +8,14 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
+import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";

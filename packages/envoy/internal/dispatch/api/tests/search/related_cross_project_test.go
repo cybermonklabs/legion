@@ -402,6 +402,11 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:2]) {
 		t.Fatalf("offered %v, want the two nearest of the four: %v", ids, seeded[:2])
 	}
+	for _, item := range suggestions.OtherProjects {
+		if item.Owner.Key != owner || item.Owner.Project != "XFOUR" {
+			t.Fatalf("the offered item %+v, want it owned by %s of XFOUR", item, owner)
+		}
+	}
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is

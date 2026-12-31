@@ -7,6 +7,10 @@
 #                                   the private $RUNNER_TEMP/build-service/raw over to DIR
 #                                   ($RUNNER_TEMP/bazel-bep by default), each value that sign-in
 #                                   listed replaced with x's.
+#   build-service.sh tailnet        Masks the values of BUILD_SERVICE_TAILNET, leaves its resolver
+#                                   in the private $RUNNER_TEMP/build-service for sign-in, and
+#                                   prints join=true as a step output when the run has that secret
+#                                   and BUILD_SERVICE, else nothing.
 #
 # CI uploads DIR as a public artifact, and Bazel writes its options into its event files and
 # execution logs. So once this job signs in, ci-build-and-test.sh gives Bazel the private directory
@@ -22,14 +26,26 @@
 # BUILD_SERVICE is JSON: the workload identity provider, the service account, the project that
 # holds the build service's caller values, and the workers' image. Each names a private address,
 # which no file of this public repository may name, so each is masked in the log as it is read.
+#
+# BUILD_SERVICE_TAILNET is JSON: the tailnet client and audience and tag that a step before "Build
+# and test" joins the build service's private network with, and the private network's resolver.
+# Only the steps before "Build and test" read it, since Bazel writes its whole environment into its
+# event file, a public artifact. When tailnet has left the resolver, sign-in dials the private
+# endpoint, and pins its address from that resolver for this runner, since the tailnet's own DNS
+# gives that name no private address.
 set -euo pipefail
 shopt -s inherit_errexit
 
 dir=${RUNNER_TEMP:?}/build-service
 
+# The runner decodes %25, %0D and %0A in a command's value, so each is encoded first: the mask then
+# matches the value itself, and no later line of a value is printed outside the command.
 mask() {
   local value
-  for value in "$@"; do printf '::add-mask::%s\n' "$value" >&2; done
+  for value in "$@"; do
+    value=${value//'%'/%25} value=${value//$'\r'/%0D} value=${value//$'\n'/%0A}
+    printf '::add-mask::%s\n' "$value" >&2
+  done
 }
 
 post() {
@@ -52,9 +68,11 @@ sign_in() {
     mask "$value"
     printf -v "$key" '%s' "$value"
   done
-  local audience github federated as access name endpoint host
+  local audience github federated as access name endpoint host from=endpoint resolver address answers line
+  [[ ! -s $dir/resolver ]] || from=buildbarn-endpoint
   # The provider's condition, in agent-infra where no pull request of this repository can edit it,
-  # admits this repository's runs on GitHub-hosted runners.
+  # admits a GitHub-hosted job of any of this owner's repositories on a pull_request, push or
+  # workflow_dispatch event, and only when the job names the build-service environment.
   audience=//iam.googleapis.com/$provider
   github=$(curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$audience" '$a | @uri')" | jq -er .value)
@@ -68,16 +86,30 @@ sign_in() {
   access=$(jq -n '{scope: ["https://www.googleapis.com/auth/cloud-platform"]}' | post "$as:generateAccessToken" "$federated" | jq -er .accessToken)
   mask "$access"
   install -d -m 700 "$dir"
-  for name in endpoint audience ca-certificate; do
+  for name in "$from" audience ca-certificate; do
     curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $access" \
       "https://secretmanager.googleapis.com/v1/projects/$project/secrets/build-service-$name/versions/latest:access" |
       jq -er .payload.data | base64 -d > "$dir/$name"
   done
-  endpoint=$(< "$dir/endpoint")
+  endpoint=$(< "$dir/$from")
   mask "$endpoint" "$(< "$dir/audience")"
   [[ $endpoint =~ ^grpcs://([A-Za-z0-9.-]+)(:[0-9]+)?$ ]]
   host=${BASH_REMATCH[1]}
   mask "$host"
+  if [[ -s $dir/resolver ]]; then
+    resolver=$(< "$dir/resolver")
+    mask "$resolver"
+    # A failed lookup fails the sign-in. Only a dotted-quad answer passes: dig +short also prints
+    # CNAME targets, and "." among them.
+    answers=$(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
+    address=
+    while read -r line; do
+      if [[ $line =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then address=$line && break; fi
+    done <<< "$answers"
+    [[ -n $address ]]
+    mask "$address"
+    printf '%s %s\n' "$address" "$host" | sudo tee -a /etc/hosts > /dev/null
+  fi
   # The token lasts an hour, past the 60 minutes that "Build and test" may take.
   jq -n --rawfile a "$dir/audience" '{audience: ($a | rtrimstr("\n")), includeEmail: true}' |
     post "$as:generateIdToken" "$federated" | jq -er .token > "$dir/token"
@@ -85,7 +117,7 @@ sign_in() {
   printf '%s\n' '#!/usr/bin/env bash' '[[ $1 == get ]] || exit 2' \
     "printf '{\"headers\":{\"Authorization\":[\"Bearer %s\"]}}\\n' \"\$(< '$dir/token')\"" > "$dir/helper"
   chmod 700 "$dir/helper"
-  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" > "$dir/redact"
+  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" ${resolver:+"$resolver" "$address"} > "$dir/redact"
   install -d -m 700 "$dir/raw"
   echo 'Build service: signed in. The actions run on its workers.' >&2
   # The instance is not private: agent-infra's build-service admits this account on it alone.
@@ -236,11 +268,31 @@ PY
   return "$status"
 }
 
+tailnet() {
+  if [[ -z ${BUILD_SERVICE_TAILNET:-} ]]; then
+    echo 'Build service: no private network, since this run has no BUILD_SERVICE_TAILNET secret.' >&2
+    return 0
+  fi
+  if [[ -z ${BUILD_SERVICE:-} ]]; then
+    echo 'Build service: no private network, since this run has no BUILD_SERVICE secret to sign in with.' >&2
+    return 0
+  fi
+  local key value
+  for key in client audience tag resolver; do
+    value=$(jq -er --arg key "$key" '.[$key] | strings | select(. != "")' <<< "$BUILD_SERVICE_TAILNET")
+    mask "$value"
+  done
+  install -d -m 700 "$dir"
+  printf '%s\n' "$value" > "$dir/resolver"
+  echo join=true
+}
+
 case ${1:-} in
   sign-in) sign_in ;;
   publish) publish "${2:-}" ;;
+  tailnet) tailnet ;;
   *)
-    echo 'usage: build-service.sh sign-in | build-service.sh publish [DIR]' >&2
+    echo 'usage: build-service.sh sign-in | build-service.sh publish [DIR] | build-service.sh tailnet' >&2
     exit 2
     ;;
 esac

@@ -519,7 +519,7 @@ heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
 harness_tests=(
   TestAPriorityListAnswersWithinItsBoundOnEveryPlan
-  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestAPriorityListAnswersEachFiltersTotalOrderAndPages
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
@@ -1002,7 +1002,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_test_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c $(nats_server_stamp .) -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1074,7 +1074,7 @@ run_of() {
 
 request_lines() {
   jq -R -r 'if startswith("{") then
-      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      fromjson? | objects | select((if has("severity") then .message else .msg end) == "dispatch: request") | to_entries
       | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
     else select(contains("msg=\"dispatch: request\"")) end' "$1"
 }
@@ -1146,10 +1146,10 @@ run_check_stream() {
   : >"$verdicts"
   start_test_pg
   mkdir -p -- "$work/bin"
-  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
-  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
+  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
   build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issues test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
@@ -3941,6 +3941,8 @@ v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -44,6 +45,7 @@ type specs struct {
 	secrets                 map[string]string
 	modelKeyCommand         string
 	prompts                 *prompts.Composer
+	commandPrompts          *prompts.Composer
 	gitBase                 string
 	models                  []string
 	planRole                planRoleReader
@@ -61,6 +63,8 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	agentRole               func(claim.Role) bool
+	agentRun                func(claim.Token, uint64) bool
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -121,6 +125,9 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
+	if s.runsAgentProgram(c, spec.Backend) {
+		spec.AgentProgram = shimwire.AgentProgramClaudeCode
+	}
 	return spec, nil
 }
 
@@ -139,6 +146,23 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 	return role, nil
 }
 
+func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
+	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
+	return supervise.TaskByCommand(c, configured, ordered)
+}
+
+func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompts.Composer, error) {
+	composer := s.prompts
+	if s.runsAgentProgram(c, backend) {
+		composer = s.commandPrompts
+	}
+	if composer == nil {
+		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
+	}
+	return composer, nil
+}
+
 func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, error) {
 	info, err := runtime.LookupBackend(backend)
 	if err != nil {
@@ -147,10 +171,11 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 	if info.PromptPart == "" {
 		return "", nil
 	}
-	if s.prompts == nil {
-		return "", errors.New("the daemon prompt bundle was not constructed at boot")
+	composer, err := s.roleComposer(c, backend)
+	if err != nil {
+		return "", err
 	}
-	return s.prompts.Part(info.PromptPart), nil
+	return composer.Part(info.PromptPart), nil
 }
 
 func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, error) {
@@ -191,6 +216,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				return runtime.SpawnSpec{}, err
 			}
 			spec.Repository = repo
+		}
+		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
+			worktree := task.taskWorktree(c.Issue)
+			spec.TaskWorktree = &worktree
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
@@ -369,8 +398,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+		if spec.TaskWorktree == nil || spec.ReviewsRecordedCommits() {
+			if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+				return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+			}
 		}
 	}
 	env := map[string]string{
@@ -553,23 +584,28 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	if s.prompts == nil {
-		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
+	if err != nil {
+		return nil, err
 	}
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		if mode == prompts.Replace {
-			parts, err := s.prompts.ComposeReplaced(c.Role)
+			parts, err := composer.ComposeReplaced(c.Role)
 			return parts.RolePromptPaths, err
 		}
-		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		parts, err := composer.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
 		if err != nil {
 			return nil, err
 		}
-		return s.prompts.ComposeStep(resolved.def.Type, file).RolePromptPaths, nil
+		parts, err := composer.ComposeStep(resolved.def.Type, file)
+		if err != nil {
+			return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
+		}
+		return parts.RolePromptPaths, nil
 	}
 	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }

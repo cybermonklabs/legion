@@ -8,15 +8,16 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -328,7 +329,7 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -364,7 +365,7 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -542,8 +543,8 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	if queued := queuedChanges(t, fixture.database); queued != 2000 {
 		t.Fatalf("search_term_queue holds %d changes before upkeep, want the 2000 committed comments", queued)
 	}
-	if drain := api.DrainSearchItemsQueueForTest(ctx, fixture.database); drain != api.SearchItemsDrainedForTest {
-		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, api.SearchItemsDrainedForTest)
+	if drain := search.DrainSearchItemsQueueForTest(ctx, fixture.database); drain != search.SearchItemsDrainedForTest {
+		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, search.SearchItemsDrainedForTest)
 	}
 	var itemsQueued, indexed int
 	if err := fixture.database.Pool.QueryRow(ctx, `
@@ -608,4 +609,57 @@ from search_term_totals where project_key = $1`
 		t.Fatalf("the pass wrote refreshed_at=%s snapshot=%s snapshot_at=%s over %s, %s and %s",
 			stillRefreshedAt, stillSnapshot, stillSnapshotAt, refreshedAt, snapshot, snapshotAt)
 	}
+}
+
+func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
+	t.Parallel()
+	fixture := newTermFixture(t, "ITEMS")
+	ctx := context.Background()
+	if _, err := fixture.database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, '# Atlas' || chr(10) || chr(10) || 'The plateau ranges south.' || chr(10), '[]')
+	`, fixture.document); err != nil {
+		t.Fatalf("write the second version: %v", err)
+	}
+	for _, seed := range []string{
+		`insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('OTHER-1', 'OTHER', 1, 'Astrolabe survey elsewhere', '{"kind":"user","id":"alice"}', 'U')`,
+	} {
+		if _, err := fixture.database.Pool.Exec(ctx, seed); err != nil {
+			t.Fatalf("seed the second project: %v", err)
+		}
+	}
+
+	got := termItemVectors(t, fixture.database, core.SearchTermItemsSQLForTest, fixture.project)
+	want := termItemVectors(t, fixture.database, searchTermItemsBeforeSnapshotsSQL, fixture.project)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the items statement answered\n%v\nwant main's rows\n%v", got, want)
+	}
+	if len(want) != 5 {
+		t.Fatalf("main's statement answered %d rows, want the issue, the document, the comment, the ask and the message", len(want))
+	}
+}
+
+func termItemVectors(t *testing.T, database *store.Store, statement, project string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select coalesce(search::text, '<null>') from (`+strings.ReplaceAll(statement, "{project}", "$1::text")+`) items`, project)
+	if err != nil {
+		t.Fatalf("read the project's item vectors: %v", err)
+	}
+	defer rows.Close()
+	var vectors []string
+	for rows.Next() {
+		var vector string
+		if err := rows.Scan(&vector); err != nil {
+			t.Fatalf("scan a vector: %v", err)
+		}
+		vectors = append(vectors, vector)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the project's item vectors: %v", err)
+	}
+	slices.Sort(vectors)
+	return vectors
 }

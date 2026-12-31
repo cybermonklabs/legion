@@ -47,10 +47,32 @@ type asOfSyntheticCounts struct {
 	messageWindows, askWindows                            int
 }
 
+func (c *asOfSyntheticCounts) all() []*int {
+	return []*int{
+		&c.projects, &c.issues, &c.documents, &c.files, &c.images, &c.versions, &c.versionedDocuments,
+		&c.issueComments, &c.documentComments, &c.messages, &c.messageAnswers,
+		&c.asks, &c.askAnswers, &c.askEdits, &c.askResolutions,
+		&c.issueUpdates, &c.issueCloses, &c.issueClaims, &c.issueReleases, &c.results, &c.childStatuses, &c.handoffs,
+		&c.issueWindows, &c.documentWindows, &c.commentWindows, &c.messageWindows, &c.askWindows,
+	}
+}
+
 func (c asOfSyntheticCounts) Events() int {
 	return c.projects + c.issues + c.documents + c.files + c.images + c.versions + c.issueComments + c.documentComments +
 		c.messages + c.messageAnswers + c.asks + c.askAnswers + c.askEdits + c.askResolutions + c.issueUpdates +
 		c.issueCloses + c.issueClaims + c.issueReleases + c.results + c.childStatuses + c.handoffs
+}
+
+func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
+	for _, count := range c.all() {
+		*count = max(1, int(math.Round(float64(*count)*scale)))
+	}
+	c.versionedDocuments = min(c.versionedDocuments, c.documents+c.issues, c.versions)
+	c.issueWindows = min(c.issueWindows, c.issues)
+	c.issueCloses = min(c.issueCloses, c.issues)
+	c.askAnswers = min(c.askAnswers, c.asks)
+	c.askResolutions = min(c.askResolutions, c.asks-c.askAnswers)
+	return c
 }
 
 var asOfProductionLog = []struct {
@@ -131,7 +153,7 @@ func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 	}
 }
 
-func asOfSyntheticFinish(t *testing.T, database *store.Store) {
+func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := database.Pool.Acquire(ctx)
@@ -139,7 +161,8 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store) {
 		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `set maintenance_work_mem = '128MB'; set max_parallel_maintenance_workers = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
+		memory, strconv.Itoa(workers)); err != nil {
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
 	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
@@ -155,6 +178,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store) {
 	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
 		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
 	}
+	var steps []string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
 		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
@@ -163,16 +187,22 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store) {
 		if present {
 			continue
 		}
-		if _, err := conn.Exec(ctx, asOfMigrationIndex(t, index)); err != nil {
+		statement := asOfMigrationIndex(t, index)
+		started := time.Now()
+		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)
 		}
+		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
+			index, time.Since(started).Round(time.Millisecond), memory, workers))
 	}
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
+	started := time.Now()
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
+	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
 var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {

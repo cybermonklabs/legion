@@ -17,7 +17,7 @@ import (
 // keyword stage - the oracle is that release's text, held in the
 // test rather than built from this package's helpers, so an edit that changed what the document
 // arm returns would move one side and not the other. For the two meaning statements it is
-// main's text at 497581c7, written out whole as well (apitest/search_oracle.go): the
+// main's text at 497581c7, written out whole in the test as well (search_oracle_test.go): the
 // older main's meaning arms read whole-text vectors this release no longer writes, so its
 // meaning text answers nothing over these rows and would decide nothing.
 //
@@ -36,7 +36,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 			gotAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.Database, statement.Statement, statement.Arguments, []string{"set local enable_seqscan = off"})
 			want := wantAnswer.Rows
 			if statement.Present != nil {
-				testserver.RequirePresentAnswer(t, ctx, fixture.Database, *statement.Present, gotAnswer, wantAnswer)
+				testserver.RequirePresentAnswer(t, ctx, fixture.Database, *statement.Present, gotAnswer, wantAnswer, nil, false)
 			} else if got := gotAnswer.Uncapped; !slices.Equal(got, want) {
 				t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.Name, got, want)
 			}

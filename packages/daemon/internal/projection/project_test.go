@@ -417,13 +417,13 @@ func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
 		t.Errorf("observed state built claims by token: %+v", view.Claims)
 	}
 
-	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
 	if err != nil {
 		t.Fatal(err)
 	}
 	view, ok = full.Issues[issue]
-	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
-		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	if !ok || len(view.Claims) != 2 {
+		t.Fatalf("the state has %d claims for %s, want 2", len(view.Claims), issue)
 	}
 	for _, c := range claims[:2] {
 		got := view.Claims[c.Token]

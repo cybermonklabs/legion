@@ -674,6 +674,15 @@ func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testin
 	f := newAnswersFixture(t)
 	ctx := context.Background()
 	recordOnDispatchsForm(f)
+	const eventsOfOthers = 4
+	f.exec(`
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+		select e.issue_key, e.artifact_id, e.seq + 100000 * n, e.type, e.actor, e.payload, e.notify, e.created_at, e.published_at, e.published_destinations
+		from events e cross join generate_series(1, $1::int) n
+		where e.actor->>'kind' = 'user' and not exists (
+			select 1 from unnest(e.published_destinations) d (subject) where d.subject like '%.' || $2::text
+		)
+	`, eventsOfOthers, answersReader)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
@@ -687,6 +696,7 @@ func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testin
 		t.Fatal(err)
 	}
 	since := f.now.Add(-72 * time.Hour)
+	delivered := f.delivered(answersReader, since)
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
@@ -711,13 +721,13 @@ func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testin
 				[]string{"set local enable_seqscan = off"}, text.args...)},
 		} {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
-			readsDispatchsForms(t, plan.plan, subject)
+			readsDispatchsForms(t, plan.plan, subject, delivered)
 			requireKeyedAnswersPlan(t, plan.plan, subject)
 		}
 	}
 }
 
-func readsDispatchsForms(t testing.TB, plan json.RawMessage, subject string) {
+func readsDispatchsForms(t testing.TB, plan json.RawMessage, subject string, delivered int) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
@@ -738,9 +748,13 @@ func readsDispatchsForms(t testing.TB, plan json.RawMessage, subject string) {
 		}
 		reads++
 		if scan.Bitmap.Type != "Bitmap Index Scan" || scan.Bitmap.Index != destinationsIndex ||
-			!strings.Contains(scan.Bitmap.IndexCond, "published_destinations &&") {
-			t.Errorf("%s reads events by a Bitmap Heap Scan through %s on `%s`, want one Bitmap Index Scan of %s by published_destinations &&:\n%s",
+			!strings.Contains(scan.Bitmap.IndexCond, "published_destinations &&") || !strings.Contains(scan.Bitmap.IndexCond, "created_at >=") {
+			t.Errorf("%s reads events by a Bitmap Heap Scan through %s on `%s`, want one Bitmap Index Scan of %s by published_destinations && and created_at >=:\n%s",
 				subject, scan.Bitmap, scan.Bitmap.IndexCond, destinationsIndex, plan)
+		}
+		if scan.Bitmap.Loops != 1 || scan.Bitmap.Rows != float64(delivered) {
+			t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d events the fixture delivered in the window:\n%s",
+				subject, scan.Bitmap.Rows, destinationsIndex, scan.Bitmap.Loops, delivered, plan)
 		}
 	}
 	if reads != 1 {

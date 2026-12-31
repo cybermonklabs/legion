@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -214,6 +214,7 @@ test("Look up keeps the focus while the lookup runs", async () => {
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAttribute("title", reason);
     expect(button).toHaveAccessibleDescription(reason);
+    expect(await tabComesBackTo(user, button)).toBe(false);
     await user.click(code);
     await user.keyboard("{Enter}");
     expect(lookup).not.toHaveBeenCalled();
@@ -229,6 +230,7 @@ test("Look up keeps the focus while the lookup runs", async () => {
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, button)).toBe(true);
     expect(button).not.toHaveAttribute("disabled");
   } finally {
     await act(async () => answer.resolve(machineRecord()));

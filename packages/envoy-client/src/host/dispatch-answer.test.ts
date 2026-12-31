@@ -19,6 +19,7 @@ import { type AnswerNotice, sendDispatchAnswer } from "./dispatch-answer";
 const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const ANSWER = "The migration guard.";
 const MINUTE = 60_000;
+const REFUSED_SIGN_IN = "sign-in of this session is not accepted";
 
 const DELIVERY: DispatchDelivery = {
   resource: "comment",
@@ -34,6 +35,11 @@ const DELIVERY: DispatchDelivery = {
 const NOT_ALLOWED = new DispatchServiceError("REPLY_FORBIDDEN", 403, "the thread is closed");
 const UNAVAILABLE = new DispatchServiceError("UNAVAILABLE", 503, "starting");
 const NOT_SIGNED_IN = new DispatchServiceError("UNAUTHENTICATED", 401, "the token is not accepted");
+const OLDER_BUILD = new DispatchServiceError(
+  "NO_ROUTE",
+  404,
+  `${NO_ROUTE_MESSAGE_PREFIX}POST /direct-replies`
+);
 
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
@@ -41,7 +47,8 @@ afterEach(() => void jest.useRealTimers());
 function send(
   answers: (attempt: number) => Error | undefined,
   tell: (notice: AnswerNotice) => Promise<void> = turn,
-  delivery = DELIVERY
+  delivery = DELIVERY,
+  mayBeStored = false
 ) {
   const stop = new AbortController();
   const tries: number[] = [];
@@ -59,6 +66,7 @@ function send(
       await tell(notice);
       steps.push(notice.text);
     },
+    mayBeStored,
   }).then(
     (value) => {
       steps.push("ended");
@@ -81,6 +89,13 @@ const waitsOf = (tries: readonly number[]) =>
   tries.slice(1).map((at, index) => (at - (tries[index] ?? 0)) / 1_000);
 
 describe("sendDispatchAnswer", () => {
+  test("a refusal of an answer that an earlier process sent says that Dispatch may have stored it", async () => {
+    const { end, steps } = send(() => NOT_ALLOWED, turn, DELIVERY, true);
+
+    expect(await end).toEqual({ kind: "refused", error: NOT_ALLOWED });
+    expect(steps).toEqual([expect.stringContaining("may have stored your answer"), "ended"]);
+  });
+
   test("a refusal for good is told before the caller hears of it", async () => {
     const { end, steps, tries } = send(() => NOT_ALLOWED);
 
@@ -124,30 +139,33 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["an outage", UNAVAILABLE],
-    ["no answer", new DispatchUnreachableError("no answer", false, "ETIMEDOUT")],
-    ["a release of Dispatch in progress", new DispatchNoRouteError()],
+    ["an outage for an hour", 60, UNAVAILABLE],
+    ["no answer for an hour", 60, new DispatchUnreachableError("no answer", false, "ETIMEDOUT")],
     [
-      "an outage behind the session's proxy",
+      "an outage behind the session's proxy for an hour",
+      60,
       new AirlockRefusedError(503, "BROKER_UNAVAILABLE", "starting"),
     ],
     [
-      "a proxy that gave no reason",
+      "a proxy that gave no reason for an hour",
+      60,
       new AirlockTunnelRefusedError(0, "the tunnel closed", undefined),
     ],
+    ["an older build of Dispatch for nine minutes", 9, OLDER_BUILD],
   ])(
-    "%s for an hour is told to nobody, and the answer is stored once it ends",
-    async (_, error) => {
+    "%s is told to nobody, and the answer is stored once when it ends",
+    async (_, minutes, error) => {
       const started = Date.now();
+      const lasts = minutes * MINUTE;
       const { end, pass, steps, tries } = send(() =>
-        Date.now() - started < 60 * MINUTE ? error : undefined
+        Date.now() - started < lasts ? error : undefined
       );
 
-      await pass(62 * MINUTE);
+      await pass(lasts + 2 * MINUTE);
 
       expect(await end).toEqual({ kind: "stored" });
       expect(steps).toEqual(["ended"]);
-      expect(tries.at(-1)).toBeGreaterThanOrEqual(started + 60 * MINUTE);
+      expect(tries.filter((at) => at - started >= lasts)).toHaveLength(1);
     }
   );
 
@@ -214,33 +232,52 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["a 401", NOT_SIGNED_IN],
-    ["a refusal by the session's proxy", new AirlockRefusedError(403, "GRANT_REFUSED", "no grant")],
+    ["a 401", REFUSED_SIGN_IN, NOT_SIGNED_IN],
+    [
+      "a refusal by the session's proxy",
+      REFUSED_SIGN_IN,
+      new AirlockRefusedError(403, "GRANT_REFUSED", "no grant"),
+    ],
     [
       "a connection that the session's proxy refused",
+      REFUSED_SIGN_IN,
       new AirlockTunnelRefusedError(407, "Proxy Authentication Required", undefined),
     ],
-    ["a sign-in that its issuer ended", new SignInEndedError("cipher", "alice@example.test")],
-  ])("%s is told once after ten minutes, and the answer goes on", async (_, error) => {
-    const started = Date.now();
-    const { end, pass, steps } = send(() =>
-      Date.now() - started < 30 * MINUTE ? error : undefined
-    );
+    [
+      "a sign-in that its issuer ended",
+      REFUSED_SIGN_IN,
+      new SignInEndedError("cipher", "alice@example.test"),
+    ],
+    ["an older build's own refusal", "older build of Dispatch", OLDER_BUILD],
+    ["the client's error for an older build", "older build of Dispatch", new DispatchNoRouteError()],
+  ])(
+    "%s is told once after ten minutes, and the answer is stored once when it ends",
+    async (_, said, error) => {
+      const started = Date.now();
+      const { end, pass, steps, tries } = send(() =>
+        Date.now() - started < 30 * MINUTE ? error : undefined
+      );
 
-    await pass(9 * MINUTE);
-    expect(steps).toEqual([]);
+      await pass(9 * MINUTE);
+      expect(steps).toEqual([]);
 
-    await pass(3 * MINUTE);
-    expect(steps).toHaveLength(1);
-    expect(steps[0]).toContain("sign-in of this session is not accepted");
-    expect(steps[0]).toContain(POST);
-    expect(steps[0]).toContain(ANSWER);
-    expect(steps[0]).not.toContain("dispatch comment");
+      await pass(3 * MINUTE);
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toContain(said);
+      expect(steps[0]).toContain(POST);
+      expect(steps[0]).toContain(ANSWER);
+      expect(steps[0]?.includes(error.message)).toBe(said === REFUSED_SIGN_IN);
+      expect(steps[0]).not.toContain("dispatch comment");
 
-    await pass(20 * MINUTE);
-    expect(await end).toEqual({ kind: "stored" });
-    expect(steps).toHaveLength(2);
-  });
+      await pass(17 * MINUTE);
+      expect(steps).toHaveLength(1);
+
+      await pass(6 * MINUTE);
+      expect(await end).toEqual({ kind: "stored" });
+      expect(steps).toHaveLength(2);
+      expect(tries.filter((at) => at - started >= 30 * MINUTE)).toHaveLength(1);
+    }
+  );
 
   test("an outage between two refusals of the sign-in does not start the ten minutes again", async () => {
     const { pass, steps, stop } = send((attempt) =>
@@ -293,7 +330,7 @@ describe("sendDispatchAnswer", () => {
 
     await pass(30 * MINUTE);
 
-    expect(steps).toEqual([expect.stringContaining("sign-in of this session is not accepted")]);
+    expect(steps).toEqual([expect.stringContaining(REFUSED_SIGN_IN)]);
     expect(asked).toBe(2);
     stop.abort(new Error("the session ended"));
   });

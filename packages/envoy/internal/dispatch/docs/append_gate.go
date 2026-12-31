@@ -112,7 +112,11 @@ type appendGate struct {
 	read appendGateRead
 }
 
-func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
+type statementQueue interface {
+	Queue(sql string, args ...any) *pgx.QueuedQuery
+}
+
+func queueAppendGate(b statementQueue, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate
@@ -148,12 +152,7 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-type gateTransaction interface {
-	store.Queryer
-	store.OpenTransaction
-}
-
-func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -203,22 +202,14 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, ro
 	return latest, admitted, false, nil
 }
 
-func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
-	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() {
-		err = loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
-			if holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending); err != nil {
-				return err
-			}
-			return ctx.Err()
+func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
+	err = idleWhileLoading(ctx, tx, func() error {
+		return loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
+			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
+			return err
 		}))
 	})
-	switch {
-	case err != nil:
-		return false, err
-	case lost != nil:
-		return false, fmt.Errorf("%w: %w", errWaitingTransaction, lost)
-	}
-	return holds, nil
+	return holds && err == nil, err
 }
 
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
@@ -227,28 +218,30 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err != nil {
 		return false, err
 	}
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
+	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
 	defer doc.Destroy()
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return false, err
-	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := cuts.restore(ctx, doc); err != nil {
 		return false, err
 	}
 	if parksOrGuards(doc) {
 		return false, nil
 	}
 	for _, update := range updates {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
 		if parksOrGuards(doc) {
 			return false, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return true, nil
 }

@@ -1,9 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,9 +35,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its own or from the session it runs in, naming the input and what to send in its place, such as the row's " +
 			"id, and RULE_AT_CALL, with that rule's code, for a rule only the write itself or an outside read " +
 			"decides, and for one that reads a value the request leaves out. A step refused before its named target is " +
-			"looked up names no path. A reply that names only its comment goes on the issue or the document that holds " +
+			"looked up names no path. A reply that names only its comment's id goes on the issue or the document that holds " +
 			"that comment: it has the one step of that route, and a step on each of the two routes where the caller is " +
-			"refused before the comment is read, or cannot read it. Each gap is a part of the call no " +
+			"refused before the comment is read, or cannot read it. A reply that names only its comment's link has the one " +
+			"step of the issue or the document that the link names. Each gap is a part of the call no " +
 			"step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
@@ -64,14 +66,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type capabilityCheckRequest struct {
-	Command string            `json:"command" required:"true"`
-	Targets map[string]string `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]any    `json:"policy,omitempty" nullable:"false"`
+	Command string                     `json:"command" required:"true"`
+	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
+	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
 }
 
 func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
 	type plain capabilityCheckRequest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode((*plain)(request))
+	err := json.Unmarshal(data, (*plain)(request))
+	var mistyped *json.UnmarshalTypeError
+	if errors.As(err, &mistyped) && mistyped.Type == reflect.TypeFor[map[string]json.RawMessage]() {
+		mistyped.Type = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
+	}
+	return err
 }

@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"slices"
@@ -14,13 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -95,7 +92,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50)
-				return migrateRead[string](t, db, `
+				read, cancel := context.WithTimeout(ctx, holderReadBound)
+				defer cancel()
+				var holder string
+				if err := db.Pool.QueryRow(read, `
 					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -107,14 +107,18 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer)
+					leaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
+					t.Fatalf("read the holder of %s: %v", job.name, err)
+				}
+				return holder
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
-				holder := holderNow()
-				return holder, holder != ""
+			var holder string
+			testwait.Eventually(t, job.name+" holder to wait on the later unit", func() bool {
+				holder = holderNow()
+				return holder != ""
 			})
 			for name, process := range processes {
 				if name != holder {
@@ -168,12 +172,13 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	}
 }
 
+const holderReadBound = 30 * time.Second
+
 func parentStatusRepairFinishedWithoutChanges(output string) bool {
-	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
-		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
+	return parentStatusRepairFinished.with("reopened", "0", "failed", "0").in(output)
 }
 
-func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
+func TestParentStatusRepairFinishedWithoutChangesReadsTheCloudFormAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("plain-report-only", func(t *testing.T) {
 		t.Parallel()
@@ -182,48 +187,31 @@ func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *test
 			t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = true, want false", output)
 		}
 	})
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"Cloud", logging.NewCloudHandler},
-	} {
+	for _, form := range serverLogForms {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
-				t.Helper()
-				var written strings.Builder
-				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
-				record.AddAttrs(attrs...)
-				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
-					t.Fatal(err)
-				}
-				return written.String()
-			}
 			const message = "dispatch: parent status repair finished"
-			complete := render(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
+			complete := form.info(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
 			for _, row := range []struct {
 				name, output string
 				want         bool
 			}{
 				{"complete", complete, true},
-				{"wrong-reopened", render(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
-				{"missing-reopened", render(t, message, slog.Int("failed", 0)), false},
-				{"wrong-failed", render(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
-				{"missing-failed", render(t, message, slog.Int("reopened", 0)), false},
-				{"message-prefix", render(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"message-suffix", render(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
+				{"wrong-reopened", form.info(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
+				{"missing-reopened", form.info(t, message, slog.Int("failed", 0)), false},
+				{"wrong-failed", form.info(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
+				{"missing-failed", form.info(t, message, slog.Int("reopened", 0)), false},
+				{"message-prefix", form.info(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-suffix", form.info(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-in-attribute", form.info(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"fields-on-separate-records", form.info(t, message, slog.Int("reopened", 0)) + form.info(t, message, slog.Int("failed", 0)), false},
 				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
 				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
-					if got := parentStatusRepairFinishedWithoutChanges(row.output); got != row.want {
-						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, row.want)
+					if got, want := parentStatusRepairFinishedWithoutChanges(row.output), row.want && form.current; got != want {
+						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, want)
 					}
 				})
 			}
@@ -303,7 +291,7 @@ var bootRepairTakeovers = []struct {
 				}, model.ReferenceChanges{}, "")
 				for _, event := range []model.Event{
 					{IssueKey: &issue, Type: "ask.opened", Actor: author, Payload: opened},
-					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issue, "status": "done"}},
+					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done"}}},
 				} {
 					if _, err := broker.Append(ctx, tx, event); err != nil {
 						t.Fatalf("append %s for %s: %v", event.Type, issue, err)
@@ -334,9 +322,8 @@ var bootRepairTakeovers = []struct {
 		done: `select count(*) from issues where key in ('REL-1', 'REL-3') and status <> 'done'`,
 		after: func(t *testing.T, db *store.Store, survivor *dispatchProcess) {
 			requireRepairBootComments(t, db, "REL-1", "REL-3")
-			const finished = `msg="dispatch: parent status repair finished" reopened=1 failed=0`
 			testwait.Eventually(t, "the survivor to log the end of its parent status repair", func() bool {
-				return strings.Contains(survivor.Output.String(), finished)
+				return survivor.loggedLine(parentStatusRepairReopenedOne)
 			})
 		},
 	},

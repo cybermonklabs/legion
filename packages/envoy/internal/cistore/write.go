@@ -22,6 +22,7 @@ const (
 )
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
 	deadline := s.clock.Now().Add(recordBudget)
 	var retryErr error
@@ -38,7 +39,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
-	fromLeader := false
+	fromLeader, refused, createUnanswered := false, false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -48,12 +49,12 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
 			}
 		}
-		kv := s.kv()
+		rewatched, kv := s.currentHandle()
 		read := kv.Get
 		if fromLeader {
 			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
 		}
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return read(key) })
 		if !fromLeader {
 			eventline.APIError("Store.write", "DIRECT.GET", err)
 		}
@@ -61,10 +62,16 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			rev = entry.Revision()
-		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.hasHeldOnlyMutation():
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):
@@ -92,6 +99,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		generation := st.Generation
 		overflowed := st.Overflowed
 		if !b.apply(&st, true, rev != 0) {
+			// The stream can hold a create whose answer did not come, and then this try finds that create's record.
+			b.created = createUnanswered
 			return nil
 		}
 		if overflowed {
@@ -121,10 +130,16 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		} else if err != nil {
 			return err
 		}
-		if s.casHook != nil {
-			s.casHook(key)
+		if rev == 0 {
+			_, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
+				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
+			})
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				return err
+			}
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		s.beforeSwap(key)
+		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -132,7 +147,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
-			b.created = rev == 0
+			b.created = rev == 0 || createUnanswered
 			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -143,8 +158,10 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
+			createUnanswered = createUnanswered || rev == 0
 			retryErr = err
 		}
 	}
@@ -336,6 +353,12 @@ func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan
 	if err := ctx.Err(); err != nil {
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, err)
 	}
+	// In a bucket made anew, another writer's record can stand at the revision that this handle read.
+	select {
+	case <-rewatched:
+		return zero, errKVRewatched
+	default:
+	}
 	type answer struct {
 		value    T
 		err      error
@@ -378,6 +401,51 @@ func (s *Store) nextRewatch() <-chan struct{} {
 	s.rewatchMu.Lock()
 	defer s.rewatchMu.Unlock()
 	return s.rewatched
+}
+
+func (s *Store) currentHandle() (<-chan struct{}, bus.KeyValue) {
+	// In the other order, a rewatch between the two leaves the old handle beside a channel that stays open.
+	rewatched := s.nextRewatch()
+	return rewatched, s.kv()
+}
+
+type bucketReads struct {
+	store     *Store
+	rewatched <-chan struct{}
+	kv        bus.KeyValue
+	made      time.Time
+}
+
+func (s *Store) newBucketReads() *bucketReads {
+	rewatched, kv := s.currentHandle()
+	return &bucketReads{store: s, rewatched: rewatched, kv: kv}
+}
+
+func readAcrossRewatches[T any](ctx context.Context, reads *bucketReads, read func(kv bus.KeyValue) (T, error)) (T, error) {
+	for {
+		kv := reads.kv
+		answer, err := kvCall(ctx, reads.store.logger, reads.rewatched, func() (T, error) { return read(kv) })
+		if !errors.Is(err, errKVRewatched) {
+			return answer, err
+		}
+		if err := reads.takeNewHandle(ctx); err != nil {
+			return answer, err
+		}
+	}
+}
+
+func (r *bucketReads) takeNewHandle(ctx context.Context) error {
+	r.rewatched, r.kv = r.store.currentHandle()
+	if r.made.IsZero() {
+		return nil
+	}
+	kv := r.kv
+	state, err := kvCall(ctx, r.store.logger, r.rewatched, func() (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
+	// What the caller listed or wrote before is not in a bucket that was made anew, so going on would lose it unseen.
+	if err != nil || !state.Created.Equal(r.made) {
+		return errKVRewatched
+	}
+	return nil
 }
 
 func kvErrorLasts(err error) bool {

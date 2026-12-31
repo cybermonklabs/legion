@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -191,7 +192,7 @@ func newRolledStack(t *testing.T, authConf, rolled, earlier string) *stack {
 	require.NoError(t, err)
 	expected := filepath.Join(t.TempDir(), "expected-auth.conf")
 	require.NoError(t, os.WriteFile(expected, []byte(stepRender(t)), 0600))
-	return &stack{t: t, cluster: cluster, source: source, rel: newFakeRelease(), in: Inputs{Namespace: "example-hub", HubConfigMap: hubConfigMap, HubStatefulSet: hubStatefulSet, RenderFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected}, census: levelReading()}
+	return &stack{t: t, cluster: cluster, source: source, rel: newFakeRelease(), in: Inputs{Namespace: "example-hub", HubStatefulSet: hubStatefulSet, RenderFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected}, census: levelReading()}
 }
 
 func kubeconfig(server string) string {
@@ -245,6 +246,21 @@ func (s *stack) copyOf(kind, name, rename string) map[string]any {
 }
 func (s *stack) setAuthConf(text string) {
 	set(s.object("configmap", hubConfigMap), text, "data", "auth.conf")
+}
+
+func (s *stack) mountOwnFile(text string) string {
+	s.t.Helper()
+	name := hubfile.ConfigMapName(hubStatefulSet, []byte(text))
+	own := s.copyOf("configmap", hubConfigMap, name)
+	set(own, map[string]any{"auth.conf": text}, "data")
+	template := []any{"spec", "template"}
+	hub := s.object("statefulset", hubStatefulSet)
+	set(hub, "include ./auth.conf\n", append(template, "metadata", "annotations", "example.org/nats-conf")...)
+	set(hub, []any{map[string]any{"name": "config", "projected": map[string]any{"sources": []any{
+		map[string]any{"configMap": map[string]any{"name": name, "items": []any{map[string]any{"key": "auth.conf", "path": "auth.conf"}}}},
+		map[string]any{"downwardAPI": map[string]any{"items": []any{map[string]any{"path": "nats.conf", "fieldRef": map[string]any{"fieldPath": "metadata.annotations['example.org/nats-conf']"}}}}},
+	}}}}, append(template, "spec", "volumes")...)
+	return name
 }
 
 type readFunc func(context.Context, Source, Release, census.Reading, Inputs) (Result, error)
@@ -325,6 +341,7 @@ func requireRefusal(t *testing.T, err error, want Refusal) {
 	t.Helper()
 	var refusal *Refusal
 	require.ErrorAs(t, err, &refusal)
+	require.ErrorContains(t, err, want.Object, "the sentence names the object, since the commands print it alone")
 	got := *refusal
 	if want.Err != nil {
 		require.ErrorIs(t, got.Err, want.Err)

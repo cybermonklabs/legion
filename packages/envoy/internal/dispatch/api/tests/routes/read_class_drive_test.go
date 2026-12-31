@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
@@ -35,7 +36,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class {
 			continue
@@ -137,10 +138,9 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // background writer. It must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
 // a session no request has tied), an insert into text_trees (the first read of a version no other
-// test or world has shown), one upsert of route_roster on the server's own context (a read of a
-// stale roster), and the term statistics refresh a related read starts on the server's own
-// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
-// any row, and each window holds its writes to the closed list (readMayWrite).
+// test or world has shown), and one upsert of route_roster on the server's own context (a read of a
+// stale roster), so a tracer that sees nothing, or sees the request's own context alone, fails
+// before any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
@@ -204,7 +204,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRig(t)
+			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
 			worlds[version] = world

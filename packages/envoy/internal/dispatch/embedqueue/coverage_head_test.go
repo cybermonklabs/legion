@@ -196,6 +196,51 @@ func requireHeadAge(t *testing.T, db *store.Store, from time.Time, identity stri
 	requireAgedFrom(t, "head coverage", counts(report).OldestLackingSeconds, from, before, time.Now())
 }
 
+// TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand: the issue is from 2025, so an age from its creation is wrong by
+// months. The kept triggers stamp the vector's row at each edit, so only the mark is moved back to tell the two apart.
+func TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
+	seedIssue(t, db, "WAIT", "WAIT-1", "The first text")
+	spec := seedSpec(t, db.Pool, "WAIT", "WAIT-1", "The first spec")
+	mustExec(t, db.Pool, `update issues set created_at = '2025-01-01' where key = 'WAIT-1'`)
+	start := headCoverageWorker(t, db, nil)
+	stop := start()
+	waitForHeadCoverage(t, db)
+	edit := func(change func(pgx.Tx)) (at time.Time) {
+		t.Helper()
+		withCoverageWrite(t, db, func(tx pgx.Tx) {
+			saveHeadIssueVector(t, tx, "WAIT-1", configuredIdentity)
+			change(tx)
+			if err := tx.QueryRow(t.Context(), `select now()`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return at
+	}
+	retitle := func(title string) func(pgx.Tx) {
+		return func(tx pgx.Tx) { mustExec(t, tx, `update issues set title = $1 where key = 'WAIT-1'`, title) }
+	}
+
+	titled := edit(retitle("A second text"))
+	waitForHeadCoverage(t, db)
+	requireHeadAge(t, db, titled, configuredIdentity, issue)
+	respecified := edit(func(tx pgx.Tx) { addVersion(t, tx, spec, 2, "A second spec") })
+	waitForHeadCoverage(t, db)
+	requireHeadAge(t, db, respecified, configuredIdentity, issue)
+
+	stop()
+	unapplied := edit(retitle("A third text"))
+	requireHeadAge(t, db, unapplied, configuredIdentity, issue)
+	backdated := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+	mustExec(t, db.Pool, `update search_upkeep_marks set written_at = $1 where source = any($2) and key = 'WAIT-1'`, backdated, upkeep.OwnSources)
+	requireHeadAge(t, db, backdated, configuredIdentity, issue)
+	start()
+	waitForHeadCoverage(t, db)
+	requireHeadAge(t, db, backdated, configuredIdentity, issue)
+}
+
 func TestTheOldestLackingSkipsAnItemAMarkNames(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"embedded", "blank", "dead"} {
@@ -342,7 +387,7 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 			}
 			deps := CountsDeps{Store: db, recountBound: 5 * time.Second}
 			if stage.begin == 0 {
-				deps.measuring = stall
+				deps = withAfterRecountInputsLocked(t, deps, stall)
 			} else {
 				tracer := &recountBeginStall{at: stage.begin, stall: stall}
 				deps.Store = &store.Store{Pool: storetest.Traced(t, db.Pool, tracer, map[string]string{

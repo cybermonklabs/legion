@@ -21,11 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,32 +71,46 @@ func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 // TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
 // Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
 // same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; at or above it, it does.
+// all; above it, it does, on a server whose vector arms are off and on one whose arms are on. Neither
+// match sits on the floor: the arms over meaning_vectors measure distance between halfvec(1536)
+// copies, whose rounding moves a cosine of exactly 0.25 to 0.249996, so a match on the floor itself
+// is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
-	const belowFloor = 0.1
-	const atFloor = 0.25
-	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Right at the line", "Body text."
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
-		apitest.IssueEmbeddingText(weakTitle, spec): apitest.AngledVector(belowFloor, 2),
-		apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(atFloor, 3),
-		"wibbleflorp": apitest.QueryVector(),
-	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-	weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
-	line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
-	apitest.ProcessAllPending(t, database, embedder)
+	const belowFloor = 0.24
+	const aboveFloor = 0.26
+	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
+	for _, row := range []struct {
+		name string
+		arms bool
+	}{{"the arms off", false}, {"the arms on", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+				apitest.IssueEmbeddingText(weakTitle, spec): apitest.AngledVector(belowFloor, 2),
+				apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(aboveFloor, 3),
+				"wibbleflorp": apitest.QueryVector(),
+			}}
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: row.arms})
+			weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
+			line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
+			apitest.ProcessAllPending(t, database, embedder)
 
-	response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-	ids := make(map[string]bool, len(response.Results))
-	for _, result := range response.Results {
-		ids[result.ID] = true
-	}
-	if ids[weak.Key] {
-		t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
-	}
-	if !ids[line.Key] {
-		t.Errorf("a %.2f-similarity match (at the floor) did not appear; want >= searchMeaningFloor included", atFloor)
+			response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != row.arms {
+				t.Errorf("the search ran as %q; want an arm over meaning_vectors run: %t", shape, row.arms)
+			}
+			ids := make(map[string]bool, len(response.Results))
+			for _, result := range response.Results {
+				ids[result.ID] = true
+			}
+			if ids[weak.Key] {
+				t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
+			}
+			if !ids[line.Key] {
+				t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
+			}
+		})
 	}
 }
 
@@ -800,12 +813,16 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 	t.Parallel()
 	const near, far, spec = "ENDA", "ENDB", ""
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
+	title := func(project, when string) string { return "Astrolabe " + when + " of " + project }
+	for _, project := range []string{near, far} {
+		for _, when := range []string{"before", "after"} {
+			embedder.Vectors[apitest.IssueEmbeddingText(title(project, when), spec)] = apitest.AngledVector(0.9, 2)
+		}
+	}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	write := func(project, when string) map[string]string {
 		t.Helper()
-		title := "Astrolabe " + when + " of " + project
-		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.9, 2)
-		issue := apitest.CreateSearchIssue(t, handler, project, title, spec)
+		issue := apitest.CreateSearchIssue(t, handler, project, title(project, when), spec)
 		items := map[string]string{
 			"issue":    issue,
 			"document": testserver.CreateProjectDocument(t, handler, project, "Chart "+when, "# Chart\n\nThe astrolabe "+when+" the date.\n").ID,
@@ -850,16 +867,16 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 	} {
 		for _, projects := range [][]string{{near}, {near, far}} {
 			t.Run(search.name+" of "+strings.Join(projects, " and "), func(t *testing.T) {
-				answer := func(more url.Values) api.SearchResultsV2ForTest {
+				answer := func(more url.Values) apiMoveSearch.SearchResultsV2ForTest {
 					t.Helper()
 					query := url.Values{"project": projects, "limit": {"50"}}
 					maps.Copy(query, search.query)
 					maps.Copy(query, more)
 					target := "/api/v2/search-results?" + query.Encode()
-					return apitest.DecodeBody[api.SearchResultsV2ForTest](t, apitest.WantStatus(t, "GET "+target,
+					return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, apitest.WantStatus(t, "GET "+target,
 						apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
 				}
-				require := func(what string, got api.SearchResultsV2ForTest, want []string) {
+				require := func(what string, got apiMoveSearch.SearchResultsV2ForTest, want []string) {
 					t.Helper()
 					found := make([]string, len(got.Items))
 					for index, item := range got.Items {

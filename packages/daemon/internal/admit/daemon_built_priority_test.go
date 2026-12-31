@@ -61,7 +61,7 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admission := New(record.NewStore(), nil, 1, testProject, nil)
-			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Priority: record.P2}}, 10)
+			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Priority: record.P2}}, intake.BarrierAt(heldSource, 10))
 			admission.refreshHeldSummary(tc.event)
 			held, ok := stillHeld(admission)["LEGION-1"]
 			if !ok {
@@ -120,7 +120,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 	} {
 		t.Run("a held summary: "+tc.name, func(t *testing.T) {
 			admission := New(record.NewStore(), nil, 1, testProject, nil)
-			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Resolved: inherited}}, 10)
+			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Resolved: inherited}}, intake.BarrierAt(heldSource, 10))
 			admission.refreshHeldSummary(tc.event)
 			held, ok := stillHeld(admission)["LEGION-1"]
 			if !ok {

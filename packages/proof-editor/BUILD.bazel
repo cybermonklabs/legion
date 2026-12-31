@@ -175,6 +175,7 @@ bun_test_parts(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     parts = [
         [
@@ -306,6 +307,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/failing-store.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
         "tsconfig.json",
@@ -346,6 +348,7 @@ filegroup(
         "tests/live-paste.ts",
         "tests/marks-editor.ts",
         "tests/paste.ts",
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

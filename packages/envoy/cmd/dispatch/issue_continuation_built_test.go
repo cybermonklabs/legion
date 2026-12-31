@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -312,12 +310,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		captureFile(t, stem+".headers.json", append(encodedHeaders, '\n'))
 	}
 
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	changedRows := arrangeChangedAfterPages(t, database)
+	database, corpus, changedRows := openIssueListCorpus(t)
 	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")

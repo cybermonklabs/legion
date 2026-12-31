@@ -10,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -32,13 +31,12 @@ func TestAnEdgeSessionGetsTheDispatchEventItsOwningRelayProjects(t *testing.T) {
 	rig.owner.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(metrics.New())}
 	rig.owner.deps.consumers.admissions.admit(session, []string{relaySocketProject})
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.owner.storeProjects(t, session, relaySocketProject)
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 
 	hidden := relaySocketOtherProject + "-2"
-	data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-		Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-	}}), own, "")
+	data := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), own)
 	ack, err := rig.owner.harness.client.JS().Publish(own, data)
 	if err != nil {
 		t.Fatalf("store the event on %s: %v", own, err)

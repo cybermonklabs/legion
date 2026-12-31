@@ -266,10 +266,13 @@ export default function heldCommand(pi) {
 `;
 }
 
+function relativeSpecifier(file: string, target: string): string {
+  const relative = path.relative(path.dirname(file), target);
+  return JSON.stringify(relative.startsWith("../") ? relative : `./${relative}`);
+}
+
 function untypedHostExtension(entry: string, file: string): string {
-  const relative = path.relative(path.dirname(file), entry);
-  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
-  return `import plugin from ${JSON.stringify(specifier)};
+  return `import plugin from ${relativeSpecifier(file, entry)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {
@@ -283,6 +286,38 @@ export default function untypedHost(pi) {
     },
   });
   return plugin(host);
+}
+`;
+}
+
+export function subagentNoticeFile(root: string, state: "idle" | "working", session: string) {
+  return path.join(root, `notice-${state}-${encodeURIComponent(session)}`);
+}
+
+function subagentNoticeExtension(root: string, file: string): string {
+  const inbox = path.join(import.meta.dir, "../src/subagent-inbox.ts");
+  return `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { showSubagentNotice } from ${relativeSpecifier(file, inbox)};
+export default function (pi) {
+  const shown = new Map();
+  pi.on("session_start", (_event, ctx) => {
+    const session = encodeURIComponent(ctx.sessionManager.getSessionId());
+    ctx.setInterval(() => {
+      const state = ctx.isIdle() ? "idle" : "working";
+      const asked = ${JSON.stringify(path.join(root, "notice-"))} + state + "-" + session;
+      if (shown.has(asked) || !existsSync(asked)) return;
+      shown.set(asked, readFileSync(asked, "utf8"));
+      showSubagentNotice(pi, ctx, shown.get(asked));
+      writeFileSync(asked + "-sent", "");
+    }, 50);
+  });
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "custom") return;
+    for (const [asked, notice] of shown) {
+      if (event.message.content === notice) writeFileSync(asked + "-written", "");
+    }
+  });
 }
 `;
 }
@@ -360,6 +395,7 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
+    readonly showsSubagentNotices?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -592,6 +628,11 @@ export default function (pi) {
 `
       );
       loaded.push(probe);
+    }
+    if (options.showsSubagentNotices) {
+      const teller = path.join(root, "subagent-notice.ts");
+      await writeFile(teller, subagentNoticeExtension(root, teller));
+      loaded.push(teller);
     }
     return loaded;
   };

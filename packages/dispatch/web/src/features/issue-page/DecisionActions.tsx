@@ -14,18 +14,10 @@ import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import {
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageWordsText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
   textSecondaryOnCanvas,
@@ -49,7 +41,7 @@ import {
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { usePlainHeadline } from "../refs/plain-text";
+import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
@@ -79,14 +71,12 @@ const DECISION_BUTTON =
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     muted: textMutedOnCanvas,
     rule: borderDefault,
     words: textSecondaryOnCanvas,
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     muted: pageMutedText,
     rule: pageLineBorder,
     words: pageWordsText,
@@ -384,19 +374,17 @@ function ChangeComposer({
         {...authorText}
       >
         {quoteReads}
-        {quoted?.text ?? quote}
+        {renderPlainHeadline(quoted?.text ?? quote, quoted)}
       </blockquote>
       <MentionField
         body={body}
-        className="text-sm"
-        fieldClassName={tones.field}
         fieldRef={field}
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {error === null ? null : (

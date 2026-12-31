@@ -20,6 +20,17 @@
       "type": "array"
     },
     "issue_status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "legion_managed_status": {

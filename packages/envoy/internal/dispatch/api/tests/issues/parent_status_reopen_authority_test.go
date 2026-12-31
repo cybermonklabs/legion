@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -22,7 +23,7 @@ import (
 
 func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent reopened by a person", "in_progress", "")
 	child := rig.File(t, "Child reopened by a person", "done", parent)
 	apitest.SetIssueStatus(t, rig.Handler, parent, "done")
@@ -34,7 +35,7 @@ func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 
 func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {
 	t.Parallel()
-	rig, agent := newRuleControllerRig(t)
+	rig, agent := newRuleControllerRig(t, apitest.BrokerTestProject)
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
 	parent := issues.FileIn(t, apitest.BrokerTestProject, "Parent reopened by the controller", "in_progress", "")
 	child := issues.FileIn(t, apitest.BrokerTestProject, "Child reopened by the controller", "done", parent)
@@ -47,7 +48,7 @@ func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {
 
 func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 	t.Parallel()
-	rig, agent := newRuleControllerRig(t)
+	rig, agent := newRuleControllerRig(t, apitest.BrokerTestProject)
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
 	parent := issues.FileIn(t, apitest.BrokerTestProject, "Open parent", "in_progress", "")
 	child := issues.FileIn(t, apitest.BrokerTestProject, "Closed child of a replaced controller", "done", parent)
@@ -81,19 +82,37 @@ func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 
 const ruleControllerToken = "the-project-controller"
 
-func newRuleControllerRig(t *testing.T) (*testserver.BrokerTokenRig, *testserver.BrokerCaller) {
+func newRuleControllerRig(t *testing.T, project string) (*testserver.BrokerTokenRig, *testserver.BrokerCaller) {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject}, DocumentClock: clocktest.Held()})
-	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{project}, DocumentClock: clocktest.Held()})
+	apitest.CreateTestProject(t, rig.Handler, project)
 	agent := testserver.NewBrokerCaller(t)
 	controller := apitest.LiveNamedToken(agent.Jkt)
+	controller.Projects = []string{project}
 	rig.Broker.Says(ruleControllerToken, controller)
-	rig.Broker.Says("publish-controller", testserver.LiveDaemonToken(agent.Jkt))
-	published := rig.Serve(agent.Presenting(t, http.MethodPut, apitest.ControllerAPIPath(apitest.BrokerTestProject), "publish-controller", map[string]any{
+	rig.Broker.Says("publish-controller", testserver.LiveDaemonTokenOf(agent.Jkt, project))
+	published := rig.Serve(agent.Presenting(t, http.MethodPut, apitest.ControllerAPIPath(project), "publish-controller", map[string]any{
 		"session": controller.Session, "revision": 1,
 	}))
 	apitest.RequireTaken(t, "publish controller", published, http.StatusOK)
 	return rig, agent
+}
+
+// TestTheProjectControllerIsRefusedEachBreachOfTheRule: with the rule on, the project's controller
+// is refused, as a person is, each write that would leave a closed issue over an open one: the
+// close of a parent over its open children, in its own project or in an unlisted one, a create
+// under a done parent, and the move of an open issue under a done parent. Each 409 names the
+// issues that hold the rule.
+func TestTheProjectControllerIsRefusedEachBreachOfTheRule(t *testing.T) {
+	t.Parallel()
+	rig, agent := newRuleControllerRig(t, apitest.RuleProject)
+	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
+	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
+	asController := func(t *testing.T, write apitest.RuleWrite) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(agent.Presenting(t, write.Method, write.Path, ruleControllerToken, write.Body))
+	}
+	requireRuleRefusalsBy(t, issues, asController, slices.Concat(parentDoneBreaches, reparentAndCreateBreaches))
 }
 
 func requireReopenedRuleParent(t *testing.T, rig testserver.RuleRig, parent string) {

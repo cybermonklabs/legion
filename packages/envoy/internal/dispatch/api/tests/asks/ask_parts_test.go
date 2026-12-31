@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -130,7 +131,7 @@ func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey stri
 	}
 	payload, err := json.Marshal(map[string]any{
 		"id":        ask.ID,
-		"previous":  model.NewAskEditPrevious(ask),
+		"previous":  asks.Ask(ask).Previous(),
 		"edited_by": model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 	})
 	if err != nil {

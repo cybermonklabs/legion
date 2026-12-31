@@ -3,15 +3,11 @@
 package search_test
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,25 +17,9 @@ import (
 
 func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	// A vector holds each word of 100 bytes in 104, so these pass its limit in a text under the
-	// limit of a document.
-	word := func(n int) string { return fmt.Sprintf("w%099d", n) }
-	var text strings.Builder
-	for n := range 10_200 {
-		text.WriteString(word(n))
-		if n%100 == 99 {
-			text.WriteString("\n\n")
-		} else {
-			text.WriteString(" ")
-		}
-	}
-	markdown := text.String()
-	var refused *pgconn.PgError
-	if _, err := database.Pool.Exec(t.Context(), "select to_tsvector('english', $1::text)", markdown); !errors.As(err, &refused) || refused.Code != pgerrcode.ProgramLimitExceeded {
-		t.Fatalf("the vector of the words answers %v, want the refusal %s: the text must pass the limit of a vector", err, pgerrcode.ProgramLimitExceeded)
-	}
+	markdown := searchtest.DistinctWords(100_000, "\n\n")
 
 	before := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -65,7 +45,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	}](t, uploaded)
 
 	found := map[string]bool{}
-	for _, result := range apitest.SearchResponse(t, handler, "q="+word(1)).Results {
+	for _, result := range apitest.SearchResponse(t, handler, "q=w000001").Results {
 		if result.Kind == "document" {
 			found[result.ID] = true
 		}

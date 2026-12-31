@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,
@@ -1244,6 +1245,21 @@ test("f steps through a row's chips, links and then the controls no key presses"
     await user.keyboard("{Enter}");
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(reference));
     expect(await stop()).toBe("The spec block");
+
+    const change = [...container.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === CONTROL_LABELS.change_answer
+    );
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop()).toBe(" CORE-7");
+    expect(await stop(), "f stopped on a refused control").toBe(CONTROL_LABELS.copy_reference);
+    change?.removeAttribute("aria-disabled");
+    expect(await stop()).toBe("The spec block");
+    await stop();
+    expect(await stop()).toBe(CONTROL_LABELS.change_answer);
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop(), "f lost the place of the control it stood on").toBe(
+      CONTROL_LABELS.copy_reference
+    );
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
     summary.mockRestore();
@@ -2666,6 +2682,9 @@ test("a later act that takes the focus out of the outline ends the editing of a 
   await user.tab();
   expect(document.activeElement, "Tab from the row did not stop in its editor").toBe(editable);
   await user.tab();
+  expect(document.activeElement, "Tab alone left the row's editor").toBe(editable);
+  armListTabExit(editable);
+  await user.tab();
   expect(document.activeElement, "Tab did not leave the outline").toBe(control);
   await waitFor(() => expect(view.edited.at(-1), "the editing went on").toBeUndefined());
   expect(document.activeElement, "the focus left the control Tab moved it to").toBe(control);
@@ -2803,6 +2822,17 @@ function pressIn(editable: HTMLElement, key: string, modifiers: KeyboardEventIni
   return editable.dispatchEvent(
     new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...modifiers })
   );
+}
+
+async function leaveByTab(user: UserEvent, editable: HTMLElement, shift = false): Promise<void> {
+  pressIn(editable, "m", { ctrlKey: true });
+  await user.tab({ shift });
+}
+
+const WAY_OUT_LINE = "To leave the text, press Control+M, then Tab.";
+
+function wayOutLine(): string | null | undefined {
+  return document.querySelector(".proof-tab-stays")?.textContent;
 }
 
 interface LiveBlock {
@@ -3479,6 +3509,9 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
       pressIn(editable, key, modifiers);
     });
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
+    if (key === "Tab") {
+      expect(wayOutLine(), `${name} did not name the way out`).toBe(WAY_OUT_LINE);
+    }
   }
 });
 
@@ -3595,7 +3628,7 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-test("Tab from the row's editor goes past a control another block draws to the first tab stop after its box, and ends the editing", async () => {
+test("Tab alone stays in the row's editor, and after Control+M it goes past a control another block draws to the first tab stop after its box, and ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, [
@@ -3609,6 +3642,9 @@ test("Tab from the row's editor goes past a control another block draws to the f
   if (row === null) throw new Error("the statement's row does not hold the editor");
   const before = blocksOf(view);
   await user.tab();
+  expect(document.activeElement === editable, "Tab alone left the row's editor").toBe(true);
+  expect(wayOutLine(), "Tab alone did not name the way out").toBe(WAY_OUT_LINE);
+  await leaveByTab(user, editable);
   expect(document.activeElement === link, "Tab stopped on the link the next block draws").toBe(
     false
   );
@@ -3622,7 +3658,7 @@ test("Tab from the row's editor goes past a control another block draws to the f
   );
 });
 
-test("Shift+Tab from the row's editor goes to the row past a control another block draws, and ends the editing", async () => {
+test("Shift+Tab alone stays in the row's editor, and after Control+M it goes to the row past a control another block draws, and ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user);
@@ -3639,6 +3675,8 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
   box.prepend(aside);
   const before = blocksOf(view);
   await user.tab({ shift: true });
+  expect(document.activeElement === editable, "Shift+Tab alone left the row's editor").toBe(true);
+  await leaveByTab(user, editable, true);
   expect(
     document.activeElement === above,
     "Shift+Tab stopped on the references button of the block above"
@@ -3661,7 +3699,7 @@ test.each([
   ["isComposing", COMPOSING],
   ["keyCode 229", KEY_CODE_229],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a Tab that the editor lets go ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
@@ -3683,10 +3721,13 @@ test.each([
     });
     expect(
       document.activeElement === outside.control,
-      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+      "a Tab that the editor let go did not leave the row for the first tab stop after its box"
     ).toBe(true);
     await waitFor(() =>
-      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
+      expect(
+        view.edited.at(-1),
+        "a Tab that the editor let go did not end the editing"
+      ).toBeUndefined()
     );
   }
 );
@@ -3702,7 +3743,7 @@ test("Tab from the row's editor stops at a link the node's own block draws, and 
   const outside = controlOutside();
   const row = editable.closest<HTMLElement>("[data-node-row]");
   if (row === null) throw new Error("the statement's row does not hold the editor");
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(
     document.activeElement === linkOf(editable, "r1"),
     "Tab did not stop at the link the node's block draws"
@@ -3748,6 +3789,7 @@ test("Tab from the row's editor stops at each control of the action bar its sele
       ).toBe("flex"),
     { timeout: 2_000 }
   );
+  pressIn(editable, "m", { ctrlKey: true });
   for (const name of ["Comment", "Suggest", "Ask"]) {
     await user.tab();
     const focused = document.activeElement;
@@ -3798,7 +3840,7 @@ test("Tab from the row's editor stops at the references button of the node's own
     return active?.getAttribute("data-block-references") ?? "elsewhere";
   };
 
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(focused(), "Tab did not stop at the node's block's references button").toBe("r1");
   await nextFrame();
   expect(
@@ -3810,7 +3852,7 @@ test("Tab from the row's editor stops at the references button of the node's own
     focused(),
     "Shift+Tab from the node's references button did not go back to the editable"
   ).toBe("the editable");
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(focused(), "Tab did not stop at the node's block's references button again").toBe("r1");
   await user.tab();
   expect(
@@ -4084,11 +4126,15 @@ test("no key edits the document while the node's block of the row's editor is no
     ["l", { metaKey: true }, false],
     ["F5", {}, false],
     ["Shift", {}, false],
-    ["Tab", {}, false],
+    ["Tab", {}, true],
+    ["Tab", { shiftKey: true }, true],
   ] as const) {
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(!pressIn(editable, key, modifiers), `${name} refused: ${!refused}`).toBe(refused);
   }
+  const control = document.createElement("button");
+  editable.append(control);
+  expect(pressIn(control, "Tab"), "a control inside the editor keeps its own Tab").toBe(true);
 });
 
 test("the caret goes into the row's editor only once the editor holds its edits to the node's block", async () => {
@@ -4347,7 +4393,7 @@ for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],
 ] as const) {
-  test(`${name} in the row's editor before its hold is on moves no list item, and is left to the browser`, async () => {
+  test(`${name} in the row's editor before its hold is on moves no list item and stays, and Control+M lets it go`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
     const held = Promise.withResolvers<nodeCaret.EditsHold>();
@@ -4392,9 +4438,10 @@ for (const [name, modifiers] of [
         "the editor's own caret is not in the sublist's second item"
       ).toBe("The second item above the statement.");
       const before = blocksOf(view);
-      const leftToBrowser = pressIn(editable, "Tab", modifiers);
+      expect(pressIn(editable, "Tab", modifiers), `${name} was left to the browser`).toBe(false);
+      pressIn(editable, "m", { ctrlKey: true });
+      expect(pressIn(editable, "Tab", modifiers), `${name} after Control+M was kept`).toBe(true);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
-      expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
     } finally {
       load.mockRestore();
     }
@@ -6056,6 +6103,157 @@ test("the open question the page opens on is held on screen as the page grows, u
     scrolled.mockRestore();
   }
 });
+
+for (const { from, key, to } of [
+  { from: "comment-1", key: "j", to: "ask-other" },
+  { from: "ask-other", key: "k", to: "comment-1" },
+  { from: "comment-1", key: "{End}", to: "ask-other" },
+  { from: "ask-other", key: "{End}", to: "ask-other" },
+  { from: "comment-1", key: "q", to: "ask-other" },
+]) {
+  test(`the row ${key} moves to from ${from} is held on screen as the page grows, until the reader acts`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      if (from !== "comment-1") await user.keyboard("j");
+      await waitFor(() => expect(focusedRow(container)).toBe(from));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe(to));
+      const [row] = rowsFor(container, to);
+      if (row === undefined) throw new Error(`the tree draws no row for ${to}`);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `the row ${key} moved to was pushed off screen`).toHaveBeenCalledWith(
+        0,
+        436
+      );
+
+      await act(async () => window.dispatchEvent(new Event("wheel")));
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page took back a scroll of the reader's").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const key of ["j", "q"]) {
+  test(`the hold of the row ${key} moves to ends at a scroll that leaves no part of the row on screen, and at no other scroll`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    let bodyHeight = 2000;
+    const bodyBox = spyOn(document.body, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 1440, bodyHeight)
+    );
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe("ask-other"));
+      const [row] = rowsFor(container, "ask-other");
+      if (row === undefined) throw new Error("the tree draws no row for ask-other");
+      const stands = spyOn(row, "getBoundingClientRect");
+      const scrollTakesTheRowTo = async (top: number) => {
+        stands.mockReturnValue(new DOMRect(0, top, 600, 28));
+        await act(async () => window.dispatchEvent(new Event("scroll")));
+      };
+      const bodyGrows = async () => {
+        scrolled.mockClear();
+        await sizes.resized(document.body);
+      };
+
+      await scrollTakesTheRowTo(window.innerHeight - 10);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll that left part of the row on screen ended the hold"
+      ).toHaveBeenCalledWith(0, 26);
+
+      bodyHeight += 0.25;
+      await scrollTakesTheRowTo(window.innerHeight + 400);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll event between the growth of the rows above and the page's answer to it ended the hold"
+      ).toHaveBeenCalledWith(0, 436);
+
+      await scrollTakesTheRowTo(-400);
+      bodyHeight += 100;
+      await bodyGrows();
+      expect(scrolled, "the page took back a scroll no key or press made").not.toHaveBeenCalled();
+    } finally {
+      bodyBox.mockRestore();
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const branch of [false, true]) {
+  test(`a request from elsewhere on the page ${branch ? "for a branch" : "for a row"} focuses its row and holds it nowhere as the page grows`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const page = renderPageTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "comment-2", text: "The second words.", type: "comment" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      const { container } = page.view;
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard("{Shift}");
+      await page.ask("comment-2", branch);
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
+      const [row] = rowsFor(container, "comment-2");
+      if (row === undefined) throw new Error("the tree draws no row for comment-2");
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page scrolled to a row no key moved to").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
 
 async function framesPass(count = 3): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {
@@ -8535,8 +8733,6 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
-  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
-  // with no Legion task.
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
       Response.json({ issue: params.key, tasks: [] })

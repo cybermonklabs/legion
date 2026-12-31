@@ -93,14 +93,49 @@ func ScanCloseRecord(row pgx.Row) (IssueCloseRecord, error) {
 	return record, err
 }
 
-func readCloseRecord(ctx context.Context, q Queryer, issue, requestID string) (IssueCloseRecord, bool, error) {
+func legacyCloseDeliveryReason(reason string) string {
+	beforeWait, afterWait, waited := strings.Cut(reason, CloseProtectedMergeWait)
+	if !waited {
+		return reason
+	}
+	base, links, _ := strings.Cut(beforeWait, ". ")
+	hidden := map[string]struct{}{}
+	for link := range strings.SplitSeq(strings.TrimSuffix(links, "."), ". ") {
+		if _, pull, joined := strings.Cut(link, " merged through "); joined {
+			hidden[pull] = struct{}{}
+		}
+	}
+	return base + "." + CloseJoinWait(len(hidden)) + afterWait
+}
+
+func ReaderCloseRecord(record IssueCloseRecord, sees func(string) bool) IssueCloseRecord {
+	if record.Code == nil {
+		return record
+	}
+	switch *record.Code {
+	case apicode.CloseChildOpen.Name():
+		record.Reason, _ = CloseChildReason(record.Issue, record.ReasonDetails, sees)
+	case apicode.CloseDeliveryMissing.Name():
+		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
+			record.Reason = record.ReasonDetails[0].Delivery.Render(sees)
+		} else {
+			record.Reason = legacyCloseDeliveryReason(record.Reason)
+		}
+	}
+	return record
+}
+
+func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool, error) {
 	record, err := ScanCloseRecord(q.QueryRow(ctx, `select `+CloseRecordColumns+` from issue_close_requests
-		where issue_key = $1 and request_id = $2`, issue, requestID))
+		where issue_key = $1 and request_id = $2`, issue, c.requestID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IssueCloseRecord{}, false, nil
 	}
 	if err != nil {
-		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", requestID, issue, err)
+		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", c.requestID, issue, err)
+	}
+	if c.byToken {
+		record = ReaderCloseRecord(record, c.sees)
 	}
 	return record, true, nil
 }
@@ -123,6 +158,7 @@ type issueCloseRequest struct {
 	cancelled  bool
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	sees       func(project string) bool
+	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
 }
 
@@ -150,7 +186,7 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
 	read *verifiedCloseCheckRead, writer IssueWriter,
 ) (bool, error) {
-	held, found, err := readCloseRecord(ctx, tx, before.Key, c.requestID)
+	held, found, err := c.readHeld(ctx, tx, before.Key)
 	if err != nil {
 		return false, err
 	}
@@ -640,6 +676,7 @@ type verifiedCloseCheckRead struct {
 	inputs       closeCheckInputs
 	comparisons  closeCheckComparisons
 	exactCommits map[[3]string]delivery.BranchAnswer
+	confirmed    map[[3]string]bool
 	checks       []displaymodel.CheckBlock
 }
 
@@ -659,11 +696,12 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return read, nil
 	}
+	var projection *IssueStateVerification
 	var checks []displaymodel.CheckBlock
 	if inputs.approvedVersion != 0 {
 		checks, err = ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
-	} else {
-		checks, err = LiveCheckBlocks(ctx, pool, s.Deps.Docs, artifact.ID, nil)
+	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
+		checks, err = projectedCheckBlocks(ctx, pool, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {
 		return read, err
@@ -701,6 +739,10 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
+	reader.shareGitHubFacts(ctx)
+	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+		return nil, err
+	}
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.DeriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {
@@ -713,7 +755,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	read.checks = checks
 	read.comparisons = closeCheckComparisonsOf(reader, checks)
-	read.exactCommits = reader.exactCommits
+	read.exactCommits, read.confirmed = reader.exactCommits, reader.exactConfirmed
 	return read, nil
 }
 
@@ -728,6 +770,9 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	for key, before := range read.exactCommits {
+		if read.confirmed[key] {
+			continue
+		}
 		after := delivery.BranchUnknown
 		if contains, err := s.ExactResultCommitOnBranch(ctx, key[0], key[1], key[2]); err == nil {
 			after = delivery.BranchDoesNotCarry
@@ -738,23 +783,24 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 		if after != before {
 			return ErrStaleCloseChecks
 		}
+		read.confirmed[key] = true
 	}
 	return nil
 }
 
 type closeDeployRead struct {
-	before   []displaymodel.Deploy
+	before   []model.Deploy
 	programs []string
 	implicit bool
 }
 
 type closeDeployReads map[string]closeDeployRead
 
-func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+func (read closeDeployRead) selectPrograms(rows []model.Deploy) []model.Deploy {
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+	return slices.DeleteFunc(rows, func(deploy model.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
@@ -844,7 +890,7 @@ func (reads closeDeployReads) confirm(ctx context.Context, q Queryer) error {
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b model.Deploy) bool {
 			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
 		}) {
 			return ErrStaleCloseChecks

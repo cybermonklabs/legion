@@ -49,7 +49,7 @@ if [[ ,$selected_hosts, == *,claude,* ]]; then
   for file in claude-code/package.json claude-code/package-lock.json claude-envoy/dist/build-commit; do
     docker run --rm --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
   done
-  [ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = 2.1.311 ] || refuse 'the candidate worker does not pin Claude Code 2.1.311'
+  [ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = "$(<"$root/.claude-code-pin")" ] || refuse 'the Claude Code that the candidate worker pins differs from .claude-code-pin'
   [ "$(cat "$evidence/images/claude-envoy-dist-build-commit")" = "$head" ] || refuse 'the Claude plugin was built from another commit'
 fi
 if [[ ,$selected_hosts, == *,pi,* ]]; then

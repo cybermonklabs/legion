@@ -53,6 +53,11 @@ func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
 	return bustest.Answered(t, options...)
 }
 
+func Held(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.Held(t, options...)
+}
+
 func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOption {
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)
@@ -74,6 +79,10 @@ func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	return bustest.Fixture(conn)
+}
+
+func Provision(conn *natsgo.Conn, replicas int) error {
+	return bustest.Provision(conn, replicas)
 }
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...ConnectOption) {

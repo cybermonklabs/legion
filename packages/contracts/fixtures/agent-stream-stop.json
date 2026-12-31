@@ -43,6 +43,44 @@
       }
     },
     {
+      "name": "known idle and not stoppable",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 5,
+        "running": false,
+        "idle": true,
+        "stoppable": false,
+        "reason": "The session does not support stopping turns."
+      }
+    },
+    {
+      "name": "running and known idle",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": true,
+        "turnId": "turn-1",
+        "idle": true,
+        "stoppable": true
+      }
+    },
+    {
+      "name": "an idle flag that is not true",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "idle": false,
+        "stoppable": true
+      }
+    },
+    {
       "name": "turn id and reason at the Unicode limit",
       "valid": true,
       "value": {

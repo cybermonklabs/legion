@@ -43,6 +43,7 @@ go_test(
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",
+        "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
@@ -70,6 +71,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
@@ -94,4 +96,10 @@ exports_files(
 exports_files(
     ["testdata/bind-statements.txt"],
     visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/payload_shapes.tsv"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )

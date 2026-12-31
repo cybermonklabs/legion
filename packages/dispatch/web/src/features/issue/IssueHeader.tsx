@@ -22,7 +22,8 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -32,14 +33,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  pageWaitingChip,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
   calloutWarningBg,
@@ -56,8 +50,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { referencesQuery } from "../refs/reference-target";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
@@ -68,7 +62,13 @@ import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
-import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
+import {
+  HeaderDetails,
+  HeaderDetailsPanel,
+  HeaderDetailsRow,
+  HeaderDetailsRows,
+  HeaderDetailsToggle,
+} from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
@@ -192,6 +192,7 @@ export function IssueHeader({
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const labelsMutation = useKeyedWrite({
     label: () => `Labels of ${issue.key}`,
     target: () => `issue:${issue.key}`,
@@ -327,8 +328,7 @@ export function IssueHeader({
       : null;
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
+  const referencesListed = useReferencedByMargin(issueReference, "header");
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -339,127 +339,6 @@ export function IssueHeader({
     if (routeEditing) cancelRouteEdit();
     if (parentEditing) cancelParentEdit();
   };
-  const detailsRows: HeaderDetailsRow[] = [
-    {
-      id: "advances",
-      label: "Advances",
-      value: <IssuePriorityLine disabled={isClosed} issue={issue} />,
-    },
-    ...(issue.created_by == null
-      ? []
-      : [
-          {
-            id: "opened-by",
-            label: "Opened by",
-            value: (
-              <span title={agentText.label(issue.created_by)}>
-                <AgentName actor={issue.created_by} inline />
-              </span>
-            ),
-          },
-        ]),
-    {
-      id: "route",
-      label: "Message route",
-      value: (
-        <IssueRouteDetails
-          drafts={drafts}
-          editing={routeEditing}
-          isClosed={isClosed}
-          onCancel={cancelRouteEdit}
-          onEditingChange={setRouteEditing}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "subscribers",
-      label: "Subscribers",
-      value: (
-        <Button
-          aria-expanded={subscribersOpen}
-          aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          onClick={() => setSubscribersOpen((open) => !open)}
-        >
-          {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
-        </Button>
-      ),
-    },
-    {
-      id: "referenced-by",
-      label: "Referenced by",
-      value: (
-        <Button
-          aria-controls={referencesPanelId}
-          aria-expanded={referencesOpen}
-          onClick={() => setReferencesOpen((open) => !open)}
-        >
-          {referencesListed === undefined ? "Referenced by" : `Referenced by (${referencesListed})`}
-        </Button>
-      ),
-    },
-    {
-      id: "parent",
-      label: "Parent",
-      value: (
-        <IssueParentDetails
-          drafts={drafts}
-          editing={parentEditing}
-          isClosed={isClosed}
-          onCancel={cancelParentEdit}
-          onEditingChange={setParentEditing}
-          parent={issue.parent}
-          project={issue.project}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "repository",
-      label: "Repository",
-      value: (
-        <RepoControl
-          disabled={isClosed || updateIssue.isPending}
-          issueKey={issue.key}
-          project={issue.project}
-          repo={issue.repo}
-          resolvedRepo={issue.resolved_repo}
-        />
-      ),
-    },
-    {
-      id: "due-date",
-      label: "Due date",
-      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
-    },
-    {
-      id: "components",
-      label: "Components",
-      value: <IssueComponentsLine issue={issue} />,
-    },
-    ...[
-      { id: "pull-requests", label: "Pull requests", links: pullRequests },
-      { id: "links", label: "Links", links: otherLinks },
-    ]
-      .filter((row) => row.links.length > 0)
-      .map((row) => ({
-        id: row.id,
-        label: row.label,
-        value: (
-          <CappedGroup
-            className="flex min-w-0 flex-col items-start gap-1"
-            label={row.label.toLowerCase()}
-            name={row.id}
-          >
-            {row.links.map((link) => (
-              <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                <GitHubLink link={link} />
-              </span>
-            ))}
-          </CappedGroup>
-        ),
-      })),
-  ];
 
   return (
     <header
@@ -506,34 +385,34 @@ export function IssueHeader({
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (
-              <input
-                aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-                aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-                disabled={isClosed}
-                maxLength={ISSUE_TITLE_MAX}
-                onBlur={saveTitle}
-                onChange={(event) => drafts.writeTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Escape") {
-                    drafts.discardTitle();
-                    setEditingTitle(false);
-                    return;
-                  }
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    returningTitleFocus.current = true;
-                    saveTitle();
-                  }
-                }}
-                ref={focusOnMount}
-                value={drafts.title}
-              />
+              <div className="min-w-0 flex-1">
+                <HeadingEditor
+                  aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+                  disabled={isClosed}
+                  label="Issue title"
+                  maxLength={ISSUE_TITLE_MAX}
+                  onBlur={saveTitle}
+                  onKeyDown={(event) => {
+                    if (inputMethodKey(event)) return;
+                    if (event.key === "Escape") {
+                      drafts.discardTitle();
+                      setEditingTitle(false);
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      returningTitleFocus.current = true;
+                      saveTitle();
+                    }
+                  }}
+                  onWrite={drafts.writeTitle}
+                  value={drafts.title}
+                />
+              </div>
             ) : (
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={headingBox}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
@@ -679,58 +558,148 @@ export function IssueHeader({
           </div>
         </div>
       </div>
-      <HeaderDetails
-        after={
-          <>
-            {subscribersOpen ? (
-              <SubscribedAgents
-                onUnsubscribe={unsubscribe.mutate}
-                ownerLabel={issue.key}
-                subscribers={subscriberList}
-                unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
-              />
-            ) : null}
-            {referencesOpen ? (
-              <ReferencedBy
-                className="mt-3"
-                reference={issueReference}
-                toggle={{ id: referencesPanelId }}
-              />
-            ) : null}
-          </>
-        }
-        leading={
+      <HeaderDetails onClose={discardUnsavedDetailsEdits}>
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
-              disabled={isClosed}
+              disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
+              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
+              removeOnly={removeLabelsOnly}
               saving={labelsMutation.isPending}
             />
           </div>
-        }
-        onClose={discardUnsavedDetailsEdits}
-        trailing={
-          isClosed ? null : (
-            <div className={headerGroup} data-testid="issue-actions">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {isClosed ? null : (
+              <div className={headerGroup} data-testid="issue-actions">
+                <Button
+                  aria-label="Close issue"
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    requestStatus("done");
+                  }}
+                  pending={statusBusy}
+                  variant="ghost"
+                >
+                  {pendingStatus === "done" ? "Closing…" : smViewport ? "Close issue" : "Close"}
+                </Button>
+              </div>
+            )}
+            <HeaderDetailsToggle />
+          </div>
+        </div>
+        <HeaderDetailsPanel>
+          <HeaderDetailsRows>
+            <HeaderDetailsRow id="advances" label="Advances">
+              <IssuePriorityLine disabled={isClosed} issue={issue} />
+            </HeaderDetailsRow>
+            {issue.created_by == null ? null : (
+              <HeaderDetailsRow id="opened-by" label="Opened by">
+                <span title={agentText.label(issue.created_by)}>
+                  <AgentName actor={issue.created_by} inline />
+                </span>
+              </HeaderDetailsRow>
+            )}
+            <HeaderDetailsRow id="route" label="Message route">
+              <IssueRouteDetails
+                drafts={drafts}
+                editing={routeEditing}
+                isClosed={isClosed}
+                onCancel={cancelRouteEdit}
+                onEditingChange={setRouteEditing}
+                saving={updateIssue.isPending}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="subscribers" label="Subscribers">
               <Button
-                aria-label="Close issue"
-                onClick={(event) => {
-                  armHeldClick(event);
-                  requestStatus("done");
-                }}
-                pending={statusBusy}
-                variant="ghost"
+                aria-expanded={subscribersOpen}
+                aria-label={
+                  subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"
+                }
+                onClick={() => setSubscribersOpen((open) => !open)}
               >
-                {pendingStatus === "done" ? "Closing…" : smViewport ? "Close issue" : "Close"}
+                {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
               </Button>
-            </div>
-          )
-        }
-        rows={detailsRows}
-      />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="referenced-by" label="Referenced by">
+              <Button
+                aria-controls={referencesPanelId}
+                aria-expanded={referencesOpen}
+                onClick={() => setReferencesOpen((open) => !open)}
+              >
+                {referencesListed === undefined
+                  ? "Referenced by"
+                  : `Referenced by (${referencesListed})`}
+              </Button>
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="parent" label="Parent">
+              <IssueParentDetails
+                drafts={drafts}
+                editing={parentEditing}
+                isClosed={isClosed}
+                onCancel={cancelParentEdit}
+                onEditingChange={setParentEditing}
+                parent={issue.parent}
+                project={issue.project}
+                saving={updateIssue.isPending}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="repository" label="Repository">
+              <RepoControl
+                disabled={isClosed || updateIssue.isPending}
+                issueKey={issue.key}
+                project={issue.project}
+                repo={issue.repo}
+                resolvedRepo={issue.resolved_repo}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="due-date" label="Due date">
+              <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="components" label="Components">
+              <IssueComponentsLine issue={issue} />
+            </HeaderDetailsRow>
+            {[
+              { id: "pull-requests", label: "Pull requests", links: pullRequests },
+              { id: "links", label: "Links", links: otherLinks },
+            ]
+              .filter((row) => row.links.length > 0)
+              .map((row) => (
+                <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
+                  <CappedGroup
+                    className="flex min-w-0 flex-col items-start gap-1"
+                    label={row.label.toLowerCase()}
+                    name={row.id}
+                  >
+                    {row.links.map((link) => (
+                      <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                        <GitHubLink link={link} />
+                      </span>
+                    ))}
+                  </CappedGroup>
+                </HeaderDetailsRow>
+              ))}
+          </HeaderDetailsRows>
+          {subscribersOpen ? (
+            <SubscribedAgents
+              onUnsubscribe={unsubscribe.mutate}
+              ownerLabel={issue.key}
+              subscribers={subscriberList}
+              unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
+            />
+          ) : null}
+          {referencesOpen ? (
+            <IssueReferencedBy
+              className="mt-3"
+              reference={issueReference}
+              toggle={{ id: referencesPanelId }}
+            />
+          ) : null}
+        </HeaderDetailsPanel>
+      </HeaderDetails>
       {drafts.titleError === null ? null : (
         <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">
           {drafts.titleError}

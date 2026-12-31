@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type deliveryFreshnessRow struct {
@@ -17,25 +16,26 @@ type deliveryFreshnessRow struct {
 	LastError       *string    `json:"last_error"`
 }
 
-const deliveryFreshnessErrorLength = 1000
-
-func freshnessError(lastError *string) *string {
-	if lastError == nil {
-		return nil
-	}
-	cut := text.HeadRunes(*lastError, deliveryFreshnessErrorLength)
-	if cut == *lastError {
-		return lastError
-	}
-	return &cut
-}
-
-func (h *DeliveryHub) applyFreshness(g *hubGeneration, payload string) {
+func (heard *hubHeard) hearFreshness(payload string) {
 	var row deliveryFreshnessRow
 	if err := json.Unmarshal([]byte(payload), &row); err != nil {
 		slog.Warn("dispatch: delivery live hub could not read a freshness notification", "error", err)
 		return
 	}
+	if row.LastError != nil {
+		heard.errorFreeRow, heard.freshnessRow = nil, true
+		return
+	}
+	heard.errorFreeRow, heard.freshnessRow = &row, false
+}
+
+func (b *hubInbox) holdsErrorFreeRow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.heard.errorFreeRow != nil
+}
+
+func (h *DeliveryHub) applyFreshness(g *hubGeneration, row deliveryFreshnessRow) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -43,29 +43,20 @@ func (h *DeliveryHub) applyFreshness(g *hubGeneration, payload string) {
 }
 
 func (h *DeliveryHub) readFreshness(g *hubGeneration) {
-	h.mu.Lock()
-	heard := g.heard
-	h.mu.Unlock()
 	settings, err := delivery.GetSettings(g.readContext(), h.Server.Deps.Store.Pool)
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return
 	}
 	if err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
-			time.AfterFunc(time.Second, func() { Signal(g.wakeFreshness) })
-		}
+		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, func(heard *hubHeard) { heard.freshnessRow = true })
 		return
 	}
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if g.heard != heard {
+	if g.inbox.holdsErrorFreeRow() {
 		return
 	}
-	h.hearFreshnessLocked(g, deliveryFreshnessRow{
-		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
-	}, now)
+	h.applyFreshness(g, deliveryFreshnessRow{
+		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
+	})
 }
 
 func (h *DeliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
@@ -80,7 +71,7 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	if last := g.fresh.lastReconcileAt; last != nil && now.Sub(*last) > deliveryStaleAfter {
 		stale = append(stale, deliveryReconciledSources...)
 	}
-	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
+	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable.count}
 }
 
 func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time) {

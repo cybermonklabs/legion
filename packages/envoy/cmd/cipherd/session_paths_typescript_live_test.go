@@ -203,9 +203,31 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	control.end(t)
 }
 
+func TestATypeScriptHostThatIsRestartedWithAnotherListIsInWithinTwentySeconds(t *testing.T) {
+	t.Parallel()
+	s := newListsStand(t)
+	p := s.session(t, "ses_host_restarted")
+	p.admittedOn(t, s.brokers[0], "native").Close()
+	over := s.listIsOver(t, p.name)
+	host := p.startHost(t, s.brokers[1], false)
+	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
+	refused, _ := host.await(t, "the hub to refuse the host's first try", func(events []pathHostEvent) int {
+		return slices.IndexFunc(events, func(e pathHostEvent) bool { return e.Event == "refused" && e.Problem == "another_list" })
+	})
+	first := time.Now()
+	host.admittedOn(t, "native", refused)
+	in := time.Now()
+	t.Logf("the host is in %s after its first try", in.Sub(first).Round(time.Millisecond))
+	if took := in.Sub(first); took > otherListIsInWithin || !in.Before(over) {
+		t.Errorf("the host was in %s after its first try, and the first list is over at %s; want it in within %s and before that", took, over, otherListIsInWithin)
+	}
+	s.requireNothingCut(t)
+	host.end(t)
+}
+
 func TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
 	t.Parallel()
-	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 3, 1, 1
+	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 4, 1, 1
 	s := newPathStandWithDeployedTimes(t)
 	s.startWithEntries(t, twoLists()...)
 	p, end := s.sessionWithAHeldList(t, "ses_host_that_waits")

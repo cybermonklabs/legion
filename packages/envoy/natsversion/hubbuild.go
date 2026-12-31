@@ -174,12 +174,19 @@ func (r HubRule) SetFor(service Service) bool {
 	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
 }
 
-// Invalid is why no release may carry r, or nil: a mark of a build Patched does not list, a second
-// mark of one build, or a mark with an empty or repeated member; a general value or a hold that
-// rests on no patched build, which would refuse every hub to the services it applies to; a hold of
-// a service that is none of the hub's; or a hold that names one of catch-up and fan-out without the
-// other, since the two release together.
+// Invalid is why no release may carry r, or nil: a minimum that is no NATS release, which would
+// refuse every hub but a listed patched build (Passes); a mark of a build Patched does not list, a
+// second mark of one build, or a mark with an empty or repeated member; a general value or a hold
+// that rests on no patched build, which would refuse every hub to the services it applies to; a
+// hold of a service that is none of the hub's; or a hold that names one of catch-up and fan-out
+// without the other, since the two release together.
 func (r HubRule) Invalid() error {
+	if r.Minimum != "" {
+		major, minor, patch, _, ok := Parse(r.Minimum)
+		if !ok || strings.TrimPrefix(r.Minimum, "v") != fmt.Sprintf("%d.%d.%d", major, minor, patch) {
+			return fmt.Errorf("the minimum %q is no NATS release, a major, minor and patch version such as 2.15.5", r.Minimum)
+		}
+	}
 	for i, mark := range r.Marks {
 		if !slices.Contains(r.Patched, mark.Build) {
 			return fmt.Errorf("mark names an unlisted patched build %+v", mark.Build)

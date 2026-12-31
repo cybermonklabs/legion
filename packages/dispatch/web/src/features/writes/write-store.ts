@@ -189,15 +189,6 @@ function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   return kept;
 }
 
-function attemptAfterReload(
-  kind: AnyKind | undefined,
-  detail: unknown,
-  request: WriteRequest | null
-): Attempt<unknown> | undefined {
-  if (kind?.resume !== undefined) return kind.resume(detail, request);
-  return request === null ? undefined : (bounds) => api.send(request, bounds);
-}
-
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -471,6 +462,11 @@ export class Writes {
 
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
+
+  requestUnderKey(id: number, key: string): WriteRequest | undefined {
+    const entry = this.#entries.get(id);
+    return entry?.write.key === key ? (entry.request ?? undefined) : undefined;
+  }
 
   readonly subscribe = (listener: () => void, picks?: readonly WritePick[]): (() => void) =>
     this.#groups.subscribe(listener, picks);
@@ -827,6 +823,7 @@ export class Writes {
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
+    this.#kept.forgetWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -848,7 +845,7 @@ export class Writes {
   dropLogin(login: string): void {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#dropWritesOf(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
@@ -936,7 +933,9 @@ export class Writes {
 
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
-    const attempt = attemptAfterReload(kind, detail, request);
+    let attempt: Attempt<unknown> | undefined;
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const refused =
       kept.state.status === "refused" &&
       kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
@@ -945,7 +944,11 @@ export class Writes {
     const out = refused === undefined;
     const checks = kind.checksOnTakeUp?.(detail) === true;
     const onItsOwn = checks || (out && resumesOnItsOwn(kept.pressedAt, now));
-    if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
+    if (
+      attempt === undefined ||
+      !this.#kept.holds(kept.key) ||
+      (kept.presentation === "quiet" && !onItsOwn)
+    ) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);
       return;
@@ -1272,8 +1275,7 @@ export class Writes {
       refusal.status === 409 &&
       refusal.code === DISPATCH_LOGIN_CHANGED
     ) {
-      const login = entry.write.login;
-      this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
+      this.#dropWritesOf(entry.write.login);
       void askSignInAgain(this.#client);
       return;
     }
@@ -1347,6 +1349,11 @@ export class Writes {
         this.#show(entry, { ...write, stored: false });
       }
     }
+  }
+
+  #dropWritesOf(login: string | undefined): void {
+    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#kept.forgetWritesOf((of) => of === login);
   }
 
   #drop(entries: readonly Entry[], ended?: Error): void {
@@ -1432,7 +1439,7 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    const stored = kept && attemptAfterReload(kind, write.detail, entry.request) !== undefined;
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =

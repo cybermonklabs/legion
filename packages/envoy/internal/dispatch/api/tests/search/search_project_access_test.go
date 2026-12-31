@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -211,7 +212,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			t.Errorf("%s with no viewer: got %v, want the unresolved-viewer error", test.name, err)
 		}
 	}
-	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, api.FixedRelatedViewerForTest(model.Viewer{})} {
+	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, search.FixedRelatedViewerForTest(model.Viewer{})} {
 		check, _ := api.ServerRunRelatedCheckForTest(f.Served, ctx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPEN", Text: apitest.ProjectAccessWord, Viewer: viewer}), time.Now())
 		if check.Outcome != core.RelatedNotMadeForTest || check.Missing != core.RelatedSearchFailedMissingForTest {
 			t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
@@ -337,7 +338,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 				var results []displaymodel.SearchResult
 				var total, reachable int
 				if route == "/api/v2/search-results" {
-					page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+					page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 					results, total, reachable = page.Items, page.Total, page.Reachable
 				} else {
 					page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -375,7 +376,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			var results []displaymodel.SearchResult
 			var total, reachable int
 			if route == "/api/v2/search-results" {
-				page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+				page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 				results, total, reachable = page.Items, page.Total, page.Reachable
 			} else {
 				page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -390,6 +391,25 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			}
 		}
 	})
+}
+
+func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
+	t.Parallel()
+	held := testserver.SeedProjectAccess(t, true)
+	embedder := api.ServerDepsForTest(held.Served).Embedder.(*apitest.FakeEmbedder)
+	target := "/api/v1/search/results?q=" + apitest.ProjectAccessWord + "&project=VAULT"
+	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", testserver.WithAsOf(t, target, held.Cut)}} {
+		for login, want := range map[string]int{"bob": 0, "alice": queryEmbeddingCalls} {
+			before := embedderCalls(embedder)
+			found := held.Search(t, at.target, login)
+			if made := embedderCalls(embedder) - before; made != want {
+				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
+			}
+			if (len(found.Hits) > 0) != (want > 0) || found.Degraded != "" {
+				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.Hits, found.Degraded)
+			}
+		}
+	}
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
@@ -429,7 +449,10 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
 		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
 		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
+		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word},
+		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
 		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true, restricted: true},
+		{name: "/api/v2/search-results the word, keywords only", target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
 		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
 		{name: "/api/v2/search-results within VAULT, a page of one", target: "/api/v2/search-results?q=" + word + "&project=VAULT&limit=1"},
 		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
@@ -460,8 +483,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	}
 	t.Run("reads", func(t *testing.T) {
 		for _, read := range reads {
+			// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
 			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
 				never := absent.Search(t, read.absentTarget, "bob")
 				readers := []string{"bob", "token"}
 				if read.restricted {
@@ -513,7 +536,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
 			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Project: project, Status: "triage",
-				Limit: api.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
+				Limit: search.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
 			statement := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 			if scoped {
 				statement = core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
@@ -841,7 +864,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	if err != nil {
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: api.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: search.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
 	arguments := testserver.PresentMeaningArguments(t, ctx, held.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(held.Served).Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}

@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -393,6 +395,69 @@ func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 	}
 }
 
+func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const embedded, pending = model.BlockEmbedded, model.BlockEmbeddingPending
+	windows := []struct {
+		suffix                 string
+		covers                 []string
+		stored, vector, queued string
+		queuedCovers           []string
+	}{
+		{suffix: "stored", covers: []string{"stored"}, stored: "Stored", vector: "Stored"},
+		{suffix: "unsettled", covers: []string{"unsettled"}, stored: "Unsettled", vector: "Unsettled", queued: "Unsettled"},
+		{suffix: "waiting", covers: []string{"waiting"}, stored: "Waits", vector: "Before it", queued: "Waits"},
+		{suffix: "shared-a", covers: []string{"shared"}, stored: "Shared", vector: "Shared"},
+		{suffix: "shared-b", covers: []string{"shared"}, stored: "Shared, edited", vector: "Shared too", queued: "Shared, edited"},
+		{suffix: "differs", covers: []string{"differs"}, stored: "Stored text", vector: "Stored text",
+			queued: "Queued text", queuedCovers: []string{"differs", "added"}},
+		{suffix: "first", queued: "A first text", queuedCovers: []string{"first"}},
+	}
+	for _, schema := range windowSchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			database := openWindowDatabase(t, schema.dropped)
+			var owner string
+			inTransaction(t, database, "write the windows of each state", func(tx pgx.Tx) error {
+				owner = createWindowOwners(t, tx, "STAT", "block-states")[0]
+				for _, w := range windows {
+					id := owner + "#" + w.suffix
+					if w.stored != "" {
+						execFixture(t, tx, "store the window "+w.suffix, `
+							insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
+							values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4, `+windowHash("$5::text")+`, 'test-model', `+storedVector+`)`,
+							DocumentWindowKind, id, w.stored, w.covers, w.vector)
+					}
+					if w.queued != "" {
+						covers := w.covers
+						if w.queuedCovers != nil {
+							covers = w.queuedCovers
+						}
+						execFixture(t, tx, "queue the window "+w.suffix, `
+							insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+							values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4)`, DocumentWindowKind, id, w.queued, covers)
+					}
+				}
+				return nil
+			})
+			want := map[string]string{"stored": embedded, "unsettled": embedded, "waiting": pending, "shared": pending}
+			if schema.dropped {
+				want["differs"], want["added"], want["first"] = pending, pending, pending
+			} else {
+				want["differs"] = embedded
+			}
+			got, err := BlockEmbeddingStates(ctx, database.Pool, DocumentWindowKind, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("the states of the blocks are %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -452,6 +517,32 @@ func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
 				return writeEachWindow(t, tx, "enqueue_each_window_probed", owners[3], windows)
 			}); n != want {
 				t.Errorf("the control, the write of each window, probed the kept triggers %d times, want %d", n, want)
+			}
+		})
+	}
+}
+
+func TestTheWindowWriteWritesAWindowNamedTwiceOnce(t *testing.T) {
+	t.Parallel()
+	windows := []itemblocks.Window{
+		{IDSuffix: "long/p1", Covers: []string{"long"}, Text: "The first piece."},
+		{IDSuffix: "other", Covers: []string{"other"}, Text: "Another block."},
+		{IDSuffix: "long/p1", Covers: []string{"long/p1"}, Text: "The block named as the piece."},
+	}
+	for _, schema := range windowSchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			database := openWindowDatabase(t, schema.dropped)
+			var owner string
+			inTransaction(t, database, "write a window named twice", func(tx pgx.Tx) error {
+				owner = createWindowOwners(t, tx, "TWIC", "named-twice")[0]
+				return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, testBlockState)
+			})
+			got := textRows(t, database, `
+				select split_part(id, '#', 2) || ': ' || text_snapshot from embedding_queue
+				where kind = $1 and split_part(id, '#', 1) = $2 order by id collate "C"`, DocumentWindowKind, owner)
+			if want := []string{"long/p1: The block named as the piece.", "other: Another block."}; !slices.Equal(got, want) {
+				t.Errorf("the queue holds %q, want each window once, with its last text: %q", got, want)
 			}
 		})
 	}

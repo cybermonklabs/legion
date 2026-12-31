@@ -100,18 +100,18 @@ func (s *server) judgeAskState(ctx context.Context, q core.Queryer, caller core.
 	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded a body of state %s, which no state of an ask is", step.Decoded.Members["state"])
 }
 
-func (s *server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, id string, own core.Owner) (model.Ask, error) {
+func (s *server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, id string, own core.Owner) (asks.Ask, error) {
 	if err := core.OpenOwnerRefusal(ctx, q, own, core.RefusedWhenClosed); err != nil {
-		return model.Ask{}, err
+		return asks.Ask{}, err
 	}
 	stored, err := asks.StoredUnchecked(ctx, q, id)
 	if err != nil {
-		return model.Ask{}, err
+		return asks.Ask{}, err
 	}
 	return stored.Ask, s.AskUses().Server.RefuseDeleted(stored.Document)
 }
 
-func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body askroutes.ResolveAskStateInput) (*core.RuleAtCall, error) {
+func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.ResolveAskStateInput) (*core.RuleAtCall, error) {
 	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
@@ -150,7 +150,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller cor
 	return blockStateAtCall(stored), nil
 }
 
-func blockStateAtCall(ask model.Ask) *core.RuleAtCall {
+func blockStateAtCall(ask asks.Ask) *core.RuleAtCall {
 	if ask.BlockID == nil {
 		return nil
 	}
@@ -158,7 +158,7 @@ func blockStateAtCall(ask model.Ask) *core.RuleAtCall {
 		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes")
 }
 
-func (s *server) judgeAskSetterAtCall(ctx context.Context, q core.Queryer, ask model.Ask, setter model.Actor, personPod bool) (*core.RuleAtCall, error) {
+func (s *server) judgeAskSetterAtCall(ctx context.Context, q core.Queryer, ask asks.Ask, setter model.Actor, personPod bool) (*core.RuleAtCall, error) {
 	const detail = "the setter's repeat is a no-op only where it sends the reason the ask holds, which the check leaves out"
 	stored, err := s.judgeAskUnderOwner(ctx, q, ask.ID, core.OwnerOf(ask.IssueKey, ask.ArtifactID))
 	if err != nil {
@@ -184,7 +184,7 @@ func askOwnerAtCall(err error, detail string) (*core.RuleAtCall, error) {
 	return nil, err
 }
 
-func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body askroutes.DeclineAskStateInput) (*core.RuleAtCall, error) {
+func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.DeclineAskStateInput) (*core.RuleAtCall, error) {
 	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 		return nil, err
 	}
 	if askroutes.DeclineChangesNothing(ask, body, person) {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
@@ -212,7 +212,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 	return blockStateAtCall(stored), nil
 }
 
-func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body askroutes.AnswerAskStateInput) (*core.RuleAtCall, error) {
+func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.AnswerAskStateInput) (*core.RuleAtCall, error) {
 	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
@@ -226,7 +226,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		return nil, err
 	}
 	if repeats {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
@@ -257,7 +257,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, stored.Approval, lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.ApprovalDocuments(ctx, q, core.TermsUnheld(), stored.Approval, lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {

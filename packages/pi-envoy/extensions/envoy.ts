@@ -72,7 +72,6 @@ import {
   wholeCarriedBody,
 } from "@legion/envoy-client/delivery";
 import {
-  closeReplayedRemoval,
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
@@ -125,7 +124,6 @@ import {
   sendDispatchAnswer,
 } from "@legion/envoy-client/host/dispatch-answer";
 import {
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   type Follow,
   isFollowedMail,
   isForMainConversation,
@@ -136,20 +134,30 @@ import {
   decideDelivery,
   type HandledIdentity,
   heldAs,
+  isSameAttempt,
   MAY_BE_A_REPEAT,
+  mayRepeat,
   repeats,
   STILL_HELD,
-  wordsKey,
 } from "@legion/envoy-client/host/identity";
-import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
+import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
   StartRefusedError,
 } from "@legion/envoy-client/host/record-delivery";
-import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
+import {
+  createRemovals,
+  type RemovalHost,
+  type RemovalRequest,
+  type Removals,
+  removalRequest,
+  savedRemovals,
+  unfollowRefusal,
+} from "@legion/envoy-client/host/removals";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
@@ -186,6 +194,7 @@ import {
   refusedTopicsNoticeText,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
+import { ServerClock } from "@legion/envoy-client/server-clock";
 import {
   handedConfigFile,
   type SessionSettings,
@@ -196,8 +205,10 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
+  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
+  refusingEmptyTopics,
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
@@ -364,6 +375,7 @@ import {
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
+  childRefusalOf,
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
   type SubagentMessage,
@@ -380,6 +392,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
+import { FOLLOW_NOT_SAVED, FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
@@ -416,7 +429,6 @@ import {
   readRoleTopics,
 } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
-import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
@@ -429,7 +441,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
-import { SubagentInbox } from "../src/subagent-inbox";
+import { SubagentInbox, showSubagentNotice } from "../src/subagent-inbox";
 import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
@@ -455,6 +467,7 @@ import {
   nativeUserTurn,
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -962,7 +975,7 @@ const failedOutcome = (reason: string): HandledOutcome => ({
 });
 
 const COMMAND_NOT_KNOWN_REPLY =
-  "This session cannot tell whether the command ran before. The result is unknown. Pi did not run it now. Send it as a new message to run it.";
+  "This session cannot tell whether the command ran before, so its result is unknown. Pi did not run it now. Ask the session first, since it may have the output. To run the command again, send it as a new message.";
 
 class FrameReturnedError extends Error {
   constructor(readonly refusal: RefusalClass) {
@@ -1008,6 +1021,8 @@ interface MovableBtw {
   readonly file: string;
 }
 
+type PossibleRepeat = "no" | "until-read" | "yes";
+
 interface PendingDispatchInput {
   readonly address: CommandAddress;
   readonly cancellation: AbortController;
@@ -1016,8 +1031,7 @@ interface PendingDispatchInput {
   readonly identity: HandledIdentity;
   readonly delivery: DispatchDelivery;
   readonly work: DeliveryWork<unknown>;
-  mayBeRepeat: boolean;
-  mayHaveRun: boolean;
+  mayBeRepeat: PossibleRepeat;
   isShell: boolean;
   silentSince: number;
   silentBefore: number;
@@ -1190,10 +1204,19 @@ interface EnvoyExtensionLater {
   inTopicTurns: <T>(
     topics: readonly string[],
     subscribe: () => Promise<T>,
-    turns?: Map<string, Promise<void>>
+    turns?: Map<string, Promise<void>>,
+    saves?: FollowSaves
   ) => Promise<T>;
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
-  releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
+  removeSubagentTopics: (
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ) => Promise<string[]>;
+  releaseSubagentInterests: (
+    parentID: string,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ) => Promise<void>;
   releaseEndedSubagent: (topic: string) => void;
   nameDirectSubagent: (route: DirectSubagent) => void;
   subagentInbox: SubagentInbox;
@@ -1205,7 +1228,8 @@ interface EnvoyExtensionLater {
   execute: (
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    signal: AbortSignal | undefined
   ) => Promise<ToolResult>;
 }
 
@@ -3410,19 +3434,17 @@ function seenAttemptsOf(view: RecordView): SeenAttempts {
 
 interface EarlierHandOvers {
   readonly cards: readonly HandledIdentity[];
-  readonly attempts: ReadonlySet<string>;
+  readonly attempts: readonly HandledIdentity[];
 }
 
 function earlierHandOvers(view: RecordView): EarlierHandOvers {
   const isOpen = (identity: HandledIdentity): boolean =>
     decideDelivery(view, identity, undefined, Date.now()).kind === "unseen";
-  const attempts = [...view.attempts.values()].flatMap(({ payload: { identity } }) => {
-    const { person } = identity;
-    return isTargetedPost(person) && isOpen(identity)
-      ? [handledAttemptKey(person.id, person.attempt)]
-      : [];
-  });
-  return { cards: view.handOvers.filter(isOpen), attempts: new Set(attempts) };
+  const attempts = [...view.attempts.values()].map(({ payload: { identity } }) => identity);
+  return {
+    cards: view.handOvers.filter(isOpen),
+    attempts: attempts.filter((identity) => isTargetedPost(identity.person) && isOpen(identity)),
+  };
 }
 
 interface Relay {
@@ -3431,6 +3453,8 @@ interface Relay {
   readonly records: RecordRuntime;
   readonly restored: SavedFollows;
   readonly closing: AbortController;
+  readonly removals: Removals;
+  readonly followsBack: PromiseWithResolvers<void>;
   readonly tellUntold: () => Promise<void>;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
@@ -3449,30 +3473,24 @@ interface Relay {
   missing: string | undefined;
 }
 
-function cameAsCard(owner: Relay, attemptKey: string): boolean {
-  return owner.earlier.cards.some(
-    ({ person }) =>
-      isTargetedPost(person) && handledAttemptKey(person.id, person.attempt) === attemptKey
-  );
+function mayRepeatCard(owner: Relay, identity: HandledIdentity): boolean {
+  return owner.earlier.cards.some((card) => mayRepeat(card, identity));
 }
 
-function mayRepeat(owner: Relay, identity: HandledIdentity): boolean {
+function earlierAttempts(
+  { attempts, earlier }: Pick<Relay, "attempts" | "earlier">,
+  identity: HandledIdentity
+): readonly number[] {
   const { person } = identity;
-  return owner.earlier.cards.some((card) => {
-    if (repeats(heldAs(card, STILL_HELD), identity, 0)) return true;
-    const earlier = card.person;
-    return (
-      earlier !== undefined &&
-      person !== undefined &&
-      earlier.resource === person.resource &&
-      earlier.id === person.id &&
-      earlier.target === person.target &&
-      earlier.attempt < person.attempt &&
-      (person.edited_at === undefined ||
-        (earlier.edited_at !== undefined &&
-          Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
-    );
-  });
+  if (person === undefined) return [];
+  const isKept = attempts.has(handledAttemptKey(person.id, person.attempt));
+  return earlier.attempts.flatMap((held) =>
+    held.person !== undefined &&
+    ((isKept && isSameAttempt(held, identity)) ||
+      (held.person.attempt < person.attempt && mayRepeat(held, identity)))
+      ? [held.person.attempt]
+      : []
+  );
 }
 
 interface RelayScope {
@@ -3617,8 +3635,7 @@ function newPendingInput(scope: {
   readonly identity: HandledIdentity;
   readonly claim: RelayDeliveryClaim;
   readonly work: DeliveryWork<unknown>;
-  readonly mayBeRepeat: boolean;
-  readonly mayHaveRun: boolean;
+  readonly mayBeRepeat: PossibleRepeat;
 }): PendingDispatchInput {
   const { session, delivery, identity, claim, work } = scope;
   const cancellation = new AbortController();
@@ -3635,7 +3652,6 @@ function newPendingInput(scope: {
     delivery,
     work,
     mayBeRepeat: scope.mayBeRepeat,
-    mayHaveRun: scope.mayHaveRun,
     isShell: false,
     silentSince: Date.now(),
     silentBefore: 0,
@@ -3648,14 +3664,6 @@ const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
   shown: false,
   reason: "the conversation holds this message, and Dispatch does not say in which attempt",
 };
-
-function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
-  const key = wordsKey(identity);
-  return [...view.commands.values()].find(
-    (command) =>
-      command.state === "queued" && key !== undefined && wordsKey(command.identity) === key
-  );
-}
 
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
@@ -3780,13 +3788,27 @@ function* acceptPersonTurn(
       finishCommand(answering);
       return undefined;
     }
+    const earlier = earlierAttempts(owner, identity);
+    const wasTaken = ({ accepted }: ShownAttempt): boolean =>
+      earlier.some((attempt) => accepted.includes(attempt));
+    if (
+      relayOpen(owner) &&
+      !owner.attempts.has(key) &&
+      held.mayBeRepeat === "until-read" &&
+      earlier.length > 0
+    ) {
+      const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
+      if (held.cancellation.signal.aborted) return undefined;
+      held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
+    }
     if (relayOpen(owner) && owner.attempts.has(key)) {
       const { shown, view, ended } = yield* awaited(readRecorded());
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
-      held.mayBeRepeat ||= shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
-      if (shown !== undefined) held.mayHaveRun = false;
+      if (shown !== undefined && held.mayBeRepeat !== "yes") {
+        held.mayBeRepeat = wasTaken(shown) ? "yes" : "no";
+      }
       if (endedAs !== undefined) {
         endAs(endedAs);
         return undefined;
@@ -3805,7 +3827,7 @@ function* acceptPersonTurn(
             identity,
             delivery,
             via: "typed",
-            mayBeRepeat: held.mayBeRepeat,
+            mayBeRepeat: held.mayBeRepeat === "yes",
           })
         );
         return undefined;
@@ -3815,7 +3837,9 @@ function* acceptPersonTurn(
       const body = queued?.command ?? taken ?? delivery.body;
       const kind = commandKind(body);
       const notAccepted = shown !== undefined && taken === undefined && queued === undefined;
-      if (notAccepted && !cameAsCard(owner, key)) owner.attempts.delete(key);
+      if (notAccepted && !owner.earlier.cards.some((card) => isSameAttempt(card, identity))) {
+        owner.attempts.delete(key);
+      }
       if (kind !== undefined && !notAccepted) {
         const replying = answers.get(scoped);
         cancelReturnedShell(scoped);
@@ -4429,14 +4453,19 @@ function installDelivery(
     return claim;
   };
 
-  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: WholeBody) =>
-    renderInbound(raw, session, subject, wholeBody, {
+  const renderFrame = (
+    { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
+    session: string,
+    wholeBody?: WholeBody
+  ) =>
+    renderInbound(data, session, subject, wholeBody, {
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+      late,
     });
 
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
-    const rendered = renderFrame(relayed.data, session, relayed.subject);
+    const rendered = renderFrame(relayed, session);
     const eventID = rendered.envelope?.event_id;
     const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
     const movedBtw = movedBtwReceiptStep({
@@ -4562,15 +4591,17 @@ function installDelivery(
     let input: PendingDispatchInput | undefined;
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
-      const key = handledAttemptKey(delivery.id, delivery.attempt);
       input = newPendingInput({
         session,
         delivery,
         identity,
         claim,
         work,
-        mayBeRepeat: mayRepeat(owner, identity),
-        mayHaveRun: owner.attempts.has(key) && owner.earlier.attempts.has(key),
+        mayBeRepeat: mayRepeatCard(owner, identity)
+          ? "yes"
+          : earlierAttempts(owner, identity).length > 0
+            ? "until-read"
+            : "no",
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
@@ -4644,7 +4675,7 @@ function installDelivery(
           if (claim !== undefined) owner.heldInputs.delete(claim);
           return;
         }
-        rendered = renderFrame(relayed.data, session, relayed.subject, checked);
+        rendered = renderFrame(relayed, session, checked);
       }
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
@@ -4691,17 +4722,16 @@ function installDelivery(
         return;
       }
       const { outcome, acceptance } = step.value;
+      const removal = removalIn(rendered, relayed);
+      if (removal !== undefined) {
+        relayed.release();
+        await owner.followsBack.promise;
+      }
       const handoff = owner.handoff.then(async () => {
         await acceptance;
         if (outcome.settledHere) return;
         if (returnBtw?.() === true) return;
-        if (
-          rendered.delivery === undefined &&
-          rendered.envelope?.source === "dispatch" &&
-          relayOpen(owner)
-        ) {
-          await closeRemovedSubscriptions(relayed);
-        }
+        if (removal !== undefined && relayOpen(owner)) await owner.removals.carryOut(removal);
         if (outcome.accepted === undefined && !relayOpen(owner)) {
           if (claim !== undefined) owner.waitingHandoffs.delete(claim);
           relayed.nak(closedRelayRefusal());
@@ -4731,7 +4761,7 @@ function installDelivery(
           returnBtw,
           outcome.input,
           held,
-          held?.mayBeRepeat ?? mayRepeat(owner, identity)
+          held === undefined ? mayRepeatCard(owner, identity) : held.mayBeRepeat === "yes"
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -4849,7 +4879,7 @@ function installDelivery(
           rendered,
           session,
           (ms) => timedDispatchClient(ms, () => session),
-          (whole) => renderFrame(relayed.data, session, relayed.subject, whole)
+          (whole) => renderFrame(relayed, session, whole)
         );
         if (!relayOpen(owner)) {
           cardNotShown(session, identity);
@@ -5018,7 +5048,11 @@ function installDelivery(
   const pendingSubagentRemovals = new Set<string>();
   const pendingSubscriptions = new Set<string[]>();
   const pendingFollows = new Set<PendingFollow>();
-  const childRemovalsOnWire = new Map<string, Promise<void>>();
+  const releasesOnWire = new Map<string, Promise<void>>();
+  const releaseOnWire = (id: string, release: Promise<void>): Promise<void> => {
+    recordLatest(releasesOnWire, id, Promise.allSettled([releasesOnWire.get(id), release]));
+    return release;
+  };
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
     if (directSubagents.has(interest)) return true;
@@ -5225,62 +5259,89 @@ function installDelivery(
     );
   };
 
-  const closeRemovedSubscriptions = async (
-    frame: Pick<ConsumerFrame, "data" | "storedAtMs">
-  ): Promise<void> => {
-    const id = vars.sessionID;
-    const closed = await closeReplayedRemoval(frame, {
-      sessionID: vars.sessionID,
-      relay:
-        vars.relay?.sessionID === vars.sessionID
-          ? {
-              followedBefore: (topic, storedAtMs) => {
-                const since = parentFollowSince.get(topic);
-                return since === undefined
-                  ? (vars.relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
-                  : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
-              },
-            }
-          : undefined,
-      close: unfollow,
-      unregister: (topics) => {
-        const expanded = expandSubscriptionTopics(topics);
-        return inTopicTurns(
-          expanded,
-          async () => {
-            if (vars.shuttingDown || !sessionOpen(id)) return;
-            const removed = expanded.filter(
-              (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
-            );
-            if (removed.length === 0) return;
-            await active?.client
-              .unsubscribe({
-                sessionID: id,
-                topics: removed,
-                exactTopics: true,
-                shortRegistryKeys: shortRegistryKeysFor(id),
-              })
-              .then(
-                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
-                (error: unknown) =>
-                  logger.warn(
-                    isBusUnanswered(error)
-                      ? busUnansweredRemoval("the topics of a subscription removal")
-                      : "envoy: a subscription removal was not taken out of the registry",
-                    { topics: removed, error: messageFor(error) }
-                  )
-              );
-          },
-          later.sharedInterestTurns
+  const removalIn = (
+    { delivery, envelope }: RenderInboundResult,
+    { data }: Pick<ConsumerFrame, "data">
+  ): RemovalRequest | undefined =>
+    delivery === undefined && envelope?.source === "dispatch"
+      ? removalRequest(data, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
+      : undefined;
+
+  const removalHost = (
+    id: string,
+    records: RecordRuntime,
+    signal: AbortSignal,
+    followsBack: Promise<void>
+  ): RemovalHost => ({
+    sessionID: id,
+    signal,
+    followsBack,
+    dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
+    isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
+    claim: (removal) => records.claimRemoval(removal),
+    async takeOut(topics) {
+      for (const topic of topics) dropFollow(topic);
+      for (const target of [...subagentTargets]) {
+        const held = topics.filter((topic) => target.topics.has(topic));
+        if (held.length === 0) continue;
+        later.removeSubagentTopics(target, held).catch((error: unknown) => {
+          logger.warn("envoy: a subagent's follow was not taken out of the registry", {
+            topics: held,
+            error: messageFor(error),
+          });
+        });
+        if (!target.open()) continue;
+        const ended = held.filter((topic) => !held.includes(`${topic}.>`)).join(", ");
+        target.notice?.(
+          envoyNoticeText({ notice: `A person ended your subscription to ${ended}.` })
         );
-      },
-      followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
-    });
-    if (closed.length === 0) return;
-    void Promise.resolve()
-      .then(() => registerSession())
-      .catch(() => undefined);
-  };
+      }
+      await ledgerFollowedChanged(topics);
+      void Promise.resolve()
+        .then(() => registerSession())
+        .catch(() => undefined);
+    },
+    save: (removal) => records.saveRemoval(removal),
+    inTurn: (topics, ask) =>
+      inTopicTurns(
+        topics,
+        async () => {
+          await later.registrations.onWire(id);
+          return await ask();
+        },
+        later.sharedInterestTurns
+      ),
+    async unfollow(topics) {
+      if (!sessionOpen(id) || active === undefined) return "unanswered";
+      try {
+        await releaseOnWire(
+          id,
+          active.client.unsubscribe({
+            sessionID: id,
+            topics,
+            exactTopics: true,
+            shortRegistryKeys: shortRegistryKeysFor(id),
+          })
+        );
+      } catch (error) {
+        logger.warn(
+          isBusUnanswered(error)
+            ? busUnansweredRemoval("the topics of a subscription removal")
+            : "envoy: a subscription removal was not taken out of the registry",
+          { topics, error: messageFor(error) }
+        );
+        return unfollowRefusal(error);
+      }
+      if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(topics));
+      return "committed";
+    },
+    async tell(text, eventId) {
+      if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${eventId}`)) {
+        throw new Error("the session could neither show nor save the notice of a refusal");
+      }
+    },
+    log: (line) => logger.warn(`envoy: ${line}`),
+  });
 
   const transcriptSessionID = (): string | undefined => {
     const host = hostSessionID();
@@ -5342,10 +5403,10 @@ function installDelivery(
                 error === undefined ? undefined : { error: messageFor(error) }
               ),
             write: async (change) => {
-              if (change.state === undefined) return;
+              if (change.state === undefined) return undefined;
               const records = recordsFor({ vars, session: vars.sessionID });
               if (records === undefined) throw new Error("this session's records are not open");
-              await records.saveFollows(change.state);
+              return await records.saveFollows(change.state);
             },
           },
         });
@@ -5371,6 +5432,14 @@ function installDelivery(
       }
     }
     await ledger.followedChanged([...pending], exactShortKeys);
+  };
+  const saveFollows = async (
+    saves: FollowSaves,
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<void> => {
+    if (ledger !== undefined && !ledgerOpen()) saves.recordsAreShut();
+    else await saves.settle(ledgerFollowedChanged(unfollowed, exactShortKeys));
   };
 
   const failedFrames = new Map<string, HandledIdentity>();
@@ -5399,9 +5468,7 @@ function installDelivery(
   const subagentMail = new EndedSubagentMail({
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
     delivered: (identity) => vars.relay?.directMail.get(subagentMailKey(identity))?.ended === true,
-    mayBeRepeat: (identity) =>
-      vars.relay?.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)) ===
-      true,
+    mayBeRepeat: (identity) => vars.relay !== undefined && mayRepeatCard(vars.relay, identity),
     tell: async ({ text, cutMessages }, messages) => {
       const owner = vars.relay;
       if (owner === undefined || !relayOpen(owner)) return false;
@@ -5538,13 +5605,12 @@ function installDelivery(
           await route.target.deliver(
             frame,
             { ...rendered, subagentIdentity: identity, mayBeRepeat },
-            () => {
-              void childTookMail(owner, message.key).then(writtenLate, (error: unknown) =>
+            () =>
+              writtenLate(childTookMail(owner, message.key)).catch((error: unknown) =>
                 logger.warn("envoy: a child message written late could not be recorded", {
                   error: messageFor(error),
                 })
-              );
-            }
+              )
           );
           await childTookMail(owner, message.key);
         },
@@ -5614,13 +5680,17 @@ function installDelivery(
         return;
       }
       if (vars.hasRelayedSubagentTopics) {
+        const mail = {
+          subject: interestSubject(frame.subject),
+          storedAtMs: frame.storedAtMs,
+        };
         const forParent = isForMainConversation(
           owner.sessionID,
           parentFollows(owner.delivery),
-          frame
+          mail
         );
         let pending: Promise<void>[] | undefined;
-        for (const target of followingSubagents(frame)) {
+        for (const target of followingSubagents(mail)) {
           const writing = target.deliver(frame);
           if (writing !== undefined) {
             pending ??= [];
@@ -5628,25 +5698,26 @@ function installDelivery(
           }
         }
         const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
-        if (!forParent) {
-          if (childrenSettled !== undefined) {
-            frame.release();
-            await childrenSettled;
+        const answer = async (): Promise<void> => {
+          const isStillSaving = (result: PromiseSettledResult<void>) =>
+            result.status === "rejected" && childRefusalOf(result.reason) === "at-work";
+          if ((await childrenSettled)?.some(isStillSaving)) {
+            frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal());
+            return;
           }
           frame.done();
-          owner.delivery.persist();
+          if (!forParent || relayOpen(owner)) owner.delivery.persist();
+        };
+        if (!forParent) {
+          if (childrenSettled !== undefined) frame.release();
+          await answer();
           return;
         }
         if (childrenSettled !== undefined) {
           try {
             await deliver(owner, {
               ...frame,
-              done: () => {
-                void childrenSettled.then(() => {
-                  frame.done();
-                  if (relayOpen(owner)) owner.delivery.persist();
-                });
-              },
+              done: () => void answer(),
               nak: (refusal) => {
                 void childrenSettled.then(() => frame.nak(refusal));
               },
@@ -5695,6 +5766,7 @@ function installDelivery(
       logger.warn(`envoy: ${notice.message}`);
       await records.gap(notice, showNotice);
       gapRegistrationPending = true;
+      owner.removals.ask();
     };
     const tellingFailure = new Set<HandledIdentity>();
     const isTelling = (identity: HandledIdentity): boolean =>
@@ -5720,7 +5792,10 @@ function installDelivery(
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
-        gap: tellGapNotice,
+        gap: (notice) => {
+          owner.removals.ask();
+          return tellGapNotice(notice);
+        },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
         durableGap,
         log: (message, error) =>
@@ -5764,11 +5839,19 @@ function installDelivery(
       directSubagents.set(topic, route);
       if (route.target === undefined) subagentMail.end(topic, route.agentID ?? address);
     }
+    const closing = new AbortController();
+    const followsBack = Promise.withResolvers<void>();
+    closing.signal.addEventListener("abort", () => followsBack.resolve(), { once: true });
     const owner: Relay = {
       sessionID: id,
       records,
       restored,
-      closing: new AbortController(),
+      closing,
+      removals: createRemovals(
+        removalHost(id, records, closing.signal, followsBack.promise),
+        savedRemovals(view)
+      ),
+      followsBack,
       attempts: new Map(
         [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
           const { person } = identity;
@@ -5836,6 +5919,7 @@ function installDelivery(
     owner.subscription = subscription;
     owner.missing = undefined;
     owner.delivery.beginEpoch();
+    owner.removals.connected();
     void pumpRelay(owner, subscription, connected);
     try {
       await confirmSubscribed(connected, `the relay subscription for ${owner.sessionID}`);
@@ -5922,6 +6006,7 @@ function installDelivery(
     )
       return;
     vars.relay.delivery.beginEpoch();
+    vars.relay.removals.connected();
     void Promise.resolve()
       .then(() => registerSession())
       .catch(() => undefined);
@@ -5950,7 +6035,8 @@ function installDelivery(
     pendingSubagentRemovals,
     pendingSubscriptions,
     pendingFollows,
-    childRemovalsOnWire,
+    releasesOnWire,
+    releaseOnWire,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -5970,6 +6056,7 @@ function installDelivery(
     ledger,
     ledgerOpen,
     ledgerFollowedChanged,
+    saveFollows,
     createRelay,
     subscribeRelay,
     closeRelay,
@@ -6036,6 +6123,7 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeFailure: replyFailure,
         describeTools: ompToolDescriber({
           branch: () => {
             const manager = vars.activeSessionContext?.sessionManager;
@@ -6655,6 +6743,7 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren({
+    describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
@@ -7009,16 +7098,16 @@ function installAgentStream(
         sessionID: turn.session,
       });
     };
-    const saves: Promise<void>[] = [];
-    for (const messageID of aborted ? unplaced : []) {
-      const stopped = unwritten.turnStopped(messageID);
-      if (owner === undefined || stopped === undefined) continue;
-      saves.push(
-        within(saveStop(owner, stopped, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
-          () => undefined
-        )
+    const save = async (met: HandedTurn): Promise<void> => {
+      if (owner === undefined) return;
+      owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
+      await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+        () => undefined
       );
-    }
+    };
+    const saves = (aborted ? unplaced : []).map((messageID) =>
+      unwritten.turnStopped(messageID, save)
+    );
     for (const taken of removed) {
       const { messageID, input } = taken;
       try {
@@ -7027,13 +7116,6 @@ function installAgentStream(
           else input.claim.release();
           continue;
         }
-        const save = async (met: HandedTurn): Promise<void> => {
-          if (owner === undefined) return;
-          owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
-          await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
-            () => undefined
-          );
-        };
         const recorded =
           input === undefined
             ? unwritten.turnWithdrawn(messageID, WITHDRAWN_UNHANDED, save)
@@ -7045,7 +7127,7 @@ function installAgentStream(
                   identity: input.identity,
                   delivery: input.delivery,
                   via: "typed",
-                  mayBeRepeat: input.mayBeRepeat || input.mayHaveRun,
+                  mayBeRepeat: input.mayBeRepeat !== "no",
                 },
                 WITHDRAWN_UNHANDED,
                 save
@@ -7549,7 +7631,7 @@ function installRegistration(
     subagentTargets,
     directSubagents,
     pendingSubscriptions,
-    childRemovalsOnWire,
+    releasesOnWire,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -7886,7 +7968,7 @@ function installRegistration(
     relayMissing?: string
   ): Promise<SubscribeResult> => {
     const id = vars.sessionID;
-    const removing = childRemovalsOnWire.get(id);
+    const removing = releasesOnWire.get(id);
     const reading = transcriptSources.reading();
     if (removing === undefined && reading === undefined) {
       return sendRegistrationNow(send, sent, relayMissing);
@@ -8284,7 +8366,7 @@ function installReconcile(
           for (const topic of removal) shortKeys?.delete(topic);
           for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
           if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
-            await ledger?.released(removal, pendingShortKeys);
+            await new FollowSaves().settle(ledger?.released(removal, pendingShortKeys));
         },
         later.sharedInterestTurns
       );
@@ -8311,7 +8393,7 @@ function installReconcile(
         (topic) => saved?.ended?.[topic] !== undefined
       )
     ) {
-      roleTopicFollows.open(former, vars.sessionID);
+      roleTopicFollows.open(launchSpelling(former), vars.sessionID);
     }
     const unended = Object.keys(saved?.follows ?? {}).filter(
       (topic) =>
@@ -8422,6 +8504,16 @@ function installReconcile(
     branch.findLast(isRoleClaimEntry)?.data;
   later.transcriptRoleRecord = transcriptRoleRecord;
 
+  const launchSpelling = (role: string): string => {
+    if (sessionRole === undefined || listenerRoleKey(role) !== listenerRoleKey(sessionRole)) {
+      return role;
+    }
+    const held = registrationState.heldRole();
+    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
+      ? held
+      : sessionRole;
+  };
+
   const launchRoleOver = (
     id: string,
     record: RoleClaimEntry["data"] | undefined
@@ -8437,10 +8529,7 @@ function installReconcile(
       record.launch_role !== undefined &&
       listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
     if (movedUnderLaunch) return undefined;
-    const held = registrationState.heldRole();
-    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
-      ? held
-      : sessionRole;
+    return launchSpelling(sessionRole);
   };
 
   const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
@@ -8452,7 +8541,9 @@ function installReconcile(
       registrationState.heldRole() !== undefined
     );
     if (!mayAct) return undefined;
-    return launchRoleOver(id, record) ?? record.role;
+    return (
+      launchRoleOver(id, record) ?? (record.role === null ? null : launchSpelling(record.role))
+    );
   };
 
   const ROLE_READ_FAILED = Symbol("the role read failed");
@@ -8480,7 +8571,7 @@ function installReconcile(
       held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
     if (heldHere !== undefined && record !== undefined) return want(heldHere);
     if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
+      return launchSpelling(sessionRole);
     }
     if (heldHere !== undefined) return want(heldHere);
     const laneRole = (row: Interest | undefined): string | undefined => {
@@ -8619,6 +8710,7 @@ function installReconcile(
       vars.relay = createRelay(host, records, opened.value, ledger);
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
+      vars.relay.removals.start();
     }
     sessionBack(host);
     let inboundFailure: unknown;
@@ -8650,6 +8742,7 @@ function installReconcile(
       }
     }
     handle.check();
+    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
@@ -8880,7 +8973,7 @@ function installRoleClaimBridge(
       }
     );
 
-  const claim: LegionRoleClaim = async (
+  const claimNow: LegionRoleClaim = async (
     targetSessionID,
     role,
     callerContext,
@@ -8923,6 +9016,12 @@ function installRoleClaimBridge(
       throw sessionLeftDuringClaim(targetSessionID, role, claimAdopted);
     }
   };
+
+  const claim: LegionRoleClaim = (targetSessionID, role, ...rest) =>
+    claimNow(targetSessionID, role, ...rest).catch((error: unknown) => {
+      if (sessionOpen(targetSessionID)) refuseClaimWhileStopping(role);
+      throw error;
+    });
 
   const subscribeNoticeNow: LegionNoticeSubscription = async (
     targetSessionID,
@@ -8982,15 +9081,18 @@ function installTopicTurns(later: EnvoyExtensionLater) {
   const inTopicTurns = <T>(
     topics: readonly string[],
     subscribe: () => Promise<T>,
-    turns = subscriptionTurns
+    turns = subscriptionTurns,
+    saves = new FollowSaves()
   ): Promise<T> => {
     topics = [...new Set(topics.map((topic) => legacyTwin(topic) ?? topic))];
     const before = topics.flatMap((topic) => {
       const turn = turns.get(topic);
       return turn === undefined ? [] : [turn];
     });
-    const subscribing = before.length === 0 ? subscribe() : Promise.all(before).then(subscribe);
-    for (const topic of topics) recordLatest(turns, topic, subscribing);
+    const subscribing =
+      before.length === 0 ? subscribe() : saves.untilTurn(Promise.all(before)).then(subscribe);
+    const ended = Promise.allSettled([...before, subscribing]);
+    for (const topic of topics) recordLatest(turns, topic, ended);
     return subscribing;
   };
   later.inTopicTurns = inTopicTurns;
@@ -9045,7 +9147,7 @@ function installSubagentRelays(
     attachedSubagents,
     subagentMail,
     pendingSubagentRemovals,
-    childRemovalsOnWire,
+    releaseOnWire,
     childTopicHeld,
     parentTopicHeld,
     drainingFollows,
@@ -9062,12 +9164,17 @@ function installSubagentRelays(
   } = scope;
   const isSubagent = subagentSessionCheck();
 
-  const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
+  const releaseDirectSubagent = async (
+    parentID: string,
+    topic: string,
+    route: DirectSubagent,
+    saves?: FollowSaves
+  ) => {
     if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
     if (subagentMail.endsWithMail(topic)) return;
     directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
-    await releaseSubagentInterests(parentID, [topic]);
+    await releaseSubagentInterests(parentID, [topic], saves);
   };
 
   const releaseInTurn = (parentID: string, topic: string, route: DirectSubagent): void => {
@@ -9118,7 +9225,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
-    directAddress: async (target, childID) => {
+    directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
       if (!parentOpen()) return undefined;
@@ -9150,7 +9257,7 @@ function installSubagentRelays(
         [topic],
         async () => {
           try {
-            await ledgerFollowedChanged();
+            await saves.settle(ledgerFollowedChanged());
             if (parentOpen() && target.open()) {
               const answer = await registerSession();
               if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
@@ -9162,14 +9269,15 @@ function installSubagentRelays(
               error: messageFor(error),
             });
           }
-          await releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
+          await releaseDirectSubagent(parentID, topic, child, saves).catch((error: unknown) =>
             logger.warn("envoy: could not release the task subagent's reply address", {
               error: messageFor(error),
             })
           );
           throw new Error(directAddressError);
         },
-        sharedInterestTurns
+        sharedInterestTurns,
+        saves
       ).finally(() => {
         child.opening = undefined;
       });
@@ -9213,7 +9321,7 @@ function installSubagentRelays(
         sharedInterestTurns
       );
     },
-    subscribe: (target, topics) =>
+    subscribe: (target, topics, saves = new FollowSaves()) =>
       inTopicTurns(
         topics,
         async () => {
@@ -9236,7 +9344,7 @@ function installSubagentRelays(
           subagentTargets.add(target);
           vars.hasRelayedSubagentTopics = true;
           try {
-            await ledgerFollowedChanged();
+            await saves.settle(ledgerFollowedChanged());
             if (!target.open() || !sessionOpen(parentID))
               throw new Error("the subscribing session closed");
             const answer = await registerSession();
@@ -9249,7 +9357,7 @@ function installSubagentRelays(
               refused: topics.filter((topic) => !target.topics.has(topic)),
             };
           } catch (error) {
-            await removeSubagentTopics(target, added).catch((failure: unknown) => {
+            await removeSubagentTopics(target, added, saves).catch((failure: unknown) => {
               logger.warn("envoy: could not release a failed subagent subscription", {
                 error: messageFor(failure),
               });
@@ -9257,20 +9365,23 @@ function installSubagentRelays(
             throw error;
           }
         },
-        sharedInterestTurns
+        sharedInterestTurns,
+        saves
       ),
-    unsubscribe: (target, topics) =>
+    unsubscribe: (target, topics, saves) =>
       inTopicTurns(
         expandSubscriptionTopics(topics),
-        () => removeSubagentTopics(target, topics),
-        sharedInterestTurns
+        () => removeSubagentTopics(target, topics, saves),
+        sharedInterestTurns,
+        saves
       ),
   });
   later.makeSubagentTopicRelay = makeSubagentTopicRelay;
 
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves?: FollowSaves
   ): Promise<string[]> => {
     if (!subagentTargets.has(target)) return [];
     const parentID = vars.sessionID;
@@ -9278,13 +9389,14 @@ function installSubagentRelays(
     if (target.topics.size === 0) subagentTargets.delete(target);
     if (removed.length === 0 || vars.shuttingDown || !sessionOpen(parentID)) return removed;
     for (const topic of removed) pendingSubagentRemovals.add(topic);
-    await releaseSubagentInterests(parentID, removed);
+    await releaseSubagentInterests(parentID, removed, saves);
     return removed;
   };
 
   const releaseSubagentInterests = async (
     parentID: string,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves = new FollowSaves()
   ): Promise<void> => {
     await registrations.onWire(parentID);
     if (vars.shuttingDown || !sessionOpen(parentID) || active === undefined) return;
@@ -9296,28 +9408,25 @@ function installSubagentRelays(
         !childTopicHeld(topic)
     );
     if (release.length > 0) {
-      const previous = childRemovalsOnWire.get(parentID);
-      const removing = active.client.unsubscribe({
-        sessionID: parentID,
-        topics: release,
-        exactTopics: true,
-        shortRegistryKeys: shortRegistryKeysFor(parentID),
-      });
-      recordLatest(
-        childRemovalsOnWire,
+      await releaseOnWire(
         parentID,
-        previous === undefined ? removing : Promise.allSettled([previous, removing])
+        active.client.unsubscribe({
+          sessionID: parentID,
+          topics: release,
+          exactTopics: true,
+          shortRegistryKeys: shortRegistryKeysFor(parentID),
+        })
       );
-      await removing;
     }
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
       vars.relay?.delivery.unfollow(release);
-      await ledger?.released(release);
+      await saves.settle(ledger?.released(release));
     }
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
+  later.removeSubagentTopics = removeSubagentTopics;
 
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
@@ -9327,34 +9436,32 @@ function installSubagentRelays(
         { customType: ENVOY_MESSAGE, content, display: true, details },
         { deliverAs: "aside", triggerTurn: true }
       ),
-    notice: (content) => {
-      void pi.sendMessage(
-        { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
-        { deliverAs: "aside", triggerTurn: false }
-      );
-    },
+    notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
     log: (message) => logger.info(message),
   });
   later.subagentInbox = subagentInbox;
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !vars.shuttingDown,
+    notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
       const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
       try {
-        await subagentInbox.deliver(identity, rendered.content, direct?.mayBeRepeat);
+        await subagentInbox.deliver(
+          identity,
+          rendered.content,
+          direct && { mayBeRepeat: direct.mayBeRepeat === true }
+        );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
-        if (direct !== undefined) throw error;
-        if (!vars.shuttingDown) {
-          logger.warn("envoy: a topic event could not be written to its subagent", {
-            sessionID: vars.subagentID,
-            subject: frame.subject,
-            error: messageFor(error),
-          });
-        }
+        if (direct !== undefined || childRefusalOf(error) === "at-work") throw error;
+        scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {
+          sessionID: vars.subagentID,
+          subject: frame.subject,
+          error: messageFor(error),
+        });
       }
     },
   };
@@ -9362,7 +9469,8 @@ function installSubagentRelays(
   const replyAddress = async (
     context: SessionIdentityContext,
     liveSessionID = "",
-    subagent?: boolean
+    subagent?: boolean,
+    signal?: AbortSignal
   ): Promise<string> => {
     if (vars.sessionID !== "") return liveSessionID || vars.sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
@@ -9371,7 +9479,12 @@ function installSubagentRelays(
       context.sessionManager.getSessionFile(),
       vars.subagentID
     );
-    return (await vars.parentTopicRelay?.directAddress(subagentTopicTarget, vars.subagentID)) ?? "";
+    const address = await vars.parentTopicRelay?.directAddress(
+      subagentTopicTarget,
+      vars.subagentID,
+      new FollowSaves(signal)
+    );
+    return address ?? "";
   };
 
   return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
@@ -9878,8 +9991,8 @@ function installEnvoyToolsAndCardTimes(
         description: spec.description,
         parameters: schemaFor(pi, spec.operation),
         lenientArgValidation: true,
-        execute: async (_id, parameters, _signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context),
+        execute: async (_id, parameters, signal, _onUpdate, context) =>
+          execute(spec.operation, parameters, context, signal),
       });
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
@@ -10323,7 +10436,7 @@ function installEnvoyToolExecute(
     followNew,
     dropFollow,
     ledger,
-    ledgerFollowedChanged,
+    saveFollows,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -10343,7 +10456,8 @@ function installEnvoyToolExecute(
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    signal: AbortSignal | undefined
   ): Promise<ToolResult> {
     try {
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
@@ -10351,7 +10465,8 @@ function installEnvoyToolExecute(
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
           requireInbound();
-          const named = namedTopicsFor(parameters) ?? [];
+          const saves = new FollowSaves(signal);
+          const { named, refusals } = refusingEmptyTopics(namedTopicsFor(parameters) ?? []);
           const requested = expandSubscriptionTopics(named);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             vars.parentTopicRelay ??= resolveSubagentTopicRelay(
@@ -10362,9 +10477,11 @@ function installEnvoyToolExecute(
               throw new Error("no parent Envoy relay was found");
             const { answer, added, already, refused } = await vars.parentTopicRelay.subscribe(
               subagentTopicTarget,
-              requested
+              requested,
+              saves
             );
-            return subscribedTopics(added, already, refused, warningsForNamedTopics(answer, named));
+            const warnings = [...refusals, ...warningsForNamedTopics(answer, named)];
+            return subscribedTopics(added, already, refused, warnings, undefined, saves);
           }
           const visit = registrations.visit();
           const subscribe = async () => {
@@ -10373,8 +10490,9 @@ function installEnvoyToolExecute(
                 [],
                 [],
                 [],
-                [],
-                messageFor(new RegistrationSessionChangedError())
+                refusals,
+                messageFor(new RegistrationSessionChangedError()),
+                saves
               );
             }
             const added: string[] = [];
@@ -10388,7 +10506,7 @@ function installEnvoyToolExecute(
             }
             const claimed = pending.claimed.size > 0;
             if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
-            let warnings: readonly string[] = [];
+            let warnings = refusals;
             let registrationError: string | undefined;
             const dropped: string[] = [];
             pendingSubscriptions.add(dropped);
@@ -10398,34 +10516,38 @@ function installEnvoyToolExecute(
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
               pendingFollows.delete(pending);
-              warnings = warningsForNamedTopics(answer, named);
+              warnings = [...refusals, ...warningsForNamedTopics(answer, named)];
             } catch (error) {
               registrationError = messageFor(error);
             } finally {
               pendingSubscriptions.delete(dropped);
             }
             if (registrations.visit() !== visit) {
-              return subscribedTopics([], already, [], [], registrationError);
+              return subscribedTopics([], already, [], refusals, registrationError, saves);
             }
             const refused = added.filter((topic) =>
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
             const kept = added.filter((topic) => !refused.includes(topic));
-            if (added.length > 0 || claimed) await ledgerFollowedChanged();
-            return subscribedTopics(kept, already, refused, warnings, registrationError);
+            if (added.length > 0 || claimed) await saveFollows(saves);
+            return subscribedTopics(kept, already, refused, warnings, registrationError, saves);
           };
-          return await inTopicTurns(requested, subscribe);
+          return await inTopicTurns(requested, subscribe, undefined, saves);
         }
         case EnvoyToolOperation.unsubscribe: {
           if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+          const saves = new FollowSaves(signal);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
               throw new Error("no parent Envoy relay was found");
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
-              topicsFor(parameters, [...subagentTopicTarget.topics.keys()])
+              topicsFor(parameters, [...subagentTopicTarget.topics.keys()]),
+              saves
             );
-            return toolSuccess(`Unsubscribed: ${removed.join(", ") || "(none)"}`, { removed });
+            return unsubscribedTopics([`Unsubscribed: ${removed.join(", ") || "(none)"}`], saves, {
+              removed,
+            });
           }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
@@ -10457,7 +10579,7 @@ function installEnvoyToolExecute(
               );
               const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
               if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
-                await ledgerFollowedChanged(publicRemoved, exactShortKeys);
+                await saveFollows(saves, publicRemoved, exactShortKeys);
               let registrationError: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
                 try {
@@ -10479,7 +10601,7 @@ function installEnvoyToolExecute(
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
                   if (target === vars.sessionID) {
-                    await ledger?.released(registryRemoved, exactShortKeys);
+                    await saves.settle(ledger?.released(registryRemoved, exactShortKeys));
                     if (registryRemoved.length > 0) await registerSession();
                   }
                 } catch (error) {
@@ -10492,10 +10614,14 @@ function installEnvoyToolExecute(
                 held !== undefined
                   ? `holds role ${held}`
                   : `claims role ${roleTopicFollows.role()?.role}`;
-              return toolSuccess(
-                kept.length === 0
-                  ? unsubscribed
-                  : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
+              return unsubscribedTopics(
+                [
+                  unsubscribed,
+                  ...(kept.length === 0
+                    ? []
+                    : [`Kept (they last while this session ${lastsFor}): ${kept.join(", ")}`]),
+                ],
+                saves,
                 {
                   removed,
                   ...(kept.length === 0 ? {} : { kept }),
@@ -10503,7 +10629,8 @@ function installEnvoyToolExecute(
                 }
               );
             },
-            sharedInterestTurns
+            sharedInterestTurns,
+            saves
           );
         }
         case EnvoyToolOperation.listInterests: {
@@ -10545,7 +10672,7 @@ function installEnvoyToolExecute(
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
           const result = await client.send({
-            sourceSessionID: await replyAddress(context),
+            sourceSessionID: await replyAddress(context, "", undefined, signal),
             targetSessionID,
             message: stringFor(parameters, "message"),
             ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
@@ -10661,7 +10788,7 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.whoami: {
           const inSubagent = await isSubagent(context);
-          const address = await replyAddress(context, "", inSubagent);
+          const address = await replyAddress(context, "", inSubagent, signal);
           const direct = isTaskSubagentAddress(address);
           const subagent = inSubagent
             ? {
@@ -10776,7 +10903,8 @@ function subscribedTopics(
   already: string[],
   refused: string[],
   warnings: readonly string[],
-  registrationError?: string
+  registrationError: string | undefined,
+  saves: FollowSaves
 ): ToolResult {
   const lines = [
     registrationError === undefined
@@ -10787,11 +10915,24 @@ function subscribedTopics(
     lines.push(`Refused by the listener for this session's projects: ${refused.join(", ")}`);
   }
   if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
+  if (saves.isLate) lines.push(FOLLOW_NOT_SAVED);
   return toolSuccess(lines.join("\n"), {
     added,
     already,
     ...(refused.length === 0 ? {} : { refused }),
     ...(warnings.length === 0 ? {} : { warnings }),
     ...(registrationError === undefined ? {} : { registrationError }),
+    ...(saves.isLate && { saved: false }),
+  });
+}
+
+function unsubscribedTopics(
+  lines: readonly string[],
+  { isLate }: FollowSaves,
+  details: Readonly<Record<string, unknown>>
+): ToolResult {
+  return toolSuccess([...lines, ...(isLate ? [FOLLOW_NOT_SAVED] : [])].join("\n"), {
+    ...details,
+    ...(isLate && { saved: false }),
   });
 }
