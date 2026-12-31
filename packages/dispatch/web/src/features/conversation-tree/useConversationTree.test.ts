@@ -115,14 +115,14 @@ for (const kind of ["first", "later"] as const) {
       { wrapper }
     );
     try {
-      await waitFor(() => expect(result.current.loading).toBe(false));
+      await waitFor(() => expect(result.current.page.fetchStatus).toBe("idle"));
       if (kind === "later") {
         failing = 1;
-        act(() => result.current.retry());
+        act(() => void result.current.page.refetch());
         await waitFor(() => expect(failing).toBe(0));
-        await waitFor(() => expect(result.current.retrying).toBe(false));
+        await waitFor(() => expect(result.current.page.fetchStatus).toBe("idle"));
       }
-      expect(result.current.error).toBeNull();
+      expect(result.current.page.kind).toBe("current");
       expect(cursors.length, "the reads that reached the server").toBe(kind === "first" ? 2 : 3);
       expect(result.current.nodes.length).toBe(samplePage().nodes.length);
     } finally {
