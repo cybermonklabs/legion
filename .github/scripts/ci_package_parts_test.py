@@ -172,6 +172,23 @@ class RoutingTest(unittest.TestCase):
                           other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
                                  '//packages/envoy:go_vet_linux'])
 
+    def test_listener_runs_apart_from_scripts_and_dispatch(self):
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_state_test'
+        sibling = '//packages/envoy/cmd/listener-tools:test'
+        control = '//packages/envoy/cmd/listener:control_double_refusal_count'
+        script = '//packages/envoy/scripts:smoke_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(scripts=[script], programs=[DISPATCH, sibling], api=[listener], other=[bus, vet])
+        parts = ['scripts', 'programs', 'api', 'controls', 'other']
+        labels = [DISPATCH, listener, sibling, control, script, bus, vet]
+        self.assertEqual(ROUTER['divide'](labels, parts), {
+            'scripts': [script], 'programs': [DISPATCH, sibling], 'api': [listener], 'controls': [control],
+            'other': [bus, vet]})
+        for command in ('//packages/envoy/cmd/dispatch-seed:test', '//packages/envoy/cmd/cipherd:test'):
+            self.assertEqual(ROUTER['divide']([command, listener], parts)['programs'], [command, listener])
+        self.assert_parts(scripts=[script], programs=[DISPATCH, sibling], other=[bus])
+
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
         sibling = '//packages/envoy/cmd/listener-tools:test'

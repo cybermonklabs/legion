@@ -93,7 +93,8 @@ def plan(packages):
             ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
     three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
-    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
+    listener_with_scripts = dispatch and PROGRAMS + '/listener' in packages and parts == ['scripts', 'programs']
+    if listener_with_scripts or (API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY}))):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
