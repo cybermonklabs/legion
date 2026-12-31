@@ -81,6 +81,8 @@ This package has no `AGENTS.md`.
   `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, chips, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
+- A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today, and no new button takes them.
+
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
   Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.
