@@ -2031,9 +2031,9 @@ const (
 // record or found a restart's mark there (bus.SessionConsumerStart.FoundGone), until something
 // gives it one again or its relay leaves this listener: its next registration's consumer call
 // (registered), a repair (repaired), a later restart of its relay that finds or makes one
-// (started), or the relay's end here (left). A
-// start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
-// sessionConsumerCounts counts nothing: a test's delivery that reads no count.
+// (started), or the relay's end here (left). A start that keeps its consumer (the keep of
+// RestartAtFloor, KeepListed) counts no restart. A nil sessionConsumerCounts counts nothing: a
+// test's delivery that reads no count.
 type sessionConsumerCounts struct {
 	without  *metrics.FixedGauge
 	missing  *metrics.FixedCounter

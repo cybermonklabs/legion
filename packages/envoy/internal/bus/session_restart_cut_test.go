@@ -568,7 +568,7 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrationsConsumerOnItsRetry(t *testing.T) {
 	t.Parallel()
 	const session = "ses_mark_create_lost_to_a_registration"
-	_, consumers, filters, held := heldRestartSession(t, session)
+	owner, consumers, filters, held := heldRestartSession(t, session)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	ctx := testwait.Context(t)
 	next, registering := anotherListener(t), anotherListener(t)
@@ -589,6 +589,9 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 	retried, err := next.RestartAtFloor(ctx, session, filters)
 	if err != nil || retried.Created {
 		t.Fatalf("the retry = %+v, %v; want the registration's consumer kept", retried, err)
+	}
+	if record := lastResumeRecord(t, owner, session); record.Restart != "" {
+		t.Fatalf("the record after the retry = %+v; want the mark taken back by the retry's keep of the consumer", record)
 	}
 	pull := pullSession(t, next, session)
 	first, err := pull.Next(ctx)

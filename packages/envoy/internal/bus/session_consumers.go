@@ -861,34 +861,33 @@ type SessionConsumerDelete struct {
 // consumer's ack floor (ackFloor) for a consumer this call deleted, the sequence before the
 // pending start for a missing consumer whose start this call dropped (recordDroppedStart), and the
 // floor of a record that a restart marked for this stream for a missing consumer with no pending
-// start, which this call writes again as its own so that no restart makes the consumer from the
-// mark (RestartAtFloor); and where that floor is past the stream's end, which a consumer an earlier
-// build created there holds and one a one-copy stream's whole loss left unreconciled holds too, it
-// is recorded and answered as the sequence before the stream's first instead
-// (recordResumeFloorAt), which is the stream's first sequence minus one: 0 for a stream that has
-// stored nothing or whose first sequence is still 1, and the stream's last sequence for a stream
-// that age or a purge has emptied, whose first sequence is then its last plus one. The messages
-// the stream holds at the sequences
-// up to its last were stored after that consumer's start was fixed and were never handed to it, so
-// the next create of the session starts at the stream's first sequence, as create's reset of a
-// start past the end and the relay's restart do, and skips none of them. The session is then handed
-// again what it was handed before at those sequences, which its plugin drops by identity: Oh My Pi's
-// by the host records of its conversation, at any age, and Claude Code's and Codex's by their
-// delivery ledger, within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames
-// (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts).
+// start, which this call writes again as its own, so a restart that reads the record after that
+// write makes no consumer from the mark (RestartAtFloor); and where that floor is past the
+// stream's end, which a consumer an earlier build created there holds and one a one-copy stream's
+// whole loss left unreconciled holds too, it is recorded and answered as the sequence before the
+// stream's first instead (recordResumeFloorAt), which is the stream's first sequence minus one: 0
+// for a stream that has stored nothing or whose first sequence is still 1, and the stream's last
+// sequence for a stream that age or a purge has emptied, whose first sequence is then its last
+// plus one. The messages the stream holds at the sequences up to its last were stored after that
+// consumer's start was fixed and were never handed to it, so the next create of the session starts
+// at the stream's first sequence, as create's reset of a start past the end and the relay's
+// restart do, and skips none of them. The session is then handed again what it was handed before
+// at those sequences, which its plugin drops by identity: Oh My Pi's by the host records of its
+// conversation, at any age, and Claude Code's and Codex's by their delivery ledger, within 72
+// hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames (DELIVERY_LEDGER_LIMIT,
+// packages/envoy-client/src/delivery-ledger.ts).
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
 // consumer; a consumer the stream no longer holds with neither a pending start nor a record that a
 // restart marked for this stream behind it; a floor of 0 recorded for a consumer that had acked
 // nothing; and the 0 a floor past the end records for a stream that has stored nothing, or for one
 // whose first sequence is 1, as a stream that has aged nothing out has. Each of those is the same
-// 0 to the caller and means the same thing to it, since
-// a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
-// reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
-// with it. A delete whose resume record could not be read or published answers a floor of 0 with
-// its error and deletes nothing: the listener tries the delete again by the consumer's name at its
-// next sweep interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its
-// position
+// 0 to the caller and means the same thing to it, since a create at the sequence after 0 is a
+// create at the first sequence the stream holds. A caller reads 0 as "no floor to raise the
+// record's own start to", which is what registeredTarget does with it. A delete whose resume
+// record could not be read or published answers a floor of 0 with its error and deletes nothing:
+// the listener tries the delete again by the consumer's name at its next sweep interval
+// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
 // unrecorded. A delete whose record landed and whose own call then failed answers that recorded
 // floor with its error.
 //
