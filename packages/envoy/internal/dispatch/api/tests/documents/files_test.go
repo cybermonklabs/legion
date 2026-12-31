@@ -329,11 +329,11 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 	t.Helper()
 	var probe uploadLockProbe
 	return testwait.Until(t, "issue "+issue+"'s owner lock to be taken while its upload's bytes are in flight, or its holder named as an upload's own transaction", func() (uploadLockProbe, bool) {
-		taken, err := store.TryLockOwners(context.Background(), database.Pool, store.IssueOwner(issue))
+		free, err := apitest.IssueOwnerIsFree(context.Background(), database, issue)
 		if err != nil {
 			t.Fatalf("try the issue's owner lock while its upload's bytes are in flight: %v", err)
 		}
-		if len(taken) == 1 {
+		if free {
 			probe.took = true
 			return probe, true
 		}

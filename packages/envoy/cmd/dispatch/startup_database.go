@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -61,6 +62,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	if err != nil {
 		return nil, err
 	}
+	database.FileSearch = boot.FileSearch
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
@@ -72,6 +74,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
+	advisorystore.Instrument(startup.met)
 	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
 		slog.Error("dispatch: resolve web dist dir", "error", err)
@@ -144,6 +147,7 @@ func (startup *startupState) openDatabase() {
 	}
 
 	applyStagedSetting(boot)
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -309,6 +313,14 @@ func explainMigrateError(err error) error {
 				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
 				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.HasPrefix(s.PgError().Message, "must be owner of database "):
+		return fmt.Errorf(
+			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
+				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the migration fixes)",
 			err,
 		)
 	}

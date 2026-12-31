@@ -2,7 +2,8 @@
 # Tests build-service.sh and its use by ci-build-and-test.sh: the logged skip without the secret or
 # an OIDC token, a sign-in that fails once both are there, the options and credential helper of a
 # sign-in, where Bazel gets those options, how only redacted copies of Bazel's files reach what CI
-# uploads, and the private endpoint and join values that BUILD_SERVICE_TAILNET adds.
+# uploads, that Bazel never gets the OIDC request, and the private endpoint and join values that
+# BUILD_SERVICE_TAILNET adds.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,15 +36,18 @@ case $url in
 esac
 SH
 # bazel writes its arguments, the build service's options among them, into each event file and
-# execution log it is given, as Bazel does.
+# execution log it is given, as Bazel does. Like Bazel, it also writes its client's environment into
+# each event file as --client_env options.
 cat > "$work/bin/bazel" << 'SH'
 #!/usr/bin/env bash
 # A client that runs until something stops it (FAKE_BAZEL_RUNS) ignores SIGTERM until its files are written.
 if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then trap '' TERM; fi
 printf '%s\n' "$@" > "$FAKE_BAZEL_ARGS"
+mapfile -d '' client_env < <(env -0)
 for arg; do
   case $arg in
-    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" > "${arg#*=}" ;;
+    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" \
+      "${client_env[@]/#/--client_env=}" > "${arg#*=}" ;;
     --execution_log_compact_file=*) printf 'spawn %s\n' "$*" | zstd -qf -o "${arg#*=}" ;;
   esac
   # A server that goes on writing the event file through its descriptor after the client stopped:
@@ -546,6 +550,28 @@ publish_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+
+echo "Signed in or not, Bazel gets neither the OIDC request nor the secret, so no uploaded event file holds them:"
+mkdir "$work/oidc-control"
+env "${oidc[@]}" BUILD_SERVICE="$secret" FAKE_BAZEL_ARGS="$work/oidc-control/args" "$work/bin/bazel" test //:a \
+  --build_event_json_file="$work/oidc-control/bep.json"
+check "control: a Bazel run with both writes the token, the URL and the secret's private values into the event file" \
+  "$(is "$(grep -c -e '=request-token"' "$work/oidc-control/bep.json" || true):$(
+    grep -c token.github.test "$work/oidc-control/bep.json" || true):$(named "$work/oidc-control")" 1:1:1)"
+run_dir=$work/no-oidc
+mkdir "$run_dir"
+env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" \
+  BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null FAKE_BAZEL_ARGS="$run_dir/args" BUILD_SERVICE="$secret" \
+  bash -c 'source "$1"; ci_bazel_prepare 60; ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json"' \
+  step "$script_dir/ci-build-and-test.sh" > "$run_dir/run.out" 2>&1 || :
+check "no-oidc: with the secret and no OIDC request, the skipped sign-in leaves the event file in the upload directory" \
+  "$(is "$(test -s "$run_dir/bazel-bep/bep.json" && echo written)" written)"
+for run_dir in "$work/signed" "$work/unsigned" "$work/no-oidc"; do
+  check "${run_dir##*/}: the uploaded event file names neither the token, the URL nor a private value" \
+    "$(is "$(grep -c -e request-token -e token.github.test "$run_dir/bazel-bep/bep.json" || true):$(named "$run_dir/bazel-bep")" 0:0)"
+  check "${run_dir##*/}: it holds the rest of Bazel's client environment" "$(is "$(jq -r \
+    '.optionsParsed.cmdLine[] | select(startswith("--client_env=RUNNER_TEMP="))' "$run_dir/bazel-bep/bep.json")" "--client_env=RUNNER_TEMP=$run_dir")"
+done
 
 echo "With BUILD_SERVICE_TAILNET, a sign-in dials the private endpoint at the private resolver's address:"
 tailnet='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci", "resolver": "10.0.0.53"}'

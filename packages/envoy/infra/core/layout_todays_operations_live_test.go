@@ -78,6 +78,11 @@ var todayStaticKinds = map[string]string{
 // accounts of those rows and of todayListenerAccounts are together the containment declaration's
 // store accounts, so a new store account fails until a row drives its export
 // (listener-rows-cover-every-store-account).
+//
+// At each step each listener, webhook listener and Dispatch, static and through the callout,
+// subscribes its own machine's per-account prefix of every store account, and is refused another
+// machine's and the role service's replies to its own machine, which lie beside the per-account
+// prefixes. The user that a host's sessions share is refused all of them (account-replies).
 func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	static := []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon, rigSessions}
@@ -404,6 +409,9 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 	if c.static && c.kind == natsgrant.KindListener {
 		t.Run("own-keys", func(t *testing.T) { d.ownKeyWrites(t, conn, grant, machine) })
 	}
+	if slices.Contains([]string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch}, c.kind) {
+		t.Run("account-replies", func(t *testing.T) { d.accountReplies(t, conn, c.name, machine) })
+	}
 	if step != string(natslayout.StepContainment) {
 		d.pushesToday(t, conn, grant, c, machine)
 		return
@@ -473,10 +481,48 @@ func todaySwitched(t *testing.T, name string, kind core.UserKind, webhook bool) 
 	t.Helper()
 	grant, ok := core.KindGrant(kind, name, webhook)
 	require.True(t, ok)
+	subscribe := slices.Clone(grant.Subscribe.Allow)
+	if kind == core.KindHost {
+		subscribe = append(subscribe, natsgrant.ReplyRoot+".listener."+name+".>")
+	}
 	return &rigStatic{name: "fixture-switched-" + name, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
 		Publish: grant.Publish.Allow, PublishDeny: grant.Publish.Deny,
-		Subscribe: append(slices.Clone(grant.Subscribe.Allow), natsgrant.ReplyRoot+".listener."+name+".>"), SubscribeDeny: grant.Subscribe.Deny,
+		Subscribe: subscribe, SubscribeDeny: grant.Subscribe.Deny,
 	}}
+}
+
+func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine string) {
+	subscribe := func(t *testing.T, prefix string, allowed bool) {
+		t.Helper()
+		subject, before := prefix+".x", conn.LastError()
+		sub, err := conn.SubscribeSync(subject)
+		require.NoError(t, err)
+		defer func() { _ = sub.Unsubscribe() }()
+		if !allowed {
+			requireNewViolation(t, conn, before, "Subscription", subject)
+			return
+		}
+		require.NoError(t, conn.Flush())
+		require.True(t, conn.LastError() == before, "the server refused %s: %v", subject, conn.LastError())
+	}
+	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t, nil)).StoreAccounts()
+	t.Run("own-machine", func(t *testing.T) {
+		for _, a := range accounts {
+			subscribe(t, listenerPrefix(machine, a.Name), name != rigHost)
+		}
+	})
+	t.Run("other-machine", func(t *testing.T) {
+		for _, a := range accounts {
+			subscribe(t, listenerPrefix(machine+"-other", a.Name), false)
+		}
+	})
+	t.Run("role-service", func(t *testing.T) {
+		contextID := strings.Repeat("0", 64)
+		subscribe(t, natsgrant.ReplyRoot+".listener."+machine+"."+native.RoleReplyToken+"."+contextID, false)
+		prefix, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, machine, contextID)
+		require.NoError(t, err)
+		subscribe(t, prefix, false)
+	})
 }
 
 func (d *todayRig) switchedFamily(t *testing.T, member *rigStatic, machine string) {
@@ -747,6 +793,8 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		answer := requireAPIAnswer(t, c.Conn, subject, []byte(`{"seq":`+strconv.FormatUint(last, 10)+`}`))
 		require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
 		require.Equal(t, last, got.Message.Seq, "%s's message", subject)
+	case "STREAM.MSG.DELETE":
+		requireDeletesOne(t, c.Conn, subject, d.sides[call.stream].Conn, d.streams[call.stream], d.seed(t, call.stream))
 	case "DIRECT.GET":
 		require.NotEmpty(t, call.rest, "the test makes no direct get by sequence (%s)", subject)
 		answer := requireAPIAnswer(t, c.Conn, subject, nil)

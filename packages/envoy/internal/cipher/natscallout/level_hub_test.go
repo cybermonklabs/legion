@@ -92,12 +92,13 @@ func TestLoginLevelLoopReadsTheHubsRefusals(t *testing.T) {
 	require.Equal(t, []int{1}, accepted())
 
 	require.NoError(t, server.Reload(t, accepting(2)))
-	require.NoError(t, conn.ForceReconnect())
-	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
-		testwait.Receive(t, "a change of the connection", hub.Changed())
-		epoch, connected, _ := hub.Connection()
-		return epoch, connected && epoch > 0
+	again, hears := make(chan struct{}, 1), conn.ReconnectHandler()
+	conn.SetReconnectHandler(func(conn *nats.Conn) {
+		hears(conn)
+		signal(again)
 	})
+	require.NoError(t, conn.ForceReconnect())
+	testwait.Receive(t, "the service to hear that it is connected again", again)
 	require.Equal(t, []int{2}, accepted(), "after a reconnect to a hub that accepts another level")
 }
 
@@ -362,8 +363,8 @@ func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {
 	require.Equal(t, dropped, hub.countDropped())
 }
 
-// TestLoginLevelLoopTakesALateConnectForSilence delays the key past the sign-in timeout of a real
-// server, which then never judges it.
+// TestLoginLevelLoopTakesALateConnectForSilence keeps the key from a real server until its sign-in
+// timeout ends the connection, so the server never judges it.
 func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "authorization { timeout: 0.2, users: [{ user: service, password: service }] }\n", nil, false)
@@ -384,17 +385,13 @@ func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 					return
 				}
 				defer func() { _ = server.Close() }()
-				go func() {
-					time.Sleep(500 * time.Millisecond)
-					_, _ = io.Copy(server, client)
-				}()
 				_, _ = io.Copy(client, server)
 				tried <- struct{}{}
 			}()
 		}
 	}()
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.UserInfo("service", "service"), nats.RetryOnFailedConnect(true),
-		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort())
+		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
 	for range 5 {
 		testwait.Receive(t, "a try to end", tried)
 		_, connected, keyRefused := hub.Connection()
@@ -405,7 +402,8 @@ func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 }
 
 // TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry holds the try after a refusal open. nats.go keeps
-// its connection's lock for the whole of a try, so a read of the connection would wait for its end.
+// its connection's lock for the whole of a try, so a read of the connection would wait for its end, and
+// so would the hub that takes the connection: that try begins once the hub has it.
 func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -428,11 +426,17 @@ func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 			_, _ = io.WriteString(conn, "-ERR 'Authorization Violation'\r\n")
 		}
 	}()
+	taken := make(chan struct{})
 	hub, _ := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1),
-		nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
+		nats.CustomReconnectDelay(func(int) time.Duration { <-taken; return 0 }), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
+	close(taken)
 	t.Cleanup(func() { _ = listener.Close() })
 	t.Cleanup(func() { close(end) })
 	testwait.Receive(t, "the try after the refusal", next)
+	testwait.Until(t, "the hub to hear of the refusal", func() (time.Time, bool) {
+		_, _, refused := hub.Connection()
+		return refused, !refused.IsZero()
+	})
 	answers := make(chan loginAnswer, 1)
 	go (&loginLoop{hub: hub, offered: []int{0}, now: time.Now, report: func(answer loginAnswer) {
 		select {

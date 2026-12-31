@@ -286,31 +286,91 @@ func lockGitWorktree(cloneDir, dir string) error {
 	return nil
 }
 
-func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
-	pointer, err := readGitdir(filepath.Join(workspace.Dir, ".git"))
+// CheckTaskWorktree verifies an already open task workspace without repairing it.
+func CheckTaskWorktree(workspace Workspace) error {
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
+		return err
+	}
+	target, _, present, err := taskGitWorktreeTarget(workspace)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return fmt.Errorf("task workspace %s has no live git worktree entry %q", workspace.Dir, target)
+	}
+	return nil
+}
+
+var readTaskGitWorktreeMetadata = readGitdir
+
+func taskGitWorktreeTarget(workspace Workspace) (target, dir string, present bool, err error) {
+	pointer, err := readTaskGitWorktreeMetadata(filepath.Join(workspace.Dir, ".git"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the workspace's git pointer, which a tree agent can write: %w", err)
+		return "", "", false, workspaceLayoutError{fmt.Errorf("read the workspace's git pointer, which a tree agent can write: %w", err)}
 	}
-	target, dir, err := gitPointerTarget(workspace.Dir, []byte(pointer))
+	target, dir, err = gitPointerTarget(workspace.Dir, []byte(pointer))
 	if err != nil {
-		return err
-	}
-	present, err := pathExists(target)
-	if err != nil || present {
-		return err
+		return "", "", false, workspaceLayoutError{err}
 	}
 	cloneGit := filepath.Join(workspace.Clone, ".git")
 	gitDir, err := filepath.EvalSymlinks(cloneGit)
 	if err != nil {
-		return fmt.Errorf("resolve the shared clone's git directory: %w", err)
+		return "", "", false, fmt.Errorf("resolve the shared clone's git directory: %w", err)
 	}
 	worktrees := filepath.Join(gitDir, "worktrees")
 	if filepath.Dir(target) != worktrees {
-		return fmt.Errorf("workspace %s's .git, which a tree agent can write, names %s outside the shared clone's %s; provisioning refuses to create or write it. Remove the workspace so the next provisioning adds it again", workspace.Dir, target, worktrees)
+		return "", "", false, workspaceLayoutError{fmt.Errorf("workspace %s's .git names %s outside the shared clone's %s", workspace.Dir, target, worktrees)}
 	}
+	present, err = pathExists(target)
+	if err != nil || !present {
+		return target, dir, present, err
+	}
+	backlink, err := readTaskGitWorktreeMetadata(filepath.Join(target, "gitdir"))
+	if err != nil {
+		return "", "", false, workspaceLayoutError{fmt.Errorf("read the git worktree's backlink in %s: %w", target, err)}
+	}
+	backlink = strings.TrimSpace(backlink)
+	if !filepath.IsAbs(backlink) {
+		backlink = filepath.Join(target, backlink)
+	}
+	pointerPath := filepath.Join(dir, ".git")
+	backlinkDir, backlinkName := filepath.Split(filepath.Clean(backlink))
+	backlinkDir, err = resolvedPath(backlinkDir)
+	if err != nil {
+		return "", "", false, workspaceLayoutError{err}
+	}
+	backlink = filepath.Join(backlinkDir, backlinkName)
+	if backlink != pointerPath {
+		return "", "", false, workspaceLayoutError{fmt.Errorf("git worktree %s belongs to %s, but %s names it", target, backlink, pointerPath)}
+	}
+	common, err := readTaskGitWorktreeMetadata(filepath.Join(target, "commondir"))
+	if err != nil {
+		return "", "", false, workspaceLayoutError{fmt.Errorf("read the git worktree's common directory in %s: %w", target, err)}
+	}
+	common = strings.TrimSpace(common)
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(target, common)
+	}
+	common, err = resolvedPath(common)
+	if err != nil {
+		return "", "", false, workspaceLayoutError{err}
+	}
+	if common != gitDir {
+		return "", "", false, workspaceLayoutError{fmt.Errorf("git worktree %s uses common directory %s, want %s", target, common, gitDir)}
+	}
+	return target, dir, true, nil
+}
+
+func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
+	target, dir, present, err := taskGitWorktreeTarget(workspace)
+	if err != nil || present || target == "" {
+		return err
+	}
+	cloneGit := filepath.Join(workspace.Clone, ".git")
+	worktrees := filepath.Dir(target)
 	head, err := restoredHead(ctx, run, workspace)
 	if err != nil {
 		return err

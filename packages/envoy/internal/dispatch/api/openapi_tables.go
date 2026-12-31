@@ -202,7 +202,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 
 type itemUnion struct {
 	Key  string
-	Arms map[string]any
+	Arms map[string]reflect.Type
 }
 
 var itemUnions = map[reflect.Type]itemUnion{

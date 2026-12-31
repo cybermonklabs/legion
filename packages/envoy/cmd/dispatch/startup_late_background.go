@@ -63,6 +63,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	if runner.recordJob(jobHorizonObserver) {
 		background.StartHorizonObserver()
 	}
+	if runner.recordJob(jobSocketAccessRefresh) {
+		background.StartSocketAccessRefresh()
+	}
 }
 
 func (state *startupState) startEventStoreMigrations() {

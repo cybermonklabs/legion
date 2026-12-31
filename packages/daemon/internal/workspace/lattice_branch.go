@@ -3,6 +3,8 @@ package workspace
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 func (s WorkingCopyStart) prepareLattice(run func(...string) (string, error), git, jj string, issue, task Workspace) (StartedAt, error) {
@@ -79,7 +81,7 @@ func (s WorkingCopyStart) prepareLattice(run func(...string) (string, error), gi
 		return StartedAt{}, err
 	}
 	from, parents, ok := strings.Cut(before, "|")
-	if !ok || len(from) != 64 || !commitID.MatchString(from) {
+	if !ok || len(from) != 64 || !commitid.Valid(from) {
 		return StartedAt{}, fmt.Errorf("jj did not report the working copy commit and its parents")
 	}
 	if work, err := r.latticeRun("log", "-r", leftBehindRevset(kept), "--no-graph", "-T", `commit_id ++ "\n"`); err != nil {
@@ -159,14 +161,14 @@ func (r jjRead) latticePublishBranch(branch, lease, target string) (string, erro
 		return "", err
 	}
 	head := strings.TrimSpace(out)
-	if len(head) != 40 || !commitID.MatchString(head) {
+	if len(head) != 40 || !commitid.Valid(head) {
 		return "", fmt.Errorf("jj lattice publish returned no full GitHub head for %s", branch)
 	}
 	return head, nil
 }
 
 func (r jjRead) latticeStartRevision(revision string) (string, error) {
-	if len(revision) == 40 && commitID.MatchString(revision) {
+	if len(revision) == 40 && commitid.Valid(revision) {
 		ids, err := r.nativeMergedHeads([]string{revision})
 		if err != nil {
 			return "", err
@@ -175,7 +177,7 @@ func (r jjRead) latticeStartRevision(revision string) (string, error) {
 			return "", fmt.Errorf("GitHub commit %s has no corresponding Lattice commit", revision)
 		}
 		revision = byCommitID(ids[len(ids)-1])
-	} else if len(revision) == 64 && commitID.MatchString(revision) {
+	} else if len(revision) == 64 && commitid.Valid(revision) {
 		revision = byCommitID(revision)
 	}
 	return r.latticeCommit(revision)
@@ -186,7 +188,7 @@ func (r jjRead) latticeCommit(revision string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !commitID.MatchString(out) || len(out) != 64 {
+	if !commitid.Valid(out) || len(out) != 64 {
 		return "", fmt.Errorf("jj answered %q for %s, not one Lattice commit id", out, revision)
 	}
 	return out, nil

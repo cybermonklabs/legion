@@ -117,6 +117,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 		return n, n > 0
 	})
 	requireReadyz(t, p.url(""), time.Second)
+	p.awaitLinesQueuedSoFar(t)
 	out := p.Output.String()
 	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, eventStoreStartLine); gate < 0 || start < gate {
 		t.Errorf("the event store migrations started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
@@ -165,6 +166,7 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	started := `msg="` + meaningVectorIndexBuildStartLine + `"`
 	const built = `msg="dispatch: building a meaning vector index"`
 	p.WaitForOutput(t, started, built)
+	p.awaitLinesQueuedSoFar(t)
 	out := p.Output.String()
 	gate := strings.Index(out, gateOpenedLine)
 	for _, line := range []string{started, built} {
@@ -183,15 +185,21 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	env := stepEnvironment(t, db)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
+	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('SLSH', 'Slash', 'alice@d.example')`)
+	migrateSQL(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SLSH-1', 'SLSH', 1, 'Write the spec for Dispatch/Legion/Envoy', '{"kind":"user","id":"alice"}', 'U')`)
 	timed := timeDDLCommands(t, db)
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
 	started := logLine(announcerStartLine)
 	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
+	requeued := logLine(slashRequeueLine, "rows", "1")
 	p.awaitLoggedLine(t, started)
 	p.awaitLoggedLine(t, made)
+	p.awaitLoggedLine(t, requeued)
+	p.awaitLinesQueuedSoFar(t)
 	gate := p.logIndex(logLine(gateOpenedMessage))
-	for _, want := range []lineWant{started, made} {
+	for _, want := range []lineWant{started, made, requeued} {
 		if at := p.logIndex(want); gate < 0 || at < gate {
 			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
 		}

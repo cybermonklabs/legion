@@ -994,7 +994,7 @@ func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
 	projected := func() *api.CheckView {
 		t.Helper()
 		view, err := store.ReadOnly(ctx, pool, "project the rescheduled check", func(ctx context.Context, tx pgx.Tx) (*api.CheckView, error) {
-			state, err := projection.Project(ctx, projection.Inputs{Store: records, Tx: tx, Project: issue.Project, Issue: issue.Key, Now: now})
+			state, err := projection.Project(ctx, projection.Inputs{Store: records, Tx: tx, Project: issue.Project, Now: now})
 			if err != nil {
 				return nil, err
 			}
@@ -1226,7 +1226,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 		}
 		board.events[1000+seq] = nativeStatusMove(issue.Key, seq, actor, status, fields)
 		snapshot := dispatch.WorkflowSnapshot{Issue: issue.Key, Project: issue.Project, Open: true, Status: status, Revision: seq}
-		if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(issue.Key, seq)); err != nil {
+		if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(issue.Key, seq), board.IssueEvent); err != nil {
 			t.Fatalf("the issue worker's apply of %s's move to %s at %d: %v", issue.Key, status, seq, err)
 		}
 	}

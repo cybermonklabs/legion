@@ -115,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -422,6 +423,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
 		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool, defaultDecorators...)})
+		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -679,6 +681,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	database.FileSearch = store.FileSearchAll
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -2038,6 +2041,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
 	}
 	config.RuntimeParams["application_name"] = application
+	advisorystore.TraceConn(config)
 	return config, nil
 }
 

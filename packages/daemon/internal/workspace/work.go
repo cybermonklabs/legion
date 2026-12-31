@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -88,7 +90,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	}
 	candidates := OutputLines(listed)
 	for _, id := range candidates {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head, not a commit id", id)
 		}
 	}
@@ -102,7 +104,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	madeBy := map[string]string{}
 	for _, line := range OutputLines(entries) {
 		id, op, _ := strings.Cut(line, " ")
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head's evolution, not a commit id and its operation", line)
 		}
 		if _, seen := madeBy[id]; !seen {
@@ -180,11 +182,27 @@ func mergedAncestry(mergedHeads []string) string {
 
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
-		if !commitID.MatchString(head) {
-			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits, or 64 in a SHA-256 repository", head)
+		if !commitid.Valid(head) {
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, %s", head, commitid.Words)
 		}
 	}
 	return nil
+}
+
+// MatchingMergedHeads returns the merged heads that are in the object format of head, the only
+// ones that head's repository can hold. Where head is no whole commit id, it returns heads itself.
+func MatchingMergedHeads(heads []string, head string) []string {
+	format := commitid.FormatName(head)
+	if format == "" {
+		return heads
+	}
+	var matching []string
+	for _, candidate := range heads {
+		if commitid.FormatName(candidate) == format {
+			matching = append(matching, candidate)
+		}
+	}
+	return matching
 }
 
 func leftBehindRevset(mergedHead string) string {
@@ -219,7 +237,7 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 	if err != nil {
 		return "", false, nil, err
 	}
-	held, err := heldHeads(git, mergedHeads)
+	held, err := heldHeads(git, MatchingMergedHeads(mergedHeads, head))
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -250,8 +268,8 @@ func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribut
 }
 
 func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
-	return readWork(r, func() (string, error) {
-		sideHeads, err := ownSideHeads(r, mergedHeads)
+	return readWork(r, func(heads []string) (string, error) {
+		sideHeads, err := ownSideHeads(r, heads)
 		if err != nil {
 			return "", err
 		}
@@ -327,7 +345,7 @@ func heldHeads(git func(args ...string) (string, error), mergedHeads []string) (
 	return OutputLines(held), nil
 }
 
-func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
+func readWork(r jjRead, revset func([]string) (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return "", false, "", nil, err
 	}
@@ -339,6 +357,7 @@ func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (he
 	if head == "" || (empty != "true" && empty != "false") {
 		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
+	mergedHeads = MatchingMergedHeads(mergedHeads, head)
 	changed = empty == "false"
 	if changed {
 		held := "::(" + r.heldRevset() + ")"
@@ -351,7 +370,7 @@ func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (he
 		}
 		changed = published != head
 	}
-	counted, err := revset()
+	counted, err := revset(mergedHeads)
 	if err != nil {
 		return "", false, "", nil, err
 	}

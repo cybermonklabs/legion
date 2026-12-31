@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 type Permissions struct {
@@ -32,15 +33,15 @@ func withFamilyDenies(p Permissions, grant natsgrant.FamilyGrant) Permissions {
 }
 
 func ListenerPermissions(machineID string) Permissions {
-	return rules(natsgrant.Listener(machineID))
+	return rules(natsgrant.Listener(machineID, natslayout.StoreAccountWords()))
 }
 
 func ListenerHostPermissions(machineID string) Permissions {
-	return rules(natsgrant.ListenerHost(machineID))
+	return rules(natsgrant.ListenerHost(machineID, natslayout.StoreAccountWords()))
 }
 
 func WebhookListenerHostPermissions(machineID string) Permissions {
-	return rules(natsgrant.WebhookListenerHost(machineID))
+	return rules(natsgrant.WebhookListenerHost(machineID, natslayout.StoreAccountWords()))
 }
 
 func EdgePermissions(machineID string, projects []string) (Permissions, error) {
@@ -60,7 +61,7 @@ func DispatchReservedDurables() []string {
 }
 
 func DispatchPermissions(machineID string) Permissions {
-	return rules(natsgrant.Dispatch(machineID))
+	return rules(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 }
 
 func SessionPermissions() Permissions {

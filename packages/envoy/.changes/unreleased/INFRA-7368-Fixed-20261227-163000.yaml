@@ -5,8 +5,7 @@ body: |-
   token before it joins a shared refresh, so a request that starts after the retirement cannot cache
   that refresh's answer for the identity cache's five seconds. `envoy-dispatch config check` no
   longer names `DISPATCH_BROKER_SERVICE_ACCOUNT` unknown: the settings list it beside the other
-  broker settings, as the variable envoy-infra's `gcp:Dispatch` renders from `brokerServiceAccount`,
-  and this release reads none of it.
+  broker settings, as the variable envoy-infra's `gcp:Dispatch` renders from `brokerServiceAccount`.
 time: 2026-12-27T16:30:00Z
 custom:
     Issue: INFRA-7368

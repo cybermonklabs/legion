@@ -133,7 +133,7 @@ func TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder(t *testing.T) {
 	rig := newSizedRig(t)
 	registerScoped(t, rig.cfg.known, person, []string{"PRIV"}, former)
 	registerScoped(t, rig.cfg.known, person, nil, sizedHolder)
-	sender := &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}
+	sender := &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}
 	if hidden, err := sender.hidesSession(rig.cfg.sessions, rig.cfg.known, former); err != nil || !hidden {
 		t.Fatalf("the rule hides %s from the sender: %t (%v), want true", former, hidden, err)
 	}
