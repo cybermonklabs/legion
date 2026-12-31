@@ -459,15 +459,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				post := rig.seed(t, row.kind)
 				rig.sender.tell(refused("key_taken"))
-				if row.nobody {
-					if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`, post.ID); err != nil {
-						t.Fatalf("record that the mention found no holder: %v", err)
-					}
-				}
 				selected := testserver.IntentOfPost(t, rig.database, post.ID)
-				if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID); err != nil {
-					t.Fatalf("record the start of the try: %v", err)
-				}
+				rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = case when $2 then 'no holder' end where post_id = $1`, post.ID, row.nobody)
 				if !row.selectedBefore {
 					selected = testserver.IntentOfPost(t, rig.database, post.ID)
 				}

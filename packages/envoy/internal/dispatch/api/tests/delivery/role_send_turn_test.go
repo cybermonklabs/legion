@@ -333,8 +333,8 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 	}
 }
 
-// At listener a try can end before any send. Dispatch stops right before it records such a try: the row tells
-// why it sent nothing, and nobody is told that a session may have the post.
+// At listener a try can end before any send. Dispatch stops right before it records such a try, and the row
+// tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue.
 func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 	t.Parallel()
 	const session = "session:s-unknown"
@@ -342,12 +342,11 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 		name, target string
 		read         http.HandlerFunc
 		cause        string
-		settles      bool
 	}{
-		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer", true},
-		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer", false},
-		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role", false},
-		{"a post for a session, which can still be queued", session, nobodyHolds, "", false},
+		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer"},
+		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer"},
+		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role"},
+		{"a post for a session, which can still be queued", session, nobodyHolds, ""},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -372,20 +371,11 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 				}
 
 				requireRelayed(t, listener, post.ID)
-				if intent := testserver.IntentOfPost(t, rig.database, post.ID); (intent.State != model.IntentPending) != row.settles {
-					t.Fatalf("after the next try the intent is %+v, want it settled: %t", intent, row.settles)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || !strings.Contains(got.failure+got.resolveError, row.cause) {
+					t.Errorf("after the next try the attempt is %+v, want it failed with %q", got, row.cause)
 				}
 				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
-					t.Errorf("the undelivered comments are %q, want none for a try that ends or goes on by the listener's refusal", comments)
-				}
-				if row.settles {
-					return
-				}
-				rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
-				rig.exec(t, `update `+kind+`_deliveries set created_at = created_at - interval '73 hours' where `+kind+`_id = $1`, post.ID)
-				requireRelayed(t, listener, post.ID)
-				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 1 || strings.Contains(comments[0], "does not know") {
-					t.Errorf("once its time has run out the undelivered comments are %q, want one that says that it did not arrive", comments)
+					t.Errorf("the undelivered comments are %q, want none for a refusal of the listener", comments)
 				}
 			})
 		}
