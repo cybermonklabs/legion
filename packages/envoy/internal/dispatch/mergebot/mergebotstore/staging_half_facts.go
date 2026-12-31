@@ -28,19 +28,27 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 	return fact, nil
 }
 
-func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (retired bool, err error) {
 	numbers := make([]int64, len(facts))
 	for i, f := range facts {
 		numbers[i] = int64(f.Number)
 	}
-	if err := lockStagingPullRequests(ctx, tx, repo, numbers); err != nil {
-		return false, err
-	}
+	err = s.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "staging-half-retirement", Subject: repo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return lockStagingPullRequests(ctx, tx, repo, numbers)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if retired, err = retireStagingHalfTx(ctx, tx, repo, id, half, facts); err != nil || retired {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
+	})
+	return retired && err == nil, err
+}
+
+func retireStagingHalfTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	for _, f := range facts {
 		var version string
 		err := tx.QueryRow(ctx, `select xmin::text from pull_request_heads where repo=$1 and number=$2 for share`, repo, f.Number).Scan(&version)
@@ -56,7 +64,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	var halves [][]int
 	var consumed []int
 	var stored []memberRow
-	err = tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, repo, id).Scan(&halves, &consumed, &stored)
+	err := tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, repo, id).Scan(&halves, &consumed, &stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -78,12 +86,9 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	if err := insertHalfDropsTx(ctx, tx, repo, id, half, mergebot.RetiredStagingHalfDrops(members, facts)); err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 
 func lockStagingPullRequests(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return store.ExecLockWait(ctx, tx, store.PullRequestHeadsLock, repo, numbers)
+	return store.LockPullRequestHeads(ctx, tx, repo, numbers)
 }
