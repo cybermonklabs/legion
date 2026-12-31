@@ -145,8 +145,7 @@ func retiredNamesOf(s *Store) []string {
 // (storeSettings), and changes only the bounds it sets on locking. The store the test copies sets
 // every setting, and the test refuses one it leaves zero, so a setting added later is checked too.
 // It refuses a field of Store other than the pool, the settings, the ranking, the owable set, the
-// search items worker's batch size, the compaction step it last told of and the catch-up pass's
-// state, which each store reads for itself.
+// search items worker's batch size and the catch-up pass's state, which each store reads for itself.
 // The control is a copy that drops one setting, which the test names.
 func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	t.Parallel()
@@ -184,7 +183,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	}
 	fields := reflect.TypeFor[Store]()
 	for i := range fields.NumField() {
-		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName", "longSearchIndexStep"}, name) {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName"}, name) {
 			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
 		}
 	}

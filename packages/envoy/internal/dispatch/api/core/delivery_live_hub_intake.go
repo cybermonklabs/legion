@@ -51,7 +51,7 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 			h.note(deliveryHubNote{what: "connected"})
 		case <-g.wakeFreshness:
 			h.readFreshness(g)
-		case done := <-g.catchUpAsked():
+		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
 		case relayed, more := <-events:

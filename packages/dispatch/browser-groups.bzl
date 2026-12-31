@@ -716,7 +716,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/search-tiers.e2e.ts",
+            "e2e/conversation-tree-contents-depth.e2e.ts",
         ],
     },
 ]
@@ -1047,17 +1047,6 @@ BROWSER_SPLIT_SPECS = {
             2188,
             2189,
             2190,
-        ],
-    },
-    "e2e/rebuild-once.e2e.ts": {
-        "seconds": 150,
-        "size": "small",
-        "shards": [
-            2209,
-            2210,
-            2211,
-            2212,
-            2213,
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {

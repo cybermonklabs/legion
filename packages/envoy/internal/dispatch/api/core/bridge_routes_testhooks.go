@@ -206,7 +206,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
+const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
 
 type ReceivingBodiesForTest = ReceivingBodies
 

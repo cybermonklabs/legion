@@ -29,32 +29,24 @@ import (
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 type PgVersioned struct {
-	store                   *store.Store
-	locksMu                 sync.Mutex
-	locks                   map[string]*roomLock
-	afterAppendCommit       func(room string, version persistence.Version)
-	afterAppendCommitFailed func(room string, cause error)
-	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
-	afterAppendRelease      func(room string)
-	storedHistoryHeld       func(room string)
-	processID               string
-	owners                  *roomowner.Owners
-	roomBus                 *roombus.Bus
-	openHere                func(room string) bool
-	beforePruneLock         func(room string)
-	unfoldableMu            sync.Mutex
-	unfoldable              map[string]rowVersion
-	duringCompactionFold    func(room string)
-	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
-	beforeFold              func(room string)
-	foldBufferLimit         int64
-	foldSlots               chan struct{}
-	pruneSlots              chan struct{}
-	maxPendingItems         int
-	closeMargin             time.Duration
-	logger                  *slog.Logger
-	noteStored              atomic.Pointer[func(room string, head int64)]
-	roomSyncSends           atomic.Pointer[metrics.Counter]
+	persistenceSeams
+	store           *store.Store
+	locksMu         sync.Mutex
+	locks           map[string]*roomLock
+	processID       string
+	owners          *roomowner.Owners
+	roomBus         *roombus.Bus
+	openHere        func(room string) bool
+	unfoldableMu    sync.Mutex
+	unfoldable      map[string]rowVersion
+	foldBufferLimit int64
+	foldSlots       chan struct{}
+	pruneSlots      chan struct{}
+	maxPendingItems int
+	closeMargin     time.Duration
+	logger          *slog.Logger
+	noteStored      atomic.Pointer[func(room string, head int64)]
+	roomSyncSends   atomic.Pointer[metrics.Counter]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -123,7 +115,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -159,14 +151,14 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return loaded.loadResult(), nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, 0, err
 	}
 	var stamp DocumentStamp
 	var generation int64
 	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
-		stamp, generation, err = p.loadStoredWithin(ctx, room, uncut, use)
+		stamp, generation, err = p.loadStoredWithin(ctx, room, use)
 		return err
 	})
 	return stamp, generation, loadTimedOut(err)
@@ -174,7 +166,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, uncut uncutRo
 
 const beginStoredRead = "begin isolation level repeatable read read only; "
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -200,7 +192,6 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, uncut u
 		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
 			return DocumentStamp{}, 0, err
 		}
-		cuts.uncut = uncut
 	}
 	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
 		return use(ctx, head, updates, cuts)
@@ -607,9 +598,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return fmt.Errorf("take the document to prune: %w", err)
 	}
 	defer p.giveUpUnlessOpen(p.pool(), room)
-	if p.beforePruneLock != nil {
-		p.beforePruneLock(room)
-	}
+	p.persistenceSeams.onPruneLock(room)
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
 		return err

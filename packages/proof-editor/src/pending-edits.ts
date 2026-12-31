@@ -6,7 +6,6 @@ import {
   dropAppliedCopies,
   everyMemoryRow,
   memoryDocumentRows,
-  onlyInTab,
   withMemoryRows,
 } from "./pending-memory";
 import { announce, type Follower, listen } from "./pending-notices";
@@ -386,30 +385,9 @@ export async function openPendingEdits(
   };
 }
 
-function listed(row: PendingRow): KeptRow {
-  return keptRow(row, onlyInTab(editText([row.artifactId, row.clientId, row.seq])));
-}
-
-export interface KeptDocumentRows {
-  artifactId: string;
-  rows: KeptRow[];
-}
-
-function byDocument(rows: readonly PendingRow[]): KeptDocumentRows[] {
-  const documents = new Map<string, KeptRow[]>();
-  for (const row of rows) {
-    const artifactId = documentOf(row.artifactId);
-    const kept = documents.get(artifactId);
-    if (kept === undefined) {
-      documents.set(artifactId, [listed(row)]);
-    } else {
-      kept.push(listed(row));
-    }
-  }
-  return [...documents].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
-}
-
-export async function listKeptDocuments(login: string | undefined): Promise<KeptDocumentRows[]> {
+export async function listKeptDocuments(
+  login: string | undefined
+): Promise<{ artifactId: string; rows: KeptRow[] }[]> {
   const stored = await withDatabase<PendingRow[]>(
     [],
     async (database) =>
@@ -417,7 +395,18 @@ export async function listKeptDocuments(login: string | undefined): Promise<Kept
         database.transaction(STORE, "readonly").objectStore(STORE).getAll()
       )) as PendingRow[]
   );
-  return byDocument(withMemoryRows(stored, everyMemoryRow(), login));
+  const inMemory = everyMemoryRow();
+  const byDocument = new Map<string, KeptRow[]>();
+  for (const row of withMemoryRows(stored, inMemory, login)) {
+    const artifactId = documentOf(row.artifactId);
+    const listed = byDocument.get(artifactId);
+    if (listed === undefined) {
+      byDocument.set(artifactId, [keptRow(row)]);
+    } else {
+      listed.push(keptRow(row));
+    }
+  }
+  return [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
 }
 
 export async function readKeptRows(
@@ -427,40 +416,7 @@ export async function readKeptRows(
   const stored = await withDatabase<PendingRow[]>([], (database) =>
     readDocumentRows(database, artifactId)
   );
-  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(listed);
-}
-
-async function elseFromMemory<T>(
-  read: Promise<T[]>,
-  inMemory: () => T[]
-): Promise<{ kept: T[]; storageFailed: boolean }> {
-  try {
-    return { kept: await read, storageFailed: false };
-  } catch (error) {
-    const kept = inMemory();
-    if (kept.length === 0) throw error;
-    console.error("Could not read the browser's stored document edits", error);
-    return { kept, storageFailed: true };
-  }
-}
-
-export async function listKeptRows(
-  artifactId: string,
-  login: string | undefined
-): Promise<{ rows: KeptRow[]; storageFailed: boolean }> {
-  const { kept, storageFailed } = await elseFromMemory(readKeptRows(artifactId, login), () =>
-    withMemoryRows([], memoryDocumentRows(artifactId), login).map(listed)
-  );
-  return { rows: kept, storageFailed };
-}
-
-export async function listKeptForInbox(
-  login: string | undefined
-): Promise<{ documents: KeptDocumentRows[]; storageFailed: boolean }> {
-  const { kept, storageFailed } = await elseFromMemory(listKeptDocuments(login), () =>
-    byDocument(withMemoryRows([], everyMemoryRow(), login))
-  );
-  return { documents: kept, storageFailed };
+  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
 }
 
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
@@ -483,13 +439,7 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
     }
     await committed(transaction);
     return true;
-  })
-    .catch((error: unknown) => {
-      if (![...named].every(onlyInTab)) throw error;
-      console.error("Could not reach the browser's stored document edits for a Discard", error);
-      return false;
-    })
-    .then((deleted) => discardInMemory(documents, named, deleted));
+  }).then((deleted) => discardInMemory(documents, named, deleted));
   for (const artifactId of documents) {
     announce(artifactId, undefined, done);
   }

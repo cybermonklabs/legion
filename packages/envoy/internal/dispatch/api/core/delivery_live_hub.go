@@ -175,8 +175,7 @@ type DeliveryHub struct {
 	Dial                    func(ctx context.Context) (*pgx.Conn, error) `json:"-" dispatch:"private"`
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
-
-	hubTestHooks
+	observe                 func(deliveryHubNote)
 
 	running duty.Work
 
@@ -189,6 +188,7 @@ type hubGeneration struct {
 	stop                                            context.CancelFunc
 	ready                                           chan struct{}
 	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
+	barrier                                         chan chan struct{}
 	feeds                                           chan hubEventFeed
 	freshnessRetry                                  atomic.Bool
 
@@ -203,8 +203,6 @@ type hubGeneration struct {
 	sent    deliveryFreshnessVerdict
 	known   bool
 	heard   int64
-
-	generationTestHooks
 }
 
 type HubClock interface {
@@ -440,12 +438,11 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
-		feeds: make(chan hubEventFeed),
-		views: map[string]*deliveryView{},
-		conns: map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:    map[string]struct{}{},
-
-		generationTestHooks: newGenerationTestHooks(),
+		barrier: make(chan chan struct{}),
+		feeds:   make(chan hubEventFeed),
+		views:   map[string]*deliveryView{},
+		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
+		p0:      map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
@@ -482,6 +479,12 @@ func Signal(wake chan struct{}) {
 
 func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
+}
+
+func (h *DeliveryHub) note(n deliveryHubNote) {
+	if h.observe != nil {
+		h.observe(n)
+	}
 }
 
 func (h *DeliveryHub) onNotify(g *hubGeneration, channel, payload string) {
@@ -532,6 +535,21 @@ func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
 		if view.spec.classes().reads == viewReadsLegion {
 			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
 		}
+	}
+}
+
+func (h *DeliveryHub) catchUpNow() {
+	h.mu.Lock()
+	g := h.generation
+	h.mu.Unlock()
+	if g == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case g.barrier <- done:
+		<-done
+	case <-g.ctx.Done():
 	}
 }
 

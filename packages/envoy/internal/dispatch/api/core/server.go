@@ -121,16 +121,9 @@ type Deps struct {
 	PushEndpointOrigins []string
 	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
-	// ReferenceReadGate wraps each single read a read of several records runs
-	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
-	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
-	// beside endAPIV1), so a member is refused as its single read sent alone is - once /api/v1 has
-	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
-	// mounts the API with no router leaves it, wraps nothing.
-	ReferenceReadGate func(http.Handler) http.Handler
-	Routes            []Route
-	Reads             func(name string) Read
-	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	Routes              []Route
+	Reads               func(name string) Read
+	BoundHandlers       map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -440,11 +433,14 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
-// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
-// stopped counter.
+// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
+// and starts the same goroutine without a counter.
 func (s *Server) GoReadWorker(work func()) {
-	s.ReadWorkers.Go(work)
+	if workers := s.ReadWorkers; workers != nil {
+		workers.Go(work)
+		return
+	}
+	go work()
 }
 
 const MeaningSearchLimit = 4

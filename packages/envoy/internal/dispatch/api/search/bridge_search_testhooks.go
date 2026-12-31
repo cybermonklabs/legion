@@ -17,8 +17,6 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
-const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
-
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
 const SearchIndexStepLineForTest = searchIndexStepLine
@@ -26,8 +24,6 @@ const SearchIndexStepLineForTest = searchIndexStepLine
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
-
-const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 

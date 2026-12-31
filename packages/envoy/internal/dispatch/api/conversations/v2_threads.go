@@ -67,17 +67,13 @@ func v2MessageIDs() *core.IdRoute {
 }
 
 type commentReadV2Query struct {
-	Include         []string `query:"include,comma" enum:"blocks"`
-	DeliverySession string   `query:"delivery_session"`
-	DeliveryTarget  string   `query:"delivery_target"`
-	DeliveryAttempt int      `query:"delivery_attempt"`
+	Include []string `query:"include,comma" enum:"blocks"`
 }
 
 type commentReadV2 struct {
 	displaymodel.ShapedComment
 	Replies            []displaymodel.ShapedComment `json:"replies"`
 	Blocks             *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
-	ReplacedSession    string                       `json:"replaced_session,omitempty"`
 	SuggestionDecision *suggestionDecisionRead      `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
 }
 
@@ -116,8 +112,7 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 
 type messageReadV2 struct {
 	messageThreadV2
-	Blocks          *displaymodel.ItemBlocks `json:"blocks,omitempty"`
-	ReplacedSession string                   `json:"replaced_session,omitempty"`
+	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 type postCorrectionsV2Query struct {
@@ -211,16 +206,10 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	}
 	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
 	decision := new(suggestionDecisionRead)
-	who := s.RequestReader(r)
-	read, blocks, err := s.readCommentThread(r.Context(), who, id, commentThreadOptions{
+	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
 		suggestionDecision: decision,
 	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	replaced, err := s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -229,7 +218,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		decision = nil
 	}
 	core.WriteJSON(w, http.StatusOK, commentReadV2{
-		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, ReplacedSession: replaced, SuggestionDecision: decision,
+		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, SuggestionDecision: decision,
 	})
 }
 
@@ -551,7 +540,7 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer := messageReadV2{messageThreadV2: messageThreadOf(read), ReplacedSession: read.ReplacedSession}
+	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
 		blocks, err := s.itemBlocks(r.Context(), s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {

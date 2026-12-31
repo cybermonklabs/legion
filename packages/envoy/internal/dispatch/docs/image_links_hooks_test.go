@@ -59,14 +59,6 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		documents++
 		return createIssueDocument(t, database, documents, markdown)
 	}
-	storeUnloadable := func(t *testing.T, artifactID string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
-		`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
-			t.Fatalf("store a history that cannot load: %v", err)
-		}
-	}
 	replaceLine := func(with string) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -121,8 +113,10 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 				artifactID := newDocument(t, before)
 				if way.loads {
 					seedServiceText(t, service, artifactID, before)
-				} else {
-					storeUnloadable(t, artifactID)
+				} else if _, err := database.Pool.Exec(context.Background(), `
+					insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
+				`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
+					t.Fatalf("store a history that cannot load: %v", err)
 				}
 				restore := pmdoc.CreateImageLinksForTest(false)
 				t.Cleanup(restore)
@@ -141,28 +135,6 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		}
 	}
 
-	for _, from := range []RebuildFrom{FromStoredUpdates, FromSavedVersion} {
-		t.Run("a rebuild from "+string(from)+" of a document that holds a linked picture", func(t *testing.T) {
-			before := "Before " + linked + " after.\n"
-			artifactID := newDocument(t, before)
-			rebuilding, held, _ := newUnloadableService(t, database)
-			if from == FromStoredUpdates {
-				seedServiceText(t, rebuilding, artifactID, before)
-				breakHistory(t, rebuilding, held, artifactID)
-			} else {
-				storeUnloadable(t, artifactID)
-			}
-			restore := pmdoc.CreateImageLinksForTest(false)
-			t.Cleanup(restore)
-			report, _, err := rebuildDocument(t, rebuilding, artifactID, nil)
-			if err != nil || report.Source != from {
-				t.Fatalf("the rebuild took its text from %q (%v), want %q", report.Source, err, from)
-			}
-			if stored, err := rebuilding.Text(context.Background(), artifactID); err != nil || stored != before {
-				t.Errorf("after the rebuild the document reads %q (%v), want %q", stored, err, before)
-			}
-		})
-	}
 	t.Run("an ask's option that holds a linked picture", func(t *testing.T) {
 		before := fmt.Sprintf(ask, "Ship it?", "Release it") + "\n" + linked + "\n"
 		before = strings.Replace(before, "- Hold: Wait for review\n", "- Hold: Wait for review\n\n  "+linked+"\n", 1)

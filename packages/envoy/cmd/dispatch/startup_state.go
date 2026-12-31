@@ -50,15 +50,17 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals     context.Context
-	stopSignals context.CancelFunc
-	lines       eventline.StopWindow
-	grace       time.Duration
-	marks       []eventline.Option
-	holds       testHolds
-	ctx         context.Context
-	cancel      context.CancelFunc
-	cancelWork  context.CancelCauseFunc
+	signals      context.Context
+	stopSignals  context.CancelFunc
+	lines        eventline.StopWindow
+	grace        time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	holdStop     bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	cancelWork   context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -89,8 +91,6 @@ type startupState struct {
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
-	intakeLimits              delivery.IntakeLimits
-	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string

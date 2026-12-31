@@ -1,3 +1,7 @@
+/**
+ *
+ */
+
 import {
   type KeptRow,
   type RowDocument,
@@ -58,6 +62,8 @@ export async function keptInputSettled(login: string | undefined): Promise<void>
   }
 }
 
+/**
+ *  input a page kept as it went, as signed in as `login` (`keptInputSettled`). */
 export async function loadKeptStore(login: string | undefined) {
   const [store] = await Promise.all([
     importWhenOnline(() => import("@legion/proof-editor/pending-store")),
@@ -126,11 +132,15 @@ export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefi
   return rows.find((row) => row.document !== undefined)?.document;
 }
 
-export function entryChanges({ summary, wholeCopy }: KeptEntry): string {
-  if (wholeCopy) {
-    return "This entry may hold the whole text of the document as it was. Copy only what is missing here.";
-  }
-  const { alreadyHeld, changesFormatting, deletesText, exact, insertsText } = summary;
+/**
+ */
+export function entryChanges({
+  alreadyHeld,
+  changesFormatting,
+  deletesText,
+  exact,
+  insertsText,
+}: KeptEntry["summary"]): string {
   if (alreadyHeld) {
     return "The document already holds every edit of this entry.";
   }

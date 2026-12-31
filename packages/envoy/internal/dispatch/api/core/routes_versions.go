@@ -301,7 +301,7 @@ type ApiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          DelegationWriteForAPI
 	DelegationState     string
-	TestHook            TestHookMark
+	TestHook            bool
 	StoresNothing       bool       `json:"-" dispatch:"private"`
 	Columns             bool       `json:"-" dispatch:"private"`
 	Ref                 RouteRef   `json:"-" dispatch:"private"`

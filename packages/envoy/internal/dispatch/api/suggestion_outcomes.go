@@ -19,12 +19,11 @@ import (
 const suggestionOutcomePage = 1000
 
 type suggestionSchedule struct {
-	minGap time.Duration
-	settle time.Duration
-	page   int
-	clock  clock.Clock
-
-	suggestionScheduleTestHooks
+	minGap  time.Duration
+	settle  time.Duration
+	page    int
+	clock   clock.Clock
+	waiting func(at time.Time, ok bool)
 }
 
 func (s suggestionSchedule) timerClock() clock.Clock {
@@ -99,7 +98,7 @@ func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 		Wake:    wake,
 		MinGap:  schedule.minGap,
 		Clock:   schedule.clock,
-		Waiting: schedule.beforeWait(),
+		Waiting: schedule.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			next, err := suggestionOutcomePass(ctx, pool, horizon, schedule)
 			if err != nil && ctx.Err() == nil {
