@@ -14,10 +14,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -333,5 +335,65 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
 		!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
 		t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
+	}
+}
+
+// TestGoingIssueUpdateKeepsTheCloseRefusal: a going close of an issue is one PATCH of its status
+// to done, and the write a command run makes of that call
+// (ServeGoingWrite) answers each close refusal with the route's own status, code and words, and
+// returns that code, which the command run decides by.
+func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
+	t.Parallel()
+	sent, err := testserver.GoingCallOf(goingCatalogue(t), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "/api/v2/issues/TEST-1"
+	if sent.Route.Method != http.MethodPatch || sent.Path != want || !reflect.DeepEqual(sent.Body, map[string]any{"status": "done"}) {
+		t.Fatalf("the close is %s %s %v, want PATCH %s with only status done", sent.Route.Method, sent.Path, sent.Body, want)
+	}
+	body, err := json.Marshal(sent.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refusal := range []struct {
+		code apicode.Code
+		text string
+	}{
+		{apicode.IssueChecksNotPassing, "The release check failed."},
+		{apicode.IssueCloseBasisChanged, "Save the links first."},
+		{apicode.IssueChecksUnreadable, "Dispatch could not read the release check."},
+		{apicode.IssueChecksChanged, "The release check changed; retry the close."},
+	} {
+		t.Run(refusal.code.Name(), func(t *testing.T) {
+			refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+			var writes []map[string]any
+			refusing := http.NewServeMux()
+			refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				written := map[string]any{}
+				if err := json.NewDecoder(r.Body).Decode(&written); err != nil {
+					t.Errorf("read the close's body: %v", err)
+				}
+				if r.Method != http.MethodPatch || r.URL.Path != want {
+					t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
+				}
+				writes = append(writes, written)
+				core.WriteErrorForTest(w, r, refusal.code, refusal.text)
+			})
+			server := &core.Server{}
+			server.GoingWrites = refusing
+			answer, code, busy := server.ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
+				t.Fatalf("the close wrote %v, want one write of only status done", writes)
+			}
+			var got core.ErrorBodyForTest
+			if err := json.Unmarshal(answer.Body, &got); err != nil {
+				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
+			}
+			if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
+				t.Fatalf("the answer is %d %+v with code %s (cut %v, wait %v), want %d %+v with code %s, whole with no wait",
+					answer.Status, got, code.Name(), answer.Cut, busy, refusal.code.Status(), refused, refusal.code.Name())
+			}
+		})
 	}
 }

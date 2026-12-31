@@ -282,6 +282,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -317,6 +325,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(

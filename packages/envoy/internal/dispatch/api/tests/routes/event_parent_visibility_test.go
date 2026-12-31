@@ -277,7 +277,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 					read = apitest.DecodeBody[[]model.Event](t, answer)
 					raw = apitest.DecodeBody[[]json.RawMessage](t, answer)
 				}
-				assert(t, read, raw, authorized)
+				assertSocket(t, read, raw, authorized)
 			}
 		})
 	}

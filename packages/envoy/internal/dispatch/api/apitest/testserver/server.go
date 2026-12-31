@@ -178,6 +178,7 @@ type TestServerOptions struct {
 	// list, so a test of the composed routes gives the mount of the composition.
 	Register               RegisterServer
 	TestHooks              bool
+	TestHookProcessID      func() string
 	ServedOrigins          []string
 	FormerOrigins          []string
 	PushPublicKey          string
@@ -221,6 +222,7 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	PrepareOpenAPI         bool
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -374,7 +376,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ListenerRosterUncached: options.ListenerRosterUncached},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -447,6 +449,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
+	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
+	// hook before the server answers a request, as the dispatch command does before it serves
+	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
+	if options.PrepareOpenAPI {
+		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
+			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
+		}
+	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
 	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
