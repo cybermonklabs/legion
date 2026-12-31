@@ -28,14 +28,14 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 }
 
 // markSettledTask stores whether the agent of a launch is done with its task, for the readers of the record that must not
-// disturb one that is (record.LiveTaskWorkers). A report that Dispatch accepted settles nothing yet, because the daemon
-// can still return it to the agent.
+// disturb one that is (record.LiveTaskWorkers). A report that Dispatch accepted settles its task: Dispatch returns no
+// report of a task.
 func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
 	a, found := taskAttemptOf(snapshot, launch.Attempt)
 	if !found {
 		return nil
 	}
-	settled := !a.Current || taskReportReceipted(a, launch) && a.Report.Status != report.Accepted
+	settled := !a.Current || taskReportReceipted(a, launch)
 	if settled == launch.Settled {
 		return nil
 	}

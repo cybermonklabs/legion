@@ -54,7 +54,7 @@ func TestEachReadOfTheWorkflowRecordsWhetherAWorkersTaskIsSettled(t *testing.T) 
 		open    bool
 	}{
 		{"no report", dispatch.WorkflowAttempt{ID: run, Current: true}, true},
-		{"a report that Dispatch accepted and the daemon can still return", reported(report.Accepted), true},
+		{"a report that Dispatch accepted", reported(report.Accepted), false},
 		{"a report that was applied", reported(report.Applied), false},
 		{"the same report again", reported(report.Applied), false},
 		{"a report that was returned", reported(report.Returned), true},

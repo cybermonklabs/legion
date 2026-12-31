@@ -28,7 +28,7 @@ type failedOwnerWorker struct {
 	ended      bool  // the launch ended
 	processEnd bool  // the process of the claim's generation ended
 	noSession  bool
-	settled    bool // its report was applied, and the process stays
+	settled    bool // its report was accepted, and the process stays
 	delivery   workerDelivery
 }
 
@@ -71,9 +71,9 @@ func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T
 			told: []claim.Role{claim.RoleTester}},
 		{name: "a worker that was started again and reads that notice first", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, delivery: itsRelaunch}},
 			told: []claim.Role{claim.RoleTester}},
-		{name: "a worker whose report was applied, in a process that stays", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
-		{name: "a worker whose report was applied before its turn ended", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, settled: true, delivery: itsTask}}},
-		{name: "a worker that waits for an answer beside one whose report was applied", workers: []failedOwnerWorker{
+		{name: "a worker whose report was accepted, in a process that stays", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
+		{name: "a worker whose report was accepted before its turn ended", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, settled: true, delivery: itsTask}}},
+		{name: "a worker that waits for an answer beside one whose report was accepted", workers: []failedOwnerWorker{
 			{role: claim.RoleImplementer, state: supervise.StateIdle, launchOf: 2, settled: true}, liveWorker(claim.RoleTester, supervise.StateIdle)},
 			told: []claim.Role{claim.RoleTester}},
 		{name: "a live worker at the acceptance, which only the architect is told", at: phase.Accepting,
@@ -314,7 +314,7 @@ func TestAStoppedChildArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testin
 	}{
 		{name: "a live worker", workers: live, want: told},
 		{name: "no worker, and the architect above is told nothing either"},
-		{name: "a worker whose report was applied", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
+		{name: "a worker whose report was accepted", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
 		{name: "the architect runs again before the fact is applied", state: supervise.StateReady, workers: live},
 		{name: "a tree that the operator closes, which stops its workers too", closing: true, workers: live},
 		{name: "a child that left the workflow", at: phase.Done, status: "done", workers: live},
