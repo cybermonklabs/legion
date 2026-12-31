@@ -753,7 +753,7 @@ class SeparateRunsTest(SidesTest):
         _, err = self.gate(paths, *SEPARATE, status=1)
         self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
 
-    def test_two_servers_of_two_builds_over_the_same_items_pass_and_one_build_on_both_sides_is_refused(self):
+    def test_two_servers_of_two_builds_over_the_same_items_pass(self):
         change_site = Site(self.clock)
         change_site.records = self.site.records
         change_site.commit, change_site.pipeline = AFTER, NEW_PIPELINE
@@ -771,12 +771,6 @@ class SeparateRunsTest(SidesTest):
         self.assertIn(f"Answered searches with a search record, full: main {n} of {n}, change {n} of {n}\n", out)
         self.assertIn("Pipeline versions: main 1, change 1, shared 0\n", out)
         self.assertIn("Gate verdict: pass", out)
-        change_site.commit, change_site.pipeline = BEFORE, OLD_PIPELINE
-        for mode in MODES:
-            paths["change", mode] = self.root / f"same-build-{mode}.gz"
-            self.run_command(mode=mode, out=paths["change", mode], commit=BEFORE, url=change_url)
-        _, err = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
 
     def created_now(self):
         self.client.routes[issue_route(NEW)]["created_at"] = stamp(self.clock.wall())
