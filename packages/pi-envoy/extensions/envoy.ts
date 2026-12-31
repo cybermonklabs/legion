@@ -7945,7 +7945,6 @@ function installRegistration(
         if (vars.sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
         for (const topic of topics) {
-          drainingFollows.delete(topic);
           directSubagents.delete(legacyTwin(topic) ?? topic);
         }
         for (const target of subagentTargets) {
@@ -8883,7 +8882,6 @@ function installReconcile(
     const asked = openAsk(relay.sessionID, branchOrWholeJournal(context), false);
     if (asked === undefined) return;
     const topics = expandSubscriptionTopics(roleTopics.topicsFor(asked.role));
-    relay.delivery.resumeFollows(topics);
     relay.delivery.adoptFollows(topics, asked.since);
     for (const topic of topics) drainingFollows.add(topic);
   };
@@ -8894,7 +8892,6 @@ function installReconcile(
 
   const settleAskedRole = (host: string): void => {
     restoredRole = undefined;
-    endAskedFollows();
     if (!vars.shuttingDown && later.sessionOpen(host)) appendAskedRole(host, null);
   };
 
@@ -8926,6 +8923,7 @@ function installReconcile(
         });
       }
       const claimed = await handle.claimRole(role);
+      settleAskedRole(host);
       await followRoleTopics(handle, host, since);
       return claimed;
     } finally {
@@ -8995,10 +8993,7 @@ function installReconcile(
     } finally {
       restoredRole = asked === undefined ? undefined : registrationState.heldRole();
     }
-    if (asked === undefined) {
-      endAskedFollows();
-      return recorded;
-    }
+    if (asked === undefined) return recorded;
     if (!registered || !inbound || vars.shuttingDown) return recorded;
     if (!(await claimAskedRole(handle, host, asked))) return recorded;
     return { decided: true, role: registrationState.heldRole() };
