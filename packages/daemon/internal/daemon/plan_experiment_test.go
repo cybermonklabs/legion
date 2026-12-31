@@ -176,9 +176,12 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	for i, title := range experimentTitles {
+		started := time.Now()
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		createdAt := time.Now()
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
-		r.waitForExperimentRecord(created[i].Key)
+		todoAt := time.Now()
+		r.logExperimentRecordTiming(created[i].Key, started, createdAt, todoAt)
 		issues[i].key = created[i].Key
 	}
 	logPhase("roots recorded in order")
@@ -242,9 +245,12 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	logPhase("root admitted and architect registered")
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
+		started := time.Now()
 		child := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}, "parent": root.Key})
+		createdAt := time.Now()
 		r.setStatus(child.Key, "todo")
-		r.waitForExperimentRecord(child.Key)
+		todoAt := time.Now()
+		r.logExperimentRecordTiming(child.Key, started, createdAt, todoAt)
 		issues = append(issues, drawnIssue{key: child.Key})
 	}
 	logPhase("children recorded in order")
@@ -276,17 +282,30 @@ func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
 	return logPhase
 }
 
-func (r *personHandoverRig) waitForExperimentRecord(key string) {
+func (r *personHandoverRig) logExperimentRecordTiming(key string, started, createdAt, todoAt time.Time) {
+	attempts, missing, requestTime := r.waitForExperimentRecord(key)
+	observedAt := time.Now()
+	r.t.Logf("experiment issue timing %s %s create=%dns todo=%dns fence=%dns gets=%d missing=%d get=%dns todo_ack=%s record_seen=%s",
+		r.t.Name(), key, createdAt.Sub(started).Nanoseconds(), todoAt.Sub(createdAt).Nanoseconds(),
+		observedAt.Sub(todoAt).Nanoseconds(), attempts, missing, requestTime.Nanoseconds(),
+		todoAt.UTC().Format(time.RFC3339Nano), observedAt.UTC().Format(time.RFC3339Nano))
+}
+
+func (r *personHandoverRig) waitForExperimentRecord(key string) (attempts, missing int, requestTime time.Duration) {
 	t := r.t
 	path := "/legion/v1/issues/" + key + "/record"
 	bound := testwait.Remaining(t)
 	var status int
 	var body []byte
 	if !testwait.Holds(bound, testwait.Poll, func() bool {
+		started := time.Now()
 		status, body = r.d.request(http.MethodGet, path, nil, true)
+		requestTime += time.Since(started)
+		attempts++
 		if status == http.StatusNotFound {
 			var failure api.Failure
 			if err := json.Unmarshal(body, &failure); err == nil && failure.Code == "RECORD_NOT_FOUND" {
+				missing++
 				return false
 			}
 		}
@@ -305,6 +324,7 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	}) {
 		t.Fatalf("the daemon did not commit the issue record of %s within %s; last response HTTP %d %s", key, bound, status, body)
 	}
+	return attempts, missing, requestTime
 }
 
 func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {
