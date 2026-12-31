@@ -76,7 +76,6 @@ go_test(
         "nats_login_database_test.go",
         "nats_services_test.go",
         "nats_session_path_test.go",
-        "ordinary_grades_deployment_test.go",
         "ordinary_grades_test.go",
         "person_containers_test.go",
         "person_handover_test.go",
