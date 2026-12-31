@@ -52,6 +52,9 @@ const (
 	matrixStatedDirectMessage
 	matrixTargetedIssueMessage
 	matrixSessionConversationMessage
+	matrixAnsweredWithdrawnMessage
+	matrixUnansweredWithdrawnMessage
+	matrixStoredAnswer
 	matrixLaterBuildsPost
 )
 
@@ -163,6 +166,9 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixStatedDirectMessage:        {nil, &recipient, session, "A direct message whose conversation is the person's."},
 		matrixTargetedIssueMessage:       {&posted, &recipient, person, "A message of the issue sent to a session."},
 		matrixSessionConversationMessage: {nil, &ownSession, person, "A direct message to the broker's session."},
+		matrixAnsweredWithdrawnMessage:   {&posted, &ownSession, person, "A message that its author deletes after its answer."},
+		matrixUnansweredWithdrawnMessage: {&posted, &ownSession, person, "A message that its author deletes before its answer."},
+		matrixStoredAnswer:               {&posted, nil, session, "The answer of the broker's session."},
 	} {
 		if number == 0 {
 			continue
@@ -198,7 +204,13 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixMessageID(matrixLaterBuildsPost)); err != nil {
 		return err
 	}
-	apitest.RequireTaken(t, "delete the person's message", fill.AsPerson(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(matrixWithdrawnMessage), nil), http.StatusOK)
+	if err := fill.Exec("the stored answer", `update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid`,
+		matrixMessageID(matrixAnsweredWithdrawnMessage), matrixMessageID(matrixStoredAnswer)); err != nil {
+		return err
+	}
+	for _, number := range []int{matrixWithdrawnMessage, matrixAnsweredWithdrawnMessage, matrixUnansweredWithdrawnMessage} {
+		apitest.RequireTaken(t, "delete the person's message", fill.AsPerson(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(number), nil), http.StatusOK)
+	}
 	withdrawn := httptest.NewRecorder()
 	fill.handler.ServeHTTP(withdrawn, apitest.BrokerRequest(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(matrixSessionWithdrawnMessage),
 		map[string]any{"actor": session}, "Bearer agent-token", ""))
@@ -378,6 +390,19 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		}),
 		delegated:  new(apitest.WantRuleAtCall("DELEGATION_ONLY_TOKEN")),
 		restricted: new(apitest.WantRuleAtCall("REPLY_FORBIDDEN"))},
+	{tool: "dispatch_message", state: "delivery-reply-to-a-deleted-message-that-holds-it",
+		targets: map[string]string{"in_reply_to": matrixMessageID(matrixAnsweredWithdrawnMessage)}, withheld: matrixPostBody,
+		added: map[string]any{"attempt": 1},
+		want: matrixMessagesWant(matrixIssuesGate, apitest.WantAllowed(), map[string]apitest.MatrixWant{
+			"browser": apitest.WantDenied("REPLY_FORBIDDEN"), "writing-personal": apitest.WantRuleAtCall("REPLY_FORBIDDEN"),
+			"shared-agent": apitest.WantRuleAtCall("REPLY_FORBIDDEN"), "service-token": apitest.WantRuleAtCall("REPLY_FORBIDDEN"),
+		}),
+		restricted: new(wantTargetNotReadable())},
+	{tool: "dispatch_message", state: "delivery-reply-to-a-deleted-message-that-holds-none",
+		targets: map[string]string{"in_reply_to": matrixMessageID(matrixUnansweredWithdrawnMessage)}, withheld: matrixPostBody,
+		added:      map[string]any{"attempt": 1},
+		want:       matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("POST_DELETED"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
+		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
