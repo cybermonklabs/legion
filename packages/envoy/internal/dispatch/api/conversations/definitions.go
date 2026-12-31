@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,45 +17,83 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+var definitionLateRefusal = apicode.Refusal{Condition: apicode.DefinitionAnsweredLate, Code: apicode.DefinitionAnswerLate}
+
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	Body  string `json:"body"`
 }
 
-func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input MessageReplyInput) bool {
+type definitionQuestion struct {
+	writer, question, answer string
+	open                     bool
+}
+
+func (asked *definitionQuestion) asks(session string) bool {
+	return asked.question != "" && asked.writer == session
+}
+
+func (s *Server) definitionQuestionOf(ctx context.Context, id string) (*definitionQuestion, error) {
 	if s.Deps.Store == nil {
-		return false
+		return nil, nil
 	}
-	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
-		return false
+		return nil, nil
 	}
-	const notTheWriter = "only the session a definition's side question went to answers it"
-	ctx := r.Context()
-	var (
-		writer, question, answer string
-		open                     bool
-	)
+	var asked definitionQuestion
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, core.IntervalOf(core.SideQuestionWait)).Scan(&writer, &question, &answer, &open)
+		from definitions where id = $1::uuid`, id, core.IntervalOf(core.SideQuestionWait)).Scan(&asked.writer, &asked.question, &asked.answer, &asked.open)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &asked, nil
+}
+
+func (s *Server) definitionAsksCaller(r *http.Request, id string, supplied *model.Actor) (bool, error) {
+	asked, err := s.definitionQuestionOf(r.Context(), id)
+	if err != nil || asked == nil {
+		return false, err
+	}
+	caller, human, ok := core.AdmittedCallerOf(r)
+	if !ok || human {
+		return false, nil
+	}
+	actor, err := core.SessionActorOf(r.Context(), s.Database(), caller, supplied)
+	var refused *apicode.Refused
+	if errors.As(err, &refused) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return asked.asks(actor.ID), nil
+}
+
+func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input MessageReplyInput) bool {
+	const notTheWriter = "only the session a definition's side question went to answers it"
+	id, ctx := r.PathValue("id"), r.Context()
+	asked, err := s.definitionQuestionOf(ctx, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
+	if asked == nil {
+		return false
+	}
 	switch {
-	case question == "" || writer != actor.ID:
+	case !asked.asks(actor.ID):
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheWriter)
 		return true
-	case answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: answer})
+	case asked.answer != "":
+		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: asked.answer})
 		return true
-	case !open:
+	case !asked.open:
 		core.WriteError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 		return true
