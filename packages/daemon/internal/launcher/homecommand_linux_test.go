@@ -323,7 +323,7 @@ func TestACommandOfAClientSharesTheHomeOfTheAgent(t *testing.T) {
 	inEachForm(t, formsWithAHome, func(t *testing.T, form string) {
 		const facts = `facts() {
 	id -u; id -g; for n in mnt pid ipc net uts; do readlink /proc/self/ns/$n; done
-	for ((n = 3; n < 40; n++)); do [ ! -e /proc/$BASHPID/fd/$n ] || echo "descriptor $n"; done
+	local p=$BASHPID; for ((n = 3; n < 40; n++)); do [ ! -e /proc/$p/fd/$n ] || echo "descriptor $n: $(readlink /proc/$p/fd/$n)"; done
 }; `
 		r := newHomeRig(t, form, facts+`
 echo agent >"$ROLE_HOME/from-agent"
