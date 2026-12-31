@@ -5,8 +5,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"time"
 )
+
+const overloadReconnectFile = "overload-reconnect.json"
+
+// overloadReconnect is the moment at which every live page lost its socket.
+type overloadReconnect struct {
+	At      time.Time `json:"at"`
+	Sockets int       `json:"sockets"`
+}
 
 const (
 	repeatsNone    = "none"
@@ -103,5 +112,7 @@ func (st *step) closeLivePages(ctx context.Context, d *dashboard) {
 	if o == nil || o.closeLiveAt == 0 || !sleepUntil(ctx, st.winStart.Add(o.closeLiveAt)) {
 		return
 	}
-	st.lg.Printf("live: closed %d sockets at once", d.sockets.closeAll())
+	closed := overloadReconnect{At: time.Now().UTC(), Sockets: d.sockets.closeAll()}
+	st.lg.Printf("live: closed %d sockets at once", closed.Sockets)
+	writeJSONFile(filepath.Join(st.cfg.out, overloadReconnectFile), closed, 0o644, st.lg)
 }

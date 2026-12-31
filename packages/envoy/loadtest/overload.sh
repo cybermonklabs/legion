@@ -1,0 +1,462 @@
+#!/usr/bin/env bash
+# The overload check on one machine: two Dispatch servers of one build behind one address, Postgres,
+# the event bus and the load generator, each on CPUs of its own (overload.md says how to run it).
+#
+#   overload.sh prepare            build both servers, fill and copy the rows, make the credentials
+#   overload.sh install base|head  set the rows back and start two servers of that build
+#   overload.sh run NAME RATE STEPS [loadgen run flags]
+#                                  one run of STEPS at RATE times the mix's hour, and its verdict
+#   overload.sh search|four|burst|overload|stalls|live [base|head]
+#                                  one part of the check
+#   overload.sh all                every part, in the check's order
+#   overload.sh report             one page of every verdict so far
+#   overload.sh stop               stop everything
+#
+# Environment:
+#   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
+#   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file and its UTC hour (default: 30 November, 22)
+#   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
+#   OVERLOAD_BURST         the burst's multiple of the mean rate (default 1.5)
+#   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
+#   OVERLOAD_CPUS          CPUs of each part (default "server=9 postgres=32 generator=16 address=4 proxy=4 rest=4")
+#   OVERLOAD_MEMORY_GIB    memory limit of each server (default 24)
+#   OVERLOAD_MINUTE_SCALE  1 for the check's own lengths; a trial may shorten each to one minute (default 1)
+#   OVERLOAD_WARMUP        the load before each run that does not count (default 5m)
+#   OVERLOAD_FIRST_RATE    the search's first rate (default 4)
+#   OVERLOAD_PG_MEMORY     directory in memory that holds Postgres's data and log (default /dev/shm/overload-pg)
+#   OVERLOAD_PG_BUFFERS    shared_buffers (default 16GB)
+#   OVERLOAD_LEFT_OUT      entries of the mix named before the first run, as judge -left-out takes them
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=packages/envoy/loadtest/common.sh
+# shellcheck disable=SC1091
+source "$here/common.sh"
+[ "${1:-}" != --help ] && [ "${1:-}" != -h ] || help_text
+[ $# -gt 0 ] || usage
+resolve_paths
+export LOADTEST_ROOT=$ROOT LOADTEST_PG_DIRECT=1
+OV=$ROOT/overload
+BIN=$ROOT/bin
+LOADGEN=$BIN/loadgen
+STACK=$ROOT/stack.json
+RUNS=$OV/runs
+STATE=$OV/state.json
+MIX=${OVERLOAD_MIX:-$here/testdata/mix/mix-2026-11-30-routes.json}
+MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
+SCALE=${OVERLOAD_MINUTE_SCALE:-1}
+WARMUP=${OVERLOAD_WARMUP:-5m}
+CPUS=${OVERLOAD_CPUS:-server=9 postgres=32 generator=16 address=4 proxy=4 rest=4}
+declare -A CPU_COUNT=() CPU_LIST=()
+
+lay_out_cpus() {
+  local item part n next=0
+  local -a all
+  mapfile -t all < <(pod_cpus | sort -nu)
+  for item in $CPUS; do CPU_COUNT[${item%%=*}]=${item#*=}; done
+  for part in server0 server1 postgres generator address proxy rest; do
+    n=${CPU_COUNT[${part%[01]}]:-}
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "OVERLOAD_CPUS='$CPUS' gives ${part%[01]} no number of CPUs"
+    ((next + n <= ${#all[@]})) || die "OVERLOAD_CPUS='$CPUS' asks for more than the ${#all[@]} CPUs of this machine"
+    CPU_LIST[$part]=$(IFS=,; echo "${all[*]:next:n}")
+    next=$((next + n))
+  done
+}
+lay_out_cpus
+export LOADTEST_SERVER_CPUS=${CPU_LIST[postgres]} LOADTEST_GENERATOR_CPUS=${CPU_LIST[generator]}
+
+port() { jq -er --arg n "$1" '.ports[$n]' "$STACK"; }
+state() { jq -er "$1" "$STATE" 2>/dev/null; }
+state_set() {
+  local next
+  [ -f "$STATE" ] || echo '{}' >"$STATE"
+  next=$(jq "$@" "$STATE")
+  printf '%s\n' "$next" >"$STATE"
+}
+pg() {
+  local db=$1
+  shift
+  "$(jq -r .pg_bindir "$STACK")/psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
+}
+minutes() { printf '%sm\n' "$(awk -v n="$1" -v s="$SCALE" 'BEGIN { m = int(n * s + 0.5); print (m < 1 ? 1 : m) }')"; }
+times() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.4g\n", a * b }'; }
+background() {
+  local name=$1 cpus=$2 log=$3
+  shift 3
+  setsid taskset -c "$cpus" "$@" >>"$log" 2>&1 </dev/null &
+  echo $! >"$OV/$name.pid"
+}
+end_background() {
+  local pid
+  pid=$(cat "$OV/$1.pid" 2>/dev/null) || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 700); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  rm -f "$OV/$1.pid"
+}
+
+build_server() {
+  local name=$1 src=$2 commit
+  [ -d "$src/packages/envoy/cmd/dispatch" ] || die "$name: $src holds no packages/envoy/cmd/dispatch"
+  commit=$(git -C "$src" rev-parse HEAD) || die "$name: $src is no checkout"
+  note "building the $name server at $commit"
+  (cd -- "$src/packages/envoy" && GOFLAGS=-buildvcs=false go build -o "$OV/dispatch-$name" ./cmd/dispatch)
+  state_set --arg n "$name" --arg c "$commit" --arg s "$(sha256_of "$OV/dispatch-$name")" '.builds[$n] = {commit: $c, sha256: $s}'
+}
+
+pin() {
+  local list=$1 pid=$2 child
+  taskset -acp "$list" "$pid" >/dev/null
+  for child in $(pgrep -P "$pid"); do pin "$list" "$child"; done
+}
+
+# stack.sh looks for free ports first, so what this script put on them ends before it starts.
+start_parts() {
+  local name
+  for name in proxy broker; do end_background "$name"; done
+  "$here/stack.sh" start
+  for name in nats listener issuer; do
+    pin "${CPU_LIST[rest]}" "$(cat "$ROOT/run/$name.pid")"
+  done
+  "$here/stack.sh" stop proxy
+  background proxy "${CPU_LIST[proxy]}" "$OV/proxy.log" "$LOADGEN" proxy -listen "127.0.0.1:$(port proxy)" -target "127.0.0.1:$(port postgres)" \
+    -rtt "${OVERLOAD_PROXY_RTT:-1ms}" -control "127.0.0.1:$(port proxy_stats)"
+  if [ -f "$OV/secrets/introspections.json" ]; then
+    background broker "${CPU_LIST[rest]}" "$OV/broker.log" "$LOADGEN" stub-broker -listen "127.0.0.1:$(port envoy_proxy)" -token-file "$OV/secrets/broker-account-token" \
+      -introspections "$OV/secrets/introspections.json" -no-record "made-up rows of the overload check" -latency 5ms
+  fi
+}
+
+# The servers' environment is the one that stack.sh gives Dispatch, with ports and CPUs of their own.
+write_server_env() {
+  local i pid var
+  LOADTEST_DISPATCH_ENV=$OV/broker.env LOADTEST_SERVER_CPUS=${CPU_LIST[server0]} "$here/stack.sh" start-dispatch "$OV/first-start.log"
+  pid=$(cat "$ROOT/run/dispatch.pid")
+  for i in 0 1; do
+    (
+      umask 077
+      while IFS= read -r -d '' var; do
+        case $var in
+          DATABASE_URL=*) var="DATABASE_URL=postgres://postgres@127.0.0.1:$(port proxy)/dispatch?sslmode=disable" ;;
+          DISPATCH_PORT=*) var=DISPATCH_PORT=$(server_port "$i") ;;
+          DISPATCH_PPROF_PORT=*) var=DISPATCH_PPROF_PORT=$(($(server_port "$i") + 2)) ;;
+          GOMAXPROCS=*) var=GOMAXPROCS=${CPU_COUNT[server]} ;;
+        esac
+        printf '%s\n' "$var"
+      done <"/proc/$pid/environ" >"$OV/server-$i.env"
+    )
+  done
+  "$here/stack.sh" stop dispatch
+}
+server_port() { echo $(($(port pprof) + 40 + $1)); }
+
+cmd_prepare() {
+  [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
+  local memory=${OVERLOAD_PG_MEMORY:-/dev/shm/overload-pg} taken started=$SECONDS
+  mkdir -p "$RUNS" "$memory"
+  [ -e "$ROOT/pg" ] || ln -s "$memory" "$ROOT/pg"
+  LOADTEST_DISPATCH_SRC=$OVERLOAD_BASE_SRC "$here/stack.sh" setup
+  cat >>"$ROOT/pg/data/postgresql.conf" <<EOF
+
+# overload.sh: no statement log, and room for a run without a checkpoint that stalls it.
+log_min_duration_statement = -1
+log_lock_waits = off
+max_connections = 1000
+shared_buffers = ${OVERLOAD_PG_BUFFERS:-16GB}
+effective_cache_size = ${OVERLOAD_PG_BUFFERS:-16GB}
+max_wal_size = 16GB
+checkpoint_timeout = 15min
+EOF
+  build_server base "$OVERLOAD_BASE_SRC"
+  build_server head "$OVERLOAD_HEAD_SRC"
+  start_parts
+  "$here/stack.sh" seed
+  taken=$(jq -er .created_at "$ROOT/seed.meta.json")
+  note "copying the seed ${OVERLOAD_MULTIPLE:-14} times"
+  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-copy -stack "$STACK" -database dispatch_seed -multiple "${OVERLOAD_MULTIPLE:-14}" -recovery-point "$taken" -out "$OV"
+  (
+    umask 077
+    mkdir -p "$OV/secrets"
+    chmod 700 "$OV/secrets"
+    openssl rand -hex 24 >"$OV/secrets/broker-account-token"
+    jq -r .dispatch_token "$STACK" >"$OV/secrets/token"
+    jq -r .listener_token "$STACK" >"$OV/secrets/listener-token"
+    printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)" >"$OV/secrets/pg"
+  )
+  "$LOADGEN" overload-credentials -stack "$STACK" -database dispatch_seed -copy "$OV/copy.json" -out "$OV/secrets" -lifetime 168h
+  printf '%s\n' "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:$(port envoy_proxy)" "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$OV/secrets/broker-account-token" >"$OV/broker.env"
+  pg postgres -c 'drop database if exists dispatch' -c 'alter database dispatch_seed rename to dispatch'
+  start_parts
+  write_server_env
+  note "taking the rows to the head's schema and waiting for the background work"
+  migrate head
+  start_servers head
+  wait_quiet "the head's first start on the copied rows"
+  stop_servers
+  migrate base
+  pg dispatch -c 'vacuum analyze'
+  pg postgres -c 'alter database dispatch rename to dispatch_seed'
+  count_rows
+  state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
+  note "prepared in $((SECONDS - started)) s"
+}
+
+# migrate BUILD: its migrate step. An older build's step leaves a newer schema as it is.
+migrate() {
+  local -a env
+  mapfile -t env <"$OV/server-0.env"
+  env -i "${env[@]}" taskset -c "${CPU_LIST[server0]}" "$OV/dispatch-$1" migrate >>"$OV/migrate-$1.log" 2>&1 ||
+    { tail -n 20 "$OV/migrate-$1.log" >&2; die "the migrate step of $1 failed"; }
+}
+
+count_rows() {
+  pg dispatch_seed -At -F $'\t' -c "select relname, n_live_tup from pg_stat_user_tables where n_live_tup > 0 order by 2 desc" >"$OV/rows.tsv"
+  local bare
+  bare=$(pg dispatch_seed -At -c "select count(*) from artifacts a where kind = 'doc' and not exists (select 1 from doc_updates u where u.artifact_id = a.id)
+    and not exists (select 1 from doc_snapshots s where s.artifact_id = a.id)")
+  state_set --arg n "$bare" --arg i "$(awk '$1 == "issues" { print $2 }' "$OV/rows.tsv")" '.rows = {issues: ($i | tonumber), documents_without_editor_state: ($n | tonumber)}'
+  note "rows: $(jq -c .rows "$STATE")"
+}
+
+start_servers() {
+  local build=$1 i dir=$OV/servers-$1
+  mkdir -p "$dir"
+  rm -f "$OV/pods-state.json"
+  jq -n --arg listen "127.0.0.1:$(port dispatch)" --arg dir "$dir" --arg ov "$OV" --arg bin "$OV/dispatch-$build" --argjson limit "$((${OVERLOAD_MEMORY_GIB:-24} << 30))" \
+    --arg c0 "${CPU_LIST[server0]}" --arg c1 "${CPU_LIST[server1]}" --argjson p0 "$(server_port 0)" --argjson p1 "$(server_port 1)" \
+    '{listen: [$listen], events: ($ov + "/pods-events.jsonl"), state: ($ov + "/pods-state.json"), pods: [
+      {name: "dispatch-0", binary: $bin, env_file: ($ov + "/server-0.env"), cpus: $c0, port: $p0, log: ($dir + "/server-0.log"), memory_limit: $limit},
+      {name: "dispatch-1", binary: $bin, env_file: ($ov + "/server-1.env"), cpus: $c1, port: $p1, log: ($dir + "/server-1.log"), memory_limit: $limit}]}' >"$OV/pods.json"
+  background pods "${CPU_LIST[address]}" "$OV/pods.log" "$LOADGEN" pods -spec "$OV/pods.json"
+  for i in $(seq 1 300); do
+    if jq -e 'length == 2 and all(.[]; .ready)' "$OV/pods-state.json" >/dev/null 2>&1; then
+      state_set --arg b "$build" '.installed = $b'
+      note "two servers of $build are ready after $i s"
+      return
+    fi
+    sleep 1
+  done
+  tail -n 20 "$OV/pods.log" >&2
+  die "the servers of $build were not ready within 300 s"
+}
+stop_servers() { end_background pods; }
+
+sampling() {
+  end_background sampler
+  background sampler "${CPU_LIST[rest]}" "$OV/sampler.log" "$LOADGEN" overload-sample -pods "$OV/pods-state.json" -out "$OV/samples.jsonl" -pg-file "$OV/secrets/pg"
+}
+
+# wait_quiet: the servers and Postgres together used under one CPU in each of the last two minutes.
+wait_quiet() {
+  local began=$SECONDS bound=${OVERLOAD_QUIET_SECONDS:-3600} used
+  sampling
+  while ((SECONDS - began < bound)); do
+    sleep 15
+    used=$(tail -n 25 "$OV/samples.jsonl" | jq -s --argjson from "$(($(date +%s) - (SECONDS - began)))" '
+      map(select((.at[0:19] + "Z" | fromdate) >= $from)) | if length < 24 then 99 else
+      ([(.[-1].cpu_s, .[0].cpu_s) | [to_entries[] | select(.key == "postgres" or (.key | startswith("server:"))) | .value] | add] | .[0] - .[1]) /
+      ((.[-1].at[0:19] + "Z" | fromdate) - (.[0].at[0:19] + "Z" | fromdate)) end')
+    if awk -v u="$used" 'BEGIN { exit !(u < 1) }'; then
+      note "quiet after $((SECONDS - began)) s ($1): $used CPUs"
+      return
+    fi
+  done
+  die "$1: the servers and Postgres still used $used CPUs after $bound s"
+}
+
+cmd_install() {
+  local build=$1
+  [ -x "$OV/dispatch-$build" ] || die "no build $build; prepare makes base and head"
+  stop_servers
+  end_background sampler
+  "$here/stack.sh" stop listener nats
+  pg postgres -c 'drop database if exists dispatch' -c 'create database dispatch template dispatch_seed'
+  "$LOADGEN" trigger-sql | pg dispatch -f - >/dev/null
+  start_parts
+  migrate "$build"
+  rm -rf "$OV/servers-$build"
+  start_servers "$build"
+  wait_quiet "$build after the reset"
+}
+
+cmd_run() {
+  local name=$1 rate=$2 steps=$3 dir build rc=0 warmup=${RUN_WARMUP:-$WARMUP}
+  shift 3
+  build=$(state .installed) || die "no build is installed"
+  dir=$RUNS/$name
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  sampling
+  note "$name: $build at rate $rate, steps $steps ${*}"
+  env -u LOADTEST_SERVER_CPUS taskset -c "${CPU_LIST[generator]}" "$LOADGEN" run -source mix -name "$name" -out "$dir" -events 0 -requests 0 -allow-foreign \
+    -url "http://127.0.0.1:$(port dispatch)" -listener "http://127.0.0.1:$(port listener)" -nats "nats://127.0.0.1:$(port nats)" -nats-mon "http://127.0.0.1:$(port nats_monitor)" \
+    -pprof "http://127.0.0.1:$(($(server_port 0) + 2))" -metrics "http://127.0.0.1:$(server_port 0)" -pg-file "$OV/secrets/pg" -token-file "$OV/secrets/token" -listener-token-file "$OV/secrets/listener-token" \
+    -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple "$rate" -session-multiple 1 -warmup "$warmup" -grace 20s -rng-seed 1 \
+    -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
+    -broker-key-file "$OV/secrets/broker-key.pem" -daemon-broker-tokens-file "$OV/secrets/daemon-broker-tokens.json" \
+    -steps "$steps" -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
+  if ((rc != 0)); then
+    tail -n 15 "$dir/loadgen.log" >&2
+    die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"
+  fi
+  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
+    -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "${OVERLOAD_LEFT_OUT:-}" -failures-alone "$(state '.failures_alone // ""' || true)" \
+    -cpus "server=$((2 * CPU_COUNT[server])),postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
+    >"$dir/judge.log" 2>&1 || rc=$?
+  case $rc in
+    0 | 3 | 4) ;;
+    *) tail -n 15 "$dir/judge.log" >&2; die "$name: the judge ended with exit $rc" ;;
+  esac
+  jq --arg b "$build" --arg r "$rate" '. + {build: $b, rate: ($r | tonumber)}' "$dir/overload-judge.json" >"$dir/verdict.json"
+  note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
+}
+
+# held NAME: whether a run holds, with a second try of a void one.
+held() {
+  local name=$1
+  cmd_run "$@"
+  if jq -e '.void | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
+    mv "$RUNS/$name" "$RUNS/$name-void-$(date +%s)"
+    cmd_run "$@"
+    jq -e '.void | length == 0' "$RUNS/$name/verdict.json" >/dev/null || die "$name was void twice"
+  fi
+  jq -e .pass "$RUNS/$name/verdict.json" >/dev/null
+}
+
+# cmd_search: the highest rate at which the limits hold, on the base alone. It grows by half until a
+# step fails, then halves the way between on a grid of 5 % steps.
+cmd_search() {
+  local rate=${OVERLOAD_FIRST_RATE:-4} low="" high="" k n i=0 warm=$WARMUP
+  cmd_install base
+  while [ -z "$high" ]; do
+    i=$((i + 1))
+    if RUN_WARMUP=$warm held "search-$i" "$rate" "search=$(minutes 5)@1"; then
+      low=$rate
+      rate=$(times "$rate" 1.5)
+    else
+      high=$rate
+      [ -n "$low" ] || { rate=$(times "$rate" 0.6667); high=""; ((i < 12)) || die "the limits hold at no rate down to $rate"; }
+    fi
+    warm=1m
+  done
+  n=$(awk -v l="$low" -v h="$high" 'BEGIN { n = int(log(h / l) / log(1.05) + 0.999); print n }')
+  k=0
+  while ((n - k > 1)); do
+    i=$((i + 1))
+    local middle=$(((k + n) / 2))
+    rate=$(awk -v l="$low" -v m="$middle" 'BEGIN { printf "%.4g\n", l * 1.05 ^ m }')
+    if RUN_WARMUP=1m held "search-$i" "$rate" "search=$(minutes 5)@1"; then k=$middle; else n=$middle; fi
+  done
+  rate=$(awk -v l="$low" -v m="$k" 'BEGIN { printf "%.4g\n", l * 1.05 ^ m }')
+  state_set --arg r "$rate" '.highest = ($r | tonumber) | .reference = ($r | tonumber) * 0.9'
+  note "the highest load that holds on the base: $rate"
+}
+
+# cmd_four: base, head, head, base at the reference load, each from the same rows. Where the base
+# misses in one, the load drops a step and the four run again.
+cmd_four() {
+  local round=1 rate i build bases heads
+  rate=$(state .reference) || die "search first"
+  while :; do
+    bases=0 heads=0 i=0
+    for build in base head head base; do
+      i=$((i + 1))
+      cmd_install "$build"
+      if held "four-$round-$i-$build" "$rate" "reference=$(minutes 5)@1"; then
+        [ "$build" = base ] && bases=$((bases + 1)) || heads=$((heads + 1))
+      fi
+    done
+    ((bases == 2)) && break
+    rate=$(times "$rate" 0.9524)
+    round=$((round + 1))
+    ((round <= 4)) || die "the base misses the limits in one of its two runs, four times in a row"
+  done
+  state_set --arg r "$rate" --argjson h "$heads" '.reference = ($r | tonumber) | .four = {base_held: 2, head_held: $h, pass: ($h > 0)}'
+  note "at the reference load $rate the head held in $heads of 2 runs"
+}
+
+mean_rate() { times "$(state .reference)" "$(awk -v b="${OVERLOAD_BURST:-1.5}" 'BEGIN { print 1 / b }')"; }
+
+cmd_burst() {
+  cmd_install "$1"
+  held "burst-$1" "$(mean_rate)" "before=$(minutes 2)@1,burst=$(minutes 10)@${OVERLOAD_BURST:-1.5},after=$(minutes 5)@1" || true
+}
+
+# cmd_overload: twice the highest load, raised until 5 % of the answers are refusals.
+cmd_overload() {
+  local build=$1 factor=2.2223 share
+  while :; do
+    cmd_install "$build"
+    held "overload-$build" "$(state .reference)" "reference=$(minutes 5)@1,overload=$(minutes 3)@$factor,after=$(minutes 5)@1" || true
+    share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[].refused_at_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
+    note "overload of $build at factor $factor: refusals are $share of the answers"
+    if [ "$build" = base ] || awk -v s="$share" 'BEGIN { exit !(s >= 0.05) }' || awk -v f="$factor" 'BEGIN { exit !(f > 5) }'; then break; fi
+    mv "$RUNS/overload-$build" "$RUNS/overload-$build-at-$factor"
+    factor=$(times "$factor" 1.25)
+  done
+}
+
+cmd_stalls() {
+  cmd_install "$1"
+  held "stalls-$1" "$(mean_rate)" "steady=16m@1" -live-pages 0 -stall commits=60s@2m,database=90s@9m || true
+}
+
+cmd_live() {
+  cmd_install "$1"
+  held "live-$1" "$(mean_rate)" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
+}
+
+cmd_report() {
+  local f
+  {
+    printf '# The overload check\n\n'
+    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2"' "$STATE"
+    printf '\n| Run | Build | Rate | Verdict | Lines that fail |\n| --- | --- | --- | --- | --- |\n'
+    for f in $(ls -tr "$RUNS"/*/verdict.json); do
+      jq -r '"| \(.run) | \(.build) | \(.rate) | \(if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails" end) | \([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) |"' "$f"
+    done
+    for f in $(ls -tr "$RUNS"/*/overload-judge.md); do
+      printf '\n'
+      sed 's/^#/##/' "$f"
+    done
+  } >"$OV/report.md"
+  note "report: $OV/report.md"
+}
+
+cmd_stop() {
+  local name
+  for name in pods sampler broker proxy; do end_background "$name"; done
+  "$here/stack.sh" stop
+}
+
+build_of() {
+  case ${1:-head} in
+    base | head) echo "${1:-head}" ;;
+    *) die "'$1' is neither base nor head" ;;
+  esac
+}
+mkdir -p "$OV" "$RUNS"
+case $1 in
+  prepare) cmd_prepare ;;
+  install) cmd_install "$(build_of "${2:-}")" ;;
+  run) [ $# -ge 4 ] || usage; shift; cmd_run "$@" ;;
+  search) cmd_search ;;
+  four) cmd_four ;;
+  burst | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
+  all)
+    cmd_prepare
+    cmd_search
+    cmd_four
+    cmd_burst head
+    cmd_overload head
+    cmd_overload base
+    cmd_stalls head
+    cmd_live head
+    cmd_report
+    ;;
+  report) cmd_report ;;
+  stop) cmd_stop ;;
+  *) usage ;;
+esac

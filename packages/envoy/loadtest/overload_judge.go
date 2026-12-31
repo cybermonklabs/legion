@@ -80,6 +80,7 @@ type overloadData struct {
 	tries    []overloadTry
 	steps    []overloadStep
 	stalls   []overloadStall
+	closed   *overloadReconnect
 	events   []podEvent
 	samples  []overloadSample
 	servers  []string
@@ -229,6 +230,9 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 		return nil, err
 	}
 	if err := readJSONFile(filepath.Join(p.run, overloadStallsFile), &d.stalls); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := readJSONFile(filepath.Join(p.run, overloadReconnectFile), &d.closed); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	agent, index, err := d.readTries(filepath.Join(p.run, attemptsFile))
@@ -587,6 +591,15 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 	}
 	for _, back := range d.changesBack() {
 		judgeLimits("e", back.Name, back.From.Add(overloadRecoversAfter), back.To)
+	}
+	if d.closed != nil {
+		end := d.steps[len(d.steps)-1].To
+		for _, stall := range d.stalls {
+			if stall.From.After(d.closed.At) && stall.From.Before(end) {
+				end = stall.From
+			}
+		}
+		judgeLimits("live", fmt.Sprintf("%d live pages reconnect at once", d.closed.Sockets), d.closed.At, end)
 	}
 	return append(out, d.servesOn())
 }
