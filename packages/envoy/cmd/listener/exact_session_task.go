@@ -273,7 +273,11 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	send.URL.Path, send.URL.RawPath = sendRoute, ""
 	send.Body, send.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	answer := &taskSendAnswer{header: http.Header{}}
-	sendHandler(d, logger).ServeHTTP(answer, send)
+	if d.aroundTaskMessageSend != nil {
+		d.aroundTaskMessageSend(answer, send, sendHandler(d, logger))
+	} else {
+		sendHandler(d, logger).ServeHTTP(answer, send)
+	}
 	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
 		// Nothing was sent, so release the hold: the next repeat or check tries again at once.
 		hold.ExpiresAt = 0
