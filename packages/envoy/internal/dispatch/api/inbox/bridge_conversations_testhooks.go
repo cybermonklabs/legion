@@ -13,6 +13,8 @@ var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads
 
 var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
+var HeldMyAgentPageQueryForTest = heldMyAgentPageQuery
+
 var MyAgentCountedInboxRowsQueryForTest = myAgentCountedInboxRowsQuery
 
 var MyAgentDismissedForwardQueryForTest = myAgentDismissedForwardQuery
