@@ -119,7 +119,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
-	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
+	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil)
 	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
