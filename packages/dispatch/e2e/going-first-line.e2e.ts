@@ -230,6 +230,7 @@ test("with the decision model 5 s late the hits show at once, the server's line 
   const response = await answered;
   expect(await response.json(), "the server's line while the decision model is late").toEqual({
     decided: false,
+    file_second: false,
     line: "ask",
   });
   await expect(lead(page), "the row on top once the server answered").toHaveId("search-option-ask");

@@ -23,7 +23,6 @@ import {
   forgetRun,
   keptChoices,
   keptRuns,
-  seeEnd,
   subscribeKeptRuns,
 } from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
@@ -127,10 +126,6 @@ function RunOnPage({
   const plan = run?.plan ?? undefined;
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const seen = useSyncExternalStore(subscribeKeptRuns, () => endSeen(id));
-  const ended = run !== undefined && runEnded(run.state);
-  useEffect(() => {
-    if (hidden && ended && id !== undefined) seeEnd(id);
-  }, [ended, hidden, id]);
   const panelOpen = useSyncExternalStore(subscribePanel, () => panelState().open);
   const kindNow = run === undefined || seen ? undefined : chipKind(run);
   const notice = useEndNotice(id, kindNow, hidden || barOpen || panelOpen);
