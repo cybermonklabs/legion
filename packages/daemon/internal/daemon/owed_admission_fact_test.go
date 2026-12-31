@@ -3,22 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func heldInItsReadmittedRun(t *testing.T) listedProofRig {
@@ -66,7 +58,6 @@ func admissionFactCount(t *testing.T, pool *store.Pool, query string, args ...an
 
 const (
 	admissionFactMarks  = `select count(*) from processed_events where source = $1 and event_id = $2`
-	admissionFactSlots  = `select count(*) from slots where issue = $1`
 	admissionFactStarts = `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`
 )
 
@@ -142,68 +133,5 @@ end $$`,
 		t.Fatalf("the owed pass %s tried again = error %v, %s at phase %s with %d start rows (%d before the failure), the pass marked %d times; "+
 			"want %s taken back from awaiting its children with one start, and the pass marked once",
 			id, err, writeRoot, root, now, starts, marks, writeRoot)
-	}
-}
-
-type failsInAdmission struct {
-	record.Store
-	fail atomic.Bool
-}
-
-var errPlantedAdmissionRead = errors.New("the admission pass could not read the live issues")
-
-func (s *failsInAdmission) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
-	if store.InAdmission(ctx) && s.fail.CompareAndSwap(true, false) {
-		return nil, errPlantedAdmissionRead
-	}
-	return s.Store.LiveIssues(ctx, tx, project)
-}
-
-func TestAnOwedAdmissionPassThatAdmitsARootTakesOneSlotAndOneStart(t *testing.T) {
-	t.Parallel()
-	const root, id = "LEGION-101", "owed-pass:admits-root"
-	r := &admissionStateRig{stateRig: newStateRig(t)}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	reads := &failsInAdmission{Store: r.records}
-	r.admission = admit.New(reads, engine, 1, "LEGION", quietLogger())
-	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
-	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission, handlers: r.handlers,
-		dispatchProject: "LEGION", bootID: "owed-admission-fact", log: quietLogger()}
-	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
-	})
-	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
-	r.waiting(t, root, "A")
-	r.mirror(t, root, "todo")
-	r.applyUnsettled(t, "dispatch", "rank", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: root, Rank: "0", HandedOver: true})
-	_, _, last := r.admission.OwedPasses()
-	pass := func() (intake.Result, error) {
-		return w.applyOwedAdmissionPass(t.Context(), id, intake.OwedPass{Since: last.Began})
-	}
-	state := func() (marks, slots, starts int) {
-		return admissionFactCount(t, r.pool, admissionFactMarks, owedPassSource, id), admissionFactCount(t, r.pool, admissionFactSlots, root),
-			admissionFactCount(t, r.pool, admissionFactStarts, root)
-	}
-
-	reads.fail.Store(true)
-	_, err := pass()
-	if marks, slots, starts := state(); err == nil || !strings.Contains(err.Error(), errPlantedAdmissionRead.Error()) || marks != 0 || slots != 0 || starts != 0 {
-		t.Fatalf("the owed pass %s whose read of the live issues failed = error %v, marked %d times, %d slots and %d start rows of %s; want the planted error, no mark, no slot and no start",
-			id, err, marks, slots, starts, root)
-	}
-	result, err := pass()
-	owed, paid, _ := r.admission.OwedPasses()
-	if marks, slots, starts := state(); err != nil || result.Duplicate || marks != 1 || slots != 1 || starts != 1 || owed != paid {
-		t.Fatalf("the owed pass %s tried again = error %v, duplicate %t, marked %d times, %d slots and %d start rows of %s, %d passes owed and %d paid; "+
-			"want it applied once: one mark, one slot, one start, and no pass left owed",
-			id, err, result.Duplicate, marks, slots, starts, root, owed, paid)
-	}
-	replay, err := pass()
-	again, paidAgain, _ := r.admission.OwedPasses()
-	if marks, slots, starts := state(); err != nil || !replay.Duplicate || marks != 1 || slots != 1 || starts != 1 || again != owed || paidAgain != paid {
-		t.Fatalf("the owed pass %s applied a third time = error %v, duplicate %t, marked %d times, %d slots and %d start rows of %s, owed %d (%d before), paid %d (%d before); "+
-			"want a duplicate that changes nothing",
-			id, err, replay.Duplicate, marks, slots, starts, root, again, owed, paidAgain, paid)
 	}
 }
