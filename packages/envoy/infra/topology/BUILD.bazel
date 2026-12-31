@@ -58,7 +58,7 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
-    shards = 9,  # keep
+    shards = 12,  # keep
     deps = [
         "//packages/envoy/internal/topology",
         "@com_github_nats_io_nats_go//:nats_go",
