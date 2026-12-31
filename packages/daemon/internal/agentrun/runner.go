@@ -471,7 +471,7 @@ func (r *runner) announce() {
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}
-	if last, found := r.journal.LastEnd(); found {
+	if last, found := r.journal.LastTurn(); found {
 		state.Ended = last.Turn
 	}
 	r.daemon.Changed(state)

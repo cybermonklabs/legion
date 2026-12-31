@@ -77,6 +77,11 @@ func TestTheStateNamesTheLastTurnThatEnded(t *testing.T) {
 		r.daemon.set(func(d *daemon) { d.states = nil })
 		r.dies()
 		wantState("in a new launcher", "", second)
+		r.agent.Play = compacts("completed")
+		r.wantCompaction(r.compact(), true, "")
+		wantState("after a compaction", "", second)
+		r.dies()
+		wantState("in a new launcher after a compaction", "", second)
 	})
 }
 

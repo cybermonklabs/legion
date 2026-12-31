@@ -752,6 +752,46 @@ func TestTheNewestEndOfTheConversationStays(t *testing.T) {
 	}
 }
 
+func TestTheLastTurnIsNoCompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when, turn string) {
+		t.Helper()
+		if last, known := r.LastTurn(); known != (turn != "") || last.Turn != turn {
+			t.Errorf("%s: LastTurn = %+v, %v, want %q", when, last, known, turn)
+		}
+	}
+	compacts := func() string {
+		t.Helper()
+		turn, err := r.BeginTurn(KindCompact, "")
+		r.must(err)
+		return r.end(turn.ID, launcherwire.EndReasonCompleted).Turn
+	}
+	want("before the first turn", "")
+	compacts()
+	want("after a compaction alone", "")
+	unconfirmed := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	stopped := r.end(r.begin(""), launcherwire.EndReasonStopped).Turn
+	want("after a turn", stopped)
+	first, second := compacts(), compacts()
+	r.reopen()
+	want("after two compactions", stopped)
+	if last, known := r.LastEnd(); !known || last.Turn != second {
+		t.Errorf("LastEnd = %+v, %v, want the last compaction, %s", last, known, second)
+	}
+	for _, turn := range []string{stopped, first, second} {
+		r.must(r.Confirm(turn))
+	}
+	want("with its end confirmed", stopped)
+	r.must(r.NewRun("run-2"))
+	if got := turnsOf(r.Unconfirmed()); !slices.Contains(got, unconfirmed) {
+		t.Fatalf("the journal has the unconfirmed ends %q, want the older turn %s, or the next check shows nothing", got, unconfirmed)
+	}
+	want("when the journal dropped it", "")
+	next := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	want("after the next turn", next)
+}
+
 func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

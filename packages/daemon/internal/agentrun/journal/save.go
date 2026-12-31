@@ -68,6 +68,22 @@ func (s *state) lastEnd() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) lastTurn() (End, bool) {
+	number := s.Ended[s.Conversation.ID]
+	for _, end := range slices.Backward(s.Ends) {
+		switch {
+		case end.Conversation != s.Conversation.ID:
+		case end.Number != number:
+			return End{}, false
+		case !end.Compaction:
+			return end, true
+		default:
+			number--
+		}
+	}
+	return End{}, false
+}
+
 func (s *state) window(start time.Time) Window {
 	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
 	if before, known := s.lastEnd(); known {

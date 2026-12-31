@@ -42,6 +42,7 @@ type startAgainRig struct {
 	loses      bool
 	silent     chan struct{}
 	said       agentrun.State
+	orders     agentrun.Orders
 	ended      string
 	connection uint64
 }
@@ -99,6 +100,12 @@ func (r *startAgainRig) Changed(state agentrun.State) {
 	r.roleDaemon.Changed(state)
 }
 
+func (r *startAgainRig) Opened(orders agentrun.Orders) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.orders = orders
+}
+
 func (r *startAgainRig) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
 	r.mu.Lock()
 	runs, loses, silent := r.up, r.loses, r.silent
@@ -132,7 +139,7 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 	case runs == nil:
 		return errors.New("no daemon connection is up to carry it")
 	}
-	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At}
+	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At, Compaction: end.Compaction}
 	if end.Launch != (journal.Launch{}) {
 		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID, TaskLaunch: claim.TaskLaunch{
 			Issue: end.Launch.Issue, Task: end.Launch.Task, Attempt: end.Launch.Attempt, Launch: end.Launch.Number}}
@@ -150,7 +157,7 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 	return nil
 }
 
-func (r *startAgainRig) SendReport(context.Context, json.RawMessage) (int, string, error) {
+func (r *startAgainRig) SendReport(context.Context, string, json.RawMessage) (int, string, error) {
 	return http.StatusConflict, `{"code":"RUN_REPORT_CONFLICT"}`, nil
 }
 
@@ -468,4 +475,55 @@ func TestAnAgentIsToldOfNoTaskWhileDispatchHoldsItsLaunch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.running.host.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Compaction("completed")
+		return agentruntest.Outcome{}
+	}
+	stopped := make(chan string, 1)
+	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+		testwait.Eventually(t, "the launcher sees the turn", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.said.Turn != ""
+		})
+		r.mu.Lock()
+		stop := launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.said.Conversation, Turn: r.said.Turn}
+		r.mu.Unlock()
+		conn := r.dials(stop)
+		t.Cleanup(func() { _ = conn.Close() })
+		stopped <- stop.Turn
+		return turn.Hold()
+	})
+	turn := testwait.Receive(t, "a person stops the turn", stopped)
+	testwait.Eventually(t, "the launcher names the turn that the person stopped", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said == agentrun.State{Conversation: r.said.Conversation, Ended: turn}
+	})
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after a person stopped the agent", 0, 0)
+
+	r.mu.Lock()
+	orders, conversation := r.orders, r.said.Conversation
+	r.mu.Unlock()
+	if done, err := orders.Compact(t.Context(), conversation, "Keep the task."); err != nil || !done.Done {
+		t.Fatalf("the compaction gave %+v, %v, want that it is done", done, err)
+	}
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the compaction of the stopped agent", 0, 0)
+	r.mu.Lock()
+	r.said.Ended = ""
+	r.tellState()
+	r.mu.Unlock()
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after a launcher on a new disk, which knows no ended turn", 0, 0)
+
+	r.works(func() {})
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after its next turn", 1, 0)
 }

@@ -182,18 +182,20 @@ func cut(calls []Call) []Call {
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
-// the keys of the reports and waits that no earlier end has. Confirmed says that the daemon has
-// confirmed the end.
+// the keys of the reports and waits that no earlier end has. Compaction says that the turn was a
+// compaction, and is false in an end that a launcher saved before the journal kept this. Confirmed
+// says that the daemon has confirmed the end.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
 	Conversation string `json:"conversation"`
 	Run          string `json:"run,omitempty"`
 	Ending
-	At        time.Time `json:"at"`
-	Launch    Launch    `json:"launch,omitzero"`
-	Saved     []string  `json:"saved,omitempty"`
-	Confirmed bool      `json:"confirmed,omitempty"`
+	At         time.Time `json:"at"`
+	Launch     Launch    `json:"launch,omitzero"`
+	Saved      []string  `json:"saved,omitempty"`
+	Compaction bool      `json:"compaction,omitempty"`
+	Confirmed  bool      `json:"confirmed,omitempty"`
 }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
@@ -578,7 +580,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Launch: s.Launch, Saved: saved}
+			At: now, Launch: s.Launch, Saved: saved, Compaction: open.Kind == KindCompact}
 		s.Ends = append(s.Ends, end)
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
@@ -652,6 +654,16 @@ func (j *Journal) LastEnd() (End, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	end, known := j.state.lastEnd()
+	return copied([]End{end})[0], known
+}
+
+// LastTurn gives the newest end of the present conversation that is not the end of a compaction, or
+// false when there is none or the journal has dropped it or a later end. The daemon has each end that
+// the journal dropped.
+func (j *Journal) LastTurn() (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	end, known := j.state.lastTurn()
 	return copied([]End{end})[0], known
 }
 
