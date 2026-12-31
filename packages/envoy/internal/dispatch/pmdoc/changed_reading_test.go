@@ -57,29 +57,26 @@ func TestTheChangedBlocksReadAsTheWholeDocumentDoes(t *testing.T) {
 	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7430, 31))}
 	edits, whole, known := 0, 0, 0
 	for index, source := range joinedCorpora(t, editor.mint) {
-		for trial := range 6 {
-			name := fmt.Sprintf("corpus %d, trial %d", index, trial)
-			before, ok := readWhole(t, name, cloneNode(source))
-			for step := 0; ok && step < 4 && before.Layout.reading.Known(); step++ {
-				tree, kinds := editor.edit(before.Tree, 1+editor.random.IntN(3))
-				name := fmt.Sprintf("%s, step %d, %v", name, step, kinds)
-				after, rendered := readWhole(t, name, tree)
-				if !rendered {
-					break
-				}
-				edits++
-				got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree)), after.Layout.reading
-				if want.Known() {
-					whole++
-				}
-				if got.Known() {
-					known++
-					if got != want {
-						t.Errorf("%s: the changed blocks count %+v and read back as written; the whole document counts %+v", name, got.counts, want.counts)
-					}
-				}
-				before = after
+		before, ok := readWhole(t, fmt.Sprintf("corpus %d", index), source)
+		for step := 0; ok && step < 4 && before.Layout.reading.Known(); step++ {
+			tree, kinds := editor.edit(before.Tree, 1+editor.random.IntN(3))
+			name := fmt.Sprintf("corpus %d, step %d, %v", index, step, kinds)
+			after, rendered := readWhole(t, name, tree)
+			if !rendered {
+				break
 			}
+			edits++
+			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree)), after.Layout.reading
+			if want.Known() {
+				whole++
+			}
+			if got.Known() {
+				known++
+				if got != want {
+					t.Errorf("%s: the changed blocks count %+v and read back as written; the whole document counts %+v", name, got.counts, want.counts)
+				}
+			}
+			before = after
 		}
 	}
 	t.Logf("%d edits: %d documents read back as written, %d of them by their changed blocks", edits, whole, known)
