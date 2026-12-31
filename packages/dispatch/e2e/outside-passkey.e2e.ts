@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 
 import { createProject } from "./api";
+import { listOf } from "./filters";
 import { harnessListeners } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { startHarness } from "./harness-start";
@@ -134,15 +135,18 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
           name: "People on the access list",
           exact: true,
         });
-        await people.getByRole("textbox", { name: "Email to add", exact: true }).fill(outsider);
-        await people.getByRole("button", { name: "Add person", exact: true }).click();
+        const addPeople = people.getByRole("button", { name: "Add people", exact: true });
+        await addPeople.click();
+        const picker = listOf(addPeople);
+        await picker.getByRole("combobox", { name: "Search people", exact: true }).fill(outsider);
+        await picker.getByRole("option", { name: `Add ${outsider}`, exact: true }).click();
         const row = people.getByRole("listitem").filter({
           has: adminPage.getByText(outsider, { exact: true }),
         });
         await expect(row).toBeVisible();
         expect(await sqlAt(database, [inviteeRows])).toBe("0");
         await adminPage.goto(`/projects/${otherProject.key}/access`);
-        await expect(people.getByRole("textbox", { name: "Email to add" })).toBeVisible();
+        await expect(addPeople).toBeVisible();
         await expect(people.getByRole("listitem")).toHaveCount(0);
       });
 
