@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -213,5 +214,41 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	}
 	if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), string(wanted)) {
 		t.Errorf("the repeat answers %d %s, want the kept review without the other project's issue %s", again.Code, again.Body.String(), wanted)
+	}
+}
+
+// TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden repeats a definition of an ask's words after the ask's
+// project became a stranger's: the kept definition names that ask's issue in its inputs and its side question, and the
+// repeat must answer as a fresh read of the definition does.
+func TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	steps := testserver.TourSteps()
+	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "POST /api/v2/definitions" })
+	if at < 0 {
+		t.Fatal("the tour defines no words")
+	}
+	route := tour.StepRoute(t, steps[at])
+	tour, request := steps[at].SetupMethod(t, tour)
+	key := uuid.NewString()
+	first := tour.Send(t, route, request, key)
+	requireWritten(t, "a definition", first, http.StatusCreated)
+	defined := apitest.DecodeBody[struct {
+		ID     string   `json:"id"`
+		Inputs []string `json:"inputs"`
+	}](t, first)
+	named := slices.IndexFunc(defined.Inputs, func(input string) bool { return strings.HasPrefix(input, "issue:") })
+	if named < 0 {
+		t.Fatalf("the definition names no issue: %s", first.Body.String())
+	}
+	issue := strings.TrimPrefix(defined.Inputs[named], "issue:")
+	apitest.SeedExec(t, tour.Database, "the ask's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, issue)
+	again := tour.Send(t, route, request, key)
+	fresh := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, request.As.Login)
+	repeated, _ := testserver.RefusalOf(t, again)
+	read, _ := testserver.RefusalOf(t, fresh)
+	if fresh.Code != http.StatusNotFound || again.Code != fresh.Code || repeated != read || strings.Contains(again.Body.String(), issue) {
+		t.Errorf("the repeat answers %d %s, want what a fresh read of the definition answers: %d %s", again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 	}
 }
