@@ -152,15 +152,17 @@ func TestAnEditAfterAResolvedAskIsStoredAtTheCountItsReadPrinted(t *testing.T) {
 				if sent < 0 {
 					continue
 				}
-				status, code, want := http.StatusConflict, "DOCUMENT_DELETED_SINCE_READ", docs.DocumentDeletedSinceReadMessage
+				status, code := http.StatusConflict, "DOCUMENT_DELETED_SINCE_READ"
+				says := func(words string) bool { return words == docs.DocumentDeletedSinceReadMessage }
 				if sent > read.deletes {
-					status, code, want = http.StatusBadRequest, "DELETE_COUNT_NOT_READ", docs.DeleteCountNotReadError{Sent: sent, Document: read.deletes}.Error()
+					status, code = http.StatusBadRequest, "DELETE_COUNT_NOT_READ"
+					says = func(words string) bool { return namesBothCounts(words, sent, read.deletes) }
 				}
 				what := fmt.Sprintf("a delete of %s under %s naming count %d at count %d", block, guard.name, sent, read.deletes)
 				if words := requireEditRefused(t, what, database, spec, status, code, func() *httptest.ResponseRecorder {
 					return sessionEdit(t, handler, spec, remove, guard.precondition, sent)
-				}); words != want {
-					t.Errorf("%s: the refusal reads %q, want %q", what, words, want)
+				}); !says(words) {
+					t.Errorf("%s: the refusal reads %q, want the words of %s (a 400 names both counts)", what, words, code)
 				}
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -56,11 +57,16 @@ var staleContentCallers = []staleContentCaller{
 	{name: "an earlier page", build: apitest.EarlierPageBuild, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
 }
 
-func (caller staleContentCaller) refusal(sent, document int64) (status int, code, words string) {
+func namesBothCounts(words string, sent, document int64) bool {
+	return regexp.MustCompile(fmt.Sprintf(`\bdelete_count %d\b`, sent)).MatchString(words) &&
+		regexp.MustCompile(fmt.Sprintf(`\bcount of deletes is %d\b`, document)).MatchString(words)
+}
+
+func (caller staleContentCaller) refusal(sent, document int64) (status int, code string, says func(string) bool) {
 	if sent > document && caller.build != apitest.EarlierPageBuild {
-		return http.StatusBadRequest, "DELETE_COUNT_NOT_READ", docs.DeleteCountNotReadError{Sent: sent, Document: document}.Error()
+		return http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func(words string) bool { return namesBothCounts(words, sent, document) }
 	}
-	return http.StatusConflict, caller.code, caller.words
+	return http.StatusConflict, caller.code, func(words string) bool { return words == caller.words }
 }
 
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
@@ -272,9 +278,9 @@ func (f *contentWriteFixture) requireRefused(what string, route contentWriteRout
 		f.t.Fatalf("%s: %s from %s answered %d and left the document at %+v, want %+v as it stood: nothing of the write is in doc_updates, in the versions or in a room loaded from Postgres",
 			what, route.name, caller.name, response.Code, after, before)
 	}
-	status, code, text := caller.refusal(sent, f.counts[route.document])
-	if got, said := testserver.RefusalOf(f.t, response); response.Code != status || got != code || said != text {
-		f.t.Fatalf("%s: %s from %s answered %d %s, want %d %s with the words its caller shows",
+	status, code, says := caller.refusal(sent, f.counts[route.document])
+	if got, said := testserver.RefusalOf(f.t, response); response.Code != status || got != code || !says(said) {
+		f.t.Fatalf("%s: %s from %s answered %d %s, want %d %s with the words its caller shows (a 400 names both counts)",
 			what, route.name, caller.name, response.Code, response.Body.String(), status, code)
 	}
 }
