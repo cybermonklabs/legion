@@ -87,12 +87,16 @@ func commitNamedVersion(t *testing.T, service *Service, artifactID string, actor
 
 func editAsConnectedPeer(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
+	phase := time.Now()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("warm the room for %s's edit: %v", actor.ID, err)
 	}
+	docsFixtureElapsed(t, "peer_room_load", phase)
+	phase = time.Now()
 	service.addConnection(artifactID, connection, actor)
 	editAsPeer(t, service, artifactID, edit)
 	service.removeConnection(artifactID, connection)
+	docsFixtureElapsed(t, "peer_apply_and_connection", phase)
 }
 
 func editAsBrowserPeer(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) {

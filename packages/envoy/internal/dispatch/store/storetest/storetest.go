@@ -692,6 +692,9 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	database, err := store.Open(context.Background(), url, store.WithDecorator(defaultDecorators...))
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
+	if strings.HasPrefix(t.Name(), "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/") || strings.HasPrefix(t.Name(), "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") {
+		t.Logf("fixture database clone wait %d ns, create %d ns, pool open %d ns", timing.wait.Nanoseconds(), timing.create.Nanoseconds(), timing.open.Nanoseconds())
+	}
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}

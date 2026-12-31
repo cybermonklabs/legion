@@ -379,7 +379,10 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									continue
 								}
 								t.Run(anchor.field, func(t *testing.T) {
+									bodyStart := time.Now()
+									defer docsFixtureElapsed(t, "placement_body", bodyStart)
 									service, _ := newTestService(t)
+									phase := time.Now()
 									service.settle = time.Hour
 									document := createIssueDocument(t, service.store, 2, "# Initial")
 									ctx := context.Background()
@@ -394,8 +397,14 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									if path.table {
 										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 									}
+									docsFixtureElapsed(t, "create_primary_and_seed_input", phase)
+									phase = time.Now()
 									seedServiceText(t, service, document, markdown)
+									docsFixtureElapsed(t, "placement_seed", phase)
+									phase = time.Now()
 									settleCurrentGeneration(t, service, document)
+									docsFixtureElapsed(t, "placement_settlement", phase)
+									phase = time.Now()
 									prior := liveTree(t, service, document)
 									stored, err := service.storedTree(ctx, document)
 									if err != nil {
@@ -416,6 +425,8 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 											t.Fatalf("a refused batch changed update count %d to %d: %v", updates, count, err)
 										}
 									}
+									docsFixtureElapsed(t, "initial_reads", phase)
+									phase = time.Now()
 									check := fmt.Sprintf(":::check{#k9 serves=\"dispatch://DOC-2/spec#b-%s\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::", target)
 									first := 0
 									ops := []model.EditOp{{Op: "insert", After: "Repeated.", Occurrence: &first, Markdown: "Tentative batch context."}}
@@ -444,7 +455,11 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 										precondition = liveDocumentToken(t, service, document)
 									}
 									actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+									docsFixtureElapsed(t, "argument_and_guard_setup", phase)
+									phase = time.Now()
 									_, err = joinedApplyOps(service, document, ops, actor, precondition)
+									docsFixtureElapsed(t, "refused_batch", phase)
+									phase = time.Now()
 									var placement *ErrInsertDoesNotFit
 									if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
 										t.Fatalf("the original batch lost its placement refusal or index %d: %v", index, err)
@@ -476,7 +491,12 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									} else {
 										retry[index].After = "block:" + id
 									}
+									docsFixtureElapsed(t, "refusal_checks_and_retry_args", phase)
+									phase = time.Now()
 									_, err = joinedApplyOps(service, document, retry, actor, precondition)
+									docsFixtureElapsed(t, "retry_batch", phase)
+									phase = time.Now()
+									defer docsFixtureElapsed(t, "retry_outcome_checks", phase)
 									if !valid {
 										if !errors.Is(err, pmdoc.ErrBlockPointer) {
 											t.Fatalf("the direct retry lost the pointer refusal: %v", err)

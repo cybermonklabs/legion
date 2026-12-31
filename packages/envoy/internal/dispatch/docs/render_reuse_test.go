@@ -616,12 +616,19 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
+	phase := time.Now()
 	service.settle = time.Hour
 	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
 	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
-	seedServiceText(t, service, artifactID, renderReuseDocument())
+	docsFixtureElapsed(t, "configure_render_observer", phase)
+	phase = time.Now()
+	markdown := renderReuseDocument()
+	docsFixtureElapsed(t, "generate_seed_text", phase)
+	phase = time.Now()
+	seedServiceText(t, service, artifactID, markdown)
+	docsFixtureElapsed(t, "seed_service_text", phase)
 	return service, artifactID, sh
 }
 
@@ -633,14 +640,20 @@ func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
+	phase := time.Now()
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
+	docsFixtureElapsed(t, "warm_peer_edit", phase)
+	phase = time.Now()
 	waitForLandedAppends(t, service, artifactID)
+	docsFixtureElapsed(t, "warm_append_waits", phase)
+	phase = time.Now()
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
 	if rendering == nil || rendering.position(live) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
+	docsFixtureElapsed(t, "warm_render_and_shadow_checks", phase)
 	return service, artifactID, sh
 }
 

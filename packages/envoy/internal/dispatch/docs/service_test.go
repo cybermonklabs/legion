@@ -132,11 +132,29 @@ func newTestService(t *testing.T) (*Service, string) {
 	return newTestServiceTo(t, nil)
 }
 
+func isDocsFixturePhaseCase(t *testing.T) bool {
+	name := t.Name()
+	return strings.HasPrefix(name, "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") || strings.HasPrefix(name, "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/")
+}
+
+func docsFixtureElapsed(t *testing.T, label string, start time.Time) {
+	if isDocsFixturePhaseCase(t) {
+		t.Logf("fixture phase %s %d ns", label, time.Since(start).Nanoseconds())
+	}
+}
+
 func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
 	t.Helper()
+	phase := time.Now()
 	database := storetest.Open(t)
+	docsFixtureElapsed(t, "store_open", phase)
+	phase = time.Now()
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOnTo(t, database, logger), artifactID
+	docsFixtureElapsed(t, "companion_document", phase)
+	phase = time.Now()
+	service := newTestServiceOnTo(t, database, logger)
+	docsFixtureElapsed(t, "document_service_start", phase)
+	return service, artifactID
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
@@ -4974,13 +4992,17 @@ func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) 
 	t.Helper()
 	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
 	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	phase := time.Now()
 	settleNow(service, artifactID)
+	docsFixtureElapsed(t, "settle_room", phase)
 }
 
 const appendStall = 16 * time.Second
 
 func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait func(context.Context, string) error) {
 	t.Helper()
+	phase := time.Now()
+	ticks := 0
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waited := make(chan error, 1)
@@ -5001,11 +5023,15 @@ func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait fu
 	for {
 		select {
 		case err := <-waited:
+			if isDocsFixturePhaseCase(t) {
+				t.Logf("fixture append wait %q %d ns, %d watchdog ticks", what, time.Since(phase).Nanoseconds(), ticks)
+			}
 			if err != nil {
 				t.Fatalf("wait for live updates to %s: %v", what, err)
 			}
 			return
 		case now := <-check.C:
+			ticks++
 			if current := read(); current != last {
 				last, movedAt = current, now
 			}
