@@ -14,16 +14,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/verify"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type testQueue struct {
@@ -153,6 +157,77 @@ func checkUnsettled(t *testing.T, item *testTaken) {
 		t.Fatalf("unexpected settlement %+v", got)
 	default:
 	}
+}
+
+func TestReaderLeavesRefusedPubSubAcknowledgmentWithCurrentHolder(t *testing.T) {
+	t.Parallel()
+	var acknowledgments, leaseChanges atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		switch operation {
+		case "Acknowledge":
+			if acknowledgments.Add(1) == 1 {
+				return status.Error(codes.InvalidArgument, "acknowledgment ID is no longer valid")
+			}
+		case "ModifyAckDeadline":
+			leaseChanges.Add(1)
+		}
+		return nil
+	})
+	put, pull := fixture.Queue(t, "work")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	take := func() queue.Taken {
+		t.Helper()
+		items, err := pull.Take(ctx, 1)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("take returned %d messages, %v", len(items), err)
+		}
+		if got := items[0].Message().Attributes[delivery.AttrID]; got != "held-delivery" {
+			t.Fatalf("received %q, want the original stored delivery", got)
+		}
+		return items[0]
+	}
+	if err := put.Put(ctx, testMessage("held-delivery", "push", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	stale := take()
+	if err := stale.GiveBack(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	current := take()
+	before := leaseChanges.Load()
+	var counts []backlog.Operation
+	reader := New(Config{Backlog: func(op backlog.Operation, _ delivery.Lane, _ time.Time) {
+		counts = append(counts, op)
+	}})
+	ending, end := context.WithCancel(ctx)
+	defer end()
+	if reader.confirm(ending, delivery.LaneOther, stopAfterAcknowledgment{Taken: stale, stop: end}, "held-delivery") {
+		t.Fatal("the stale acknowledgment was refused")
+	}
+	if len(counts) != 0 {
+		t.Fatalf("the refused acknowledgment emitted %v", counts)
+	}
+	if !reader.confirm(ctx, delivery.LaneOther, current, "held-delivery") {
+		t.Fatal("the current holder's acknowledgment did not succeed")
+	}
+	if !slices.Equal(counts, []backlog.Operation{backlog.Acknowledged}) || acknowledgments.Load() != 2 {
+		t.Fatalf("observed %v and %d wire acknowledgments, want one count after two attempts", counts, acknowledgments.Load())
+	}
+	if after := leaseChanges.Load(); after != before {
+		t.Fatalf("the stale holder requested %d more lease changes after the refusal", after-before)
+	}
+}
+
+type stopAfterAcknowledgment struct {
+	queue.Taken
+	stop context.CancelFunc
+}
+
+func (t stopAfterAcknowledgment) Confirm(ctx context.Context) error {
+	err := t.Taken.Confirm(ctx)
+	t.stop()
+	return err
 }
 
 func TestReaderGivesBackLateShutdownAnswers(t *testing.T) {

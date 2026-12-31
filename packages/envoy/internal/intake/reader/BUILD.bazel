@@ -31,11 +31,14 @@ go_test(
     embed = [":reader"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/verify",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )
