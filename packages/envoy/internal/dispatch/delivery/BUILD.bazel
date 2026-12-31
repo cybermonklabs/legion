@@ -467,6 +467,7 @@ go_test(
     tools = ["git"],  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",  # keep
