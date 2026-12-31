@@ -425,13 +425,15 @@ export function App() {
                   {surface.label}
                 </h1>
                 <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-                  <WindowPicker
-                    window={selection.window}
-                    availableWindow={
-                      windowRead?.selection === selection ? windowRead.window : undefined
-                    }
-                    commit={(values) => update(windowKeys, values)}
-                  />
+                  {surface.selection !== false && (
+                    <WindowPicker
+                      window={selection.window}
+                      availableWindow={
+                        windowRead?.selection === selection ? windowRead.window : undefined
+                      }
+                      commit={(values) => update(windowKeys, values)}
+                    />
+                  )}
                   <span className="xl:hidden">
                     <Button
                       variant="secondary-compact"
@@ -443,30 +445,32 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
-                <div className="min-w-0">
-                  <ScopePicker
-                    scope={selection.scope}
-                    commit={(values) =>
-                      update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
-                    }
-                  />
+              {surface.selection !== false && (
+                <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
+                  <div className="min-w-0">
+                    <ScopePicker
+                      scope={selection.scope}
+                      commit={(values) =>
+                        update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+                      }
+                    />
+                  </div>
+                  {"from" in selection.window && (
+                    <p
+                      className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
+                    >
+                      <time dateTime={selection.window.from}>
+                        {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                      </time>{" "}
+                      to{" "}
+                      <time dateTime={selection.window.to}>
+                        {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                      </time>{" "}
+                      UTC
+                    </p>
+                  )}
                 </div>
-                {"from" in selection.window && (
-                  <p
-                    className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
-                  >
-                    <time dateTime={selection.window.from}>
-                      {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
-                    </time>{" "}
-                    to{" "}
-                    <time dateTime={selection.window.to}>
-                      {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
-                    </time>{" "}
-                    UTC
-                  </p>
-                )}
-              </div>
+              )}
             </header>
           )}
           <WarmingNotice />

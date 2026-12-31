@@ -1,0 +1,377 @@
+/**
+ * Reads one issue tree's records from Dispatch and its pull requests from GitHub, bounded to that
+ * tree, and keeps each answer in a cache directory: an issue's event log is read again only from
+ * its last cached event, and a merged or closed pull request is never read again.
+ */
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { History } from "../../../shared/history";
+import {
+  type IssueRecord,
+  issueRecord,
+  type RawEvent,
+  type RawIssue,
+  skippedEventTypes,
+} from "./dispatch";
+import { commitsQuery, type PullRecord, parsePull, pullQuery, withEarlierCommits } from "./github";
+
+/** Reads one Dispatch API path, such as `/api/v1/issues/KEY`, and returns its JSON. */
+export type DispatchGet = (path: string) => Promise<unknown>;
+/** Sends one GraphQL query; `owner` names the account whose repositories it reads. */
+export type GitHubGraphql = (
+  query: string,
+  owner: string
+) => Promise<{
+  data?: Record<string, unknown> | null;
+  errors?: { message: string; path?: unknown[] }[];
+}>;
+
+export type TreeRecords = {
+  issues: Map<string, IssueRecord>;
+  pulls: Map<string, PullRecord>;
+  unknowns: { what: string; reason: string }[];
+  /** Why the issue is late and its milestones, from a milestone history read with the records. */
+  causes?: History["causes"];
+  milestones?: History["milestones"];
+  hours?: History["hours"];
+};
+
+export type ReadOptions = {
+  dispatch: DispatchGet;
+  github: GitHubGraphql;
+  cacheDir: string;
+  origin?: string;
+  /** The most issues one tree read takes; the rest are unknown. */
+  maxIssues?: number;
+  /** Pull requests per GraphQL query. */
+  batch?: number;
+  /** The most extra pages of a hundred earlier pushes read for one pull request. */
+  maxCommitPages?: number;
+  onProgress?: (words: string) => void;
+};
+
+const pageSize = 200;
+
+async function readJson<T>(path: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function writeJson(path: string, value: unknown) {
+  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temporary, JSON.stringify(value));
+  await rename(temporary, path);
+}
+
+/** The fields of an issue read the history uses; the rest is dropped before the cache. */
+function trimIssue(raw: Record<string, unknown>): RawIssue {
+  const issue = raw as unknown as RawIssue;
+  return {
+    key: issue.key,
+    title: issue.title,
+    status: issue.status,
+    parent: issue.parent ?? null,
+    assignee: issue.assignee ?? null,
+    created_at: issue.created_at,
+    closed_at: issue.closed_at ?? null,
+    primary_artifact_id: issue.primary_artifact_id ?? null,
+    plan_artifact_id: issue.plan_artifact_id ?? null,
+    external_links: (issue.external_links ?? []).map(({ url, kind }) => ({ url, kind })),
+    pull_request: issue.pull_request
+      ? { repo: issue.pull_request.repo, number: issue.pull_request.number }
+      : null,
+    children: (issue.children ?? []).map(({ key }) => ({ key })),
+    artifacts: (issue.artifacts ?? []).map((artifact) => ({
+      id: artifact.id,
+      slug: artifact.slug,
+      versions: (artifact.versions ?? []).map((version) => ({
+        number: version.number,
+        created_at: version.created_at,
+        authors: (version.authors ?? []).map(({ kind, id }) => ({ kind, id })),
+      })),
+    })),
+  };
+}
+
+/** An event as Dispatch sends it: the actor may name the agent session that acted for a person. */
+type WireEvent = Omit<RawEvent, "actor"> & {
+  actor?: { kind: string; id: string; act?: { session?: string; token_name?: string } };
+};
+
+/** The fields of an event the history uses; an actor that acted through an agent keeps it. */
+export function trimEvent(raw: WireEvent): RawEvent {
+  const payload = raw.payload ?? {};
+  const keep: Record<string, unknown> = {};
+  for (const field of [
+    "id",
+    "kind",
+    "question",
+    "status",
+    "closed_at",
+    "changed",
+    "artifact_id",
+    "name",
+    "version",
+    "to",
+    "from",
+    "repo",
+    "number",
+    "child_key",
+    "assignee",
+    "asked_of",
+  ])
+    if (field in payload)
+      keep[field] =
+        typeof payload[field] === "string"
+          ? (payload[field] as string).slice(0, 300)
+          : payload[field];
+  return {
+    seq: raw.seq,
+    type: raw.type,
+    created_at: raw.created_at,
+    actor: {
+      kind: raw.actor?.kind ?? "",
+      id: raw.actor?.id ?? "",
+      // The agent that acted for a person: its session, else the name of the key it used.
+      ...(raw.actor?.act
+        ? { proxy: raw.actor.act.session ?? raw.actor.act.token_name ?? "an agent" }
+        : {}),
+    },
+    payload: keep,
+  };
+}
+
+async function pool<T>(items: readonly T[], size: number, work: (item: T) => Promise<void>) {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (next < items.length) {
+        const item = items[next++] as T;
+        await work(item);
+      }
+    })
+  );
+}
+
+const safe = (name: string) => name.replace(/[^\w.-]/g, "_");
+
+/** Reads the issue, every issue under it and their pull requests. */
+export async function readTree(root: string, options: ReadOptions): Promise<TreeRecords> {
+  const {
+    dispatch,
+    github,
+    cacheDir,
+    origin,
+    maxIssues = 400,
+    batch = 8,
+    maxCommitPages = 10,
+    onProgress,
+  } = options;
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  const raws = new Map<string, RawIssue>();
+  // An issue is taken before its read starts, so a level's parallel reads keep to `maxIssues`.
+  const taken = new Set<string>();
+  const unknowns: TreeRecords["unknowns"] = [];
+
+  // The tree: each level's issues in parallel.
+  let level = [root];
+  while (level.length > 0) {
+    const next: string[] = [];
+    await pool(level, 4, async (key) => {
+      if (taken.has(key)) return;
+      if (taken.size >= maxIssues) {
+        unknowns.push({
+          what: `Issue ${key}`,
+          reason: `Not read: the page reads at most ${maxIssues} issues of one tree.`,
+        });
+        return;
+      }
+      taken.add(key);
+      let answer: unknown;
+      try {
+        answer = await dispatch(`/api/v1/issues/${encodeURIComponent(key)}`);
+      } catch (cause) {
+        // Without the root there is no history; an issue under it is unknown.
+        if (key === root) throw cause;
+        const reason = cause instanceof Error ? cause.message : String(cause);
+        unknowns.push({ what: `Issue ${key}`, reason: `Dispatch did not return it: ${reason}` });
+        return;
+      }
+      const raw = trimIssue(answer as Record<string, unknown>);
+      raws.set(key, raw);
+      next.push(...raw.children.map((child) => child.key));
+      onProgress?.(`Read ${raws.size} issues of ${root}`);
+    });
+    level = next;
+  }
+
+  // Each issue's event log, from its last cached event.
+  const issues = new Map<string, IssueRecord>();
+  let logs = 0;
+  await pool([...raws.keys()], 4, async (key) => {
+    // The cache name carries the form of the kept fields: a change of that form reads anew.
+    const path = join(cacheDir, `events-v3-${safe(key)}.json`);
+    const cached = (await readJson<RawEvent[]>(path)) ?? [];
+    const events = [...cached];
+    let after = events.at(-1)?.seq ?? 0;
+    try {
+      for (;;) {
+        const page = (await dispatch(
+          `/api/v1/issues/${encodeURIComponent(key)}/events?limit=${pageSize}&after=${after}&exclude_types=${skippedEventTypes.join(",")}`
+        )) as WireEvent[];
+        events.push(...page.map(trimEvent));
+        if (page.length < pageSize) break;
+        after = page.at(-1)?.seq ?? after;
+      }
+    } catch (error) {
+      // The issue itself has no history without its log; an issue under it shows as not known.
+      if (key === root) throw error;
+      const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      issues.set(key, {
+        ...issueRecord(raws.get(key) as RawIssue, [], origin),
+        unread: `Dispatch did not return its event log: ${message}`,
+      });
+      logs += 1;
+      return;
+    }
+    if (events.length !== cached.length) await writeJson(path, events);
+    issues.set(key, issueRecord(raws.get(key) as RawIssue, events, origin));
+    logs += 1;
+    onProgress?.(`Read the records of ${logs} of ${raws.size} issues of ${root}`);
+  });
+
+  // Pull requests: cached when merged or closed; open ones read again.
+  const ids = [
+    ...new Set([...issues.values()].flatMap((record) => record.pulls.map((link) => link.id))),
+  ];
+  const pulls = new Map<string, PullRecord>();
+  const toRead: string[] = [];
+  for (const id of ids) {
+    const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
+    // A record read before the author was asked for is read again once.
+    if (cached?.node && cached.node.state !== "OPEN" && cached.node.author !== undefined)
+      pulls.set(id, cached);
+    else toRead.push(id);
+  }
+  const byOwner = new Map<string, string[]>();
+  for (const id of toRead) {
+    const owner = id.split("/")[0] as string;
+    byOwner.set(owner, [...(byOwner.get(owner) ?? []), id]);
+  }
+  let readPulls = 0;
+  for (const [owner, list] of byOwner) {
+    for (let start = 0; start < list.length; start += batch) {
+      const group = list.slice(start, start + batch);
+      const { query, aliases } = pullQuery(group);
+      let answer: Awaited<ReturnType<GitHubGraphql>>;
+      try {
+        answer = await github(query, owner);
+      } catch (cause) {
+        answer = { errors: [{ message: cause instanceof Error ? cause.message : String(cause) }] };
+      }
+      for (const [index, id] of group.entries()) {
+        const alias = aliases[index] as string;
+        const repository = answer.data?.[alias] as { pullRequest?: unknown } | null | undefined;
+        const error =
+          answer.errors?.find((item) => Array.isArray(item.path) && item.path[0] === alias)
+            ?.message ??
+          (answer.data ? null : (answer.errors?.[0]?.message ?? "GitHub gave no answer."));
+        let record = parsePull(id, repository?.pullRequest ?? null, error);
+        // Earlier pushes, a hundred at a time, up to `maxCommitPages` more pages. A page GitHub
+        // did not return keeps the pull request out of the cache, so the next read asks again.
+        let answered = true;
+        for (let page = 0; page < maxCommitPages; page++) {
+          const info = record.node?.commits.pageInfo;
+          if (!info?.hasPreviousPage || !info.startCursor) break;
+          try {
+            const earlier = await github(commitsQuery(id, info.startCursor), owner);
+            const commits = (
+              earlier.data?.repository as { pullRequest?: { commits?: unknown } } | undefined
+            )?.pullRequest?.commits;
+            if (!commits) {
+              answered = false;
+              break;
+            }
+            record = withEarlierCommits(
+              record,
+              commits as Parameters<typeof withEarlierCommits>[1]
+            );
+          } catch {
+            answered = false;
+            break;
+          }
+        }
+        pulls.set(id, record);
+        if (record.node && answered)
+          await writeJson(join(cacheDir, `pull-${safe(id)}.json`), record);
+      }
+      readPulls += group.length;
+      onProgress?.(`Read ${readPulls} of ${toRead.length} pull requests of ${root}`);
+    }
+  }
+  return { issues, pulls, unknowns };
+}
+
+/** A Dispatch reader that runs `dispatch api`, which carries this host's Dispatch credential. */
+export function dispatchCli(command = "dispatch"): DispatchGet {
+  return async (path) => {
+    const child = Bun.spawn([command, "api", "--path", path], { stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    if (code !== 0)
+      throw new Error(`Dispatch refused ${path.split("?")[0]}: ${err.trim().slice(0, 300)}`);
+    const start = out.search(/[[{]/);
+    return JSON.parse(start > 0 ? out.slice(start) : out);
+  };
+}
+
+/** Waits while `${TMPDIR}/gh-<uid>/wait-until.d/<owner>/` names a later time (whole Unix seconds). */
+async function waitForBudget(owner: string) {
+  const directory = join(
+    process.env.TMPDIR ?? "/tmp",
+    `gh-${process.getuid?.() ?? 0}`,
+    "wait-until.d",
+    owner.toLowerCase()
+  );
+  for (;;) {
+    let latest = 0;
+    try {
+      for (const name of await Array.fromAsync(new Bun.Glob("*").scan({ cwd: directory }))) {
+        const value = Number((await readFile(join(directory, name), "utf8")).trim());
+        if (Number.isInteger(value)) latest = Math.max(latest, value);
+      }
+    } catch {
+      return;
+    }
+    const wait = latest * 1000 - Date.now();
+    if (wait <= 0) return;
+    await Bun.sleep(Math.min(wait, 60_000));
+  }
+}
+
+/** A GitHub reader that runs `gh api graphql` for the owner's repositories. */
+export function githubCli(command = "gh"): GitHubGraphql {
+  return async (query, owner) => {
+    await waitForBudget(owner);
+    const child = Bun.spawn([command, "api", "graphql", "--input", "-"], {
+      stdin: new TextEncoder().encode(JSON.stringify({ query })),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, GH_REPO: `${owner}/.github` },
+    });
+    const [out, err] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    const start = out.indexOf("{");
+    if (start < 0) throw new Error(`GitHub gave no answer: ${err.trim().slice(0, 300)}`);
+    return JSON.parse(out.slice(start));
+  };
+}

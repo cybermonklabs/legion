@@ -1,0 +1,561 @@
+import { describe, expect, test } from "bun:test";
+import {
+  commitsQuery,
+  type PullRecord,
+  parsePull,
+  pullQuery,
+  pullWaits,
+  pullWork,
+  withEarlierCommits,
+} from "./github";
+
+const t = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
+const ms = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
+
+function suite(
+  created: number,
+  updated: number,
+  conclusion: string | null,
+  slug = "github-actions"
+) {
+  return {
+    createdAt: t(created),
+    updatedAt: t(updated),
+    status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+    conclusion,
+    app: { slug },
+  };
+}
+
+function node(overrides: Record<string, unknown> = {}) {
+  return {
+    number: 7,
+    title: "Add the widget",
+    url: "https://github.com/acme/app/pull/7",
+    state: "OPEN",
+    isDraft: false,
+    createdAt: t(0),
+    mergedAt: null,
+    closedAt: null,
+    commits: { totalCount: 0, nodes: [] },
+    timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+    ...overrides,
+  };
+}
+
+function commit(oid: string, suites: ReturnType<typeof suite>[]) {
+  return {
+    commit: { oid, committedDate: suites[0]?.createdAt ?? t(0), checkSuites: { nodes: suites } },
+  };
+}
+
+const pull = (overrides: Record<string, unknown> = {}): PullRecord =>
+  parsePull("acme/app#7", node(overrides));
+
+describe("pullQuery", () => {
+  test("asks for each pull request under its own alias in one query", () => {
+    const { query, aliases } = pullQuery(["acme/app#7", "acme/lib#12"]);
+    expect(aliases).toEqual(["p0", "p1"]);
+    expect(query).toContain('p0: repository(owner: "acme", name: "app") { pullRequest(number: 7)');
+    expect(query).toContain('p1: repository(owner: "acme", name: "lib") { pullRequest(number: 12)');
+  });
+});
+
+describe("pullWaits", () => {
+  test("a ready pull request waits for review until its first approval", () => {
+    const record = pull({
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          {
+            __typename: "PullRequestReview",
+            submittedAt: t(10),
+            state: "COMMENTED",
+            author: { login: "bot" },
+          },
+          {
+            __typename: "PullRequestReview",
+            submittedAt: t(30),
+            state: "APPROVED",
+            author: { login: "kim" },
+          },
+        ],
+      },
+    });
+    const waits = pullWaits(record, ms(60)).filter((item) => item.state === "review");
+    expect(waits.map((item) => [item.from, item.to])).toEqual([[ms(0), ms(30)]]);
+  });
+
+  test("a draft does not wait for review until it is marked ready", () => {
+    const record = pull({
+      isDraft: false,
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [{ __typename: "ReadyForReviewEvent", createdAt: t(20) }],
+      },
+    });
+    const waits = pullWaits(record, ms(60)).filter((item) => item.state === "review");
+    expect(waits.map((item) => [item.from, item.to])).toEqual([[ms(20), null]]);
+  });
+
+  test("a pull request still a draft now never waits for review; it is a draft from its opening", () => {
+    const record = pull({ isDraft: true });
+    expect(pullWaits(record, ms(60)).filter((item) => item.state === "review")).toEqual([]);
+    expect(
+      pullWaits(record, ms(60))
+        .filter((item) => item.state === "draft")
+        .map((item) => [item.from, item.to, item.what])
+    ).toEqual([[ms(0), null, "A draft, not ready"]]);
+  });
+
+  test("review waits end when the pull request merges or closes", () => {
+    const record = pull({ state: "MERGED", mergedAt: t(40), closedAt: t(40) });
+    const waits = pullWaits(record, ms(60)).filter((item) => item.state === "review");
+    expect(waits.map((item) => [item.from, item.to])).toEqual([[ms(0), ms(40)]]);
+  });
+
+  test("CI runs while a run is going; a failed run with no newer push is its own wait, not CI running", () => {
+    const record = pull({
+      commits: {
+        totalCount: 2,
+        nodes: [
+          commit("a1", [suite(1, 9, "FAILURE"), suite(1, 2, "SUCCESS", "other-app")]),
+          commit("b2", [suite(20, 25, "SUCCESS")]),
+        ],
+      },
+    });
+    const of = (state: string) =>
+      pullWaits(record, ms(60))
+        .filter((item) => item.state === state)
+        .map((item) => [item.from, item.to, item.what]);
+    expect(of("ci")).toEqual([
+      [ms(1), ms(9), "CI ran"],
+      [ms(20), ms(25), "CI ran"],
+    ]);
+    expect(of("failed")).toEqual([[ms(9), ms(20), "A check failed, not fixed"]]);
+  });
+
+  test("a run still going waits until now", () => {
+    const record = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(5, 6, null)])] },
+    });
+    const [ci] = pullWaits(record, ms(60)).filter((item) => item.state === "ci");
+    expect([ci?.from, ci?.to]).toEqual([ms(5), null]);
+  });
+
+  test("a skipped or cancelled run is not a failure", () => {
+    const record = pull({
+      commits: {
+        totalCount: 1,
+        nodes: [commit("a1", [suite(5, 6, "SKIPPED"), suite(5, 7, "CANCELLED")])],
+      },
+    });
+    const waits = pullWaits(record, ms(60));
+    expect(waits.filter((item) => item.state === "failed")).toEqual([]);
+    expect(waits.filter((item) => item.state === "ci").map((item) => [item.from, item.to])).toEqual(
+      [[ms(5), ms(7)]]
+    );
+  });
+
+  test("overlapping runs show as one CI wait, and so do overlapping failures; a run still going keeps it open", () => {
+    const record = pull({
+      commits: {
+        totalCount: 2,
+        nodes: [
+          commit("a1", [suite(1, 5, "SUCCESS"), suite(3, 9, "FAILURE"), suite(4, 9, "FAILURE")]),
+          commit("b2", [suite(20, 22, "SUCCESS"), suite(21, 23, null), suite(30, 31, "SUCCESS")]),
+        ],
+      },
+    });
+    const of = (state: string) =>
+      pullWaits(record, ms(60))
+        .filter((item) => item.state === state)
+        .map((item) => [item.from, item.to]);
+    expect(of("ci")).toEqual([
+      [ms(1), ms(9)],
+      [ms(20), null],
+    ]);
+    expect(of("failed")).toEqual([[ms(9), ms(20)]]);
+  });
+
+  test("the merge queue holds a pull request from added to removed or merged", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(50),
+      closedAt: t(50),
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "AddedToMergeQueueEvent", createdAt: t(10) },
+          { __typename: "RemovedFromMergeQueueEvent", createdAt: t(15) },
+          { __typename: "AddedToMergeQueueEvent", createdAt: t(40) },
+        ],
+      },
+    });
+    const waits = pullWaits(record, ms(60)).filter((item) => item.state === "queue");
+    expect(waits.map((item) => [item.from, item.to])).toEqual([
+      [ms(10), ms(15)],
+      [ms(40), ms(50)],
+    ]);
+  });
+
+  test("a failed run that ends after the next push started waits on nothing", () => {
+    const record = pull({
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(1, 30, "FAILURE")]), commit("b2", [suite(20, 25, "SUCCESS")])],
+      },
+    });
+    const waits = pullWaits(record, ms(60));
+    expect(
+      waits.filter((item) => item.state === "ci").map((item) => [item.from, item.to, item.what])
+    ).toEqual([[ms(1), ms(30), "CI ran"]]);
+    expect(waits.filter((item) => item.state === "failed")).toEqual([]);
+  });
+
+  test("an approved pull request is approved and not merged until it merges or closes", () => {
+    const approval = {
+      __typename: "PullRequestReview",
+      submittedAt: t(20),
+      state: "APPROVED",
+      author: { login: "kim" },
+    };
+    const merged = pull({
+      state: "MERGED",
+      mergedAt: t(50),
+      closedAt: t(50),
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [approval] },
+    });
+    const open = pull({ timelineItems: { pageInfo: { hasNextPage: false }, nodes: [approval] } });
+    const notApproved = pull({ state: "MERGED", mergedAt: t(50), closedAt: t(50) });
+    const queue = (record: PullRecord) =>
+      pullWaits(record, ms(60))
+        .filter((item) => item.state === "approved")
+        .map((item) => [item.from, item.to, item.what]);
+    expect(queue(merged)).toEqual([[ms(20), ms(50), "Approved, nothing pushed since"]]);
+    expect(queue(open)).toEqual([[ms(20), null, "Approved, nothing pushed since"]]);
+    expect(queue(notApproved)).toEqual([]);
+  });
+
+  const review = (minute: number, state: string) => ({
+    __typename: "PullRequestReview",
+    submittedAt: t(minute),
+    state,
+    author: { login: "kim" },
+  });
+  const phases = (record: PullRecord) =>
+    pullWaits(record, ms(100))
+      .filter((item) => item.state === "review" || item.state === "approved")
+      .map((item) => [item.state, item.from, item.to]);
+
+  test("a review asking for changes ends the wait for review; the next push starts it again", () => {
+    const record = pull({
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(0, 1, "SUCCESS")]), commit("b2", [suite(30, 31, "SUCCESS")])],
+      },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [review(10, "CHANGES_REQUESTED"), review(50, "APPROVED")],
+      },
+    });
+    expect(phases(record)).toEqual([
+      ["review", ms(0), ms(10)],
+      ["review", ms(30), ms(50)],
+      ["approved", ms(50), null],
+    ]);
+  });
+
+  test("a push after an approval ends the wait to merge; a new approval starts it again", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(80),
+      closedAt: t(80),
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(0, 1, "SUCCESS")]), commit("b2", [suite(40, 41, "SUCCESS")])],
+      },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [review(20, "APPROVED"), review(60, "APPROVED")],
+      },
+    });
+    expect(phases(record)).toEqual([
+      ["review", ms(0), ms(20)],
+      ["approved", ms(20), ms(40)],
+      ["approved", ms(60), ms(80)],
+    ]);
+  });
+
+  test("an approval before the first push read waits on nothing, since unread pushes may follow it", () => {
+    const record = pull({
+      commits: { totalCount: 150, nodes: [commit("z9", [suite(40, 41, "SUCCESS")])] },
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [review(20, "APPROVED")] },
+    });
+    expect(phases(record).filter(([state]) => state === "approved")).toEqual([]);
+  });
+
+  test("a merge queue record is its own wait beside an approval, and is kept when early pushes are not read", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(70),
+      closedAt: t(70),
+      commits: { totalCount: 150, nodes: [commit("z9", [suite(40, 41, "SUCCESS")])] },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "AddedToMergeQueueEvent", createdAt: t(10) },
+          { __typename: "RemovedFromMergeQueueEvent", createdAt: t(15) },
+          review(50, "APPROVED"),
+          { __typename: "AddedToMergeQueueEvent", createdAt: t(60) },
+        ],
+      },
+    });
+    const waits = pullWaits(record, ms(100));
+    expect(
+      waits
+        .filter((item) => item.state === "queue" || item.state === "approved")
+        .map((item) => [item.state, item.from, item.to, item.what])
+    ).toEqual([
+      ["approved", ms(50), ms(70), "Approved, nothing pushed since"],
+      ["queue", ms(10), ms(15), "In the merge queue"],
+      ["queue", ms(60), ms(70), "In the merge queue"],
+    ]);
+  });
+
+  test("an approved pull request whose last run failed waits on CI, not to merge", () => {
+    const before = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(0, 10, "FAILURE")])] },
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [review(20, "APPROVED")] },
+    });
+    expect(phases(before)).toEqual([["review", ms(0), ms(20)]]);
+    const after = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(0, 30, "FAILURE")])] },
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [review(20, "APPROVED")] },
+    });
+    expect(phases(after)).toEqual([
+      ["review", ms(0), ms(20)],
+      ["approved", ms(20), ms(30)],
+    ]);
+  });
+
+  test("each wait names the pull request by its title", () => {
+    const record = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(1, 9, "FAILURE")])] },
+    });
+    const subjects = new Set(pullWaits(record, ms(60)).map((item) => item.subject));
+    expect([...subjects]).toEqual(["Add the widget"]);
+    expect(pullWaits(parsePull("acme/app#8", null, "Could not resolve"), ms(60))[0]?.subject).toBe(
+      "acme/app#8"
+    );
+  });
+
+  test("CI before the commits read is unknown, with the reason", () => {
+    const record = pull({
+      commits: { totalCount: 150, nodes: [commit("z9", [suite(30, 31, "SUCCESS")])] },
+    });
+    const unknown = pullWaits(record, ms(60)).filter((item) => item.state === "unknown");
+    expect(unknown.map((item) => [item.from, item.to])).toEqual([[ms(0), ms(30)]]);
+    expect(unknown[0]?.reason).toContain("150");
+    expect(unknown[0]?.hides).toBe("ci");
+  });
+
+  test("CI is unknown only until the first push read, even when that push started no run", () => {
+    const record = pull({
+      commits: {
+        totalCount: 150,
+        nodes: [
+          { commit: { oid: "y8", committedDate: t(20), checkSuites: { nodes: [] } } },
+          commit("z9", [suite(30, 31, "SUCCESS")]),
+        ],
+      },
+    });
+    const unknown = pullWaits(record, ms(60)).filter((item) => item.state === "unknown");
+    expect(unknown.map((item) => [item.from, item.to])).toEqual([[ms(0), ms(20)]]);
+  });
+
+  test("a pull request GitHub did not return is unknown from its link to now", () => {
+    const record = parsePull("acme/app#7", null, "API rate limit exceeded");
+    const waits = pullWaits(record, ms(60), ms(5));
+    expect(waits.map((item) => [item.state, item.from, item.to])).toEqual([
+      ["unknown", ms(5), null],
+    ]);
+    expect(waits[0]?.reason).toContain("rate limit");
+  });
+
+  test("a link GitHub says is not a pull request has no waits at all", () => {
+    for (const error of [
+      "Could not resolve to a PullRequest with the number of 7.",
+      "Could not resolve to a Repository with the name 'acme/gone'.",
+      "Pull requests are disabled for this repository.",
+    ])
+      expect(pullWaits(parsePull("acme/app#7", null, error), ms(60), ms(5))).toEqual([]);
+  });
+});
+
+describe("pullWaits: closes, drafts, skipped runs and reviewers' comments", () => {
+  const review = (minute: number, state: string, login = "kim") => ({
+    __typename: "PullRequestReview",
+    submittedAt: t(minute),
+    state,
+    author: { login },
+  });
+  const spans = (record: PullRecord, ...states: string[]) =>
+    pullWaits(record, ms(100))
+      .filter((item) => states.includes(item.state))
+      .map((item) => [item.state, item.from, item.to]);
+
+  test("a closed pull request waits on nothing until it reopens, and a run after its merge counts for nothing", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(80),
+      closedAt: t(80),
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(0, 1, "SUCCESS")]), commit("b2", [suite(85, 90, "FAILURE")])],
+      },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "ClosedEvent", createdAt: t(20) },
+          { __typename: "ReopenedEvent", createdAt: t(50) },
+          { __typename: "MergedEvent", createdAt: t(80) },
+        ],
+      },
+    });
+    expect(pullWaits(record, ms(100)).map((item) => [item.state, item.from, item.to])).toEqual([
+      ["review", ms(0), ms(20)],
+      ["review", ms(50), ms(80)],
+      ["ci", ms(0), ms(1)],
+    ]);
+  });
+
+  test("a run after the merge counts for nothing, also when the merge is not among the events read", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(80),
+      closedAt: t(80),
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(0, 1, "SUCCESS")]), commit("b2", [suite(85, 90, "SUCCESS")])],
+      },
+    });
+    expect(spans(record, "ci")).toEqual([["ci", ms(0), ms(1)]]);
+  });
+
+  test("a pull request closed and not reopened waits on nothing after the close, also when still open runs went on", () => {
+    const record = pull({
+      state: "CLOSED",
+      closedAt: t(70),
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(0, 5, "FAILURE")])] },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "ClosedEvent", createdAt: t(30) },
+          { __typename: "ReopenedEvent", createdAt: t(40) },
+          { __typename: "ClosedEvent", createdAt: t(70) },
+        ],
+      },
+    });
+    expect(spans(record, "failed")).toEqual([
+      ["failed", ms(5), ms(30)],
+      ["failed", ms(40), ms(70)],
+    ]);
+  });
+
+  test("a skipped run did not run, so it is not CI", () => {
+    const record = pull({
+      commits: {
+        totalCount: 1,
+        nodes: [commit("a1", [suite(0, 1, "SUCCESS"), suite(30, 31, "SKIPPED")])],
+      },
+    });
+    expect(spans(record, "ci")).toEqual([["ci", ms(0), ms(1)]]);
+  });
+
+  test("a check that failed while the pull request was a draft shows as the draft, not as a failed check", () => {
+    const record = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(0, 5, "FAILURE")])] },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "ConvertToDraftEvent", createdAt: t(10) },
+          { __typename: "ReadyForReviewEvent", createdAt: t(40) },
+        ],
+      },
+    });
+    expect(spans(record, "draft", "failed")).toEqual([
+      ["draft", ms(10), ms(40)],
+      ["failed", ms(5), ms(10)],
+      ["failed", ms(40), null],
+    ]);
+  });
+
+  test("a reviewer's comment ends the wait for review and the next push starts it again; the author's own comment does not end it, nor does any comment when no author was read", () => {
+    const timelineItems = {
+      pageInfo: { hasNextPage: false },
+      nodes: [review(10, "COMMENTED", "dev"), review(30, "COMMENTED", "kim")],
+    };
+    const commits = {
+      totalCount: 2,
+      nodes: [commit("a1", [suite(0, 1, "SUCCESS")]), commit("b2", [suite(50, 51, "SUCCESS")])],
+    };
+    const read = pull({ author: { login: "dev" }, timelineItems, commits });
+    expect(spans(read, "review")).toEqual([
+      ["review", ms(0), ms(30)],
+      ["review", ms(50), null],
+    ]);
+    const unread = pull({ timelineItems, commits });
+    expect(spans(unread, "review")).toEqual([["review", ms(0), null]]);
+  });
+});
+
+describe("earlier pushes", () => {
+  test("a query reads the hundred pushes before a cursor", () => {
+    const query = commitsQuery("acme/app#7", "CURSOR");
+    expect(query).toContain('repository(owner: "acme", name: "app")');
+    expect(query).toContain('commits(last: 100, before: "CURSOR")');
+  });
+
+  test("earlier pushes go before the pushes already read", () => {
+    const record = pull({
+      commits: {
+        totalCount: 2,
+        pageInfo: { hasPreviousPage: true, startCursor: "c2" },
+        nodes: [commit("b2", [])],
+      },
+    });
+    const merged = withEarlierCommits(record, {
+      totalCount: 2,
+      pageInfo: { hasPreviousPage: false, startCursor: "c1" },
+      nodes: [commit("a1", [])],
+    });
+    expect(merged.node?.commits.nodes.map((item) => item.commit.oid)).toEqual(["a1", "b2"]);
+    expect(merged.node?.commits.pageInfo?.hasPreviousPage).toBe(false);
+  });
+});
+
+describe("pullWork", () => {
+  test("pushes and reviews are recorded work", () => {
+    const record = pull({
+      commits: { totalCount: 1, nodes: [commit("a1", [suite(5, 6, "SUCCESS")])] },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          {
+            __typename: "PullRequestReview",
+            submittedAt: t(30),
+            state: "APPROVED",
+            author: { login: "kim" },
+          },
+        ],
+      },
+    });
+    expect(pullWork(record).map((item) => [item.at, item.ref.label])).toEqual([
+      [ms(0), `${record.id} opened`],
+      [ms(5), `${record.id} push a1`],
+      [ms(30), `${record.id} review`],
+    ]);
+    expect(pullWork(record).every((item) => item.ref.href === record.url)).toBe(true);
+  });
+});

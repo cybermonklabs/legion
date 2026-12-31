@@ -17,5 +17,7 @@ export interface SurfaceDescriptor {
   label: string;
   order: number;
   queryParameters?: readonly SurfaceQueryParameter[];
+  /** False for a surface that reads no window or scope: the header leaves out their pickers. */
+  selection?: false;
   Component: ComponentType<SurfaceProps>;
 }

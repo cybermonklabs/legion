@@ -1,0 +1,150 @@
+import type { HistoryMark, HistoryRow, HistoryState, WaitState } from "../../../../shared/history";
+
+/**
+ * The word for each state, beside its colour everywhere it is drawn. An open question is not
+ * called a wait on its owner: the records cannot tell whether it held the work up.
+ */
+export function stateWord(state: HistoryState): string {
+  switch (state) {
+    case "person":
+      return "Question open";
+    case "unknown":
+      return "Not known";
+    case "queue":
+      return "In the merge queue";
+    case "approved":
+      return "Approved, not merged";
+    case "review":
+      return "Waits for review";
+    case "ci":
+      return "CI running";
+    case "failed":
+      return "Failed check, not fixed";
+    case "draft":
+      return "Draft";
+    case "work":
+      return "Work recorded";
+    case "idle":
+      return "Nothing recorded";
+  }
+}
+
+/** What each state means, in one line, for the legend and the detail panel. */
+export function stateMeaning(state: HistoryState, workHours: number): string {
+  switch (state) {
+    case "person":
+      return "A question or approval request was open. The records do not say whether it held the work up.";
+    case "unknown":
+      return "A record could not be read, so the page cannot say what it waited on.";
+    case "queue":
+      return "A pull request was in GitHub's merge queue.";
+    case "approved":
+      return "A pull request was approved, nothing was pushed since, and it was not merged or in the merge queue yet. Other work may have gone on.";
+    case "review":
+      return "A pull request was ready and had no approval yet.";
+    case "ci":
+      return "A CI run was going.";
+    case "failed":
+      return "The last CI run of a ready pull request had failed and nothing newer was pushed.";
+    case "draft":
+      return "A pull request was a draft: its author had not asked for review.";
+    case "work":
+      return `An agent or a person wrote to the issue or its pull requests in the ${workHours} hours before.`;
+    case "idle":
+      return `Nobody wrote to the issue or its pull requests for ${workHours} hours or more.`;
+  }
+}
+
+/** A wait in a line of the longest waits: "waiting for review". */
+export function waitingWords(state: Exclude<WaitState, "unknown">, who: string | null): string {
+  switch (state) {
+    case "person":
+      return who ? `question open, to ${who}` : "question open";
+    case "queue":
+      return "in the merge queue";
+    case "approved":
+      return "approved, not merged";
+    case "review":
+      return "waiting for review";
+    case "ci":
+      return "CI running";
+    case "failed":
+      return "failed check, not fixed";
+    case "draft":
+      return "draft, not ready for review";
+  }
+}
+
+/** A long subject cut to `limit` characters at a word, with an ellipsis. */
+export function shortened(text: string, limit = 120): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= limit) return flat;
+  const cut = flat.slice(0, limit);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), limit / 2)).trimEnd()}…`;
+}
+
+export const markWord: Record<HistoryMark["kind"], string> = {
+  spec: "Spec version",
+  plan: "Plan version",
+  approved: "Approved",
+  changes: "Changes asked",
+  status: "Status changed",
+  merged: "Merged",
+  unmerged: "Closed without merge",
+  comment: "Comment by a person",
+};
+
+const hour = 3_600_000;
+const day = 24 * hour;
+
+/** A length of time in a few words: days from two days up, else hours, else minutes. */
+export function lengthWords(ms: number): string {
+  if (ms >= 2 * day) return `${Math.round(ms / day)} days`;
+  if (ms >= 2 * hour) return `${Math.round(ms / hour)} hours`;
+  if (ms >= hour) return "1 hour";
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
+const dayFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+const timeFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+  hourCycle: "h23",
+});
+
+export const dayLabel = (iso: string | number) => dayFormat.format(new Date(iso));
+export const timeLabel = (iso: string | number) => `${timeFormat.format(new Date(iso))} UTC`;
+
+/** Day ticks for an axis from `from` to `to`: about one per `width / 90` px, on whole days. */
+export function axisTicks(from: number, to: number, count: number): number[] {
+  const span = Math.max(1, to - from);
+  const step = Math.max(1, Math.ceil(span / day / Math.max(1, count))) * day;
+  const first = Math.ceil(from / day) * day;
+  const ticks: number[] = [];
+  for (let at = first; at <= to; at += step) ticks.push(at);
+  return ticks;
+}
+
+/**
+ * The rows to draw: each row whose parents are all open. `open` holds the keys of the rows whose
+ * children show.
+ */
+export function visibleRows(rows: readonly HistoryRow[], open: ReadonlySet<string>): HistoryRow[] {
+  const shown = new Set<string>();
+  const visible: HistoryRow[] = [];
+  for (const row of rows) {
+    if (row.depth === 0 || (row.parent !== null && shown.has(row.parent) && open.has(row.parent))) {
+      shown.add(row.key);
+      visible.push(row);
+    }
+  }
+  return visible;
+}

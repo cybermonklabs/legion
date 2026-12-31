@@ -1,0 +1,532 @@
+/* The issue history page. Colours come from the Dispatch page tokens; red is kept for dates past a
+   promise, so no waiting state uses it, and each state has its word beside its colour. */
+.history {
+  --history-label: 280px;
+  --history-track-end: 12px;
+  display: grid;
+  gap: 1rem;
+  color: var(--color-page-words);
+}
+.history-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.history-form label {
+  font-weight: 600;
+}
+.history-form input {
+  border: 1px solid var(--color-page-hair);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  min-width: 14rem;
+  background: var(--color-page-paper);
+}
+.history-form button {
+  border: 1px solid var(--color-page-ink);
+  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+}
+.history-page {
+  display: grid;
+  gap: 1.25rem;
+  min-width: 0;
+}
+/* Grid items keep their content's width unless told otherwise; the chart scrolls inside its box. */
+.history > *,
+.history-page > * {
+  min-width: 0;
+}
+.history-page h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.history-page h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+.history-quiet {
+  color: var(--color-page-quiet);
+}
+.history-summary p {
+  font-size: 1.15rem;
+  line-height: 1.6;
+  max-width: 60rem;
+}
+.history-waits {
+  list-style: decimal;
+  padding-left: 1.5rem;
+  display: grid;
+  gap: 0.2rem;
+}
+.history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.9rem;
+}
+.history-swatch {
+  display: inline-block;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 2px;
+  vertical-align: -0.1rem;
+  margin-right: 0.3rem;
+}
+.history-state-person {
+  background: var(--color-page-question);
+}
+.history-state-unknown {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--color-page-not-run) 0 2px,
+    var(--color-page-paper) 2px 5px
+  );
+}
+.history-state-queue {
+  background: var(--color-page-decision);
+}
+.history-state-approved {
+  background: var(--color-page-check);
+}
+.history-state-review {
+  background: var(--color-page-statement);
+}
+.history-state-ci {
+  background: var(--color-page-lens);
+}
+.history-state-failed {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--color-page-lens) 0 3px,
+    var(--color-page-lens-tint) 3px 6px
+  );
+}
+.history-state-draft {
+  background: var(--color-page-agent);
+}
+.history-detail-waits {
+  max-height: 20rem;
+  overflow-y: auto;
+}
+.history-limits {
+  font-weight: 600;
+}
+.history-state-work {
+  background: var(--color-page-step);
+}
+.history-state-idle {
+  background: var(--color-page-hair);
+}
+.history-chart {
+  margin: 0;
+  overflow-x: auto;
+  border: 1px solid var(--color-page-hair);
+  border-radius: 6px;
+}
+.history-grid {
+  position: relative;
+  min-width: 1000px;
+}
+.history-row {
+  display: grid;
+  grid-template-columns: var(--history-label) 1fr;
+  align-items: center;
+  min-height: 30px;
+  border-top: 1px solid var(--color-page-line);
+}
+.history-axis {
+  border-top: none;
+  min-height: 24px;
+  font-size: 0.75rem;
+  color: var(--color-page-quiet);
+}
+.history-all {
+  background: var(--color-page-pane);
+}
+.history-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--color-page-paper);
+  padding: 0 0.5rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.85rem;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.history-all .history-label {
+  background: var(--color-page-pane);
+}
+.history-key {
+  font-weight: 600;
+  text-decoration: underline;
+}
+.history-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-page-muted);
+}
+.history-toggle,
+.history-toggle-space {
+  width: 1rem;
+  flex: none;
+}
+.history-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-page-muted);
+  cursor: pointer;
+}
+.history-toggle svg {
+  transition: transform 120ms ease;
+}
+.history-toggle svg.history-toggle-open {
+  transform: rotate(90deg);
+}
+.history-track {
+  position: relative;
+  height: 30px;
+  margin-right: var(--history-track-end);
+}
+.history-span {
+  position: absolute;
+  top: 6px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+.history-span:focus-visible,
+.history-mark:focus-visible {
+  outline: 2px solid var(--color-page-ink);
+  outline-offset: 1px;
+  z-index: 3;
+}
+.history-tick {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.history-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px solid var(--color-page-ink);
+  pointer-events: none;
+}
+.history-mark {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+.history-mark-version {
+  top: 3px;
+  width: 1px;
+  height: 7px;
+  background: var(--color-page-ink);
+  opacity: 0.55;
+}
+.history-mark-comment {
+  top: 26px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-page-question);
+}
+.history-mark-approved,
+.history-mark-changes {
+  top: 1px;
+  width: 9px;
+  height: 9px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--color-page-passed);
+  border: 1px solid var(--color-page-paper);
+}
+.history-mark-changes {
+  background: var(--color-page-paper);
+  border: 2px solid var(--color-page-passed);
+}
+.history-mark-status {
+  top: 2px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--color-page-quiet);
+  background: var(--color-page-paper);
+}
+.history-mark-merged {
+  top: 1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-page-passed);
+  border: 1px solid var(--color-page-paper);
+}
+.history-mark-unmerged {
+  top: 1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-page-paper);
+  border: 2px solid var(--color-page-quiet);
+}
+.history-mark-key {
+  position: static;
+  display: inline-block;
+  vertical-align: middle;
+  transform: none;
+  margin: 0 0.15rem 0 0.4rem;
+}
+.history-mark-key.history-mark-approved {
+  transform: rotate(45deg);
+}
+.history-detail {
+  border-left: 3px solid var(--color-page-ink);
+  padding: 0.4rem 0.75rem;
+  display: grid;
+  gap: 0.3rem;
+}
+.history-detail ul {
+  list-style: disc;
+  padding-left: 1.2rem;
+}
+.history-detail a,
+.history-waits a,
+.history-scope a,
+.history-page h2 a {
+  text-decoration: underline;
+}
+.history-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+}
+.history-scope figure {
+  width: 320px;
+  max-width: 100%;
+}
+.history-small {
+  width: 100%;
+  height: auto;
+}
+.history-small-axis {
+  stroke: var(--color-page-hair);
+}
+.history-small-text {
+  font-size: 10px;
+  fill: var(--color-page-quiet);
+}
+.history-small-rule {
+  stroke: var(--color-page-passed);
+  stroke-dasharray: 3 2;
+}
+.history-line-added {
+  stroke: var(--color-page-ink);
+  stroke-width: 1.5;
+}
+.history-line-done {
+  stroke: var(--color-page-passed);
+  stroke-width: 1.5;
+}
+.history-dot-before {
+  fill: var(--color-page-quiet);
+}
+.history-dot-after {
+  fill: var(--color-page-step);
+}
+.history-dot-unmerged {
+  fill: var(--color-page-quiet);
+}
+.history-key-added,
+.history-key-done,
+.history-key-rule,
+.history-key-before,
+.history-key-after {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.5rem;
+  vertical-align: middle;
+  margin: 0 0.2rem 0 0.5rem;
+}
+.history-key-added {
+  border-top: 2px solid var(--color-page-ink);
+}
+.history-key-done {
+  border-top: 2px solid var(--color-page-passed);
+}
+.history-key-rule {
+  border-top: 2px dashed var(--color-page-passed);
+}
+.history-key-before {
+  background: var(--color-page-quiet);
+  border-radius: 50%;
+  width: 0.5rem;
+}
+.history-key-after {
+  background: var(--color-page-step);
+  border-radius: 50%;
+  width: 0.5rem;
+}
+.history-unknowns ul {
+  list-style: disc;
+  padding-left: 1.2rem;
+}
+/* On a phone the summary and the longest waits come first; the chart scrolls sideways. */
+@media (max-width: 760px) {
+  .history {
+    --history-label: 150px;
+  }
+  .history-grid {
+    min-width: 760px;
+  }
+  .history-summary p {
+    font-size: 1rem;
+  }
+}
+
+/* The work lane: under the wait lane, at the same moments. */
+.history-span-work {
+  top: 20px;
+  height: 5px;
+}
+.history-summary p.history-quiet {
+  font-size: 0.9rem;
+}
+.history-causes {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 60rem;
+}
+.history-causes p {
+  margin: 0;
+}
+.history-lead {
+  font-size: 1.3rem;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.history-cause-sentence {
+  font-size: 1.1rem;
+  line-height: 1.5;
+}
+.history-periods {
+  margin: 0;
+  padding-left: 1.3rem;
+  display: grid;
+  gap: 0.3rem;
+}
+.history-periods details {
+  display: inline;
+}
+.history-periods details[open] {
+  display: block;
+}
+.history-periods summary {
+  display: inline;
+  cursor: pointer;
+  color: var(--color-page-quiet);
+}
+.history-group,
+.history-group .history-label {
+  background: var(--color-page-pane);
+}
+.history-group-note {
+  display: flex;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--color-page-quiet);
+}
+/* Time past the first date: the main work of each period, on a red tint. */
+.history-period {
+  position: absolute;
+  top: 4px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-left: 2px solid var(--color-page-paper);
+  background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  color: var(--color-page-ink);
+  font-size: 0.7rem;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.history-period span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.history-milestone {
+  position: absolute;
+  top: 10px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  background: var(--color-page-step);
+  cursor: pointer;
+}
+.history-milestone-late {
+  background: var(--color-danger);
+}
+.history-milestone-key {
+  height: 0.5rem;
+  background: var(--color-page-step);
+}
+.history-milestone-key.history-milestone-late {
+  background: var(--color-danger);
+}
+.history-promise {
+  position: absolute;
+  top: 9px;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--color-page-paper);
+  border: 1.5px solid var(--color-page-ink);
+  cursor: pointer;
+  z-index: 1;
+}
+.history-promise-met {
+  background: var(--color-page-step);
+  border-color: var(--color-page-step);
+}
+.history-promise-late {
+  border-color: var(--color-danger);
+}
+.history-promise-dropped {
+  border-style: dashed;
+  border-color: var(--color-page-quiet);
+}
+.history-promise-key {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 0.3rem;
+  vertical-align: middle;
+  transform: rotate(45deg);
+  border: 1.5px solid var(--color-danger);
+}
+.history-promise:focus-visible,
+.history-milestone:focus-visible,
+.history-period:focus-visible {
+  outline: 2px solid var(--color-page-ink);
+  outline-offset: 1px;
+  z-index: 3;
+}
