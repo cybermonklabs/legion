@@ -2009,8 +2009,10 @@ var taskwayRecord = acceptedMigration{
 // through legion-v45.2.0 ship it (blob 70cf357e), the file whose audit taskwayRecord holds. Since it is
 // a copy, an edit of the embedded migration, such as a comment, does not change the fixture. Do not edit
 // the copy, not even its comments or the link on its line 10 to a page that #19038 deletes:
-// taskwayRecord holds its SHA-256, so any edit fails the_taskway_record and taskwayRecord by design.
-// Such a failure means that the copy changed, not the migration.
+// taskwayRecord holds its SHA-256, so any edit fails three subtests by design:
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record, which says to restore the
+// copy from blob 70cf357e; TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path; and
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord.
 const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
@@ -2231,7 +2233,9 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 // TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
 // hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
-// and that record with another version, path or SHA-256, which the comparison must each refuse.
+// and that record with another version, path or SHA-256, which the comparison must each refuse. When
+// taskwaySQL no longer has the SHA-256 that taskwayRecord holds, the unchanged record's subtest says to
+// restore the copy.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2254,6 +2258,9 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL) }, "record 20261230032324 holds SHA-256 " + fileSum(probeSQL) + ", want "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if sum := fileSum(taskwaySQL); tc.want == "" && sum != taskwayRecord.fileSHA256 {
+				t.Fatalf("taskwaySQL no longer matches blob 70cf357e of legion-v42.0.24: its SHA-256 is %s, not %s, the SHA-256 of that blob, which taskwayRecord holds. Restore taskwaySQL from the blob (git show 70cf357e)", sum, taskwayRecord.fileSHA256)
+			}
 			record := taskwayRecord
 			tc.change(&record)
 			problems := recordMismatches(taskwayCopy, taskwayMigrations, record)
