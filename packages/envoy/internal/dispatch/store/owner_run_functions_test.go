@@ -32,7 +32,9 @@ var ownerRunFunctions = []string{
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
 	"document_block_versions_owe",
+	"events_session_projects_inserted",
 	"file_text_search_items_queue",
+	"issue_sessions_session_projects_inserted",
 	"priority_members_recompute",
 }
 

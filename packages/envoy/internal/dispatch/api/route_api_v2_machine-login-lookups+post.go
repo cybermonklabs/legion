@@ -24,5 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CreatesCredential: true,
 		Scope:             core.ScopeDeploymentForAPI,
 		Refusals:          core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, core.BrokerLookupCall),
+		RefusalForm:       core.RefusalProblem,
 	}
 })

@@ -23,6 +23,7 @@ access_groups none issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
+anchor_artifact_spelling_fill server content
 answer_agreements project content
 applied_deliveries server repositories
 architecture_snapshots project content
