@@ -52,7 +52,7 @@ export function dispatch_edit_ask() {
           "In the CLI, replace the pictures of an ask opened with dispatch ask with local PNG, JPEG, GIF or WebP files, in order, each up to 25 MiB. " +
             "The command checks the bytes, not the extension, and uploads the files to the ask's issue or project. " +
             "Use --clear-images (null) to remove the pictures, or omit both flags to keep them. It can be the only change in the edit. For an ask block, edit the document. " +
-            "With an older Dispatch server, also send --question: the CLI then writes the new picture lines into the new wording. Without it, the command uploads nothing and changes nothing. " +
+            "An older Dispatch server cannot check a picture change before the upload, so with one the command refuses --image and --clear-images, uploads nothing and changes nothing: retry after the server update. " +
             "A refused edit does not undo the uploads. The error names each picture version that was stored."
         ),
       options: z

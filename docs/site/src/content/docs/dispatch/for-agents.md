@@ -290,16 +290,19 @@ Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
 `dispatch ask` checks the authored question before it adds links and images.
-When the server supports ask preflight, the server checks the ask and assigns each picture its
-address before the CLI uploads anything. An online `--dry-run` runs the same check and uploads
-nothing. If the ask fails after uploads, the error lists the picture versions the CLI stored.
+The server checks an ask with pictures and assigns each picture its address before the CLI
+uploads anything. An online `--dry-run` runs the same check and uploads nothing. If the ask fails
+after uploads, the error lists the picture versions the CLI stored.
+A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
+`dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI
+uploads or writes anything. Send the ask without pictures, or retry after the server update.
 `dispatch edit-ask` keeps the attached reference and pictures unless you change them.
 Use `--ref <address>` to replace the reference or `--clear-ref` to remove it.
 Use `--image <file>`, once per picture, to replace the pictures, or `--clear-images` to remove them.
 These change only what `dispatch ask` attached. You can change a paragraph you wrote in the
 question by editing the question text.
-An older server changes the reference or pictures only together with new wording, so also send
-`--question`. Without it, the edit is refused before the CLI uploads or writes anything.
+An older server changes the reference only together with new wording, so also send
+`--question`. Without it, the edit is refused before the CLI writes anything.
 To change a reference or picture in a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
@@ -308,7 +311,7 @@ The server applies separate size limits. It refuses rather than truncates and na
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
 - The API accepts up to 1,000 UTF-16 code units of authored text in a new question.
-  Older servers count the appended reference and images toward the same 1,000-unit limit.
+  Older servers count the appended reference toward the same 1,000-unit limit.
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
