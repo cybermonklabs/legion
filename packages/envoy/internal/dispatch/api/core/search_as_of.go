@@ -214,7 +214,7 @@ select (select coalesce(json_agg(w), '[]') from text_kept w),
           select rest.kind, string_agg(rest.id, ' ') as ids
             from (select v.kind, v.id from text_visible v where v.r < v.bound
                   union all
-                  select t.kind, t.id from text_tied t where t.place > ` + searchWordsDepthParam + `) rest
+                  select t.kind, t.id from text_tied t where false) rest
            group by rest.kind) o)
 `
 }
