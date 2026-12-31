@@ -41,15 +41,17 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 	const path = "/api/v2/openapi"
 	prior := c.durableReportTag.Load()
 	headers := http.Header{"Cache-Control": {"no-cache"}}
+	var priorTag, priorVersion string
 	if prior != nil {
-		headers.Set("If-None-Match", *prior)
+		priorTag, priorVersion, _ = strings.Cut(*prior, " ")
+		headers.Set("If-None-Match", priorTag)
 	}
 	var received string
 	var unchanged bool
 	payload, err := c.callWithResponse(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers, func(response *http.Response) bool {
 		received = durableCatalogueTag(response.Header)
 		unchanged = response.StatusCode == http.StatusNotModified &&
-			prior != nil && received == *prior && !attachment(response.Header)
+			prior != nil && received == priorTag && !attachment(response.Header)
 		return unchanged
 	})
 	if err != nil {
@@ -59,12 +61,18 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 		return nil
 	}
 	var catalogue struct {
+		Info struct {
+			Version string `json:"version"`
+		} `json:"info"`
 		Paths map[string]struct {
 			Put *struct{} `json:"put"`
 		} `json:"paths"`
 	}
 	if err := decodeResponse(http.MethodGet, path, payload, &catalogue); err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	}
+	if prior != nil && catalogue.Info.Version == priorVersion {
+		return nil
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
 		c.durableReportTag.Store(nil)
@@ -73,7 +81,8 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 	if received == "" {
 		c.durableReportTag.Store(nil)
 	} else {
-		c.durableReportTag.Store(&received)
+		entry := received + " " + catalogue.Info.Version
+		c.durableReportTag.Store(&entry)
 	}
 	return nil
 }
