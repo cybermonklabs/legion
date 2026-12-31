@@ -123,7 +123,7 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("pending=%+v, want the bound task", task)
 	}
 	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: task.ID})
-	session := persisted().Session
+	sessionFile := persisted().SessionFile
 	if reported {
 		handle(supervise.StreamTurnEnd{Claim: first.Claim, Generation: first.ProcessGeneration})
 	}
@@ -149,8 +149,8 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("after the pod ended mid-task: launch=%+v starts=%d, want one new process of the same claim", second, starts())
 	}
 	resume := r.rt.CallsOf("Resume")
-	if len(resume) != 1 || resume[0].Spec.ResumeSessionFile == "" || resume[0].Spec.Generation != second.ProcessGeneration {
-		t.Fatalf("restart calls %+v, want one resume of the session %q at generation %d", resume, session, second.ProcessGeneration)
+	if len(resume) != 1 || sessionFile == "" || resume[0].Spec.ResumeSessionFile != sessionFile || resume[0].Spec.Generation != second.ProcessGeneration {
+		t.Fatalf("restart calls %+v, want one resume of the session file %q at generation %d", resume, sessionFile, second.ProcessGeneration)
 	}
 	r.conns.Register(second.Claim, fake.NewConn())
 	r.sayReady(second.Claim, m)
