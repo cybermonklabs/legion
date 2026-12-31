@@ -32,7 +32,7 @@ import { buildReferencePath, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { Identifier, Time } from "../steps/StepsTab";
+import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
@@ -95,6 +95,7 @@ export function Entry({
   item,
   onPin,
   pinned,
+  readableConversations,
 }: {
   addressed: string | undefined;
   bodies: HandoffBodyReads;
@@ -105,6 +106,7 @@ export function Entry({
   item: string | undefined;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
 }): ReactNode {
   if (entry.kind === "unread") {
     return (
@@ -146,6 +148,7 @@ export function Entry({
               handoff={entry.handoff}
               onPin={onPin}
               pinned={pinned}
+              readableConversations={readableConversations}
               recorded={entry.recorded}
             />
           </div>
@@ -167,6 +170,7 @@ export function Entry({
           handoff={entry.handoff}
           onPin={onPin}
           pinned={pinned}
+          readableConversations={readableConversations}
           recorded={entry.recorded}
         />
       </li>
@@ -301,6 +305,7 @@ function HandoffParts({
   handoff,
   onPin,
   pinned,
+  readableConversations,
   recorded,
 }: {
   bodies: HandoffBodyReads;
@@ -308,6 +313,7 @@ function HandoffParts({
   handoff: HandoffSummary;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
   recorded: number | undefined;
 }): ReactNode {
   const isPinned = recorded !== undefined && pinned(recorded);
@@ -322,7 +328,12 @@ function HandoffParts({
           <span data-handoff-step-session={handoff.step_session}>
             {CONTROL_LABELS.handoff_for_step}{" "}
             <span className={AUTHOR}>
-              <AgentName inline sessionId={handoff.step_session} storedTitle={undefined} />
+              <RunAgent
+                agent=""
+                conversationAvailable={readableConversations.has(handoff.step_session)}
+                inline
+                session={handoff.step_session}
+              />
             </span>{" "}
           </span>
         )}
@@ -424,7 +435,13 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         {row.type === "" ? <NoValue /> : <span {...authorText}>{row.type}</span>}
       </RunField>
       <RunField field="agent" label={STEP_FIELDS.agent}>
-        <IdentifierValue value={row.agent} />
+        {row.agent === "" && row.session === "" ? (
+          <NoValue />
+        ) : (
+          <span className="font-mono" {...authorText}>
+            <RunAgent {...row} />
+          </span>
+        )}
       </RunField>
       <RunField field="model" label={STEP_FIELDS.model}>
         <IdentifierValue value={row.model} />

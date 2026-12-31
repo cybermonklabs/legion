@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -1206,5 +1207,255 @@ func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
 			t.Errorf("%s lists %v and counts %d of %d finished, want %v and %d of %d", bounded.name, keys, read.Total,
 				read.FinishedTotal, bounded.want, bounded.total, bounded.finished)
 		}
+	}
+}
+
+// nativeRun is one attempt of the task path, seeded straight into its tables: its task key, its
+// start, the end of its one launch, and, where decision is not "", its standing report with that
+// decision, a rating where reason is not "", and the moment an event accepted the report (nil for
+// none).
+type nativeRun struct {
+	task                 string
+	started, launchEnded time.Time
+	decision             report.TaskDecision
+	rating               int
+	reason               string
+	accepted             *time.Time
+}
+
+// seedNativeRun writes run as an attempt of issue that names plan, with its launch, its report
+// and the event that accepted it, and answers the attempt's id.
+func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativeRun) string {
+	t.Helper()
+	ctx := context.Background()
+	id := uuid.NewString()
+	exec := func(what, query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("seed %s of %s on %s: %v", what, run.task, issue, err)
+		}
+	}
+	exec("the slot", `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2) on conflict do nothing`,
+		issue, run.task)
+	exec("the attempt", `insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		values ($1, $2::uuid, $3, $3, gen_random_uuid(), split_part($1, '-', 1), $4, 1, '{}'::jsonb, $5)`,
+		issue, id, run.task, plan, run.started)
+	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
+		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3)`, issue, id, run.launchEnded)
+	if run.decision == "" {
+		return id
+	}
+	receipt := uuid.NewString()
+	var rating *int
+	var reason *string
+	if run.reason != "" {
+		rating, reason = &run.rating, &run.reason
+	}
+	exec("the report", `insert into workflow_run_reports
+		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, rating, rating_reason)
+		values ($1::uuid, $2, $3::uuid, 1, 'The work.', $4, '', '{}', $4, $5, $6)`,
+		receipt, issue, id, string(run.decision), rating, reason)
+	if run.accepted != nil {
+		exec("the report's acceptance", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), $2, '{"kind":"user","id":"alice"}',
+				jsonb_build_object('receipt', $3::text, 'run', $4::text), false, $5)`,
+			issue, report.Event, receipt, id, *run.accepted)
+	}
+	return id
+}
+
+// An issue whose runs are all attempts of the task path is listed with each of them: LEG-1's
+// implementer attempt that Dispatch decided as fail, its tester attempt that passed, its merge that
+// failed, which is no step and so no failure, and its retro rated 4. The read counts four attempts
+// and one failure, starts at the first attempt's start and ends at the latest end: each ends where
+// an event accepted its report, else where its report's launch ended. The retro's rating is listed
+// with the retro's id and end. LEG-2 holds one rated retro attempt and no plan node, and LEG-3 one
+// attempt with no report, so a read of PlannedOrRated keeps LEG-2 and LEG-1, and not LEG-3.
+func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))},
+		seededIssue{"LEG-2", "done", new(t0.Add(6 * time.Hour))}, seededIssue{"LEG-3", "done", new(t0.Add(7 * time.Hour))})
+	plan := uuid.NewString()
+	putPlan(t, pool, defaultPlan(plan, "LEG-1", 1), minute(0))
+	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/work", started: minute(1), launchEnded: minute(5),
+		decision: report.TaskFail, accepted: new(minute(6))})
+	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/check", started: minute(10), launchEnded: minute(15),
+		decision: report.TaskPass})
+	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/merger/1/default/work", started: minute(16),
+		launchEnded: minute(18), decision: report.TaskFail, accepted: new(minute(19))})
+	retro := seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/retro/1/default/work", started: minute(20),
+		launchEnded: minute(25), decision: report.TaskPass, rating: 4, reason: "The plan held.", accepted: new(minute(26))})
+	otherRetro := seedNativeRun(t, pool, "LEG-2", "no-node", nativeRun{task: "generated/retro/2/default/work", started: minute(30),
+		launchEnded: minute(31), decision: report.TaskPass, rating: 2, reason: "The plan was thin."})
+	seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "default/work", started: minute(40), launchEnded: minute(41)})
+
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatalf("read the plans of LEG: %v", err)
+	}
+	if len(read.Issues) != 3 || read.Issues[2].Issue != "LEG-1" {
+		t.Fatalf("the read lists %+v, want LEG-3, LEG-2 and LEG-1", read.Issues)
+	}
+	first := read.Issues[2]
+	want := IssuePlan{Issue: "LEG-1", Title: "Title of LEG-1", ClosedAt: t0.Add(5 * time.Hour),
+		Plan:      new(defaultPlanRead(plan, "LEG-1", 1)),
+		Ratings:   []Rating{{Rating: 4, Reason: "The plan held.", StepID: retro, EndedAt: new(minute(26))}},
+		StartedAt: new(minute(1)), EndedAt: new(minute(26))}
+	if got := issuePlanText(first); got != issuePlanText(want) {
+		t.Errorf("the read lists\n%s\nwant\n%s", got, issuePlanText(want))
+	}
+	if first.Attempts != 4 || first.Failures != 1 || first.FailedSteps != 0 || first.Fixes != 0 {
+		t.Errorf("LEG-1 counts %d attempts, %d failures, %d failed steps and %d fixes; want 4, 1, 0 and 0",
+			first.Attempts, first.Failures, first.FailedSteps, first.Fixes)
+	}
+	second := read.Issues[1]
+	if second.Attempts != 1 || second.Failures != 0 || len(second.Ratings) != 1 || second.Ratings[0].StepID != otherRetro ||
+		second.Ratings[0].EndedAt == nil || !second.Ratings[0].EndedAt.Equal(minute(31)) {
+		t.Errorf("LEG-2 is %s with %d attempts and %d failures, want its one retro rated 2, ended at its launch's end",
+			issuePlanText(second), second.Attempts, second.Failures)
+	}
+	if third := read.Issues[0]; third.Attempts != 1 || third.StartedAt == nil || !third.StartedAt.Equal(minute(40)) ||
+		third.EndedAt == nil || !third.EndedAt.Equal(minute(41)) {
+		t.Errorf("LEG-3 is %s with %d attempts, want one attempt from minute 40 to 41", issuePlanText(third), third.Attempts)
+	}
+
+	kept, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{PlannedOrRated: true})
+	if err != nil {
+		t.Fatalf("read the plans of LEG with a plan or a rating: %v", err)
+	}
+	keys := []string{}
+	for _, issue := range kept.Issues {
+		keys = append(keys, issue.Issue)
+	}
+	if !slices.Equal(keys, []string{"LEG-2", "LEG-1"}) || kept.Total != 2 {
+		t.Errorf("the read with a plan or a rating lists %v of %d, want LEG-2 and LEG-1 of 2", keys, kept.Total)
+	}
+}
+
+// selectionText is one recorded selection as one line: its node, its version and the fields a
+// later version replaces.
+func selectionText(plan Plan) string {
+	version, base := 0, "none"
+	if plan.Document != nil {
+		version = plan.Document.Version
+	}
+	if plan.TextEditBaseVersion != nil {
+		base = strconv.Itoa(*plan.TextEditBaseVersion)
+	}
+	tasks := make([]string, len(plan.Tasks))
+	for index, task := range plan.Tasks {
+		tasks[index] = task.ID
+	}
+	return fmt.Sprintf("%s gen %d version %d %s group %q production check %q edit of %s tasks %v", plan.ID, plan.Generation, version,
+		plan.Source, plan.Group, plan.ProductionCheckRole, base, tasks)
+}
+
+// taskPlanVersion is a task plan's write of version of document under id, of generation, with
+// one task of each id.
+func taskPlanVersion(id, document string, generation int64, version int, ids ...string) PlanWrite {
+	write := PlanWrite{ID: id, Issue: "LEG-1", Generation: new(generation), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: document, Version: version}}
+	for _, task := range ids {
+		write.Tasks = append(write.Tasks, PlanTask{ID: task, Role: "implementer"})
+	}
+	return write
+}
+
+// readSelections reads the selections of LEG-1, the one issue of the project.
+func readSelections(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatalf("read the plans of LEG: %v", err)
+	}
+	if len(read.Issues) != 1 {
+		t.Fatalf("the read lists %d issues, want LEG-1 alone", len(read.Issues))
+	}
+	got := make([]string, len(read.Issues[0].Plans))
+	for index, plan := range read.Issues[0].Plans {
+		got[index] = selectionText(plan)
+	}
+	return got
+}
+
+// Each older version of a plan is listed with its own production check role and text edit base,
+// not the newest version's. Version 1 names the tester as its production check, version 2 is a
+// text edit of version 1 that names none, and version 3 is no text edit and states no role, so the
+// node keeps version 2's role and a receipt of version 2's edit, which version 3 does not answer.
+func TestProjectPlansListsEachVersionWithItsOwnFields(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))})
+	id, document := uuid.NewString(), uuid.NewString()
+	first := taskPlanVersion(id, document, 1, 1, "work")
+	first.Group, first.ProductionCheckRole = "owner", new("tester")
+	putPlan(t, pool, first, minute(0))
+	edit := taskPlanVersion(id, document, 1, 2, "work", "docs")
+	edit.ProductionCheckRole, edit.TextEditBaseVersion = new(""), new(1)
+	putPlan(t, pool, edit, minute(1))
+	putPlan(t, pool, taskPlanVersion(id, document, 1, 3, "work", "docs", "tests"), minute(2))
+
+	want := []string{
+		id + ` gen 1 version 3 owner group "owner" production check "" edit of none tasks [work docs tests]`,
+		id + ` gen 1 version 2 owner group "owner" production check "" edit of 1 tasks [work docs]`,
+		id + ` gen 1 version 1 owner group "owner" production check "tester" edit of none tasks [work]`,
+	}
+	if got := readSelections(t, pool); !slices.Equal(got, want) {
+		t.Fatalf("the selections of LEG-1 are\n%s\nwant each version with its own fields\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A second write of one version that sets a field the node did not hold sets it on that version,
+// and is no selection of its own: version 1 is written with no group and no production check
+// role, then again with the group owner and the tester, and version 2 names no production check.
+func TestProjectPlansKeepsWhatASecondWriteOfOneVersionSets(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))})
+	id, document := uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, taskPlanVersion(id, document, 1, 1, "work"), minute(0))
+	again := taskPlanVersion(id, document, 1, 1, "work")
+	again.Group, again.ProductionCheckRole = "owner", new("tester")
+	putPlan(t, pool, again, minute(1))
+	second := taskPlanVersion(id, document, 1, 2, "work", "docs")
+	second.ProductionCheckRole = new("")
+	putPlan(t, pool, second, minute(2))
+
+	want := []string{
+		id + ` gen 1 version 2 owner group "owner" production check "" edit of none tasks [work docs]`,
+		id + ` gen 1 version 1 owner group "owner" production check "tester" edit of none tasks [work]`,
+	}
+	if got := readSelections(t, pool); !slices.Equal(got, want) {
+		t.Fatalf("the selections of LEG-1 are\n%s\nwant version 1 once, with what its second write set\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The selections of two runs' plans are listed newest run first, each run's newest version first,
+// each with its own fields: generation 1's version 1 names the tester and its version 2 none, and
+// generation 2's one version names the tester in the group default.
+func TestProjectPlansListsTheSelectionsOfTwoGenerations(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))})
+	older, newer, document := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	first := taskPlanVersion(older, document, 1, 1, "work")
+	first.ProductionCheckRole = new("tester")
+	putPlan(t, pool, first, minute(0))
+	second := taskPlanVersion(older, document, 1, 2, "work", "docs")
+	second.ProductionCheckRole = new("")
+	putPlan(t, pool, second, minute(1))
+	rerun := taskPlanVersion(newer, document, 2, 2, "rework")
+	rerun.Group, rerun.ProductionCheckRole = "default", new("tester")
+	putPlan(t, pool, rerun, minute(2))
+
+	want := []string{
+		newer + ` gen 2 version 2 owner group "default" production check "tester" edit of none tasks [rework]`,
+		older + ` gen 1 version 2 owner group "" production check "" edit of none tasks [work docs]`,
+		older + ` gen 1 version 1 owner group "" production check "tester" edit of none tasks [work]`,
+	}
+	if got := readSelections(t, pool); !slices.Equal(got, want) {
+		t.Fatalf("the selections of LEG-1 are\n%s\nwant generation 2's, then generation 1's newest first\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
