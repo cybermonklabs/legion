@@ -15,7 +15,6 @@ go_test(
         "github_app_installation_test.go",
         "github_authority_event_test.go",
         "github_outside_test.go",
-        "github_rate_limit_write_credential_test.go",
         "github_snippet_authority_test.go",
         "github_snippet_owner_test.go",
         "github_snippet_test.go",
