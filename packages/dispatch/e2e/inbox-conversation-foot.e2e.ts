@@ -2005,7 +2005,13 @@ test("S4 at 1440 px: a reply that arrives while the approval is open changes its
 });
 
 async function sendFace(send: Locator): Promise<{ fill: string; ink: string }> {
-  return send.evaluate((button) => {
+  return send.evaluate(async (button) => {
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((animation) => animation.finished.catch(() => undefined))
+    );
     let fill = "";
     for (
       let node: Element | null = button;
@@ -2013,7 +2019,7 @@ async function sendFace(send: Locator): Promise<{ fill: string; ink: string }> {
       node = node.parentElement
     ) {
       const color = getComputedStyle(node).backgroundColor;
-      if (color !== "rgba(0, 0, 0, 0)" && color !== "transparent") fill = color;
+      if (!/^transparent$|[,/] 0\)$/u.test(color)) fill = color;
     }
     return { fill, ink: getComputedStyle(button).color };
   });
