@@ -334,17 +334,50 @@ func (f *composedOutside) abandonNativeReviewGrant(issue, path, task string, tak
 	t := f.t
 	t.Helper()
 	var grant report.TaskGrant
-	answer := f.call("review-first-take", http.MethodPost, path+"/take", take, http.StatusOK)
-	if err := json.Unmarshal(answer, &grant); err != nil || grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" {
-		t.Fatalf("Dispatch did not grant the first review take: %s (%v)", answer, err)
-	}
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to grant the first review take", func() bool {
+		answer := f.callWith(f.clients[f.home], "review-first-take", http.MethodPost, path+"/take", take, http.StatusOK, http.StatusConflict)
+		var reply struct {
+			report.TaskGrant
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(answer, &reply); err != nil {
+			t.Fatalf("decode the first review take at readiness %d: %s (%v)", take.ReadinessRevision, answer, err)
+		}
+		if reply.Code == "RUN_REPORT_CONFLICT" {
+			composedCapture(t, fmt.Sprintf("%s-review-first-stale-take-%d.json", f.name, take.ReadinessRevision), take)
+			var snapshot dispatch.WorkflowSnapshot
+			fresh := f.call("review-first-fresh-workflow", http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+			if err := json.Unmarshal(fresh, &snapshot); err != nil || snapshot.Issue != issue {
+				t.Fatalf("read the workflow after the stale review take: %s (%v)", fresh, err)
+			}
+			index := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == task })
+			if index < 0 {
+				t.Fatalf("workflow after the stale review take has no slot for %s", task)
+			}
+			slot := snapshot.Tasks[index]
+			sameInputs := slices.EqualFunc(slot.DependencyInputs, take.DependencyInputs,
+				func(got dispatch.WorkflowDependencyInput, want report.TaskDependencyResult) bool {
+					return report.TaskDependencyResult(got) == want
+				})
+			if !slot.Ready || slot.Attempt != "" || slot.ReadinessRevision <= take.ReadinessRevision || !sameInputs {
+				t.Fatalf("review take refused at readiness %d without a newer ready slot for the same inputs: %+v", take.ReadinessRevision, slot)
+			}
+			take.ReadinessRevision = slot.ReadinessRevision
+			return false
+		}
+		grant = reply.TaskGrant
+		if grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" {
+			t.Fatalf("Dispatch did not grant the first review take: %s", answer)
+		}
+		return true
+	})
 	held := f.workflow("review-first-held", issue)
 	first := composedReviewAttemptAt(t, held, grant.Attempt)
 	if held.slot(t, "review").Attempt != grant.Attempt || !first.Current || len(first.Launches) != 0 || first.Report != nil {
 		t.Fatalf("the first review grant did not persist without a confirmed launch: %+v", first)
 	}
 	var closed report.TaskRelease
-	answer = f.call("review-first-close", http.MethodPost, path+"/release/close",
+	answer := f.call("review-first-close", http.MethodPost, path+"/release/close",
 		report.TaskCloseInput{TeamRun: grant.TeamRun, Attempt: grant.Attempt}, http.StatusOK)
 	if err := json.Unmarshal(answer, &closed); err != nil || closed.Task != task || closed.ReleaseID == "" ||
 		closed.ClosedAt == nil || closed.Launches == nil || len(closed.Launches) != 0 {
