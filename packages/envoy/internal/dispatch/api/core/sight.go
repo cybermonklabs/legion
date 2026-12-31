@@ -105,13 +105,6 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-func StatusProjectSeen(ctx context.Context) func(project string) bool {
-	if !ViewerHidesRows(ctx) {
-		return nil
-	}
-	return ProjectSeen(ctx)
-}
-
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
 // sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
 func SeenProjects(ctx context.Context, named []string) []string {
@@ -467,4 +460,11 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
+}
+
+func StatusProjectSeen(ctx context.Context) func(project string) bool {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	return ProjectSeen(ctx)
 }
