@@ -85,6 +85,7 @@ func Settle(ctx context.Context, database *store.Store) (int, error) {
 			return true
 		}
 		reading = read
+		unsettled = append(unsettled, "issues") // PLANT: never settles
 		if len(unsettled) == 0 {
 			return true
 		}
