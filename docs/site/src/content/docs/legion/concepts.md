@@ -591,16 +591,18 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. Where the base requires
-Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
-newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. A successful verdict lets the merge proceed.
+Dispatch's merge window, `Legion merge order` or `merge-window`, the merger reads it before it
+merges or enqueues: the latest `Legion merge order` run of the App the base's rules require for it,
+or of any App while the rules name no App for it, and the latest `merge-window` run the same way
+only where that read succeeds and finds no `Legion merge order` run. A successful verdict lets the
+merge proceed, and a head with no run of either name waits.
 Where the base leaves the check advisory, the merger does not wait for it.
 `action_required` means Dispatch could not judge the pull request with the facts it could read.
 When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
 `Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
 A pull request already in the merge queue stays there.
-To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
-With `check_name=merge-window` alone, GitHub returns the latest result.
+To see every settlement of `Legion merge order` or `merge-window` at the head commit through GitHub's REST API, add `filter=all` to the read: `check_name=Legion%20merge%20order&filter=all` or `check_name=merge-window&filter=all`.
+With the check's name alone, GitHub returns the latest result by `completed_at`, which is the run the merger reads; the highest run id is not always the newest verdict.
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
