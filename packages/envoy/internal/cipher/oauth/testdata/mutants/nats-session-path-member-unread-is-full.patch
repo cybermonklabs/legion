@@ -1,0 +1,15 @@
+# nats-session-path-member-unread-is-full: a person about whom Dispatch gives no answer is a full member.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/dispatch-down
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/no-kind
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/a-kept-full
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -45,6 +45,6 @@
+ 	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+ 		return "", unknownMemberKind(err)
+ 	default:
+-		return "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again.").WithWrap(err).WithDebugError(err)
++		return string(rights.MemberFull), nil
+ 	}
+ }
