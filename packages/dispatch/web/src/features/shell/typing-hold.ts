@@ -50,6 +50,10 @@ interface Page {
 
 type Phase = "typing" | "sent" | "Escape" | "Tab" | "lost" | "lost, Tab leaves";
 
+interface KeySend {
+  made: boolean;
+}
+
 interface Typing {
   readonly document: string;
   readonly field: Element;
@@ -58,6 +62,7 @@ interface Typing {
   readonly place: HTMLElement | undefined;
   cursor: LeftCursor | undefined;
   phase: Phase;
+  send?: KeySend;
 }
 
 interface KeptHold {
@@ -109,6 +114,7 @@ let typing: Typing | undefined;
 let heldKeys: HeldKeys | undefined;
 const listeners = new Set<() => void>();
 const leavers = new Set<() => void>();
+let keySend: KeySend | undefined;
 let ownReload: ReturnType<typeof setTimeout> | undefined;
 let drawing: ReturnType<typeof setInterval> | undefined;
 let lastPlace: HTMLElement | undefined;
@@ -189,10 +195,28 @@ function leftByThePerson(at: Typing): boolean {
   );
 }
 
+function awaitsItsAnswer({ document, field, phase, place, send, text }: Typing): boolean {
+  return (
+    phase === "sent" &&
+    send?.made === true &&
+    !field.isConnected &&
+    place?.isConnected === true &&
+    place.getAttribute(DOCUMENT_PLACE) === document &&
+    pages.get(text)?.address === pageNow().address
+  );
+}
+
+function withoutItsText(at: Typing): Typing {
+  if (at.field === at.text) return at;
+  const nowhere = document.createElement("div");
+  pages.set(nowhere, pageNow());
+  return { ...at, field: nowhere, text: nowhere };
+}
+
 export function held(): boolean {
   if (typing === undefined || holdsCursor(typing)) return false;
   if (leftByThePerson(typing)) {
-    setTyping(undefined);
+    setTyping(awaitsItsAnswer(typing) ? withoutItsText(typing) : undefined);
     return false;
   }
   if (!isLost(typing)) typing.phase = "lost";
@@ -222,21 +246,47 @@ function theBrowsersOwn(event: KeyboardEvent): boolean {
   );
 }
 
+const NOTHING = (): void => {};
+
+function sentNothing(send: KeySend): void {
+  if (typing?.phase !== "sent" || typing.send !== send) return;
+  if (typing.field.isConnected || awaitsItsAnswer(typing)) typing.phase = "typing";
+}
+
+function sendOfThisKey(field: Element): KeySend {
+  const send: KeySend = { made: false };
+  keySend = send;
+  setTimeout(() => {
+    if (keySend === send) keySend = undefined;
+    const stays = field instanceof HTMLTextAreaElement && field.isConnected && !field.readOnly;
+    if (stays && !send.made) sentNothing(send);
+  }, 0);
+  return send;
+}
+
+export function sendMade(): () => void {
+  const send = keySend;
+  if (send === undefined) return NOTHING;
+  send.made = true;
+  return () => sentNothing(send);
+}
+
 function readTheKey(event: KeyboardEvent, modified: boolean): void {
   const { key } = event;
   const leaves = !modified && (key === "Escape" || key === "Tab") ? key : undefined;
-  const sent = typing?.phase === "sent" ? typing.field : undefined;
+  const sent = typing?.phase === "sent" ? typing : undefined;
   setTyping(typingAt(document.activeElement));
   if (typing === undefined) return;
   if (!modified && leaves === undefined) pages.set(typing.text, pageNow());
   if (leaves !== undefined) {
     typing.phase = leaves;
     readAfterTheAct();
-  } else if (
-    typing.field === sent ||
-    (typing.field !== typing.text && key === "Enter" && !inputMethodKey(event))
-  ) {
+  } else if (typing.field === sent?.field) {
     typing.phase = "sent";
+    typing.send = sent.send;
+  } else if (typing.field !== typing.text && key === "Enter" && !inputMethodKey(event)) {
+    typing.phase = "sent";
+    typing.send = sendOfThisKey(typing.field);
   }
 }
 

@@ -9,11 +9,13 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import {
   answerAsk,
+  createArtifactComment,
   createComment,
   createIssue,
   createNamedVersion,
   createPriority,
   createProject,
+  createProjectDocument,
   editArtifact,
   getArtifact,
   getArtifactText,
@@ -39,6 +41,7 @@ import {
   type DocumentTransport,
   documentEditor,
   documentTransport,
+  holdFirstRequest,
   indexedBlockAsk,
   installEditorHandles,
   openSpec,
@@ -48,8 +51,9 @@ import {
 } from "./editor";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { inboxPane, selectedRow } from "./inbox-pane";
+import { inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
@@ -559,24 +563,154 @@ test("a sentence typed on after somebody else deleted the cursor's paragraph is 
   await typesOnInTheText(page, artifactId, "First line.");
 });
 
-async function typeInTheAnswerBox(page: Page) {
+async function openTheDecision(page: Page, settle?: (key: string) => Promise<void>) {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({
     project: "CORE",
     spec: 'Intro.\n\n:::ask{#checks urgency="med" multiple="true"}\nWhich checks run?\n\n- Docs\n- Tests\n:::\n',
     title: TITLE,
   });
+  await settle?.(key);
   const transport = await documentTransport(page);
   await openSpec(page, key, "Which checks run?");
-  const card = await expectHosted(
-    documentEditor(page).locator('[data-dispatch-ask-block="checks"]')
-  );
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="checks"]');
+  return { block, key, transport };
+}
+
+async function typeInTheAnswerBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page);
+  const card = await expectHosted(block);
   await card.getByRole("checkbox", { exact: true, name: "Other" }).check();
   const box = card.locator("[data-ask-answer]");
   await box.click();
   await page.keyboard.type("Both of them");
   return { box, key, transport };
 }
+
+async function typeInTheReplyBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page, async (issue) => {
+    const { id } = await indexedBlockAsk(issue, "checks");
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
+  });
+  await block.getByRole("button", { name: "Write a reply" }).click();
+  const box = block.getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("Both of them");
+  return { box, key, transport };
+}
+
+const REFUSED_WRITE = {
+  json: { code: "INVALID_ARGUMENT", error: "The write was refused." },
+  status: 400,
+};
+
+for (const { name, post, type } of [
+  { name: "an answer", post: /\/api\/v1\/asks\/[^/]+\/answer$/u, type: typeInTheAnswerBox },
+  { name: "a reply", post: /\/api\/v1\/issues\/[^/]+\/comments$/u, type: typeInTheReplyBox },
+]) {
+  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+  test(`a sentence typed on after the document of ${name} that its form refused is gone changes nothing`, async ({
+    page,
+  }) => {
+    const { box, key, transport } = await type(page);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Control+Enter");
+    await expect(box).toBeFocused();
+    await loseTheEditor(page, transport);
+    await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+    await expectLine(page, lineWords.coming);
+  });
+
+  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+  test(`a sentence typed on after ${name} went as the connection closed and was refused changes nothing`, async ({
+    page,
+  }) => {
+    const { box, key, transport } = await type(page);
+    const sent = await holdFirstRequest(page, post, { method: "POST" });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    await loseTheEditor(page, transport);
+    const refused = page.waitForResponse((response) => response.request() === route.request());
+    await route.fulfill(REFUSED_WRITE);
+    await refused;
+    await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+    await expectLine(page, lineWords.coming);
+    await transport.release();
+    if (name === "an answer") {
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("Both of them");
+    }
+  });
+
+  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+  test(`the first key after the person sent ${name} and its document has gone acts on the page`, async ({
+    page,
+  }) => {
+    const { key, transport } = await type(page);
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && post.test(new URL(response.url()).pathname)
+    );
+    await page.keyboard.press("Control+Enter");
+    expect((await sent).ok()).toBe(true);
+    await loseTheEditor(page, transport);
+    await page.keyboard.press("2");
+    await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
+    await expect(heldLine(page)).toHaveCount(0);
+  });
+}
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+test("a key after a reply in the reading pane went as the connection closed and was refused moves nothing in the Inbox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { artifact } = await createProjectDocument("CORE", {
+    content: "# Runbook\n\nThe mirror replays the ledger.\n",
+    name: "runbook.md",
+  });
+  const root = await createArtifactComment(artifact.id, {
+    anchor: { artifact: artifact.slug, quote: "replays the ledger" },
+    body: "How far back?",
+  });
+  await createArtifactComment(artifact.id, { body: "One hour.", reply_to: root.id }, asSession());
+  const { key } = await createIssue({ project: "CORE", title: TITLE });
+  await seedCommentThread(key, "Is the canary ready?", "The canary is ready.");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const transport = await documentTransport(page);
+    await page.goto("/");
+    await selectRow(page, replyRowId(root.id));
+    const box = inboxPane(page)
+      .locator("[data-dispatch-thread-anchor]")
+      .getByRole("textbox", { exact: true, name: "Reply" });
+    await box.click();
+    await page.keyboard.type("Both of them");
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(box).toHaveCount(0);
+    const refused = page.waitForResponse((response) => response.request() === route.request());
+    await route.fulfill(REFUSED_WRITE);
+    await refused;
+    const at = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
+    await page.keyboard.press("j");
+    await page.keyboard.press("k");
+    await page.keyboard.press("j");
+    await nextFrames(page);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", at);
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the outline page opens with a row's editor, and somebody else deletes the row's block.
 test("a sentence typed on after somebody else deleted the block of the row changes nothing, and a line at the head of the page says so", async ({
