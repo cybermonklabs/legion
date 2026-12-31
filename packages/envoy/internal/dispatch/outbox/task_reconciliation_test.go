@@ -37,6 +37,7 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 			}
 			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "session", ID: "hidden-source-session"}, Payload: report.TaskChanged{Task: "hidden-source-task"}})
+			activateStateOnly(t, scene.database)
 			scene.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
 				if issue != "AA-1" {
 					return nil, fmt.Errorf("unexpected recursive dependency read for %s", issue)
@@ -122,10 +123,10 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 				if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'BB'`, projectVisibility); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1`, target.ID); err != nil {
+				if _, err := scene.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1`, target.ID); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null, next_attempt_at = null where id = $1`, source.ID); err != nil {
+				if _, err := scene.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = null, next_attempt_at = null where id = $1`, source.ID); err != nil {
 					t.Fatal(err)
 				}
 				scene.outbox.deps.prior.startTurn(target.ID)
@@ -447,6 +448,14 @@ func TestAHiddenRetryAfterARestartMapsTheRecordedInlinePair(t *testing.T) {
 	}
 	restarted := scene.outbox.deps
 	restarted.Broker, restarted.prior = events.NewBroker(), nil
+	if destinations, err = taskWakeDestinations(t.Context(), restarted, event, nil); err != nil || len(destinations) != 1 ||
+		destinations[0].subject != legacy || destinations[0].envelope.EventID != item.EventID {
+		t.Fatalf("while the previous build may still publish, the hidden retry's destinations are %+v, want the recorded wake: %v", destinations, err)
+	}
+	if mapped, inline := readBB1Pair(t, scene.database, source.ID); mapped != 0 || inline != legacy || countBB1Events(t, scene.database) != 0 {
+		t.Fatalf("while the previous build may still publish, the pair names event %d and inline wake %q, want the inline wake alone", mapped, inline)
+	}
+	activateStateOnly(t, scene.database)
 	for _, targets := range [][]taskDependentIssue{nil, {target}} {
 		if destinations, err = taskWakeDestinations(t.Context(), restarted, event, targets); err != nil || len(destinations) != 0 {
 			t.Fatalf("hidden retry kept a destination of the source event: %+v %v", destinations, err)
@@ -468,6 +477,7 @@ func TestHiddenTargetSetChangesKeepEveryCommittedTargetReceipt(t *testing.T) {
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+	activateStateOnly(t, scene.database)
 	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
@@ -484,7 +494,7 @@ func TestHiddenTargetSetChangesKeepEveryCommittedTargetReceipt(t *testing.T) {
 	}
 	var targets, pending int
 	if err := scene.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where e.published_at is null)
-		from outbox_task_reconciliations r join events e on e.id = r.target_event_id where r.source_event_id = $1`, source.ID).Scan(&targets, &pending); err != nil || targets != 2 || pending != 2 {
+		from outbox_task_reconciliations r join event_delivery e on e.id = r.target_event_id where r.source_event_id = $1`, source.ID).Scan(&targets, &pending); err != nil || targets != 2 || pending != 2 {
 		t.Fatalf("target churn lost or recreated work: targets=%d pending=%d %v", targets, pending, err)
 	}
 }
@@ -577,6 +587,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 			}
 			source := appendEvent(t, database, broker, model.Event{IssueKey: new("BB-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "session", ID: "hidden-BB-source"}, Payload: report.TaskChanged{Task: "secret-BB-task"}})
+			activateStateOnly(t, database)
 			dependents := eachSource(func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
 				if issue != "BB-1" {
 					return nil, fmt.Errorf("recursive source lookup for %s", issue)
@@ -592,7 +603,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 			if target.ID == source.ID {
 				t.Fatal("target reconciliation reused its hidden source event")
 			}
-			if row := readEventRow(t, database, target.ID); row.publishedAt != nil || row.attempts != 1 {
+			if row := readTaskWakeDelivery(t, database, target.ID); row.publishedAt != nil || row.attempts != 1 {
 				t.Fatalf("denied target reconciliation was not left owed: %+v", row)
 			}
 			for _, message := range streamMessages(t, hub.admin) {
@@ -601,7 +612,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 				}
 			}
 			hub.regrant(t, full)
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() - interval '1 second' where id = $1`, target.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() - interval '1 second' where id = $1`, target.ID); err != nil {
 				t.Fatal(err)
 			}
 			holding(t, Deps{Store: database, Publisher: hub.publisher(t), Broker: events.NewBroker(), TaskPlanDependents: dependents}).scan(ctx, unfenced{})
@@ -633,7 +644,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 					t.Fatalf("source reader received a target copy on %s: %s", message.Subject, message.Data)
 				}
 			}
-			if row := readEventRow(t, database, target.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{subject}) {
+			if row := readTaskWakeDelivery(t, database, target.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{subject}) {
 				t.Fatalf("target reconciliation did not retain one canonical completion: %+v", row)
 			}
 			var count int

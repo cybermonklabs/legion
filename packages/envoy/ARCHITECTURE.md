@@ -307,6 +307,8 @@ The three share one module, which pins their dependency versions, and one image;
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  An edit written while a mention of its comment is still being sent also records a session that left the thread, or that only a document credits on a claimed issue, under a negative `place`.
+  The outbox decides that copy after the mention: it sends the edit where the mention did not reach the session, and nothing where it did.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
@@ -828,6 +830,7 @@ The three share one module, which pins their dependency versions, and one image;
   Its source and target foreign keys remove mappings and queue rows when the event log is deleted or truncated.
   The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
   The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.
+  A page waits for no event that another transaction holds: it copies the others, keeps its cursor in front of that event and tries it again.
   The migration records the highest legacy event id after waiting for earlier event writers, and seeding finishes only through that fixed watermark.
   During seeding the views include legacy rows with no state, so publication and recipient catch-up continue.
   Settlement locks its events in id order and then their state, in both phases; the later phase changes state alone.
@@ -914,16 +917,20 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A dependency wake of an issue in the source event's own project takes the lane of that event.
   A wake of an issue in another project takes the lane of the woken issue's project, so an issue of a public project that waits for one of a private project gets its wake in public.
-  A source event whose project is public sends that wake itself, on the lane that the woken issue's project has at the send.
+  A source event of the public lane sends that wake itself, on the lane that the woken issue's project has at the send.
   Such a wake names the woken issue and its project, and of its source only the event's number and time (`taskDependentDestination`): any other field of the source in it could show a private project's work to other readers.
-  For a source event whose project is private, the outbox appends an event that the woken issue owns, with a durable internal association with its source, and that event sends the wake.
+  A source event of the private lane, whose project is private or was private at the write, does the same while `event_delivery_rollout.legacy_writes` is on, because the previous build can then take over the wake and excludes pending target rows.
+  With that switch off, the outbox appends for such a source an event that the woken issue owns, with a durable internal association with its source, and that event sends the wake.
   Its number and time are its own, and it takes its lane as every event of the woken issue's project does.
   It advances the woken issue's sequence, history and update time, can reorder lists and can invalidate a conditional write.
   It carries no source metadata, but its time still reveals when the woken issue was reconciled.
+  It keeps its place among the woken issue's events, so a later event of that issue waits for it, where an inline wake holds back only the later wakes of that issue from the same source issue.
   Each foreign pair's inline wake or target event is committed before that wake is sent and survives restart.
-  A private source whose wake has no receipt in `published_destinations`, on the public or the private lane, always gets a target event, and a pair recorded with an inline wake becomes that event's mapped pair in the same transaction.
+  With the switch off, a source of the private lane whose wake has no receipt in `published_destinations`, on the public or the private lane, always gets a target event, and a pair recorded with an inline wake becomes that event's mapped pair in the same transaction.
   An inline wake that was stored but whose answer was lost can therefore be followed by the target's own wake, which only makes the target read its task state again.
-  Older publishers exclude pending target rows; activation must separately exclude old writers, publishers and their outstanding sends.
+  A pair that has a target event keeps it in both states of the switch, and the read that decides a pair reads the switch in the same transaction or snapshot.
+  So no pair made while an older publisher can still take over needs that publisher to know target events.
+  Turning the switch off must separately exclude old writers, publishers and their outstanding sends, and turning it on again leaves the target events made so far to a publisher of this build.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

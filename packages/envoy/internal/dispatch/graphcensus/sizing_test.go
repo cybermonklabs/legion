@@ -1322,7 +1322,9 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // functions that give a document version its form, where a statement written for that form fails on
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
-// version's text, and the dates of the backlog, which reads which versions hold document text.
+// version's text, and the dates of the backlog, which reads which versions hold document text. That
+// schema has no view event_delivery either, so the sizing counts what the bus reached from events
+// (store.EventDeliveryRelation).
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)

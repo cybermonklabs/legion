@@ -2,7 +2,9 @@ package events
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -129,7 +131,78 @@ func TestDeliveryStateSeedRejectsAnInvalidBatch(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateSeedWaitsForAnOldPublisherUpdate(t *testing.T) {
+func withLockTimeout(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["lock_timeout"] = "2s"
+	})
+}
+
+func requireBusySeed(t *testing.T, database *store.Store, safe int64, size int, want int64) {
+	t.Helper()
+	done, err := database.SeedDeliveryState(t.Context(), safe, size)
+	busy, ok := errors.AsType[*store.DeliverySeedBusyError](err)
+	if done || !ok || busy.EventID != want {
+		t.Fatalf("seed beside a transaction that holds event %d: done=%t %v, want it to name that event at once", want, done, err)
+	}
+}
+
+func TestDeliveryStateSeedCopiesTheFreeEventsOfAPageAndReturnsForTheHeldOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into events (seq, type, actor, payload, notify)
+		select n, 'test.delivery_seed', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, 5) n;
+		delete from event_delivery_queue;
+		delete from event_delivery_state;
+		update event_delivery_rollout set cursor_id = 0, through_id = (select max(id) from events), seeded = false`); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	if err := database.Pool.QueryRow(ctx, `select array_agg(id order by id) from events`).Scan(&ids); err != nil || len(ids) != 5 {
+		t.Fatalf("setup wrote events %v, want five: %v", ids, err)
+	}
+	seeded := func(want []int64, wantCursor int64) {
+		t.Helper()
+		var got []int64
+		var cursor int64
+		if err := database.Pool.QueryRow(ctx, `select (select array_agg(id order by id) from event_delivery_state), cursor_id
+			from event_delivery_rollout`).Scan(&got, &cursor); err != nil || !slices.Equal(got, want) || cursor != wantCursor {
+			t.Fatalf("the seed copied %v and stands at %d, want %v at %d: %v", got, cursor, want, wantCursor, err)
+		}
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `select from events where id = $1 for no key update`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	seeder := withLockTimeout(t, database)
+	free := []int64{ids[0], ids[2], ids[3]}
+	for range 2 {
+		requireBusySeed(t, seeder, ids[4], 4, ids[1])
+		seeded(free, ids[1]-1)
+		free = []int64{ids[0], ids[2], ids[3], ids[4]}
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := seeder.SeedDeliveryState(ctx, ids[4], 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seeded(ids, ids[4])
+	var done bool
+	if err := database.Pool.QueryRow(ctx, `select seeded from event_delivery_rollout`).Scan(&done); err != nil || !done {
+		t.Fatalf("the seed is finished: %t, %v", done, err)
+	}
+}
+
+func TestDeliveryStateSeedCopiesAnEventOnceItsOldPublisherUpdateEnds(t *testing.T) {
 	t.Parallel()
 	for _, finish := range []string{"commit", "rollback"} {
 		t.Run(finish, func(t *testing.T) {
@@ -157,24 +230,13 @@ func TestDeliveryStateSeedWaitsForAnOldPublisherUpdate(t *testing.T) {
 				owed_keys = '{}', owed_seq = 1 where id = $1`, id); err != nil {
 				t.Fatal(err)
 			}
-			separate := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-			})
-			var pid uint32
-			if err := separate.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatal(err)
+			seeder := withLockTimeout(t, database)
+			for range 2 {
+				requireBusySeed(t, seeder, id, 1, id)
 			}
-			type result struct {
-				done bool
-				err  error
-			}
-			finished := make(chan result, 1)
-			go func() {
-				done, err := separate.SeedDeliveryState(poolguard.ForConcurrentWorker(ctx), id, 1)
-				finished <- result{done, err}
-			}()
-			if got, early := storetest.WaitForQueuedBehind(t, writer, pid, finished); early {
-				t.Fatalf("seed did not wait for the old publisher: done=%t %v", got.done, got.err)
+			var copied, cursor int64
+			if err := database.Pool.QueryRow(ctx, `select (select count(*) from event_delivery_state), cursor_id from event_delivery_rollout`).Scan(&copied, &cursor); err != nil || copied != 0 || cursor >= id {
+				t.Fatalf("seed beside the old publisher copied %d rows and moved its cursor to %d, want none and below %d: %v", copied, cursor, id, err)
 			}
 			if finish == "commit" {
 				err = writer.Commit(ctx)
@@ -184,8 +246,8 @@ func TestDeliveryStateSeedWaitsForAnOldPublisherUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := testwait.Receive(t, "the seed to finish after the old publisher", finished); got.err != nil || !got.done {
-				t.Fatalf("seed after %s: done=%t %v", finish, got.done, got.err)
+			if done, err := seeder.SeedDeliveryState(ctx, id, 1); err != nil || !done {
+				t.Fatalf("seed after %s: done=%t %v", finish, done, err)
 			}
 			var equal, complete bool
 			var queued int

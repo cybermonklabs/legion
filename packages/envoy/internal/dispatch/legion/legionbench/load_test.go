@@ -3,7 +3,6 @@ package legionbench
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +45,7 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
-const eventRecipientsMigration = "20261223090100_event_recipients"
+var appendMigrations = []int{20261223090100, 20261229085819, 20261230160000}
 
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
@@ -60,13 +61,19 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err := database.MigrateThrough(ctx, before); err != nil {
 			return err
 		}
-		// The broker needs the recipient tables even when this fixture predates issue_sessions.
-		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
-		if err != nil {
-			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
-		}
-		if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
-			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
+		// The broker's append writes the recipient tables, the delivery state and events.private_at_write, even on
+		// this schema from before issue_sessions.
+		for _, version := range appendMigrations {
+			text, err := store.MigrationText(version)
+			if err != nil {
+				return err
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, text)
+				return err
+			}); err != nil {
+				return fmt.Errorf("apply %d: %w", version, err)
+			}
 		}
 		return nil
 	})

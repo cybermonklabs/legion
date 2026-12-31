@@ -507,10 +507,12 @@ Between two projects, the project of that change plays no part in the subject, s
 Its payload has exactly `id`, `issue_key`, `project`, `seq`, `type`, `actor`, `notify`, `quiet` and an empty `payload`.
 `seq` is always 1, `notify` false, `quiet` true and `actor` the system actor `dispatch-task-dependency`, and a receiving daemon rereads the target's current task state.
 A change in a public project wakes an issue of another project under its own event, so that wake names of the change only the event's number and time.
-A change in a private project creates a separate event that the woken issue owns, so the wake's ID and time belong to that issue.
+So does a change in a private project while the database still keeps the delivery columns that an older release reads (`event_delivery_rollout.legacy_writes`, on in this release).
+With that switch off, a change in a private project, or one written while its project was private, creates a separate event that the woken issue owns, so the wake's ID and time belong to that issue.
 That event advances the woken issue's history, `last_seq`, `last_event_at` and `updated_at`, can affect list order and can make a write using an earlier `expected_sequence` return `ISSUE_CHANGED` or a verified close return `CLOSE_REVISION_STALE`.
+Dispatch sends it before every later event of the woken issue.
 The wake then reveals when the woken issue was reconciled and carries no issue, actor or receipt of the change.
-When the project of the change turns private before the wake is confirmed, the woken issue can get a second wake, under its own event.
+With the switch off, when the project of the change turns private before the wake is confirmed, the woken issue can get a second wake, under its own event.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
@@ -560,11 +562,13 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads the
-  claim's holder and the route when it sends the copy. With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the
-  write records both at the event's commit instead, so a copy sent after the claim or the route
-  changed hands still reaches the session the write recorded. A role route's copy reaches whoever
-  holds the role when the copy is delivered.
+  that issue. A message a person sends to one session reaches only that session.
+  Dispatch reads the claim's holder and the route when it sends the copy.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the write instead records at the event's commit every session that the event goes to, whatever the reason.
+  A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
+  An edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  A role route's copy reaches whoever holds the role when the copy is delivered.
+  In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 

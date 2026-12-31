@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -444,16 +445,19 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that a batch has read or will read. Two kinds of event are neither: a pending
-// subscription command (a subscription.remove_requested with `pending: true`, which only an
-// earlier build writes), and an event stored as already published - a program's report of an
-// unsubscribe, a message's withdrawal (events.Broker.QueueAppendWithLogins) - whose published_at
-// is its created_at, both the now() of the transaction that appended it, where the outbox
-// publishes an event in a later one. Such an event moves last_seq too, but makes no session a
-// destination and no batch reads it, so counting it would hold a copy until the earlier event's
-// own back-off ended (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The
-// record that writes owed_keys writes owed_seq beside it, under the same hold; a record that
-// writes neither - one made after its process lost the publisher hold, or one of the release
+// owner's newest that a batch has read or will read and that can name a session. A wake that its
+// woken issue owns (workflow.task.dependency_changed with `pending: true`) names none, so it is left
+// out, though a copy waits behind it as behind any earlier event that owes its topic family. No
+// batch reads two kinds of event: a pending subscription command (a subscription.remove_requested
+// with `pending: true`, which only an earlier build writes), and an event stored as already
+// published - a program's report of an unsubscribe, a message's withdrawal
+// (events.Broker.QueueAppendWithLogins) - whose published_at is its created_at, both the now() of
+// the transaction that appended it, where the outbox publishes an event in a later one. Such an
+// event moves last_seq too, but makes no session a destination and no batch reads it, so counting
+// it would hold a copy until the earlier event's own back-off ended
+// (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes
+// owed_keys writes owed_seq beside it, under the same hold; a record that writes neither - one made
+// after its process lost the publisher hold, or one of the release
 // before this one - leaves both as they were, and the copy waits on them.
 //
 // An event the outbox has not recorded yet (owed_keys and owed_seq null) owes its topic family at
@@ -466,10 +470,11 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 //
 // It is the order the outbox keeps for its own sends (planChains), asked by the road a mention
 // takes outside the outbox's chains, the relay's lane of delivery intents (relayIntentLane),
-// through copyrule.Holder and MentionCopyRuleSQL. The read walks event_delivery_outstanding by
-// owner, joins authoritative state by event id and reads the owner's newest seq backwards over
-// its unique (owner, seq) index, once: the newest-seq subquery ends with offset 0, which keeps
-// the planner from pulling it up into the filter on the earlier events.
+// through copyrule.Holder and MentionCopyRuleSQL. The read walks event_delivery_outstanding and
+// outbox_task_reconciliation_queue by owner, joins authoritative state by event id and reads the
+// owner's newest seq backwards over its unique (owner, seq) index, once: the newest-seq subquery
+// ends with offset 0, which keeps the planner from pulling it up into the filter on the earlier
+// events.
 // The exhaustive model (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder.
 const MentionCopyHolderSQL = `select k.id, k.publish_error
@@ -484,12 +489,16 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 				   and ` + readByABatchSQL + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
-		join event_delivery_outstanding q on q.owner = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
+		cross join lateral (
+			select id from event_delivery_outstanding where owner = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
+			union all
+			select id from outbox_task_reconciliation_queue where owner = c.issue_key
+		) q
 		join event_delivery k on k.id = q.id
 		where c.id = $1::bigint
 		  and k.id < c.id
 		  and k.published_at is null
-		  and (k.payload ->> 'pending') is distinct from 'true'
+		  and ((k.payload ->> 'pending') is distinct from 'true' or k.type = '` + report.TaskDependencyChangedEvent + `')
 		  and (k.owed_keys is null
 		       or k.owed_seq is null
 		       or k.owed_seq < o.last_seq

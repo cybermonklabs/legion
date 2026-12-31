@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -21,7 +22,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedRecordProjects(t, database)
-	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = case key when 'AA' then 'private' else 'public' end;
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'BB';
 		insert into issues (key, project_key, number, title, created_by, rank) values
 		('AA-2', 'AA', 2, 'Same project', '{"kind":"user","id":"alice"}', 'V'),
 		('BB-2', 'BB', 2, 'Unrecorded foreign target', '{"kind":"user","id":"alice"}', 'V')`); err != nil {
@@ -30,6 +31,9 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	broker := events.NewBroker()
 	source := appendEvent(t, database, broker, model.Event{IssueKey: new("AA-1"), Project: "AA", Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(t.Context(), `insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
 		values ($1, 'BB-1', $2)`, source.ID, contracts.DispatchIssueSubject("BB", "BB-1", report.TaskDependencyChangedEvent)); err != nil {
 		t.Fatal(err)
@@ -149,8 +153,22 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 	}
 	sourceless.unappended = true
 	type owedWakes struct{ bySource, byTarget int }
-	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
-		hidden := visibility == model.ProjectPrivate
+	for _, row := range []struct {
+		visibility string
+		stateOnly  bool
+	}{
+		{model.ProjectPrivate, false},
+		{model.ProjectPublic, false},
+		{model.ProjectPublic, true},
+		{model.ProjectPrivate, true},
+	} {
+		deliveryTable := "events"
+		if row.stateOnly {
+			activateStateOnly(t, database)
+			deliveryTable = "event_delivery_state"
+		}
+		source := fmt.Sprintf("%s source, state only %t", row.visibility, row.stateOnly)
+		targetEvent := row.stateOnly && row.visibility == model.ProjectPrivate
 		for _, pair := range []struct {
 			name, published, refused string
 			inline, mapped           bool
@@ -162,14 +180,14 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 			{name: "inline pair published", inline: true, published: inlineBB1Wake},
 			{name: "mapped pair", mapped: true},
 		} {
-			source := appendEvent(t, database, broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+			written := appendEvent(t, database, broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
 			if pair.inline {
-				recordInlineBB1Wake(t, database, source.ID)
+				recordInlineBB1Wake(t, database, written.ID)
 			}
 			if pair.mapped {
 				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-					_, err := appendTaskReconciliation(t.Context(), tx, broker, source.ID, target)
+					_, err := appendTaskReconciliation(t.Context(), tx, broker, written.ID, target)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -182,36 +200,36 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 			if pair.refused != "" {
 				delivered.add(pair.refused)
 			}
-			if _, err := database.Pool.Exec(t.Context(), `update events set
+			if _, err := database.Pool.Exec(t.Context(), `update `+deliveryTable+` set
 				published_destinations = case when $2 = '' then '{}'::text[] else array[$2::text] end,
 				refused_destinations = case when $3 = '' then '{}'::jsonb else jsonb_build_object($3::text, 'refused') end where id = $1`,
-				source.ID, pair.published, pair.refused); err != nil {
+				written.ID, pair.published, pair.refused); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'AA'`, visibility); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'AA'`, row.visibility); err != nil {
 				t.Fatal(err)
 			}
-			item, _, err := Envelope(source, "")
+			item, _, err := Envelope(written, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			event := &batchEvent{pendingEvent: pendingEvent{event: source}, item: item, delivered: delivered}
+			event := &batchEvent{pendingEvent: pendingEvent{event: written}, item: item, delivered: delivered}
 			count := func(destinations []destination, err error) owedWakes {
 				t.Helper()
 				if err != nil {
-					t.Fatalf("%s of a %s source: %v", pair.name, visibility, err)
+					t.Fatalf("%s of a %s: %v", pair.name, source, err)
 				}
 				var owed owedWakes
 				for _, dest := range destinations {
-					if dest.unappended != hidden || hidden && !reflect.DeepEqual(dest, sourceless) {
-						t.Fatalf("%s of a %s source resolved to %+v with envelope %+v", pair.name, visibility, dest, dest.envelope)
+					if dest.unappended != targetEvent || targetEvent && !reflect.DeepEqual(dest, sourceless) {
+						t.Fatalf("%s of a %s resolved to %+v with envelope %+v", pair.name, source, dest, dest.envelope)
 					}
 					if event.owes(dest, nil, nil) {
 						owed.bySource++
 					}
 				}
 				if err := database.Pool.QueryRow(t.Context(), `select count(*) from outbox_task_reconciliation_queue q
-					join outbox_task_reconciliations r on r.target_event_id = q.id where r.source_event_id = $1`, source.ID).Scan(&owed.byTarget); err != nil {
+					join outbox_task_reconciliations r on r.target_event_id = q.id where r.source_event_id = $1`, written.ID).Scan(&owed.byTarget); err != nil {
 					t.Fatal(err)
 				}
 				return owed
@@ -223,16 +241,16 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 			switch {
 			case pair.mapped:
 				want = owedWakes{byTarget: 1}
-			case pair.published != "", pair.refused != "" && !hidden:
+			case pair.published != "", pair.refused != "" && !targetEvent:
 				want = owedWakes{}
 			}
 			resolved := want
-			if hidden && want.bySource == 1 {
+			if targetEvent && want.bySource == 1 {
 				resolved = owedWakes{byTarget: 1}
 			}
 			if before != want || sent != resolved || after != resolved {
-				t.Errorf("%s of a %s source: the wake counts %+v before the send, %+v by the send and %+v after it, want %+v, then %+v twice",
-					pair.name, visibility, before, sent, after, want, resolved)
+				t.Errorf("%s of a %s: the wake counts %+v before the send, %+v by the send and %+v after it, want %+v, then %+v twice",
+					pair.name, source, before, sent, after, want, resolved)
 			}
 		}
 	}

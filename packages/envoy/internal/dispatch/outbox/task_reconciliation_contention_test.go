@@ -36,16 +36,17 @@ func TestAHiddenSourceCompletesItsUnansweredInlinePairWithEverySibling(t *testin
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
 	recordInlineBB1Wake(t, scene.database, source.ID)
+	activateStateOnly(t, scene.database)
 	scene.outbox.deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 		return []string{"BB-1", "BB-2", "AA-2"}, nil
 	})
 	scene.scan(t).await(t)
-	if sourceRow := readEventRow(t, scene.database, source.ID); sourceRow.publishedAt == nil || !slices.Contains(sourceRow.destinations, "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed") {
+	if sourceRow := readTaskWakeDelivery(t, scene.database, source.ID); sourceRow.publishedAt == nil || !slices.Contains(sourceRow.destinations, "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed") {
 		t.Fatalf("the source was not published with its same-project wake: %+v", sourceRow)
 	}
 	var published []string
 	if err := scene.database.Pool.QueryRow(ctx, `select coalesce(array_agg(r.target_issue order by r.target_issue), '{}')
-		from outbox_task_reconciliations r join events e on e.id = r.target_event_id
+		from outbox_task_reconciliations r join event_delivery e on e.id = r.target_event_id
 		where r.source_event_id = $1 and e.published_at is not null`, source.ID).Scan(&published); err != nil || !slices.Equal(published, []string{"BB-1", "BB-2"}) {
 		t.Fatalf("target events published for %v, want BB-1 and BB-2: %v", published, err)
 	}
@@ -70,23 +71,24 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		visibility string
+		stateOnly  bool
 		busy       bool
 		lock       func(context.Context, pgx.Tx, int64) error
 	}{
-		{"all-public project", model.ProjectPublic, false, func(ctx context.Context, tx pgx.Tx, _ int64) error {
+		{"all-public project", model.ProjectPublic, false, false, func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			return store.LockOwner(ctx, tx, store.ProjectOwner("BB"))
 		}},
-		{"private project", model.ProjectPrivate, false, func(ctx context.Context, tx pgx.Tx, _ int64) error {
+		{"private project", model.ProjectPrivate, true, false, func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			return store.LockOwner(ctx, tx, store.ProjectOwner("BB"))
 		}},
-		{"issue patch order", model.ProjectPrivate, true, func(ctx context.Context, tx pgx.Tx, _ int64) error {
+		{"issue patch order", model.ProjectPrivate, true, true, func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner("BB-1"))
 		}},
-		{"source completion row", model.ProjectPrivate, true, func(ctx context.Context, tx pgx.Tx, id int64) error {
+		{"source completion row", model.ProjectPrivate, false, true, func(ctx context.Context, tx pgx.Tx, id int64) error {
 			_, err := tx.Exec(ctx, `select id from events where id = $1 for update`, id)
 			return err
 		}},
-		{"authoritative source completion row", model.ProjectPrivate, true, func(ctx context.Context, tx pgx.Tx, id int64) error {
+		{"authoritative source completion row", model.ProjectPrivate, true, true, func(ctx context.Context, tx pgx.Tx, id int64) error {
 			_, err := tx.Exec(ctx, `select id from event_delivery_state where id = $1 for update`, id)
 			return err
 		}},
@@ -109,8 +111,7 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 			unrelated := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-2"), Type: "issue.updated",
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
-			stateOnly := row.name == "authoritative source completion row"
-			if stateOnly {
+			if row.stateOnly {
 				activateStateOnly(t, scene.database)
 			}
 			readDelivery := func(id int64) eventRow {
@@ -208,7 +209,7 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 			testwait.Until(t, "source wake and later owner event completed by the publisher's own retry", func() (bool, bool) {
 				published := readDelivery(source.ID).publishedAt != nil &&
 					readDelivery(later.ID).publishedAt != nil
-				if row.visibility == model.ProjectPrivate {
+				if row.stateOnly {
 					var targetPublished bool
 					if err := scene.database.Pool.QueryRow(t.Context(), `select exists (
 						select from outbox_task_reconciliations r join event_delivery e on e.id = r.target_event_id
@@ -224,10 +225,16 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 					t.Fatalf("event %d accumulated attempts through contention: %+v", id, got)
 				}
 			}
+			if !row.stateOnly {
+				if mapped, inline := readBB1Pair(t, scene.database, source.ID); mapped != 0 || inline != inlineBB1Wake || countBB1Events(t, scene.database) != 0 {
+					t.Fatalf("while the previous build may still publish, the pair names event %d and inline wake %q, want the inline wake alone", mapped, inline)
+				}
+			}
 			var sourcePosition, laterPosition int
 			for index, message := range streamMessages(t, scene.conn) {
 				item := recordEnvelope(t, message.Data)
 				switch {
+				case strings.HasSuffix(message.Subject, "."+report.TaskDependencyChangedEvent):
 				case item.EventID == events.EnvelopeEventID(source.ID):
 					sourcePosition = index + 1
 				case item.EventID == events.EnvelopeEventID(later.ID):
@@ -237,7 +244,7 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 			if sourcePosition == 0 || laterPosition <= sourcePosition {
 				t.Fatalf("source/later publication order = %d/%d", sourcePosition, laterPosition)
 			}
-			if stateOnly {
+			if row.stateOnly {
 				for id, before := range committed {
 					if committedEvent(t, scene.database, id) != before {
 						t.Fatalf("state-only contention retry changed committed event %d", id)
@@ -349,6 +356,7 @@ func TestHiddenReconciliationRestoresLockTimeoutBeforeAppendAndConcurrentCommit(
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
+	activateStateOnly(t, scene.database)
 	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
@@ -596,7 +604,23 @@ func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
 					return []string{"BB-1", "BB-2"}, nil
 				})
 			})
-			testwait.Receive(t, "first target committed while the second target is locked", service.waiting)
+			testwait.Receive(t, "the first scan ends while the second target is locked", service.waiting)
+			if !stateOnly {
+				got := readTaskWakeDelivery(t, scene.database, source.ID)
+				if got.publishedAt == nil || got.attempts != 0 || !slices.Contains(got.destinations, "private.BB."+inlineBB1Wake) ||
+					!slices.Contains(got.destinations, "private.BB.notifications.dispatch.issue.BB.BB-2.workflow.task.dependency_changed") {
+					t.Fatalf("a locked target issue held back an inline wake: %+v", got)
+				}
+				if got := readTaskWakeDelivery(t, scene.database, later.ID); got.publishedAt == nil {
+					t.Fatalf("the later source event did not follow its source: %+v", got)
+				}
+				var targets int
+				if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'workflow.task.dependency_changed'`).Scan(&targets); err != nil || targets != 0 {
+					t.Fatalf("while the previous build may still publish, the wakes got %d events of their issues: %v", targets, err)
+				}
+				assertTaskWakeLegacyMirror(t, scene.database, source.ID, later.ID)
+				return
+			}
 			var firstID int64
 			if err := scene.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations
 				where source_event_id = $1 and target_issue = 'BB-1'`, source.ID).Scan(&firstID); err != nil {
@@ -614,9 +638,6 @@ func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
 			}
 			if got := readTaskWakeDelivery(t, scene.database, later.ID); got.publishedAt != nil {
 				t.Fatalf("later source event passed its pending source: %+v", got)
-			}
-			if !stateOnly {
-				assertTaskWakeLegacyMirror(t, scene.database, source.ID, later.ID)
 			}
 			assertTaskQueueInvariant(t, scene.database)
 			firstContext := poolguard.ForConcurrentWorker(t.Context())
@@ -656,12 +677,9 @@ func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
 					t.Fatalf("alternating target locks changed source-owner retry evidence: %+v", got)
 				}
 			}
-			if !stateOnly {
-				assertTaskWakeLegacyMirror(t, scene.database, source.ID, later.ID)
-			}
 			assertTaskQueueInvariant(t, scene.database)
 			for id, before := range committed {
-				if stateOnly && committedEvent(t, scene.database, id) != before {
+				if committedEvent(t, scene.database, id) != before {
 					t.Fatalf("state-only alternating target locks changed committed event %d", id)
 				}
 			}
@@ -809,9 +827,7 @@ func TestContendedWakeKeepsScanExpiryAndRetryReadFailuresOnFailureBackoff(t *tes
 						t.Fatal(err)
 					}
 					defer holder.Rollback(lockContext)
-					if err := store.LockOwner(lockContext, holder, store.IssueOwner("BB-1")); err != nil {
-						t.Fatal(err)
-					}
+					lockWakePair(t, lockContext, holder, stateOnly, source.ID)
 					service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
 						deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 							return []string{"BB-1"}, nil
@@ -836,6 +852,19 @@ func TestContendedWakeKeepsScanExpiryAndRetryReadFailuresOnFailureBackoff(t *tes
 				})
 			}
 		})
+	}
+}
+
+func lockWakePair(t *testing.T, ctx context.Context, holder pgx.Tx, stateOnly bool, sourceID int64) {
+	t.Helper()
+	if stateOnly {
+		if err := store.LockOwner(ctx, holder, store.IssueOwner("BB-1")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if _, err := holder.Exec(ctx, `select id from events where id = $1 for update`, sourceID); err != nil {
+		t.Fatal(err)
 	}
 }
 

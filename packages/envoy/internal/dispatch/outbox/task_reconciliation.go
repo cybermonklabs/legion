@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,11 +49,11 @@ type taskWakePlan struct {
 	recorded  bool
 }
 
-func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) taskWakePlan {
+func planTaskWake(pair taskWakePair, target taskDependentIssue, targetEvent bool) taskWakePlan {
 	if pair.targetID != nil {
 		return taskWakePlan{mode: taskWakeMapped, targetID: *pair.targetID}
 	}
-	if !hidden {
+	if !targetEvent {
 		return taskWakePlan{mode: taskWakeInline}
 	}
 	subject := contracts.DispatchIssueSubject(target.project, target.issue, report.TaskDependencyChangedEvent)
@@ -62,7 +63,7 @@ func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) tas
 	return taskWakePlan{mode: taskWakeAppend}
 }
 
-func readTaskWakePlan(ctx context.Context, snapshot store.Queryer, sourceID int64, target taskDependentIssue, hidden bool) (taskWakePlan, error) {
+func readTaskWakePlan(ctx context.Context, snapshot store.Queryer, sourceID int64, target taskDependentIssue, targetEvent bool) (taskWakePlan, error) {
 	var pair taskWakePair
 	rows, err := snapshot.Query(ctx, `
 		select e.published_destinations, r.target_event_id, r.legacy_subject
@@ -80,7 +81,7 @@ func readTaskWakePlan(ctx context.Context, snapshot store.Queryer, sourceID int6
 	if err != nil {
 		return taskWakePlan{}, err
 	}
-	return planTaskWake(pair, target, hidden), nil
+	return planTaskWake(pair, target, targetEvent), nil
 }
 
 func readTaskWakePair(ctx context.Context, tx pgx.Tx, sourceID int64, issue string) (taskWakePair, error) {
@@ -213,15 +214,25 @@ func retainLegacyTaskWake(ctx context.Context, tx pgx.Tx, sourceID int64, target
 	return true, nil
 }
 
-func taskWakeSourceHidden(ctx context.Context, db store.Queryer, project string) (bool, error) {
-	var visibility string
-	if err := db.QueryRow(ctx, `select visibility from projects where key = $1`, project).Scan(&visibility); err != nil {
+func taskWakeNeedsTargetEvent(ctx context.Context, db store.Queryer, sourceID int64, project string) (bool, error) {
+	var legacyWrites bool
+	var writtenPrivate *bool
+	if err := db.QueryRow(ctx, `select r.legacy_writes, e.private_at_write from event_delivery_rollout r, events e
+		where r.one and e.id = $1`, sourceID).Scan(&legacyWrites, &writtenPrivate); err != nil {
+		return false, fmt.Errorf("read how the wakes of event %d go out: %w", sourceID, err)
+	}
+	if legacyWrites {
+		return false, nil
+	}
+	projects, err := access.ReadPrivacy(ctx, db, map[string]int64{project: 0})
+	if err != nil {
 		return false, err
 	}
-	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
-		return false, fmt.Errorf("a task dependency wake of project %s requires its stored visibility, got %q", project, visibility)
+	says, known := projects[project]
+	if !known {
+		return false, fmt.Errorf("the wakes of event %d need the visibility of its project %q, which does not exist", sourceID, project)
 	}
-	return visibility == model.ProjectPrivate, nil
+	return !says.PublicFor(writtenPrivate), nil
 }
 
 func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, targets []taskDependentIssue) ([]destination, error) {
@@ -263,11 +274,11 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 		var inline *destination
 		err := deps.lanes.statement(func() error {
 			return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error {
-				hidden, err := taskWakeSourceHidden(ctx, tx, sourceProject)
+				targetEvent, err := taskWakeNeedsTargetEvent(ctx, tx, event.event.ID, sourceProject)
 				if err != nil {
 					return err
 				}
-				if hidden {
+				if targetEvent {
 					written, err = appendTaskReconciliation(ctx, tx, deps.Broker, event.event.ID, target)
 					return err
 				}

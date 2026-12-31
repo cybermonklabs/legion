@@ -713,8 +713,9 @@ func (s *sendLaneScene) requireOneWakeWithNoMarkOfItsSource(t *testing.T) {
 
 // TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource wakes an issue of another project, whose
 // plan waits for the source or whose team holds a task of it, with one of the two projects private.
-// A private source wakes it by an event that the woken issue owns. For the plan, the projects'
-// visibility is unreadable at the first try.
+// While the previous build may still publish, the wake goes out under the source's own event. Once
+// it may not, a private source wakes the issue by an event that the woken issue owns. For the plan,
+// the projects' visibility is unreadable at the first try.
 func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 	t.Parallel()
 	const publicWake, privateWake = wokenIssueWake, "private.BB." + wokenIssueWake
@@ -723,12 +724,15 @@ func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 		target      func(*sendLaneScene, *testing.T)
 		private     string
 		unreadFirst bool
+		stateOnly   bool
 		wake        string
 	}{
-		{"a plan waits for a private source, unread at first", (*sendLaneScene).planWaitsForTheSource, "TT", true, publicWake},
-		{"a plan of a private project waits for the source, unread at first", (*sendLaneScene).planWaitsForTheSource, "BB", true, privateWake},
-		{"a team holds a task of a private source", (*sendLaneScene).teamHoldsTheSourcesTask, "TT", false, publicWake},
-		{"a team of a private project holds a task of the source", (*sendLaneScene).teamHoldsTheSourcesTask, "BB", false, privateWake},
+		{"a plan waits for a private source, unread at first", (*sendLaneScene).planWaitsForTheSource, "TT", true, false, publicWake},
+		{"a plan of a private project waits for the source, unread at first", (*sendLaneScene).planWaitsForTheSource, "BB", true, false, privateWake},
+		{"a team holds a task of a private source", (*sendLaneScene).teamHoldsTheSourcesTask, "TT", false, false, publicWake},
+		{"a team of a private project holds a task of the source", (*sendLaneScene).teamHoldsTheSourcesTask, "BB", false, false, privateWake},
+		{"state only, a plan waits for a private source", (*sendLaneScene).planWaitsForTheSource, "TT", false, true, publicWake},
+		{"state only, a team holds a task of a private source", (*sendLaneScene).teamHoldsTheSourcesTask, "TT", false, true, publicWake},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -736,6 +740,9 @@ func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 			source := scene.appendWakeSource(t, row.target)
 			if err := switchVisibility(t.Context(), scene.database, scene.broker, row.private, model.ProjectPrivate); err != nil {
 				t.Fatalf("make the project %s private: %v", row.private, err)
+			}
+			if row.stateOnly {
+				activateStateOnly(t, scene.database)
 			}
 			if row.unreadFirst {
 				answerAgain := failVisibilityReadings(t, scene.database)
@@ -751,7 +758,7 @@ func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 			}
 			scene.scan(t).await(t)
 			hidden, waker := row.private == "TT", source.ID
-			if hidden {
+			if row.stateOnly {
 				if waker, _ = readBB1Pair(t, scene.database, source.ID); waker == 0 || waker == source.ID {
 					t.Fatalf("the private source wakes BB-1 by event %d, want an event of BB-1", waker)
 				}
@@ -765,7 +772,7 @@ func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 			requireSentCopies(t, got, want)
 			scene.requireOneWakeWithNoMarkOfItsSource(t)
 			for id, copies := range want {
-				if done := readEventRow(t, scene.database, id); done.publishedAt == nil || done.attempts != 0 || len(done.destinations) != len(copies) {
+				if done := readTaskWakeDelivery(t, scene.database, id); done.publishedAt == nil || done.attempts != 0 || len(done.destinations) != len(copies) {
 					t.Fatalf("event %d is left as %+v, want it published on the subjects of %v", id, done, copies)
 				}
 			}

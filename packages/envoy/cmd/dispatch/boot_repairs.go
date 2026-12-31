@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,6 +24,12 @@ const bootRepairRetry = time.Minute
 const bootRepairRetryMaxMultiplier = 64
 
 const bootRepairPassTimeout = 30 * time.Second
+
+const (
+	deliverySeedPause     = 10 * time.Millisecond
+	deliverySeedBusyPause = 250 * time.Millisecond
+	deliverySeedBusyTries = 40
+)
 
 type bootRepairDeps struct {
 	core.Deps
@@ -61,27 +69,44 @@ var bootRepairJobs = [...]bootRepairJob{
 	}},
 	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		horizon := events.NewHorizon(deps.Store.Pool)
-		for ctx.Err() == nil {
-			done, err := events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
-			if err != nil {
-				if ctx.Err() != nil {
-					return false
-				}
-				return logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
-			}
-			if done {
-				return true
-			}
-			if clock.Real().Sleep(ctx, 10*time.Millisecond) != nil {
-				return false
-			}
-		}
-		return false
+		return runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
+			return events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
+		})
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
 	}},
+}
+
+func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Context) (bool, error)) bool {
+	var held int64
+	tries := 0
+	for ctx.Err() == nil {
+		done, err := page(ctx)
+		if done {
+			return true
+		}
+		pause := deliverySeedPause
+		if busy, ok := errors.AsType[*store.DeliverySeedBusyError](err); ok {
+			if busy.EventID != held {
+				held, tries = busy.EventID, 0
+			}
+			if tries++; tries < deliverySeedBusyTries {
+				err, pause = nil, deliverySeedBusyPause
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			return logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
+		}
+		if clk.Sleep(ctx, pause) != nil {
+			return false
+		}
+	}
+	return false
 }
 
 func oneShotBootRepairLeases() []string {

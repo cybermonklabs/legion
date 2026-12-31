@@ -32,7 +32,7 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	hidden, err := taskWakeSourceHidden(ctx, db, event.project())
+	targetEvent, err := taskWakeNeedsTargetEvent(ctx, db, event.event.ID, event.project())
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 	for _, target := range targets {
 		source, sourceID, unappended := event.item, event.event.ID, false
 		if event.project() != target.project {
-			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, hidden)
+			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, targetEvent)
 			if err != nil {
 				return nil, err
 			}

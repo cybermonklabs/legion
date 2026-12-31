@@ -46,15 +46,21 @@ type destination struct {
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
 	// under the failed mention's key where the newest ended failed, and holds it where one is
 	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
-	// and records nothing.
+	// and records nothing. An undecided copy, one that an edit's write recorded for a mention of the
+	// comment that was still pending then (recipients.Statement), names the comment too, and the
+	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
+	// skipped where one was taken, held while one is still pending, and sent under the edit's own
+	// key where none reached the session.
 	postIntentComment string
 	postIntentTargets []string
+	undecided         bool
 	// Owner subjects and relay intents carry no reason.
 	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
 	unappended    bool
+	ownersTopic   bool
 	lane          *ownerLane
 }
 
@@ -67,9 +73,11 @@ const ownerTopicKey = "owner"
 // included, is that session's family too, read before the owner's topic family, so it joins its
 // session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject and the subjects of a private project's channel, except a task dependency wake,
-// which goes to an issue that does not own the event and so is a family of its own. A role route's
-// key is its holder's (destination.key). The
+// issue's subject and the subjects of a private project's channel, except a task dependency wake.
+// The subject does not say whether the woken issue owns the event. Where another issue's event
+// carries the wake, it is a family of its own, also as published_destinations records it. Where the
+// woken issue's own event carries it, the destination's key is that owner's topic family
+// (destination.ownersTopic). A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
@@ -100,6 +108,9 @@ func (d destination) key() string {
 	}
 	if d.forward != nil && d.forward.holder != "" {
 		return contracts.LegacyAgentSubject(d.forward.holder)
+	}
+	if d.ownersTopic {
+		return ownerTopicKey
 	}
 	return destinationKey(d.subject)
 }

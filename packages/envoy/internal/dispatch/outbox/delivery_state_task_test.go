@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -266,52 +267,91 @@ func TestDeliveryStateStateOnlyAssociationDoesNotLockTheSourceEvent(t *testing.T
 	}
 }
 
-func TestDeliveryStateTaskRollbackRefusesOwedTargets(t *testing.T) {
+func TestDeliveryStateTaskRollbackRefusesOwedTargetsAndOpenSources(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	seedSecondIssue(t, database, "T-2")
-	source := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	activateStateOnly(t, database)
-	var target model.Event
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		var err error
-		target, err = appendTaskReconciliation(t.Context(), tx, broker, source.ID, taskDependentIssue{project: "TT", issue: "T-2"})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	down, err := fs.ReadFile(store.Migrations(), "migrations/20261229093646_outbox_task_reconciliations.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rollback := func() error {
-		return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), string(down))
-			return err
+	for _, mapped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pair with a target event %t", mapped), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			seedSecondIssue(t, database, "T-2")
+			source := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+			activateStateOnly(t, database)
+			script := func(direction string) error {
+				body, err := fs.ReadFile(store.Migrations(), "migrations/20261229093646_outbox_task_reconciliations."+direction+".sql")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), string(body))
+					return err
+				})
+			}
+			refused := func(why string) {
+				t.Helper()
+				if err := script("down"); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+					t.Fatalf("rollback with %s returned %v, want SQLSTATE 55000", why, err)
+				}
+				assertTaskQueueInvariant(t, database)
+			}
+			publish := func(id int64) {
+				t.Helper()
+				if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kept := []int64{source.ID}
+			if mapped {
+				var target model.Event
+				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					var err error
+					target, err = appendTaskReconciliation(t.Context(), tx, broker, source.ID, taskDependentIssue{project: "TT", issue: "T-2"})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				kept = append(kept, target.ID)
+				refused("an owed target")
+				publish(target.ID)
+			} else if _, err := database.Pool.Exec(t.Context(), `insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
+				values ($1, 'T-2', $2)`, source.ID, contracts.DispatchIssueSubject("TT", "T-2", report.TaskDependencyChangedEvent)); err != nil {
+				t.Fatal(err)
+			}
+			refused("an open source")
+			before := make([][3]string, len(kept))
+			for i, id := range kept {
+				before[i] = committedEvent(t, database, id)
+			}
+			publish(source.ID)
+			if err := script("down"); err != nil {
+				t.Fatal(err)
+			}
+			var removed bool
+			if err := database.Pool.QueryRow(t.Context(), `select
+				to_regclass('public.outbox_task_reconciliation_queue') is null
+				and to_regclass('public.outbox_task_reconciliations') is null
+				and not exists (select from schema_migrations where version = 20261229093646)`).Scan(&removed); err != nil || !removed {
+				t.Fatalf("rollback retained task schema or its version: removed=%t %v", removed, err)
+			}
+			for i, id := range kept {
+				if committedEvent(t, database, id) != before[i] {
+					t.Fatalf("rollback changed the committed event %d", id)
+				}
+			}
+
+			if err := script("up"); err != nil {
+				t.Fatalf("apply the task tables again: %v", err)
+			}
+			publisher := &refusingPublisher{attempts: map[string]int{}}
+			holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
+				TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return []string{"T-2"}, nil }),
+			}).scan(t.Context(), unfenced{})
+			if attempts, _ := publisher.snapshot(); len(attempts) != 0 {
+				t.Fatalf("the publisher sent %v after the schema came back, want nothing sent again", attempts)
+			}
+			assertTaskQueueInvariant(t, database)
 		})
-	}
-	if err := rollback(); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("rollback with an owed target returned %v, want SQLSTATE 55000", err)
-	}
-	assertTaskQueueInvariant(t, database)
-	before := committedEvent(t, database, target.ID)
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where id = $1`, target.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := rollback(); err != nil {
-		t.Fatal(err)
-	}
-	var removed bool
-	if err := database.Pool.QueryRow(t.Context(), `select
-		to_regclass('public.outbox_task_reconciliation_queue') is null
-		and to_regclass('public.outbox_task_reconciliations') is null
-		and not exists (select from schema_migrations where version = 20261229093646)`).Scan(&removed); err != nil || !removed {
-		t.Fatalf("rollback retained task schema or its version: removed=%t %v", removed, err)
-	}
-	if committedEvent(t, database, target.ID) != before {
-		t.Fatal("rollback changed the committed target event")
 	}
 }

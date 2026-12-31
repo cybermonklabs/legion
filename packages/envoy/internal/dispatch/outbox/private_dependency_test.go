@@ -27,13 +27,18 @@ import (
 
 func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ source, target, subject string }{
-		{"public", "public", "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
-		{"public", "private", "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
-		{"private", "public", "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
-		{"private", "private", "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+	for _, row := range []struct {
+		source, target, subject string
+		stateOnly               bool
+	}{
+		{source: "public", target: "public", subject: "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{source: "public", target: "private", subject: "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{source: "private", target: "public", subject: "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{source: "private", target: "private", subject: "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{source: "private", target: "public", subject: "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", stateOnly: true},
+		{source: "private", target: "private", subject: "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", stateOnly: true},
 	} {
-		t.Run(row.source+" to "+row.target, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s to %s, state only %t", row.source, row.target, row.stateOnly), func(t *testing.T) {
 			t.Parallel()
 			for _, history := range []string{"new", "lost completion", "recorded public receipt"} {
 				t.Run(history, func(t *testing.T) {
@@ -45,6 +50,11 @@ func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.
 					}
 					written := appendEvents(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 						Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: report.TaskChanged{Task: "work"}})[0]
+					deliveryTable := "events"
+					if row.stateOnly {
+						activateStateOnly(t, scene.database)
+						deliveryTable = "event_delivery_state"
+					}
 					scene.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
 						if source != "AA-1" {
 							return nil, fmt.Errorf("unexpected source %s", source)
@@ -72,16 +82,18 @@ func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.
 						}
 					}
 					if history == "recorded public receipt" {
-						if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_destinations = array[$2::text] where id = $1`, written.ID, public); err != nil {
+						if _, err := scene.database.Pool.Exec(t.Context(), `update `+deliveryTable+` set published_destinations = array[$2::text] where id = $1`, written.ID, public); err != nil {
 							t.Fatal(err)
 						}
 					}
 					scene.scan(t).await(t)
 					receiptID := written.ID
-					if row.source == model.ProjectPrivate && history != "recorded public receipt" {
+					if row.stateOnly && history != "recorded public receipt" {
 						if err := scene.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`, written.ID).Scan(&receiptID); err != nil || receiptID == written.ID {
 							t.Fatalf("hidden source did not create target-owned work: %d %v", receiptID, err)
 						}
+					} else if targets := countBB1Events(t, scene.database); targets != 0 {
+						t.Fatalf("the wake got %d events of the woken issue, want it sent under its source's event alone", targets)
 					}
 					type storedWake struct {
 						subject, messageID string
@@ -108,10 +120,10 @@ func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.
 					if !slices.Equal(got, want) {
 						t.Fatalf("stored wakes %+v, want %+v", got, want)
 					}
-					if source := readEventRow(t, scene.database, written.ID); source.publishedAt == nil {
+					if source := readTaskWakeDelivery(t, scene.database, written.ID); source.publishedAt == nil {
 						t.Fatalf("source was not published: %+v", source)
 					}
-					receipt := readEventRow(t, scene.database, receiptID)
+					receipt := readTaskWakeDelivery(t, scene.database, receiptID)
 					if receipt.publishedAt == nil || !slices.ContainsFunc(receipt.destinations, func(subject string) bool { return subjectnames.OldForm(subject) == public }) {
 						t.Fatalf("wake was not completed under its stored receipt: %+v", receipt)
 					}
@@ -130,7 +142,7 @@ func requireOwedKeys(t *testing.T, database *store.Store, id int64, want []strin
 	}
 }
 
-func TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate(t *testing.T) {
+func TestAWakeWithALostAnswerReachesItsIssueOnceAfterItsSourceTurnsPrivate(t *testing.T) {
 	t.Parallel()
 	for _, stateOnly := range []bool{false, true} {
 		for _, stored := range []bool{false, true} {
@@ -192,11 +204,25 @@ func TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate(t *test
 				schedule.waitForMarks(t)
 				requireOwedKeys(t, scene.database, source.ID, nil, 2)
 				targetID, inline := readBB1Pair(t, scene.database, source.ID)
-				if targetID == 0 || inline != "" || countBB1Events(t, scene.database) != 1 {
-					t.Fatalf("the pair names event %d and inline wake %q, want the target issue's one event", targetID, inline)
-				}
-				if row := readTaskWakeDelivery(t, scene.database, targetID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{inlineBB1Wake}) {
-					t.Fatalf("the target's own event is %+v, want it published on its issue's subject", row)
+				var wantWakes []int64
+				if stateOnly {
+					if targetID == 0 || inline != "" || countBB1Events(t, scene.database) != 1 {
+						t.Fatalf("the pair names event %d and inline wake %q, want the target issue's one event", targetID, inline)
+					}
+					if row := readTaskWakeDelivery(t, scene.database, targetID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{inlineBB1Wake}) {
+						t.Fatalf("the target's own event is %+v, want it published on its issue's subject", row)
+					}
+					wantWakes = []int64{targetID}
+				} else {
+					if targetID != 0 || inline != inlineBB1Wake || countBB1Events(t, scene.database) != 0 {
+						t.Fatalf("the pair names event %d and inline wake %q, want the inline wake alone", targetID, inline)
+					}
+					if row := readTaskWakeDelivery(t, scene.database, source.ID); !slices.Contains(row.destinations, inlineBB1Wake) {
+						t.Fatalf("the source is %+v, want its wake recorded on it", row)
+					}
+					if !stored {
+						wantWakes = []int64{source.ID}
+					}
 				}
 				if row := readTaskWakeDelivery(t, scene.database, later.ID); row.publishedAt == nil {
 					t.Fatalf("the source owner's later event did not follow: %+v", row)
@@ -214,8 +240,8 @@ func TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate(t *test
 						t.Fatalf("the hidden project reached %s: %s", message.Subject, message.Data)
 					}
 				}
-				if want := []int64{later.ID}; !slices.Equal(wakes, []int64{targetID}) || !slices.Equal(hidden, want) {
-					t.Fatalf("after the change the target's subject holds events %v, want %d alone, and the private lane %v, want %v", wakes, targetID, hidden, want)
+				if want := []int64{later.ID}; !slices.Equal(wakes, wantWakes) || !slices.Equal(hidden, want) {
+					t.Fatalf("after the change the target's subject holds events %v, want %v, and the private lane %v, want %v", wakes, wantWakes, hidden, want)
 				}
 			})
 		}
@@ -246,10 +272,17 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA'`); err != nil {
 		t.Fatal(err)
 	}
+	activateStateOnly(t, database)
+	owedAgain := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() where id = $1`, source.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	publisher.refuse, publisher.fail = "", contracts.PrivateSubject("AA", topic)
-	dueNow(t, database, source.ID)
+	owedAgain()
 	holding(t, deps).scan(t.Context(), unfenced{})
-	if row := readRefusedRow(t, database, source.ID); row.publishedAt != nil || row.attempts != 2 || row.failure == nil || !strings.Contains(*row.failure, publisher.failure.Error()) {
+	if row := readFaultSchedule(t, database, "event_delivery_state", source.ID); row.publishedAt != nil || row.attempts != 2 || row.failure == nil || !strings.Contains(*row.failure, publisher.failure.Error()) {
 		t.Fatalf("setup: the source is %+v with failure %s, want its private topic owed because the server failed it a second time", row, publishFailure(row.failure))
 	}
 	requireOwedKeys(t, database, source.ID, []string{model.OwedTopicFamily}, 1)
@@ -259,9 +292,9 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 	}
 
 	publisher.allow()
-	dueNow(t, database, source.ID)
+	owedAgain()
 	holding(t, deps).scan(t.Context(), unfenced{})
-	if row := readRefusedRow(t, database, source.ID); row.publishedAt == nil {
+	if row := readFaultSchedule(t, database, "event_delivery_state", source.ID); row.publishedAt == nil {
 		t.Fatalf("the source is %+v with failure %s, want it published", row, publishFailure(row.failure))
 	}
 	requireOwedKeys(t, database, source.ID, nil, 1)
@@ -274,6 +307,65 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 	if want := []string{events.EnvelopeEventID(targetID)}; !slices.Equal(wakes, want) || countBB1Events(t, database) != 1 {
 		t.Fatalf("the target's subject took events %v of its issue's %d, want %v alone", wakes, countBB1Events(t, database), want)
 	}
+}
+
+func TestAWakeOfASourceWrittenWhilePrivateNamesNothingOfItOnceItsProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedRecordProjects(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'BB'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := switchVisibility(t.Context(), database, broker, "AA", model.ProjectPrivate); err != nil {
+		t.Fatal(err)
+	}
+	source := appendEvent(t, database, broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+	publisher := &refusingPublisher{fail: inlineBB1Wake, failure: errors.New("the server answered with an error"), attempts: map[string]int{}}
+	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
+		TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil }),
+	}).scan(t.Context(), unfenced{})
+	if row := readTaskWakeDelivery(t, database, source.ID); row.publishedAt != nil || row.attempts != 1 {
+		t.Fatalf("setup: the source is %+v, want its wake owed after one attempt", row)
+	}
+	if mapped, inline := readBB1Pair(t, database, source.ID); mapped != 0 || inline != inlineBB1Wake {
+		t.Fatalf("setup: the pair names event %d and inline wake %q, want the inline wake", mapped, inline)
+	}
+
+	if err := switchVisibility(t.Context(), database, broker, "AA", model.ProjectPublic); err != nil {
+		t.Fatal(err)
+	}
+	activateStateOnly(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() where id = $1`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &refusingPublisher{attempts: map[string]int{}}
+	deps := Deps{Store: database, Publisher: restarted, Broker: events.NewBroker(),
+		TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return nil, nil })}
+	for range 2 {
+		holding(t, deps).scan(t.Context(), unfenced{})
+	}
+	if row := readTaskWakeDelivery(t, database, source.ID); row.publishedAt == nil {
+		t.Fatalf("the source is %+v, want it published", row)
+	}
+	targetID, inline := readBB1Pair(t, database, source.ID)
+	if targetID == 0 || inline != "" || countBB1Events(t, database) != 1 {
+		t.Fatalf("the pair names event %d and inline wake %q, want the woken issue's one event", targetID, inline)
+	}
+	var written time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, targetID).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	var wakes []contracts.Envelope
+	for _, item := range restarted.items {
+		if item.Topic == inlineBB1Wake {
+			wakes = append(wakes, item)
+		}
+	}
+	if len(wakes) != 1 || wakes[0].EventID != events.EnvelopeEventID(targetID) || wakes[0].IssuedAt != written.UnixMilli() {
+		t.Fatalf("the woken issue took %+v, want one wake with the number and the time of its own event %d", wakes, targetID)
+	}
+	privateRecordDependencyWake(t, wakes[0].Topic, wakes[0])
 }
 
 func TestPrivateDependencyPublishDenialLeavesNoPublicWake(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -124,7 +125,7 @@ const movedParents = "block_parent_moved"
 // or its parties beside its visibility and state, written by the create that makes it: each of
 // those kinds' terms counts that tuple, and none has a second term for its node, which its own
 // term counts already.
-func storeKinds() []StoreKind {
+func storeKinds(deliveries string) []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
@@ -154,7 +155,7 @@ func storeKinds() []StoreKind {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "event_delivery.published_destinations of the comment events written in the window, each a session's or a role's" +
 			" topic as the outbox reads one: a delivered_to for each destination the bus reached",
-		count: `(select count(*) from event_delivery e cross join lateral unnest(e.published_destinations) reached (topic)
+		count: `(select count(*) from ` + deliveries + ` e cross join lateral unnest(e.published_destinations) reached (topic)
 			where e.type like 'comment.%' and e.created_at > ` + sizingWindow + `
 			  and jsonb_typeof(e.payload->'id') = 'string' and e.payload->>'id' <> ''
 			  and octet_length(e.payload->>'id') <= ` + addressBound + `
@@ -683,7 +684,11 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]Store
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
-	kinds := storeKinds()
+	deliveries, err := store.EventDeliveryRelation(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	kinds := storeKinds(deliveries)
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
 	for index := range kinds {

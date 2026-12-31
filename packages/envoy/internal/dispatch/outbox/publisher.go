@@ -1899,7 +1899,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	if event.Type == report.TaskDependencyChangedEvent {
 		if _, collecting := look.(*wanted); !collecting {
 			d.addDestination(destination{subject: item.item.Topic, label: "publish target reconciliation", id: item.item.Topic,
-				envelope: &item.item, lane: &ownerLane{project: item.project(), writtenPrivate: item.privateAtWrite}})
+				envelope: &item.item, ownersTopic: true, lane: &ownerLane{project: item.project(), writtenPrivate: item.privateAtWrite}})
 		}
 		return d, nil
 	}
@@ -1936,7 +1936,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		})
 	}
 	if item.marked {
-		d.addRecipients(item.recipients)
+		d.addRecipients(event, item.recipients)
 		return d, nil
 	}
 	if event.Type == model.ControllerFeedEventType {

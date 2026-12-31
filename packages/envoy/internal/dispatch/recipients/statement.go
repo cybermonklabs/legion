@@ -20,6 +20,11 @@ import (
 // so, since an earlier arm can credit the same session, and where neither the route's arm nor the
 // claimant's names it. Only the statement of an event with such an arm asks.
 //
+// A session that no arm names but one that answers it undecided is recorded at the negative of its place, which says
+// that a pending mention alone brings it the edit. The outbox decides that copy at its turn: it skips the copy where the
+// mention reached the session, and sends it where the mention did not. A build that does not read the sign sends the
+// copy either way.
+//
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
 // id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
 // pass's: event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
@@ -45,12 +50,19 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	sessionBound := strconv.Itoa(native.NativeSessionIDMaxBytes)
 	personWords := rules.PersonWords("e")
 	armColumns, recordedColumns, recordedValues := "", "", ""
+	place := "row_number() over (order by kept.arm, kept.rank)"
 	threaded := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Follows })
 	if threaded {
 		armColumns = ", follows"
 		recordedColumns = ", follows_thread"
 		recordedValues = ", kept.arm > " + strconv.Itoa(claimantOrder) +
 			" and (kept.kind, kept.addressee) in (select kind, addressee from arms where follows)"
+	}
+	undecided := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Undecided })
+	if undecided {
+		armColumns += ", undecided"
+		place += ` * case when exists (select from arms decided
+		           where decided.kind = kept.kind and decided.addressee = kept.addressee and not decided.undecided) then 1 else -1 end`
 	}
 	var statement strings.Builder
 	statement.WriteString(`
@@ -78,6 +90,12 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		case threaded:
 			statement.WriteString(", false")
 		}
+		switch {
+		case arm.Undecided:
+			statement.WriteString(", chosen.undecided")
+		case undecided:
+			statement.WriteString(", false")
+		}
 		statement.WriteString(" from (" + arm.Select + "\n\t) as chosen")
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
@@ -91,7 +109,7 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	),
 	recorded as (
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at` + recordedColumns + `)
-		select e.id, kept.kind, kept.addressee, kept.reason, row_number() over (order by kept.arm, kept.rank),
+		select e.id, kept.kind, kept.addressee, kept.reason, ` + place + `,
 		       ` + personWords + `, true, e.created_at` + recordedValues + `
 		from kept, e
 		order by e.id, kept.kind, kept.addressee

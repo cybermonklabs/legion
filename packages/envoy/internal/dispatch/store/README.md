@@ -1140,6 +1140,9 @@ The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliverySta
 The migration's trigger lock waits out earlier event writers and records their highest id as `event_delivery_rollout.through_id`; every later insert gets state through the bridge.
 Seeding completes only after the safe horizon reaches that watermark and every page through it has committed, so its completion check reads no continuously growing tail.
 Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
+A page waits for no event that another transaction holds, since an older publisher locks the events of one batch in an order of its own and a wait could end in a deadlock.
+It copies the free events, keeps the cursor in front of the held one and tries again after 250 milliseconds.
+At the 40th try for one event the pass logs `dispatch: seed event delivery state` with that event's id at ERROR and ends, and a later pass tries again.
 An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
 The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
 Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
@@ -1162,11 +1165,22 @@ Before an image rollback from state-only mode to an old build, stop publishers a
 The bridge rejects changed legacy fields with `55000` until that flag is restored.
 Compare every state's eight values with the legacy row before starting the old build.
 Keep the state-aware build available until that reconciliation finishes.
-To remove the schema, no process of a release that carries these migrations may be serving.
+An old build sends no pending target event and does not count one as unsent.
+So after `legacy_writes = true`, keep one publisher of the state-aware build running until `outbox_task_reconciliation_queue` is empty and the source event of every pair with a target event is published, and only then start the old build.
+While `legacy_writes` is on, no new pair gets a target event, so that queue only drains.
+
+Rolling the image back needs no schema step: these migrations only add tables, views, functions and triggers, an older build finds the columns that it reads and writes in place, and the bridge keeps both forms equal while `legacy_writes` is on.
+
+Removing the schema is an offline step for every build, older ones included.
+Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
+The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
+A release that carries these migrations may start again only once `migrate` has applied them again.
 Run `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261229093646_outbox_task_reconciliations.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
 Without the first two, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
-The task-table file refuses while mapped targets remain owed and permanently deletes pair send-mode evidence once they finish.
-It restores the scheduling function that preceded the target queue.
+The task-table file refuses with `55000` while a mapped target is owed or the source event of any pair is not published, and otherwise deletes the pairs for good.
+A source that is sent again without its pair would wake its target a second time.
+After such a refusal, start the state-aware build again, let it publish what is open, stop it and run the file again.
+The file also restores the scheduling function that preceded the target queue.
 The last file locks events, state and rollout in writer order before comparing the eight values.
 It refuses removal while state-only mode is active, any state differs from its legacy event, or the target queue schema still exists.
 Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.

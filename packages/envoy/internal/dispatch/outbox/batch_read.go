@@ -174,8 +174,8 @@ var readBatchSQL = `
 // nothing; including them would add copies.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
 	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
-	                                            'follows_thread', r.follows_thread)
-	                         order by r.place, r.addressee_kind, r.addressee)
+	                                            'follows_thread', r.follows_thread, 'undecided', r.place < 0)
+	                         order by abs(r.place), r.addressee_kind, r.addressee)
 	        from event_recipients r where r.event_id = e.id and r.reason <> '` + model.RecipientReasonPublished + `')`
 
 type eventRecipient struct {
@@ -183,6 +183,7 @@ type eventRecipient struct {
 	Addressee string `json:"addressee"`
 	Reason    string `json:"reason"`
 	Follows   bool   `json:"follows_thread"`
+	Undecided bool   `json:"undecided"`
 	Place     int    `json:"-"`
 	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
 	Batched bool `json:"-"`

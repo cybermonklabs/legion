@@ -1,12 +1,16 @@
 -- 20261229093646_outbox_task_reconciliations.down.sql
 -- Run first, before 20261229085820_event_delivery_record.down.sql.
 -- No process of a release that carries these migrations may be serving.
--- This permanently deletes dependency-pair send-mode evidence and refuses while mapped targets remain owed.
+-- This permanently deletes dependency-pair send-mode evidence.
+-- It refuses while a mapped target is owed or a pair's source is unpublished, since a source sent again without its pair wakes its target twice.
 lock table events, event_delivery_state, outbox_task_reconciliations, outbox_task_reconciliation_queue in access exclusive mode;
 do $$
 begin
     if exists (select from outbox_task_reconciliation_queue) then
         raise exception 'finish owed target reconciliations before removing their queue' using errcode = '55000';
+    end if;
+    if exists (select from outbox_task_reconciliations r join event_delivery e on e.id = r.source_event_id where e.published_at is null) then
+        raise exception 'publish the source event of every pair before removing the pairs' using errcode = '55000';
     end if;
 end
 $$;

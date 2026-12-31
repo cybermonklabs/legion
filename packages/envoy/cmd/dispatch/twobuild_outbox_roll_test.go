@@ -10,10 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -129,5 +132,103 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	requireStoredOnce(t, js, sentByCurrent)
 	requireStoredComments(t, js, head, builds.database, issue, 2, route)
 	requireFaultCompatibility(t, builds.database, issue)
+	stop(t, previous)
+}
+
+func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject string, source int64) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []string
+	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
+		message, err := js.GetMsg(bus.Stream, sequence)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Subject != subject {
+			continue
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil {
+			t.Fatalf("decode the wake at sequence %d: %v: %s", sequence, err, message.Data)
+		}
+		stored = append(stored, item.SourceEventID+" under "+message.Header.Get(natsgo.MsgIdHdr))
+	}
+	want := fmt.Sprintf("%d under %s", source, bus.StoredMsgID(contracts.Envelope{EventID: events.EnvelopeEventID(source), Topic: subject}))
+	if len(stored) != 1 || stored[0] != want {
+		t.Fatalf("the stream holds the wakes %q on %s, want %q alone", stored, subject, want)
+	}
+}
+
+func TestThePreviousBuildFinishesThisBuildsWakeOfAPrivateSourceUnderItsMessageID(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	conn := testnats.Connect(t, builds.nats)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := builds.startCurrent(t, nil)
+	current.awaitLoggedLine(t, outboxHoldTookLine)
+	hidden, open := uniqueProjectKey(t, "WSR"), uniqueProjectKey(t, "WTG")
+	current.createProject(t, hidden, "A private project")
+	current.createProject(t, open, "A project with a waiting issue")
+	blocker, _ := current.createIssueIn(t, hidden, "The work to finish first", "")
+	waiting, _ := current.createIssueIn(t, open, "The work that waits", "")
+	current.call(t, http.MethodPatch, "/api/v1/issues/"+waiting, jsonBody(t, map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
+	waitForEveryEventPublished(t, builds.database)
+	if _, err := builds.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = $1`, hidden); err != nil {
+		t.Fatal(err)
+	}
+
+	held, holder := holdOutboxMarks(t, builds.database, blocker)
+	var source model.Event
+	if err := pgx.BeginFunc(t.Context(), builds.database.Pool, func(tx pgx.Tx) error {
+		source, err = events.NewBroker().Append(t.Context(), tx, model.Event{IssueKey: &blocker, Type: "issue.updated",
+			Actor: model.Actor{Kind: "system", ID: "wake-source"}, Payload: model.IssueEventPayload{Changed: []string{"status"}}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	killBeforeMark(t, builds.database, current, holder)
+	const wakeType = "workflow.task.dependency_changed"
+	wake := contracts.DispatchIssueSubject(open, waiting, wakeType)
+	recorded := func() (finished, completed bool) {
+		t.Helper()
+		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from events where id = $1`,
+			source.ID, wake).Scan(&finished, &completed); err != nil {
+			t.Fatal(err)
+		}
+		return finished, completed
+	}
+	if finished, completed := recorded(); finished || completed {
+		t.Fatalf("setup: the killed publisher recorded its source event: published %t, wake %t", finished, completed)
+	}
+	var targets int
+	if err := builds.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`, waiting, wakeType).Scan(&targets); err != nil || targets != 0 {
+		t.Fatalf("this build wrote %d wake events that the previous build does not send: %v", targets, err)
+	}
+	requireOneStoredWake(t, js, wake, source.ID)
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `drop function outbox_mark_boundary() cascade`); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := builds.startPrevious(t, nil)
+	previous.awaitLoggedLine(t, outboxHoldTookLine)
+	waitForEveryEventPublished(t, builds.database)
+	if finished, completed := recorded(); !finished || !completed {
+		t.Fatalf("the previous build left the source event with published %t, wake %t, want both", finished, completed)
+	}
+	requireOneStoredWake(t, js, wake, source.ID)
 	stop(t, previous)
 }

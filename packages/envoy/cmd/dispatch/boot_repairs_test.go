@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,6 +48,50 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 		}
 		clk.Set(deadline)
 		testwait.Receive(t, "the next failed repair attempt", attempted)
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestTheDeliverySeedTriesAHeldEventAgainUpToItsBound(t *testing.T) {
+	held := func(id int64, n int) []error {
+		answers := make([]error, n)
+		for i := range answers {
+			answers[i] = &store.DeliverySeedBusyError{EventID: id}
+		}
+		return answers
+	}
+	for _, row := range []struct {
+		name    string
+		answers []error
+		failure string
+	}{
+		{name: "an event freed at the last try", answers: held(7, deliverySeedBusyTries-1)},
+		{name: "two events held one after the other", answers: append(held(7, deliverySeedBusyTries-1), held(9, deliverySeedBusyTries-1)...)},
+		{name: "an event held past the bound", answers: held(7, deliverySeedBusyTries), failure: "another transaction holds event 7"},
+		{name: "a failure after a held event", answers: append(held(7, 1), errors.New("the database refused the page")), failure: "the database refused the page"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			clk := clocktest.New(time.Time{})
+			clk.MoveAtEachArm(t)
+			pages := 0
+			done := runDeliverySeed(t.Context(), clk, func(context.Context) (bool, error) {
+				pages++
+				if pages > len(row.answers) {
+					return true, nil
+				}
+				return false, row.answers[pages-1]
+			})
+			wantPages, wantLines := len(row.answers)+1, 0
+			if row.failure != "" {
+				wantPages, wantLines = len(row.answers), 1
+			}
+			lines := logged.Lines("dispatch: seed event delivery state")
+			if done != (row.failure == "") || pages != wantPages || strings.Count(lines, "\n") != wantLines || !strings.Contains(lines, row.failure) {
+				t.Fatalf("done=%t after %d pages with log %q, want %d pages and %d lines with %q", done, pages, lines, wantPages, wantLines, row.failure)
+			}
+		})
 	}
 }
 

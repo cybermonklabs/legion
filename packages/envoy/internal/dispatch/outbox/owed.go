@@ -362,7 +362,11 @@ func (r *owedReader) owedBy(ctx context.Context, deps Deps, event *batchEvent) (
 			return owedEvent{}, fmt.Errorf("decide a copy of event %d: %w", event.event.ID, err)
 		}
 		if owes {
-			owed.destinations = withDestination(owed.destinations, dest.kind(), dest.owedKey())
+			key := dest.owedKey()
+			if dest.ownersTopic {
+				key = destinationKey(dest.subject)
+			}
+			owed.destinations = withDestination(owed.destinations, dest.kind(), key)
 		}
 	}
 	if event.resolveErr != nil {

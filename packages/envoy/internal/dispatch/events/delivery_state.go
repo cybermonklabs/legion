@@ -8,7 +8,8 @@ import (
 )
 
 // SeedDeliveryState commits at most size legacy records below the proven event horizon.
-// A later call resumes the stored cursor; false means another bounded pass is needed.
+// A later call resumes the stored cursor; false means another bounded pass is needed. A page that met an event another
+// transaction holds answers a store.DeliverySeedBusyError.
 func SeedDeliveryState(ctx context.Context, database *store.Store, horizon *Horizon, size int) (bool, error) {
 	if size <= 0 || size > 1000 {
 		return false, fmt.Errorf("seed event delivery state: batch size must be between 1 and 1000")

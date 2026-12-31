@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,9 +78,7 @@ func TestContendedWakeSchedulesPastAndFutureRetries(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer holder.Rollback(lockContext)
-					if err := store.LockOwner(lockContext, holder, store.IssueOwner("BB-1")); err != nil {
-						t.Fatal(err)
-					}
+					lockWakePair(t, lockContext, holder, stateOnly, source.ID)
 					service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
 						deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil })
 					})
@@ -99,15 +98,19 @@ func TestContendedWakeSchedulesPastAndFutureRetries(t *testing.T) {
 						t.Fatal(err)
 					}
 					service.move(timers.Now().Add(row.want))
-					testwait.Until(t, "source and target finish on the actual retry timer", func() (bool, bool) {
-						var complete bool
+					testwait.Until(t, "source and wake finish on the actual retry timer", func() (bool, bool) {
+						finished := readTaskWakeDelivery(t, scene.database, source.ID)
+						complete := finished.publishedAt != nil
+						if !stateOnly {
+							return complete, complete && slices.Contains(finished.destinations, "private.BB."+inlineBB1Wake)
+						}
+						var woken bool
 						if err := scene.database.Pool.QueryRow(t.Context(), `select exists (
 							select from outbox_task_reconciliations r join event_delivery e on e.id = r.target_event_id
-							where r.source_event_id = $1 and e.published_at is not null)`, source.ID).Scan(&complete); err != nil {
+							where r.source_event_id = $1 and e.published_at is not null)`, source.ID).Scan(&woken); err != nil {
 							t.Fatal(err)
 						}
-						complete = complete && readTaskWakeDelivery(t, scene.database, source.ID).publishedAt != nil
-						return complete, complete
+						return complete, complete && woken
 					})
 					if !stateOnly {
 						assertTaskWakeLegacyMirror(t, scene.database, source.ID)

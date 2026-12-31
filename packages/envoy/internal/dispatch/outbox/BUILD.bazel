@@ -139,7 +139,8 @@ SMALL_PARTS = {
     ],
     "outbox_private_wake_test": [
         "TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate",
-        "TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate",
+        "TestAWakeOfASourceWrittenWhilePrivateNamesNothingOfItOnceItsProjectIsPublic",
+        "TestAWakeWithALostAnswerReachesItsIssueOnceAfterItsSourceTurnsPrivate",
         "TestPrivateDependencyPublishDenialLeavesNoPublicWake",
         "TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity",
     ],
@@ -184,8 +185,12 @@ SMALL_PARTS = {
         "TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates",
     ],
     "outbox_task_reconciliation_test": [
+        "TestAFailedInlineWakeHoldsNoEventOfItsSourcesOwner",
         "TestAHiddenRetryAfterARestartMapsTheRecordedInlinePair",
         "TestAHiddenSourceCompletesItsUnansweredInlinePairWithEverySibling",
+        "TestAMentionCopyWaitsForAnUnsentTargetEventOfItsIssue",
+        "TestATargetEventIsSentBeforeTheLaterEventsOfItsIssue",
+        "TestATargetEventSharesTheTopicChainOfItsIssue",
         "TestAnUnansweredInlinePairOfAHiddenSourceBecomesOneScheduledTargetEvent",
         "TestBusyResolvedHiddenPairDoesNotSuppressSameProjectWake",
         "TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease",
@@ -212,7 +217,7 @@ SMALL_PARTS = {
         "TestDeliveryStateMappedTargetsHaveExactlyTheirUnpublishedQueue",
         "TestDeliveryStateStateOnlyAssociationDoesNotLockTheSourceEvent",
         "TestDeliveryStateTaskClaimCostDoesNotGrowWithCompletedHistory",
-        "TestDeliveryStateTaskRollbackRefusesOwedTargets",
+        "TestDeliveryStateTaskRollbackRefusesOwedTargetsAndOpenSources",
     ],
 }
 
@@ -478,6 +483,7 @@ go_test(
         "subject_names_test.go",
         "targeted_message_role_test.go",
         "task_reconciliation_contention_test.go",
+        "task_reconciliation_order_test.go",
         "task_reconciliation_review_test.go",
         "task_reconciliation_test.go",
         "thread_audience_test.go",

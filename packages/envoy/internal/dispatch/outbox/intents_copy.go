@@ -88,6 +88,24 @@ func decidePostIntentCopy(
 	return false, "", nil
 }
 
+func decideUndecidedCopy(ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string) (skip bool, err error) {
+	attempts, err := deps.earlierAttempts(ctx, commentID, eventID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	pending := false
+	for _, read := range attempts {
+		if model.DeliveryTaken(read.state) {
+			return true, nil
+		}
+		pending = pending || read.state == model.DeliveryStatePending && read.stands && !read.abandoned
+	}
+	if pending {
+		return false, errIntentCopyWaits
+	}
+	return false, nil
+}
+
 type mentionAttempt struct {
 	target   string
 	mode     string
@@ -149,13 +167,17 @@ var (
 // $4 on.
 func readCopyAttempts(
 	ctx context.Context, deps Deps, commentID string, eventID int64, targets []string, filter string, args ...any,
-) (attempts []intentCopyAttempt, err error) {
+) ([]intentCopyAttempt, error) {
+	return queryCopyAttempts(ctx, deps, ofEventSQL("$3")+copyAttemptRowsSQL+`
+			  and d.comment_id = $1 and d.target = any($2)`+filter, append([]any{commentID, targets, eventID}, args...)...)
+}
+
+func queryCopyAttempts(ctx context.Context, deps Deps, ofEventAndRows string, args ...any) (attempts []intentCopyAttempt, err error) {
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
-			select `+copyAttemptColumnsSQL+`, `+ofEventSQL("$3")+copyAttemptRowsSQL+`
-			  and d.comment_id = $1 and d.target = any($2)`+filter+`
+			select `+copyAttemptColumnsSQL+`, `+ofEventAndRows+`
 			order by d.target, d.attempt desc
-		`, append([]any{commentID, targets, eventID}, args...)...)
+		`, args...)
 		if err != nil {
 			return err
 		}
@@ -172,7 +194,10 @@ func (d Deps) sessionCopyAttempts(
 	ctx context.Context, commentID string, eventID int64, sessionID string, named []string,
 ) ([]intentCopyAttempt, error) {
 	if d.mentionAttempts != nil {
-		return d.mentionAttempts.of(commentID, eventID, named, func(read intentCopyAttempt) bool {
+		return d.mentionAttempts.of(commentID, eventID, func(read mentionCopyAttempt) bool {
+			if !slices.Contains(named, read.target) {
+				return false
+			}
 			if read.sessionID != nil {
 				return *read.sessionID == sessionID
 			}
@@ -186,9 +211,22 @@ func (d Deps) sessionCopyAttempts(
 
 func (d Deps) roleCopyAttempts(ctx context.Context, commentID string, eventID int64, targets []string) ([]intentCopyAttempt, error) {
 	if d.mentionAttempts != nil {
-		return d.mentionAttempts.of(commentID, eventID, targets, func(intentCopyAttempt) bool { return true }), nil
+		return d.mentionAttempts.of(commentID, eventID, func(read mentionCopyAttempt) bool {
+			return slices.Contains(targets, read.target)
+		}), nil
 	}
 	return readCopyAttempts(ctx, d, commentID, eventID, targets, "")
+}
+
+func (d Deps) earlierAttempts(ctx context.Context, commentID string, eventID int64, sessionID string) ([]intentCopyAttempt, error) {
+	if d.mentionAttempts != nil {
+		return d.mentionAttempts.of(commentID, eventID, func(read mentionCopyAttempt) bool {
+			return read.sessionID != nil && *read.sessionID == sessionID && (read.intentEvent == nil || *read.intentEvent <= eventID)
+		}), nil
+	}
+	return queryCopyAttempts(ctx, d, ofEventSQL("$2")+copyAttemptRowsSQL+`
+			  and d.comment_id = $1 and `+model.MentionSessionSQL("d")+` = $3 and coalesce(i.event_id <= $2, true)`,
+		commentID, eventID, sessionID)
 }
 
 type mentionAttempts map[string][]mentionCopyAttempt
@@ -228,13 +266,11 @@ func loadMentionAttempts(ctx context.Context, db store.Queryer, comments []strin
 	return found, nil
 }
 
-func (m mentionAttempts) of(
-	commentID string, eventID int64, targets []string, decides func(intentCopyAttempt) bool,
-) (attempts []intentCopyAttempt) {
+func (m mentionAttempts) of(commentID string, eventID int64, decides func(mentionCopyAttempt) bool) (attempts []intentCopyAttempt) {
 	for _, read := range m[canonicalID(commentID)] {
 		attempt := read.intentCopyAttempt
 		attempt.ofEvent = read.intentEvent == nil || *read.intentEvent == eventID
-		if slices.Contains(targets, attempt.target) && decides(attempt) {
+		if decides(read) {
 			attempts = append(attempts, attempt)
 		}
 	}
@@ -351,7 +387,14 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID, send.dest.postIntentTargets)
+	var skip bool
+	var key string
+	var err error
+	if send.dest.undecided {
+		skip, err = decideUndecidedCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID)
+	} else {
+		skip, key, err = decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID, send.dest.postIntentTargets)
+	}
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
 		return waiting, nil

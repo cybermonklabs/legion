@@ -300,7 +300,7 @@ var bootRepairTakeovers = []struct {
 				update event_delivery_rollout set cursor_id = 0, through_id = 501, seeded = false;`)
 		},
 		triggers: `create trigger repair_count after insert on event_delivery_state for each row when (new.id <= 501) execute function record_boot_repair_update('id');`,
-		lock:     `select pg_backend_pid() from events where seq = 501 and type = 'loadtest.delivery_seed' for no key update`,
+		lock:     `insert into event_delivery_state (id) values (501) returning pg_backend_pid()`,
 		done:     `select count(*) from event_delivery_state where id <= 501`,
 	},
 	{
