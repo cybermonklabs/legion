@@ -318,6 +318,10 @@ func TestWriterFromFile(t *testing.T) {
 			outsideLanding(r)
 			r.Journal[2].RefusedReason = "every layer merged, at another head"
 		}, 1, "commit " + sha("c1b0") + " on main (#105) is in a failure_posted journal row the bot did not confirm as its merge"},
+		{"merged-into-another-branch-kind", "day-pass", func(r *writerRecord) {
+			outsideLanding(r)
+			r.Journal[2].RefusedKind, r.Journal[2].RefusedReason = mergebot.RefusedAnotherBranch, "unconfirmed merge: #105 merged into release, not main"
+		}, 1, "commit " + sha("c1b0") + " on main (#105) is in a failure_posted journal row the bot did not confirm as its merge"},
 		{"refusal-words-without-kind", "day-pass", func(r *writerRecord) {
 			outsideLanding(r)
 			r.Journal[2].RefusedKind = mergebot.RefusedByGitHub
