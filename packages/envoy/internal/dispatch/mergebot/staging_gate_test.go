@@ -297,17 +297,23 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 	}
 }
 
+// A member that is not ready at the run's end leaves, and the others take the pass (#17621); the
+// window's next group leaves the member out while its design gate is closed, so the bot does not
+// stage it again. The run is in stage mode, where a pass ends at once and the members are staged
+// again: in land mode a GitHub-tested pass now stays in flight to land (#15158), and this rig has
+// no writer to land it.
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
 	r.step(t)
-	if got := r.first(t); got.Verdict != mergebot.StagingPassed || len(got.Members) != 4 || len(departures(t, r, got.ID)) != 1 || departures(t, r, got.ID)[2].reason != mergebot.LeftNotReady {
-		t.Fatalf("first staging = %+v, want the recorded four-member group passed with #2 alone gone not_ready", got)
+	if got := r.first(t); got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() || len(got.Members) != 4 || len(departures(t, r, got.ID)) != 1 || departures(t, r, got.ID)[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("first staging = %+v, want the recorded four-member group passed and ended with #2 alone gone not_ready; logs %s", got, r.logs.String())
 	}
 	recheckGroup(t, r)
 	r.step(t)
 	all := r.all(t)
 	if len(all) != 2 || slices.ContainsFunc(all[1].Members, func(m mergebot.Member) bool { return m.Number == 2 }) || all[1].Verdict != mergebot.StagingPassed {
-		t.Fatalf("stagings = %+v, want a second staging without #2 that passed", all)
+		t.Fatalf("stagings = %+v, want a second staging without #2 that passed; logs %s", all, r.logs.String())
 	}
 }
 

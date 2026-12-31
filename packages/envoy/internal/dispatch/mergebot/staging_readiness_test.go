@@ -93,10 +93,30 @@ func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 	}
 }
 
-func TestBuildWatchForgetsAStagingThatEndsWhileItsBuildRuns(t *testing.T) {
+// holdEveryMemberToTheBuildsEnd holds every member of the build staging in flight while its build
+// runs, then ends the build. Under #17621 (findings 22 and 24) readiness after the push is sent is
+// read at the run's end, so the staging and the watch of its run stay while the build runs; at the
+// build's end no member is left, and the staging ends not_ready.
+func holdEveryMemberToTheBuildsEnd(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, finish func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	for _, m := range r.first(t).Members {
+		notReadyInWindow(r, m.Number, mergebot.LeftOutHeld)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() {
+		t.Fatalf("held members ended the staging while its build runs: %+v; want it in flight to the run's end; logs %s", s, r.logs.String())
+	}
+	if tokens, _ := mergebot.BuildWatchForTest(t, tester); tokens == 0 {
+		t.Fatalf("control: the build watch stopped reading the run of a staging in flight; logs %s", r.logs.String())
+	}
+	finish(r.first(t), nil)
+	r.step(t)
+}
+
+func TestBuildWatchForgetsAStagingWhoseMembersAreHeldWhileItsBuildRuns(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	tester, _ := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
 	r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
 	r.step(t)
 	if s := r.first(t); s.Tester != mergebot.TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 {
@@ -105,12 +125,9 @@ func TestBuildWatchForgetsAStagingThatEndsWhileItsBuildRuns(t *testing.T) {
 	if tokens, _ := mergebot.BuildWatchForTest(t, tester); tokens == 0 {
 		t.Fatalf("control: the build watch reads no run token of the staging in flight; logs %s", r.logs.String())
 	}
-	r.group.Members = r.group.Members[1:]
-	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
-	r.recordGroup(t)
-	r.step(t)
+	holdEveryMemberToTheBuildsEnd(t, r, tester, finish)
 	if s := r.first(t); s.Verdict != mergebot.StagingNotReady || s.EndedAt.IsZero() {
-		t.Fatalf("the staging after its member was held = %+v; want it ended not_ready; logs %s", s, r.logs.String())
+		t.Fatalf("the staging after its members were held = %+v; want it ended not_ready; logs %s", s, r.logs.String())
 	}
 	tokens, wakes := mergebot.BuildWatchForTest(t, tester)
 	if tokens != 0 {
@@ -155,7 +172,7 @@ func TestBuildWatchForgetsAStagingWhoseJournalFailsAfterItEnds(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			journal := &failAfterEndJournal{Store: r.s, failStaging: failStaging}
-			tester, _ := mergebot.NewBuildLandingRigForTest(t, journal, nil, "//pkg:core_test")
+			tester, finish := mergebot.NewBuildLandingRigForTest(t, journal, nil, "//pkg:core_test")
 			r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
 			if failStaging {
 				r.b.Stagings = journal
@@ -167,12 +184,9 @@ func TestBuildWatchForgetsAStagingWhoseJournalFailsAfterItEnds(t *testing.T) {
 			if tokens, _ := mergebot.BuildWatchForTest(t, tester); tokens == 0 {
 				t.Fatalf("control: the build watch reads no run token of the staging in flight; logs %s", r.logs.String())
 			}
-			r.group.Members = r.group.Members[1:]
-			r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
-			r.recordGroup(t)
-			r.step(t)
+			holdEveryMemberToTheBuildsEnd(t, r, tester, finish)
 			if s := r.first(t); s.Verdict != mergebot.StagingNotReady || s.EndedAt.IsZero() {
-				t.Fatalf("the staging after its member was held = %+v; want it ended not_ready; logs %s", s, r.logs.String())
+				t.Fatalf("the staging after its members were held = %+v; want it ended not_ready; logs %s", s, r.logs.String())
 			}
 			if failStaging && !journal.stagingFailed.Load() {
 				t.Fatalf("control: no read of the ended staging failed; logs %s", r.logs.String())
