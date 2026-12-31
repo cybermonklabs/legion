@@ -32,9 +32,9 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // served schema is no longer the one the run was made under, the whole step runs again under the
 // served schema, as often as an install overtakes it, and the last run's result alone is kept.
 // Once ctx has ended, an overtaken run answers ctx's error in place of another run. A run under
-// the served schema that ends in an ordinary refusal keeps the loss checks and staged removals it
-// decided, which a write holds once it decides them, and drops its renamed asks with their carried
-// authors and its staged marks. Outside a joined write, or inside another step, it runs step once.
+// the served schema that ends in an ordinary refusal keeps the loss checks and the staged removals it
+// decided, which a write holds once it decides them, and drops its staged marks, its renamed asks and
+// their carried authors. Outside a joined write, or inside another step, it runs step once.
 func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, error) {
 	return underDocumentSchema(ctx, "", step)
 }
