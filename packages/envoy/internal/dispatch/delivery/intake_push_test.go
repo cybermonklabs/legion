@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -184,14 +185,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	for _, row := range []struct {
 		name, branch string
 		blocked      bool
-		readFails    string
+		comparison   string
+		oldBaseHeld  bool
+		queueRefused bool
 	}{
 		{name: "first_try", branch: "main"},
 		{name: "past_the_cap", branch: "main", blocked: true},
 		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
-		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", blocked: true, readFails: "comparison"},
-		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", blocked: true, readFails: "comparison not made"},
-		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", blocked: true, readFails: "queue"},
+		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", blocked: true, comparison: "refused"},
+		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", blocked: true, comparison: "gone", oldBaseHeld: true},
+		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", blocked: true, queueRefused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -278,36 +281,59 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
 				t.Fatal(err)
 			}
-			fake.mu.Lock()
-			fake.base = wantBase
-			switch row.readFails {
-			case "comparison":
-				fake.comparison = "refused"
-			case "comparison not made":
-				fake.comparison = "gone"
+			var heldAsked []string
+			if row.oldBaseHeld {
 				fake.app.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+					fake.mu.Lock()
+					heldAsked = append(heldAsked, req.PathValue("sha"))
+					fake.mu.Unlock()
 					fmt.Fprintln(w, req.PathValue("sha"))
 				})
-			case "queue":
-				fake.queueRefused = true
+			}
+			failing := row.comparison != "" || row.queueRefused
+			var atQueue string
+			fake.mu.Lock()
+			fake.base, fake.comparison, fake.queueRefused = wantBase, row.comparison, row.queueRefused
+			if failing {
+				fake.beforeQueue = sync.OnceFunc(func() {
+					var marked, owed int
+					err := pool.QueryRow(ctx, `select
+						(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'),
+						(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets')`).Scan(&marked, &owed)
+					fake.mu.Lock()
+					atQueue = fmt.Sprintf("force-push records = %d, owed base moves = %d, error %v", marked, owed, err)
+					fake.mu.Unlock()
+				})
 			}
 			fake.mu.Unlock()
-			if row.readFails != "" {
-				if err := r.Repair(ctx); err == nil {
-					t.Fatalf("the repair pass whose %s read GitHub fails: nil, want that read's failure", row.readFails)
+			if failing {
+				stage := "base moves"
+				if row.queueRefused {
+					stage = "queue"
 				}
-				if sha, marked, owed, _, kept, current := state(); sha != "base" || marked != 1 || owed != 0 || !kept || current {
-					t.Fatalf("after the repair pass whose %s read GitHub fails: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want the base unmoved, the parked force push's record, none owed, and #9's list kept but read again", row.readFails, sha, marked, owed, kept, current)
+				err := r.Repair(ctx)
+				if want := "merge window acme/widgets: " + stage + ": "; err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("the repair pass whose GitHub read fails: %v, want a failure naming %q", err, want)
 				}
 				fake.mu.Lock()
+				queued, held := atQueue, slices.Clone(heldAsked)
 				fake.comparison, fake.queueRefused = "", false
 				fake.mu.Unlock()
+				if want := "force-push records = 1, owed base moves = 0, error <nil>"; queued != want {
+					t.Fatalf("when the failing pass read the queue: %q; want %q: the owed force push is applied before the pass asks GitHub anything", queued, want)
+				}
+				if row.oldBaseHeld && !slices.Equal(held, []string{"base"}) {
+					t.Fatalf("GitHub was asked whether it holds %q, want [base]: the stored base", held)
+				}
+				if sha, marked, owed, _, kept, current := state(); sha != "base" || marked != 1 || owed != 0 || !kept || current {
+					t.Fatalf("after the repair pass whose GitHub read fails: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want the base unmoved, the parked force push's record, none owed, and #9's list kept but read again", sha, marked, owed, kept, current)
+				}
 			}
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the repair pass after the park: %v", err)
 			}
 			if sha, marked, owed, _, kept, current := state(); sha != wantBase || marked != 1 || owed != 0 || !kept || current {
-				t.Fatalf("after the first repair pass: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
+				t.Fatalf("after the repair pass whose GitHub reads succeed: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
 			}
 		})
 	}
@@ -385,5 +411,60 @@ func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) 
 					routed, sha, records, uncertain, row.wantRecords, row.wantUncertain)
 			}
 		})
+	}
+}
+
+// A force push the intake parks while a repair pass reads the queue is applied by that pass, though
+// the default branch did not move: the pass applies owed base moves again after its GitHub reads,
+// as well as before them. #9's list on release stops being current in that pass, and nothing is
+// owed after it.
+//
+// Fails where the pass applies owed base moves only before its GitHub reads: the release force
+// push stays owed, with no record, and #9's list stays current until the next pass.
+func TestARepairAppliesAForcePushParkedDuringItsRead(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "release")
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/widgets', 9, 'head-9', 'release', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (sha string, marked, owed int, current bool) {
+		t.Helper()
+		if err := r.pool.QueryRow(ctx, `
+			select base_sha,
+				(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
+				(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
+				exists (select from merge_window_current_file_lists where repo = 'acme/widgets' and number = 9)
+			from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &marked, &owed, &current); err != nil {
+			t.Fatal(err)
+		}
+		return sha, marked, owed, current
+	}
+	if _, marked, owed, current := state(); marked != 0 || owed != 0 || !current {
+		t.Fatalf("control: before the pass, release force-push records = %d, owed base moves = %d, #9's list current = %t; want none, none and current", marked, owed, current)
+	}
+	parked := false
+	fake.mu.Lock()
+	fake.pulls = append(fake.pulls, windowTestPull(9, "release"))
+	fake.beforeQueue = func() {
+		if parked {
+			return
+		}
+		parked = true
+		if _, err := in.parkWindowSource(ctx, windowSource{repo: "acme/widgets"}, windowRepairNotApplied,
+			&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}); err != nil {
+			t.Errorf("park the release force push while the queue is read: %v", err)
+		}
+	}
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if sha, marked, owed, current := state(); !parked || sha != "base" || marked != 1 || owed != 0 || current {
+		t.Fatalf("parked %t; base = %q, release force-push records = %d, owed base moves = %d, #9's list current = %t; want the push parked, the base unmoved, one record, none owed and #9's list read again",
+			parked, sha, marked, owed, current)
 	}
 }
