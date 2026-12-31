@@ -42,7 +42,7 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 	if route.Method == http.MethodGet {
 		next = s.readsWithItsListedProject(next)
 	}
-	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next))
+	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, s.removedBefore(route), next))
 	if apiaccess.HoldsEveryCaller(route) {
 		return held
 	}
@@ -66,6 +66,32 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 			return
 		}
 		held(w, r)
+	}
+}
+
+// removedBefore is nil for every route but the one keyed write that deletes the row of its own path. Its repeat finds no row
+// to be held to, so the gate asks whether this login removed the document under this key: nobody else learns that it's gone.
+func (s *server) removedBefore(route core.ApiRoute) func(*http.Request) (bool, error) {
+	if route.Method+" "+route.Pattern != "DELETE /api/v2/artifacts/{id}" {
+		return nil
+	}
+	return func(r *http.Request) (bool, error) {
+		key, present, err := core.RequestKeyHeader(r)
+		caller, human, admitted := core.AdmittedCallerOf(r)
+		if !present || err != nil || !admitted {
+			return false, nil
+		}
+		login := core.RequestKeyLogin(caller, human)
+		invocation, err := parseInvocation(r)
+		if err != nil {
+			return false, nil
+		}
+		storageKey, found, err := s.resolveInvocationKey(r.Context(), login, invocation, key.Logical)
+		if err != nil || !found {
+			return false, err
+		}
+		held, found, err := s.readHeldRequestKey(r.Context(), login, storageKey)
+		return found && !held.Expired && held.Method == r.Method && held.Path == r.URL.Path && (held.Succeeded() || held.Committed), err
 	}
 }
 

@@ -28,7 +28,9 @@ func SightHoldsNoRow(sight core.SightClassForAPI) bool {
 	return sight == core.SightOwnForAPI || sight == core.SightDeploymentForAPI
 }
 
-func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+// HoldToSightClass holds route to the sight class it declares. removed is nil but for the write that deletes the row of its
+// own path: it reports whether the caller's login has done that under the key that the request sends.
+func (s *Server) HoldToSightClass(route core.ApiRoute, removed func(*http.Request) (bool, error), next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
 	case core.SightOwnForAPI, core.SightDeploymentForAPI:
@@ -63,7 +65,15 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				next(w, r)
 				return
 			}
-			refusal, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			refusal, gone, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			if err == nil && refusal != nil && removed != nil {
+				// Asked for a hidden row too, so that the time an answer takes doesn't tell the two apart.
+				own, readErr := removed(r)
+				if err = readErr; err == nil && own && gone {
+					next(w, r)
+					return
+				}
+			}
 			if err == nil {
 				err = refusal
 			}
@@ -89,20 +99,21 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
-func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
+// SightRowRefusal is what a caller gets who may not read the row that path names. gone is whether there is no such row.
+func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal error, gone bool, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
 		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
 	}
 	if err != nil || found && sees {
-		return nil, err
+		return nil, false, err
 	}
 	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
 	refusal = core.Errorf(code, "%s", message)
 	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
-		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+		refusal, err = core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
 	}
-	return refusal, nil
+	return refusal, !found, err
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {

@@ -117,6 +117,11 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
+// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
+var stepsKeepingTheirAnswer = map[string]string{
+	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to the login that removed it",
+}
+
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	tour := witnessedTour(t)
@@ -169,7 +174,12 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 			if fresh != again || takesAProject {
 				refused[route.Pattern]++
-				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+				if reason, keeps := stepsKeepingTheirAnswer[step.NameMethod()]; keeps {
+					if !isKeptAnswer(again, step.Status) || again.Body.Len() != 0 || fresh.Code != http.StatusNotFound {
+						t.Errorf("the repeat answers %d %s, and a fresh write %d %s, want the kept answer without a word, and 404: %s",
+							again.Code, again.Body.String(), fresh.Code, fresh.Body.String(), reason)
+					}
+				} else if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
 					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 				}

@@ -62,6 +62,8 @@ Dispatch stores who sent the first request only with its answer, so after a lost
 
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
+A repeat of `DELETE /api/v2/artifacts/{id}` answers its `204` again to whoever removed the document, also after they lost its project.
+Everybody else gets `404` for it, as for a document that never was.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
