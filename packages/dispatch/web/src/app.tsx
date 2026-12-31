@@ -1248,7 +1248,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         ) : null}
         <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
-            <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
+            <GoingOnPage
+              barOpen={barOpen}
+              corner={statusCornerRef}
+              onOpen={() => setBarOpen(true)}
+            />
           </ErrorBoundary>
         </div>
         {inboxDrawer !== "unopened" ? (

@@ -2,6 +2,7 @@ import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
@@ -23,6 +24,7 @@ interface Page {
   readonly onOpen: Mock<() => void>;
   readonly reads: string[];
   readonly sent: { readonly method: string; readonly path: string; readonly body: unknown }[];
+  closeBar(): void;
   stop(): void;
 }
 
@@ -41,10 +43,12 @@ afterEach(() => {
 
 function showPage({
   barOpen = false,
+  corner,
   draws,
   run,
 }: {
   readonly barOpen?: boolean;
+  readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
   readonly run: ChangeRun;
 }): Page {
@@ -75,16 +79,23 @@ function showPage({
   });
   keepRun({ id: run.id, login: LOGIN, typed: run.words });
   const onOpen = jest.fn(() => {});
+  let setBar: ((shown: boolean) => void) | undefined;
+  function Host(): React.ReactNode {
+    const [shown, show] = useState(barOpen);
+    setBar = show;
+    return <GoingOnPage barOpen={shown} corner={corner} onOpen={onOpen} />;
+  }
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <Navigator />
         {draws === undefined ? null : <FirstPage item={draws} />}
-        <GoingOnPage barOpen={barOpen} onOpen={onOpen} />
+        <Host />
       </QueryClientProvider>
     </MemoryRouter>
   );
   return {
+    closeBar: () => act(() => setBar?.(false)),
     onOpen,
     reads,
     sent,
@@ -189,6 +200,23 @@ test("the open bar holds the run, so the page draws no chip of its own", async (
   expect(screen.queryByTestId("going-chip")).toBeNull();
 });
 
+test("a run whose end the open bar showed leaves no chip once the bar closes", async () => {
+  open = showPage({ barOpen: true, run: changeRun({ state: "done" }) });
+  await runRead(open);
+  open.closeBar();
+  await act(async () => {
+    await new Promise((settled) => setTimeout(settled, 200));
+  });
+  expect(screen.queryByTestId("going-chip")).toBeNull();
+});
+
+test("a run that still works when the bar closes shows its chip", async () => {
+  open = showPage({ barOpen: true, run: changeRun({}) });
+  await runRead(open);
+  open.closeBar();
+  expect(await chip()).toHaveAttribute("data-state", "working");
+});
+
 test("the open bar holds the plan, so the page draws no plan bar", async () => {
   open = showPage({ barOpen: true, draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
   await waitFor(() => screen.getByTestId("going-planned"));
@@ -289,4 +317,15 @@ test("a page that draws none of the plan leaves it to the chip, however the page
     expect(screen.queryByTestId("going-page-bar")).toBeNull();
   });
   expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
+});
+
+test("the chip stands in the page's status corner, at its foot on the right", async () => {
+  const corner = { current: document.body.appendChild(document.createElement("div")) };
+  corner.current.dataset.testid = "status-corner";
+  try {
+    open = showPage({ corner, run: changeRun({ state: "done" }) });
+    expect((await chip()).parentElement).toBe(corner.current);
+  } finally {
+    corner.current.remove();
+  }
 });
