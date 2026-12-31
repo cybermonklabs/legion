@@ -74,6 +74,7 @@ func (r *runner) findWriters(conversation string) {
 			line.Delivery, line.Actor, line.At = id, message.Actor, message.Went
 			r.mu.Lock()
 			r.remember(line)
+			r.readShellsIn(message.Turn)
 			r.mu.Unlock()
 		}
 	}
