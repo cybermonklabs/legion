@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -25,7 +24,7 @@ func (c *HTTPClient) EndTaskCheckoutMismatch(ctx context.Context, launch claim.T
 	if err != nil {
 		return report.Retirement{}, err
 	}
-	if err := json.Unmarshal(body, &retired); err != nil {
+	if err := c.decode(body, &retired); err != nil {
 		return report.Retirement{}, err
 	}
 	receipt := retired.Receipt

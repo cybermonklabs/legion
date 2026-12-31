@@ -166,17 +166,6 @@ func (c liveClaim) report(word string, attempt int) string {
 	return fmt.Sprintf(`{"phase":%q,"attempt":%d,"session":%q}`, word, attempt, c.session)
 }
 
-func (h *harness) writtenRecord(body string) dispatch.Handoff {
-	h.t.Helper()
-	for _, written := range h.handoffs.written {
-		if written.body == body {
-			return written.record
-		}
-	}
-	h.t.Fatalf("the daemon wrote no handoff record of %s; it wrote %+v", body, h.handoffs.written)
-	return dispatch.Handoff{}
-}
-
 func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, adjust ...func(*Options)) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -358,9 +347,6 @@ func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
 	}
 	assertIssuePhase(t, h, phase.Implementing)
 	assertNoStagedHandoff(t, h, key)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("handoff for an unimported claim wrote %+v, want no report", writes)
-	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("handoff for an unimported claim read GitHub endpoints %v", served)
 	}
@@ -386,9 +372,6 @@ func TestAPlanRatingDoesNotLetAnUnimportedClaimComplete(t *testing.T) {
 		t.Errorf("rated handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
 	}
 	assertIssuePhase(t, h, phase.Implementing)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("rated handoff for an unimported claim wrote %+v, want no report", writes)
-	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("rated handoff for an unimported claim read GitHub endpoints %v", served)
 	}
@@ -630,8 +613,8 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 			request := tc.request
 			request.GrantID, request.Summary = planner.grant(t), "planned"
 			refused(t, h.complete(request), http.StatusBadRequest, tc.code)
-			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 || len(h.handoffs.written) != 0 {
-				t.Fatalf("the refused completion left %d planner completions recorded and wrote %+v, want neither", got, h.handoffs.written)
+			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 {
+				t.Fatalf("the refused completion left %d planner completions recorded, want none", got)
 			}
 		})
 	}

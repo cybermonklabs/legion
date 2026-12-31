@@ -31,7 +31,7 @@ func TestAReadWhoseNewestRecordIsRemovedBeforeItsDeliveryCompletesOnItsReRead(t 
 	into.hold("gone")
 	r := startHeldRead(t, kv, heldReadSetup{
 		into:    into,
-		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0), kvwatch.WithNow(now.Now)},
+		options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(now.Now)},
 	})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
@@ -72,7 +72,7 @@ func TestAWatcherOfSomeKeysCompletesItsReadPastAnUnwatchedKeyStoredAfterItsWindo
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), into, kvwatch.WithKeys("a.*"),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	t.Cleanup(window.LetThrough)
 	w.Start()
@@ -105,7 +105,7 @@ func TestAReadTheConnectionDroppedUnderSendsNoStreamReadOnceItsRecordArrives(t *
 	_, kv := bucket(t, testnats.URL(t))
 	unread, failed := &atomic.Bool{}, &atomic.Int64{}
 	r := startHeldRead(t, kv, heldReadSetup{
-		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe()},
 		streams: unreadStreams{JetStream: kv.Streams(), unread: unread, failed: failed},
 	})
 	if r.w.Following() {
@@ -134,7 +134,7 @@ func TestAReplacedReadsScanEndIsNotToldToTheCache(t *testing.T) {
 	into := newSeen()
 	hooks := &scanEnds{seen: into}
 	replaced, newer := newHeldEnd(t), newHeldEnd(t)
-	w := kvwatch.New("test cache", scripted(kv, replaced.step()).handle(), hooks, kvwatch.WithStreamProbeInterval(0),
+	w := kvwatch.New("test cache", scripted(kv, replaced.step()).handle(), hooks, kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithScanIdleTimeout(time.Hour))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -199,7 +199,7 @@ func TestAReadsWaitPastItsScanIsMeasuredFromItsScansEnd(t *testing.T) {
 		return idleAfter(d, f)
 	}
 	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), newSeen(), kvwatch.WithNow(now.Now),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(armedAsTheClockMoves))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(armedAsTheClockMoves))
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Receive(t, "the read's watcher to receive its whole scan", held.scanned)

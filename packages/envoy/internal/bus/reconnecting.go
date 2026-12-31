@@ -179,11 +179,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		}
 		return watch
 	}
-	watch := read
-	if owner.watchRead != nil {
-		watch = func() connWatch { return owner.watchRead(read) }
-	}
-	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, watch, send)
+	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, owner.watchReadForTest(read), send)
 	if ctx.Err() != nil && err == ctx.Err() {
 		err = namedOn(ctx, j.conn, err)
 	}

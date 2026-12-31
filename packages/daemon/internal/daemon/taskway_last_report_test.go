@@ -88,7 +88,8 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 	m.Wait()
 
 	runs := newTaskwayRuns()
-	runs.sends(savedReports{launches: st, dispatch: board, log: quietLogger()})
+	runs.sends(savedReports{launches: st, dispatch: board, log: quietLogger(),
+		tellArchitect: func(context.Context, string, string, string) error { return nil }})
 	worker := runWorker(t, &roleDaemon{runs: runs, role: launch.Claim, open: make(chan struct{})})
 	answer := worker.save(savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 }))
 	worker.kill()
@@ -161,7 +162,7 @@ func (d *reportingDispatch) SubmitRunReportBody(_ context.Context, issue, run, _
 	}
 	d.events = append(d.events, fmt.Sprintf("report of launch %d: %s", sent.Launch, receipt.Status))
 	answer, err := json.Marshal(receipt)
-	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Echoed: true}, err
+	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Receipt: receipt, Echoed: true}, err
 }
 
 func (d *reportingDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {

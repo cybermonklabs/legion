@@ -37,7 +37,7 @@ type liveDispatch struct {
 	mu                sync.Mutex
 	issues            map[string]liveDispatchIssue
 	posted            []liveDispatchWrite
-	handoffs          map[string]map[string]any
+	handoffVersions   map[string]int
 	reportReceipts    map[string]report.Receipt
 	latestReports     map[string]string
 	reportKeys        map[string]report.Receipt
@@ -46,10 +46,11 @@ type liveDispatch struct {
 	plans             map[string]map[string]any
 	logs              map[string][]json.RawMessage
 	approvals         shownApprovals
-	unreadChecks      map[string]bool
 	events            map[string]map[int64]json.RawMessage
 	idReads           []liveDispatchIDRead
 	numbered          int64
+	filled            map[string]map[int64]liveFilledEvent
+	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
 	rankInputs        dispatch.RankReadSet
@@ -63,17 +64,15 @@ type liveDispatch struct {
 	listingArrived    chan struct{}
 	parkedListing     bool
 	fed               map[string]int64
+	keptLogs          map[string]bool
 	numberedHistory   bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
 	documents         string
-	closeWaits        map[string][]string
-	verifications     map[string]liveVerification
 	refusing, refused map[string]bool
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
-	results           map[string]dispatch.IssueResults
 	replyHolds        map[string]*liveStatusReplyHold
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
@@ -191,11 +190,6 @@ func (b *liveDispatch) selectedPlanOf(key string) (dispatch.WorkflowPlan, bool) 
 	return plan, kept
 }
 
-type liveVerification struct {
-	document string
-	checks   []dispatch.CheckBlock
-}
-
 type liveDispatchEvent struct {
 	seq int64
 	raw json.RawMessage
@@ -280,11 +274,10 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
+	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
-		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
-		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{},
+		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
@@ -371,55 +364,6 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	b.keepEvent(key, seq, "issue.updated", actor, payload)
 }
 
-func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.ResponseWriter) {
-	var write struct {
-		StepSession string `json:"step_session"`
-		Body        string `json:"body"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
-		b.t.Errorf("decode the handoff write of %s %s: %v", key, word, err)
-		http.Error(w, "bad body", http.StatusBadRequest)
-		return
-	}
-	idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader)
-	w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if kept, ok := b.handoffs[idempotencyKey]; ok {
-		if kept["body"] != write.Body {
-			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key "+idempotencyKey+" was used with another body")
-			return
-		}
-		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
-		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(kept); err != nil && !clientGone(req, err) {
-			b.t.Errorf("replay the handoff of %s %s: %v", key, word, err)
-		}
-		return
-	}
-	author := map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
-	record := b.keepHandoff(key, word, idempotencyKey, write.StepSession, write.Body, author)
-	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(record); err != nil && !clientGone(req, err) {
-		b.t.Errorf("answer the handoff of %s %s: %v", key, word, err)
-	}
-}
-
-func (b *liveDispatch) keepHandoff(key, word, idempotencyKey, session, body string, author map[string]any) map[string]any {
-	version := 1
-	for _, held := range b.handoffs {
-		if held["issue_key"] == key && held["phase"] == word {
-			version++
-		}
-	}
-	record := map[string]any{
-		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
-		"created_at": "2026-10-27T00:00:00Z", "author": author, "step_session": session, "body": body,
-	}
-	b.handoffs[idempotencyKey] = record
-	return record
-}
-
 func (b *liveDispatch) logEvents(key string, events ...json.RawMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -466,7 +410,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") {
+		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
 		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
@@ -483,10 +427,12 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveLog(key, req, w)
 		return
 	}
-	if b.approvals.serve(w, req) {
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("ids") {
+		b.readEvent(key, req, w)
 		return
 	}
-	if b.serveVerification(w, req) {
+	if b.approvals.serve(w, req) {
 		return
 	}
 	if b.serveRank(w, req) {
@@ -522,15 +468,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.showIssue(key, "NOT_FOUND", req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
-		b.showIssue(key, dispatch.IssueNotFound, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"document \"`+record.CloseWaitDocumentSlug+`\" not found by slug"}`)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/results":
-		b.serveResults(key, req, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
-		b.takeCloseWait(key, req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
@@ -571,12 +508,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.takeStatusWrite(key, req, w)
-	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/handoffs/"):
-		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&
-		b.verifies(documentOfArtifactPath(path)):
-		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
-		b.showVerificationVersion(documentOfArtifactPath(path), number, req, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
 		document := documentOfArtifactPath(path)
@@ -721,11 +652,9 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 		Launch: input.Launch, Session: input.Session, Status: report.Accepted, Facts: input.Facts}
 	role, _ := b.steps[run]["role"].(string)
 	if word := report.HandoffPhase(role); input.Body != "" && word != "" {
-		author := map[string]any{"kind": "session", "id": input.Session,
-			"act": map[string]any{"session": dispatch.DaemonSession(issue), "session_proven": true}}
-		handoff := b.keepHandoff(issue, word, key, input.Session, input.Body, author)
-		receipt.HandoffID, _ = handoff["id"].(string)
-		receipt.HandoffVersion, _ = handoff["version"].(int)
+		b.handoffVersions[issue+"/"+word]++
+		receipt.HandoffID = fmt.Sprintf("00000000-0000-4000-8000-%012d", ordinal)
+		receipt.HandoffVersion = b.handoffVersions[issue+"/"+word]
 	}
 	b.reportReceipts[receipt.ID] = receipt
 	b.latestReports[runPath] = receipt.ID
@@ -817,109 +746,14 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
-	body := b.issueBody(key)
-	body["children"] = []any{}
-	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
 	}
-}
-
-func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.ResponseWriter) {
-	var upload struct {
-		Name    string `json:"name"`
-		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&upload); err != nil || upload.Name != record.CloseWaitDocumentName {
-		b.t.Errorf("Dispatch upload of %s = %q (%v), want %s", key, upload.Name, err, record.CloseWaitDocumentName)
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	b.mu.Lock()
-	if b.closeWaits == nil {
-		b.closeWaits = map[string][]string{}
-	}
-	b.closeWaits[key] = append(b.closeWaits[key], upload.Content)
-	version := len(b.closeWaits[key])
-	b.mu.Unlock()
-	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"artifact": map[string]any{"slug": record.CloseWaitDocumentSlug, "name": record.CloseWaitDocumentName, "kind": "doc", "issue_key": key},
-		"version":  map[string]any{"number": version},
-	}); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the Dispatch upload of %s: %v", key, err)
-	}
-}
-
-func (b *liveDispatch) closeWaitsOf(key string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.closeWaits[key])
-}
-
-func (b *liveDispatch) verify(key, document string, checks ...dispatch.CheckBlock) {
-	b.showReviews(document, "[]")
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.verifications == nil {
-		b.verifications = map[string]liveVerification{}
-	}
-	b.verifications[key] = liveVerification{document: document, checks: append([]dispatch.CheckBlock{}, checks...)}
-}
-
-func (b *liveDispatch) serveResults(key string, req *http.Request, w http.ResponseWriter) {
-	b.mu.Lock()
-	unread := b.unreadChecks[key]
-	answer, shown := b.results[key]
-	if verification, verified := b.verifications[key]; verified {
-		answer = dispatch.IssueResults{Issue: key, VerificationArtifactID: verification.document, Checks: verification.checks}
-	} else if !shown {
-		answer = dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}
-	}
-	b.mu.Unlock()
-	if unread {
-		http.Error(w, "the Verification read is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the Dispatch results of %s: %v", key, err)
-	}
-}
-
-func (b *liveDispatch) verifies(document string) bool {
-	_, verified := b.checksOf(document)
-	return verified
-}
-
-func (b *liveDispatch) checksOf(document string) ([]dispatch.CheckBlock, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, verification := range b.verifications {
-		if verification.document == document {
-			return verification.checks, true
-		}
-	}
-	return nil, false
 }
 
 func documentOfArtifactPath(path string) string {
 	document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
 	return document
-}
-
-func (b *liveDispatch) showVerificationVersion(document string, number int, req *http.Request, w http.ResponseWriter) {
-	var markdown strings.Builder
-	blocks := []map[string]any{}
-	checks, _ := b.checksOf(document)
-	for _, check := range checks {
-		from := markdown.Len()
-		fmt.Fprintf(&markdown, "```check id=%s when=%s\n%s holds.\n```", check.BlockID, check.When, check.BlockID)
-		blocks = append(blocks, map[string]any{"id": check.BlockID, "type": "check", "from": from, "to": markdown.Len(),
-			"attributes": []map[string]string{{"name": "when", "value": check.When}}})
-		markdown.WriteString("\n\n")
-	}
-	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": blocks}); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the version %d of %s: %v", number, document, err)
-	}
 }
 
 func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {
@@ -1006,7 +840,11 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	b.issues[key] = issue
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
-	if !retained && !fed {
+	stored := fed || b.keptLogs[key]
+	if !stored {
+		b.unloggedLocked(key, issue.listedSeq, "the board's "+kind+" write")
+	}
+	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
 	body := payload()
@@ -1014,7 +852,7 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	if retained {
 		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
 	}
-	if fed {
+	if stored {
 		id := b.nextEventIDLocked()
 		raw, err := json.Marshal(map[string]any{
 			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
@@ -1026,6 +864,16 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 		b.putEvent(key, id, raw)
 	}
 	return kept
+}
+
+func (b *liveDispatch) unloggedLocked(key string, seq int64, write string) {
+	if b.unlogged == nil {
+		b.unlogged = map[string]map[int64]string{}
+	}
+	if b.unlogged[key] == nil {
+		b.unlogged[key] = map[int64]string{}
+	}
+	b.unlogged[key][seq] = write
 }
 
 func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
@@ -1319,6 +1167,15 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 			}
 		}
 	}
+	if filled := b.filled[key]; len(filled) != 0 {
+		seq := liveEventSeq(b.t, key, event)
+		if kept, ok := filled[seq]; ok {
+			b.t.Errorf("the board would store event %d of %s at sequence %d, where the idle rig's fake already gave the filled event %d: Dispatch numbers each event of an issue once", id, key, seq, kept.id)
+		}
+	}
+	if b.filledIDLocked(id) {
+		b.t.Errorf("the board would give event %d of %s the id of a filled event: Dispatch numbers each event once", id, key)
+	}
 	b.events[key][id] = event
 }
 
@@ -1357,6 +1214,31 @@ func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, i
 	}
 	b.putEvent(key, id, stored)
 	return stored, id
+}
+
+func (b *liveDispatch) standingReport(issue, run string) (report.Receipt, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receipt := b.reportReceipts[b.latestReports["/api/v2/issues/"+issue+"/runs/"+run]]
+	return receipt, receipt.ID != "" && (receipt.Status == report.Accepted || receipt.Status == report.Applied)
+}
+
+func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	id := b.nextEventIDLocked()
+	numbered := maps.Clone(build(issue.listedSeq))
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
+	}
+	b.putEvent(key, id, stored)
+	return issue.listedSeq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 func (b *liveDispatch) skipEventID() int64 {
@@ -1478,6 +1360,51 @@ func (b *liveDispatch) holdsEventID(id int64) bool {
 			return true
 		}
 	}
+	return b.filledIDLocked(id)
+}
+
+type liveFilledEvent struct {
+	id  int64
+	raw json.RawMessage
+}
+
+func (b *liveDispatch) fillLocked(key string, seq int64, build func(id int64) (json.RawMessage, error)) (json.RawMessage, error) {
+	if kept, ok := b.filled[key][seq]; ok {
+		return kept.raw, nil
+	}
+	if write, took := b.unlogged[key][seq]; took {
+		b.t.Errorf("the idle rig's fake would fill sequence %d of %s, which %s took without logging an event there: Dispatch answers that write's event at its sequence", seq, key, write)
+	}
+	id := b.nextEventIDLocked()
+	raw, err := build(id)
+	if err != nil {
+		return nil, err
+	}
+	if b.filled == nil {
+		b.filled = map[string]map[int64]liveFilledEvent{}
+	}
+	if b.filled[key] == nil {
+		b.filled[key] = map[int64]liveFilledEvent{}
+	}
+	b.filled[key][seq] = liveFilledEvent{id: id, raw: raw}
+	return raw, nil
+}
+
+func (b *liveDispatch) filledEventLocked(key string, id int64) (json.RawMessage, bool) {
+	for _, kept := range b.filled[key] {
+		if kept.id == id {
+			return kept.raw, true
+		}
+	}
+	return nil, false
+}
+
+func (b *liveDispatch) filledIDLocked(id int64) bool {
+	for key := range b.filled {
+		if _, ok := b.filledEventLocked(key, id); ok {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1491,6 +1418,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
 	stored, ok := b.events[key][id]
+	if !ok {
+		stored, ok = b.filledEventLocked(key, id)
+	}
 	b.mu.Unlock()
 	if !ok {
 		_, _ = io.WriteString(w, `[]`)
@@ -1540,6 +1470,12 @@ func (b *liveDispatch) feeds(key string) bool {
 	defer b.mu.Unlock()
 	_, fed := b.fed[key]
 	return fed
+}
+
+func (b *liveDispatch) keepLogOf(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keptLogs[key] = true
 }
 
 func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
