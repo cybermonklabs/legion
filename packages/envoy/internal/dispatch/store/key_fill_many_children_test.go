@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const manySource = "9d000000-0000-4000-8000-000000000001"
@@ -110,15 +111,44 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 	}
 }
 
-// Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
+// keyFillPages counts the rows that a transaction of the fill gives to statement, over all of its pages.
+type keyFillPages struct {
+	statement string
+	most, now int
+}
+
+func (p *keyFillPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(data.SQL, keyFillTransactionSetting):
+		p.now = 0
+	case data.SQL == p.statement:
+		page, _ := data.Args[2].([]string)
+		p.now += len(page)
+		p.most = max(p.most, p.now)
+	}
+	return ctx
+}
+
+func (*keyFillPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Each reply here takes at least an eighth of the limit, and the fill takes no page that would end after half of it, so three
+// replies fit into a transaction. The test counts what a transaction asks for and not whether it ran out of time: on a slow
+// machine a page that fits can run out too, and the fill repeats it.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	const share, fit = 8, 3
+	quoting := manyChildrenCases[1]
+	quoting.children = 40
+	classes := classesThatJudge(quoting.table, "slow_reply", "it waits and returns the row as it is")
+	follow, _, err := classes.followers(quoting.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := &keyFillPages{statement: follow.fill}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = pages })
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)
-	quoting := manyChildrenCases[1]
-	quoting.children = 40
 	quoting.store(t, database, true)
 	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
 	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
@@ -126,22 +156,12 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 			perform pg_sleep(%f);
 			return new;
 		end $$;
-		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/8))
-	classes := classesThatJudge("messages", "slow_reply", "it waits and returns the row as it is")
-	fills := quoting.fills()
-	ranOut := 0
-	fills[0].around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		done, err := batch()
-		if ReadSQLState(err).Is(keyFillRanOut...) {
-			ranOut++
-		}
-		return done, err
-	}
-	if err := database.fillKeys(t.Context(), discardLog, classes, fills); err != nil {
+		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/share))
+	if err := database.fillKeys(t.Context(), discardLog, classes, quoting.fills()); err != nil {
 		t.Fatal(err)
 	}
-	if ranOut != 0 {
-		t.Errorf("%d transactions ran out of time, want each page to fit", ranOut)
+	if pages.most == 0 || pages.most > fit {
+		t.Errorf("a transaction asks for %d replies, want one to %d", pages.most, fit)
 	}
 	requireRowSecurityExpectedKeys(t, database, quoting.tables)
 }

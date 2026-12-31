@@ -30,7 +30,13 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fresh = "if array_position(t.copied_project_keys, null) is null then\n" + fresh + "else\nselect * into k from (" + openKeys + ") expected;\nend if;\n"
 	}
 	var body strings.Builder
-	planCache := planSettings(table.GenericPlanStamp || table.plansOnce, table.searchesIndex)
+	planCache := ""
+	switch {
+	case table.onePlan:
+		planCache = onePlanSettings
+	case table.GenericPlanStamp:
+		planCache = " " + planOnceSetting
+	}
 	unfilled := l.unfilledRow(name, "old")
 	replaced, err := l.replacedColumns(name)
 	if err != nil {

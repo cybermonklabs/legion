@@ -44,61 +44,53 @@ func planForEachRow(t *testing.T, ctx context.Context, q pgx.Tx) {
 	}
 }
 
-// planReads is what a session read of each table and index, as PostgreSQL counts it within the transaction: the rows
-// that a scan returned, and the entries of an index that a search went through.
-type planReads map[string]int64
+// planReads is what a session read of each table and index within a transaction, as PostgreSQL counts it.
+type planReads map[string]planRead
+
+type planRead struct {
+	// rows are the rows that a scan returned and the entries of an index that a search went through.
+	rows int64
+	// whole is how often a table was read from end to end, or began to be.
+	whole int64
+}
 
 func readsOf(ctx context.Context, tx pgx.Tx) (planReads, error) {
-	rows, err := tx.Query(ctx, `select c.relname::text, pg_stat_get_xact_tuples_returned(c.oid)
-			+ case when c.relkind = 'i' then 0 else pg_stat_get_xact_tuples_fetched(c.oid) end
-		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'i')
-			and pg_stat_get_xact_tuples_returned(c.oid) + pg_stat_get_xact_tuples_fetched(c.oid) <> 0`)
+	rows, err := tx.Query(ctx, `select * from (select c.relname::text,
+			pg_stat_get_xact_tuples_returned(c.oid) + case when c.relkind = 'i' then 0 else pg_stat_get_xact_tuples_fetched(c.oid) end as rows,
+			case when c.relkind = 'i' then 0 else pg_stat_get_xact_numscans(c.oid) end as whole
+		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'i')) read where rows + whole <> 0`)
 	if err != nil {
 		return nil, err
 	}
 	reads := planReads{}
 	var name string
-	var count int64
-	_, err = pgx.ForEachRow(rows, []any{&name, &count}, func() error { reads[name] = count; return nil })
+	var read planRead
+	_, err = pgx.ForEachRow(rows, []any{&name, &read.rows, &read.whole}, func() error { reads[name] = read; return nil })
 	return reads, err
 }
 
 func (r planReads) since(before planReads) planReads {
 	grown := planReads{}
-	for name, count := range r {
-		if count != before[name] {
-			grown[name] = count - before[name]
+	for name, now := range r {
+		if was := before[name]; now != was {
+			grown[name] = planRead{rows: now.rows - was.rows, whole: now.whole - was.whole}
 		}
 	}
 	return grown
 }
 
-// wholeTables are the tables that a session read from end to end or began to, by the number of times.
-func wholeTables(ctx context.Context, tx pgx.Tx) (planReads, error) {
-	rows, err := tx.Query(ctx, `select c.relname::text, pg_stat_get_xact_numscans(c.oid) from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and pg_stat_get_xact_numscans(c.oid) <> 0`)
-	if err != nil {
-		return nil, err
-	}
-	scans := planReads{}
-	var name string
-	var count int64
-	_, err = pgx.ForEachRow(rows, []any{&name, &count}, func() error { scans[name] = count; return nil })
-	return scans, err
-}
-
 func (r planReads) total() (sum int64) {
-	for _, count := range r {
-		sum += count
+	for _, read := range r {
+		sum += read.rows
 	}
 	return sum
 }
 
 func (r planReads) beyond(own planReads) string {
-	names := slices.SortedFunc(maps.Keys(r), func(a, b string) int { return int((r[b] - own[b]) - (r[a] - own[a])) })
+	names := slices.SortedFunc(maps.Keys(r), func(a, b string) int { return int((r[b].rows - own[b].rows) - (r[a].rows - own[a].rows)) })
 	var most []string
 	for _, name := range names[:min(4, len(names))] {
-		most = append(most, fmt.Sprintf("%s %d, not %d", name, r[name], own[name]))
+		most = append(most, fmt.Sprintf("%s %d, not %d", name, r[name].rows, own[name].rows))
 	}
 	return strings.Join(most, "; ")
 }
@@ -136,7 +128,8 @@ type onePlanTable struct {
 	follows bool
 }
 
-func onePlanTables(t *testing.T, database *Store) []onePlanTable {
+// onePlanTables are every second table that has a stamp with onePlanSettings, from the first or the second on.
+func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 	t.Helper()
 	sources := map[string]map[string]string{}
 	for _, source := range onePlanSources() {
@@ -144,8 +137,8 @@ func onePlanTables(t *testing.T, database *Store) []onePlanTable {
 	}
 	fills := scheduledKeyFills(t)
 	var tables []onePlanTable
-	for _, name := range stampedTables() {
-		if !slices.Contains(searchIndexFunctions, name+"_row_security_stamp()") {
+	for place, name := range stampedTables() {
+		if place%2 != part || !slices.Contains(onePlanFunctions, name+"_row_security_stamp()") {
 			continue
 		}
 		table := onePlanTable{name: name, common: map[string]string{}}
@@ -315,7 +308,7 @@ func onePlanWrites(t *testing.T, database *Store, table onePlanTable) []onePlanW
 		t.Fatal(err)
 	}
 	for index, row := range slices.Compact(places) {
-		if write := onePlanFill(t, table, row, []string{"first", "last"}[index]); table.fill != "" && storesKeys(t, database, write) {
+		if write := onePlanFill(t, table, row, []string{"first", "last"}[index]); table.fill != "" {
 			writes = append(writes, write)
 		}
 		for _, change := range table.changes {
@@ -371,8 +364,6 @@ func keyChanges(t *testing.T, database *Store, table string, columns []string) [
 	return changes
 }
 
-// readsOfWrites runs each write in session, takes it back and answers what it read, and which tables it began to read from the
-// start. The write itself does that once with its own table. A write that the table refuses answers nil.
 var errOnePlanFilled = errors.New("the key fill does not change the row")
 
 // onePlanFill is a batch of the key fill for one row, under the settings of its transaction.
@@ -403,78 +394,37 @@ func onePlanFill(t *testing.T, table onePlanTable, row, place string) onePlanWri
 	}}
 }
 
-// storesKeys says whether the write of the key fill has a key to store in its row.
-func storesKeys(t *testing.T, database *Store, write onePlanWrite) bool {
-	t.Helper()
-	taken := errors.New("the write is taken back")
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if err := write.run(t.Context(), tx); err != nil {
-			return err
-		}
-		return taken
-	})
-	if !errors.Is(err, taken) && !errors.Is(err, errOnePlanFilled) {
-		t.Fatalf("%s: %v", write.name, err)
-	}
-	return errors.Is(err, taken)
-}
-
-func readsOfWrites(t *testing.T, session *pgx.Conn, table string, own bool, writes []onePlanWrite) (reads []planReads, whole map[string]bool) {
+// readsOfWrites runs each write in tx, takes it back and answers what it read. A write that the table refuses answers nil, and
+// so does a key fill that has no key to store in its row.
+func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
 	t.Helper()
 	ctx := testwait.Context(t)
-	reads, whole = make([]planReads, len(writes)), map[string]bool{}
-	tx, err := session.Begin(ctx)
+	taken := errors.New("the write is taken back")
+	reads := make([]planReads, len(writes))
+	before, err := readsOf(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	if own {
-		planForEachRow(t, ctx, tx)
-	}
-	taken := errors.New("the write is taken back")
 	for index, write := range writes {
-		before, err := readsOf(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		begun, err := wholeTables(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
+		written := pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
 			if err := write.run(ctx, try); err != nil {
 				return err
 			}
 			return taken
 		})
-		if !errors.Is(err, taken) {
-			if ReadSQLState(err).PgError() == nil {
-				t.Fatalf("%s: %v", write.name, err)
-			}
-			continue
-		}
 		after, err := readsOf(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reads[index] = after.since(before)
-		if write.fills {
-			continue
+		switch {
+		case errors.Is(written, taken):
+			reads[index] = after.since(before)
+		case !errors.Is(written, errOnePlanFilled) && ReadSQLState(written).PgError() == nil:
+			t.Fatalf("%s: %v", write.name, written)
 		}
-		scans, err := wholeTables(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for name, count := range scans.since(begun) {
-			if name == table {
-				count--
-			}
-			if count > 0 {
-				whole[name] = true
-			}
-		}
+		before = after
 	}
-	return reads, whole
+	return reads
 }
 
 func onePlanSession(t *testing.T, database *Store) *pgx.Conn {
@@ -491,62 +441,80 @@ func onePlanSession(t *testing.T, database *Store) *pgx.Conn {
 // holds one row at most.
 var readsWhole = map[string][]string{"agent_sessions": {"session_history_complete"}}
 
+// inOnePlanSession runs judge in a transaction of session, and takes it back.
+func inOnePlanSession(t *testing.T, session *pgx.Conn, judge func(pgx.Tx)) {
+	t.Helper()
+	tx, err := session.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	judge(tx)
+}
+
 func judgeOnePlan(t *testing.T, state string, database *Store, fixed *pgx.Conn, tables []onePlanTable) {
 	t.Helper()
-	owner := onePlanSession(t, database)
-	filled := false
-	for _, table := range tables {
-		writes := onePlanWrites(t, database, table)
-		filled = filled || slices.ContainsFunc(writes, func(write onePlanWrite) bool { return write.fills })
-		problems, whole := dearerWrites(t, state, table.name, owner, fixed, writes)
-		for _, problem := range problems {
-			t.Error(problem)
-		}
-		if !slices.Equal(whole, readsWhole[table.name]) {
-			t.Errorf("%s: the stamp of %s begins to read %v from the start, want %v", state, table.name, whole, readsWhole[table.name])
-		}
-	}
-	if !filled {
+	filled := 0
+	inOnePlanSession(t, fixed, func(fixed pgx.Tx) {
+		inOnePlanSession(t, onePlanSession(t, database), func(owner pgx.Tx) {
+			planForEachRow(t, testwait.Context(t), owner)
+			for _, table := range tables {
+				problems, whole, fills := dearerWrites(t, state, table.name, owner, fixed, onePlanWrites(t, database, table))
+				filled += fills
+				for _, problem := range problems {
+					t.Error(problem)
+				}
+				if !slices.Equal(whole, readsWhole[table.name]) {
+					t.Errorf("%s: the stamp of %s begins to read %v from the start, want %v", state, table.name, whole, readsWhole[table.name])
+				}
+			}
+		})
+	})
+	if filled == 0 {
 		t.Errorf("%s: no key fill changes a row", state)
 	}
 }
 
-// dearerWrites are the writes that read more with the one plan than the bound allows, and the tables that the one plan reads
-// from the start although the function searches the index: no index serves that statement.
-func dearerWrites(t *testing.T, state, table string, owner, fixed *pgx.Conn, writes []onePlanWrite) (problems, whole []string) {
+// dearerWrites are the writes that read more in fixed, with the one plan, than the bound allows over what they read in owner,
+// and the tables that the one plan reads from the start although the function searches the index: no index serves that statement.
+//
+// The writes of owner come last. Each write that is taken back leaves a dead row, which a later search can still meet.
+func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes []onePlanWrite) (problems, whole []string, filled int) {
 	t.Helper()
-	first, _ := readsOfWrites(t, owner, table, true, writes)
-	got, scanned := readsOfWrites(t, fixed, table, false, writes)
-	again, _ := readsOfWrites(t, owner, table, true, writes)
-	measured, filled, dearest, most := 0, 0, "", int64(0)
+	got := readsOfWrites(t, fixed, writes)
+	own := readsOfWrites(t, owner, writes)
+	begun := map[string]bool{}
+	measured, dearest, most := 0, "", int64(0)
 	for index, write := range writes {
-		if first[index] == nil || got[index] == nil || again[index] == nil {
+		if got[index] == nil || own[index] == nil {
 			continue
 		}
 		measured++
-		if writes[index].fills {
+		if write.fills {
 			filled++
 		}
-		own := first[index]
-		if again[index].total() > own.total() {
-			own = again[index]
+		for name, read := range got[index] {
+			// The write itself reads its own table from the start, and the key fill's statement any table.
+			if !write.fills && (read.whole > 1 || read.whole == 1 && name != table) {
+				begun[name] = true
+			}
 		}
-		sum := got[index].total()
-		if beyond := sum - own.total(); beyond > most || dearest == "" {
-			dearest, most = fmt.Sprintf("%s reads %d, not %d (%s)", write.name, sum, own.total(), got[index].beyond(own)), beyond
+		sum, bound := got[index].total(), own[index].total()
+		if beyond := sum - bound; beyond > most || dearest == "" {
+			dearest, most = fmt.Sprintf("%s reads %d, not %d (%s)", write.name, sum, bound, got[index].beyond(own[index])), beyond
 		}
-		if sum > 2*own.total() && sum > own.total()+onePlanSlack {
-			problems = append(problems, fmt.Sprintf("%s, %s: %s reads %d, a plan of its own %d (%s)", state, table, write.name, sum, own.total(), got[index].beyond(own)))
+		if sum > 2*bound && sum > bound+onePlanSlack {
+			problems = append(problems, fmt.Sprintf("%s, %s: %s reads %d, a plan of its own %d (%s)", state, table, write.name, sum, bound, got[index].beyond(own[index])))
 		}
 	}
-	whole = slices.Sorted(maps.Keys(scanned))
+	whole = slices.Sorted(maps.Keys(begun))
 	t.Logf("%s, %s: %d of %d writes measured, %d of them key fills; whole tables %v; most beyond: %s", state, table, measured, len(writes), filled, whole, dearest)
-	return problems, whole
+	return problems, whole, filled
 }
 
 // openOnePlanStore leaves each table no trigger but its stamp, so that whatever a write reads is read by the stamp and the
 // functions that it calls.
-func openOnePlanStore(t *testing.T) (*Store, []onePlanTable) {
+func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
 	database := openTestStore(t)
 	seedStampSources(t, database)
@@ -558,14 +526,22 @@ func openOnePlanStore(t *testing.T) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
-	return database, onePlanTables(t, database)
+	return database, onePlanTables(t, database, part)
 }
 
 func eachTable(rows int) func(string) int { return func(string) int { return rows } }
 
-func TestOnePlanForEveryRowReadsNoMoreThanARowsOwn(t *testing.T) {
+func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1(t *testing.T) {
+	judgeOnePlanOfAnalyzedTables(t, 0)
+}
+
+func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
+	judgeOnePlanOfAnalyzedTables(t, 1)
+}
+
+func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
-	database, tables := openOnePlanStore(t)
+	database, tables := openOnePlanStore(t, part)
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
 	changeRow(t, database, `analyze`)
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
@@ -593,36 +569,50 @@ func TestAKeyFunctionWhoseOnePlanReadsAWholeTableIsFound(t *testing.T) {
 			return err
 		}})
 	}
-	problems, _ := dearerWrites(t, "PLANTED", "one_plan_words", onePlanSession(t, database), onePlanSession(t, database), writes)
+	var problems []string
+	inOnePlanSession(t, onePlanSession(t, database), func(fixed pgx.Tx) {
+		inOnePlanSession(t, onePlanSession(t, database), func(owner pgx.Tx) {
+			planForEachRow(t, testwait.Context(t), owner)
+			problems, _, _ = dearerWrites(t, "PLANTED", "one_plan_words", owner, fixed, writes)
+		})
+	})
 	if len(problems) != 1 || !strings.Contains(problems[0], "rare reads 3000") {
 		t.Errorf("the count finds %q, want the rare word alone, for which one plan reads the 3000 rows of the table", problems)
 	}
 }
 
+func TestOnePlanMadeOnAFewAnalyzedRowsStaysGoodWhileTheTableGrowsPart1(t *testing.T) {
+	judgeOnePlanOfGrowingTables(t, "SMALL AND ANALYZED", true, 0)
+}
+
+func TestOnePlanMadeOnAFewAnalyzedRowsStaysGoodWhileTheTableGrowsPart2(t *testing.T) {
+	judgeOnePlanOfGrowingTables(t, "SMALL AND ANALYZED", true, 1)
+}
+
+func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart1(t *testing.T) {
+	judgeOnePlanOfGrowingTables(t, "NEVER ANALYZED", false, 0)
+}
+
+func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T) {
+	judgeOnePlanOfGrowingTables(t, "NEVER ANALYZED", false, 1)
+}
+
 // A connection keeps the one plan while its tables grow. PostgreSQL drops it when a table is analyzed, which autovacuum
 // does after 50 new rows and a tenth of the table.
-func TestOnePlanMadeOnASmallTableStaysGoodWhileItGrows(t *testing.T) {
+func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
-	const few, due = 4, 60
-	for _, state := range []struct {
-		name     string
-		analyzed bool
-	}{{"NEVER ANALYZED", false}, {"SMALL AND ANALYZED", true}} {
-		t.Run(state.name, func(t *testing.T) {
-			t.Parallel()
-			database, tables := openOnePlanStore(t)
-			growForOnePlan(t, database, tables, 0, eachTable(few))
-			if state.analyzed {
-				changeRow(t, database, `analyze`)
-			}
-			fixed := onePlanSession(t, database)
-			judgeOnePlan(t, state.name+", 4 ROWS", database, fixed, tables)
-			growForOnePlan(t, database, tables, few, eachTable(due))
-			judgeOnePlan(t, state.name+", 60 ROWS", database, fixed, tables)
-			growForOnePlan(t, database, tables, due, eachTable(onePlanRows))
-			judgeOnePlan(t, state.name+", 3000 ROWS", database, fixed, tables)
-			changeRow(t, database, `analyze`)
-			judgeOnePlan(t, state.name+", 3000 ROWS, ANALYZED", database, fixed, tables)
-		})
+	const few = 4
+	database, tables := openOnePlanStore(t, part)
+	growForOnePlan(t, database, tables, 0, eachTable(few))
+	if analyzed {
+		changeRow(t, database, `analyze`)
 	}
+	fixed := onePlanSession(t, database)
+	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
+		for _, table := range tables {
+			readsOfWrites(t, tx, onePlanWrites(t, database, table))
+		}
+	})
+	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	judgeOnePlan(t, state, database, fixed, tables)
 }

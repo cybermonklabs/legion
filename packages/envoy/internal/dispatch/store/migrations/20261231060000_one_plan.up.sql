@@ -3,6 +3,9 @@
 -- PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
 -- when the table has grown, so these functions search the index from the start (enable_seqscan).
 -- The functions that pass keys on are not here: they write, and the triggers of others would run with these settings.
+-- The stamps of going_plan_rows and search_text_versions_spec are not here either. Each looks up a whole key, and another
+-- index serves only a part of it. While that part has about one row both cost the same, so the one plan can take that index
+-- and keep it when the part has many rows.
 -- This changes settings of functions. It changes no function's text and no trigger, and it locks no table.
 alter function public.agent_sessions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
 alter function public.answer_agreements_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;

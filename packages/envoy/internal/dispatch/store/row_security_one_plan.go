@@ -11,14 +11,16 @@ const (
 	searchIndexSetting = "set enable_seqscan = off"
 )
 
-// searchIndexFunctions are the functions that give a row its keys. 20261231060000_one_plan has each search an index where there is one.
+// onePlanSettings has a function plan each statement once in a connection. PL/pgSQL plans it anew at each of its first five
+// runs otherwise, which costs a save more than the statements themselves.
 //
-// PostgreSQL keeps one plan of a statement for a connection from its sixth run on, or from the first (planOnceFunctions), until
-// a table is analyzed. Made on a table of a few rows that plan would read the whole table, also when the table has grown.
-//
-// Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
-// fire, and a trigger of others would keep a plan made under it.
-var searchIndexFunctions = []string{
+// PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
+// when the table has grown, so the function also searches an index where there is one.
+const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
+
+// firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
+// later function stands in onePlanFunctions and not here.
+var firstOnePlanFunctions = []string{
 	"agent_sessions_row_security_stamp()",
 	"answer_agreements_row_security_stamp()",
 	"artifact_deletions_row_security_stamp()",
@@ -147,9 +149,12 @@ var searchIndexFunctions = []string{
 	"write_suggestions_row_security_stamp()",
 }
 
-// planOnceFunctions plan each statement once in a connection. PL/pgSQL plans it anew at each of its first five runs otherwise,
-// which costs a save more than the statements themselves.
-var planOnceFunctions = searchIndexFunctions
+// onePlanFunctions are all functions with onePlanSettings: those of 20261231060000_one_plan, and each later one, which names them
+// in its own text.
+//
+// Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
+// fire, and a trigger of others would keep a plan made under it.
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -163,35 +168,23 @@ const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give 
 -- PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
 -- when the table has grown, so these functions search the index from the start (enable_seqscan).
 -- The functions that pass keys on are not here: they write, and the triggers of others would run with these settings.
+-- The stamps of going_plan_rows and search_text_versions_spec are not here either. Each looks up a whole key, and another
+-- index serves only a part of it. While that part has about one row both cost the same, so the one plan can take that index
+-- and keep it when the part has many rows.
 -- This changes settings of functions. It changes no function's text and no trigger, and it locks no table.
 `
 
 const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
 `
 
-func planSettings(once, searches bool) string {
-	var settings string
-	if once {
-		settings += " " + planOnceSetting
-	}
-	if searches {
-		settings += " " + searchIndexSetting
-	}
-	return settings
-}
-
 func markOnePlan(classes RowSecurityList, marked bool) {
-	mark := func(functions []string, set func(*RowSecurityTable)) {
-		for _, function := range functions {
-			if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
-				table := classes[name]
-				set(&table)
-				classes[name] = table
-			}
+	for _, function := range onePlanFunctions {
+		if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
+			table := classes[name]
+			table.onePlan = marked
+			classes[name] = table
 		}
 	}
-	mark(planOnceFunctions, func(table *RowSecurityTable) { table.plansOnce = marked })
-	mark(searchIndexFunctions, func(table *RowSecurityTable) { table.searchesIndex = marked })
 }
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
@@ -201,27 +194,22 @@ func beforeOnePlan(source RowSecurityList) RowSecurityList {
 	return classes
 }
 
-func onePlanSettingsOf(function string) string {
-	return planSettings(slices.Contains(planOnceFunctions, function), slices.Contains(searchIndexFunctions, function))
-}
-
 func RowSecurityOnePlanSQL() (string, error) {
-	return onePlanHead + onePlanStatements(onePlanSettingsOf), nil
+	return onePlanHead + onePlanStatements(func(string) string { return onePlanSettings }), nil
 }
 
 func RowSecurityOnePlanDownSQL() (string, error) {
 	return onePlanDownHead + onePlanStatements(func(function string) string {
-		var settings string
-		if slices.Contains(planOnceFunctions, function) && !slices.Contains(plannedOnceBefore, function) {
-			settings += " reset plan_cache_mode"
+		if slices.Contains(plannedOnceBefore, function) {
+			return " reset enable_seqscan"
 		}
-		return settings + " reset enable_seqscan"
+		return " reset plan_cache_mode reset enable_seqscan"
 	}), nil
 }
 
 func onePlanStatements(change func(function string) string) string {
 	var sql strings.Builder
-	for _, function := range searchIndexFunctions {
+	for _, function := range firstOnePlanFunctions {
 		statement := "alter function public." + function + change(function) + ";\n"
 		if slices.Contains(droppedWhileServing, function) {
 			statement = "do $$ begin\n  if to_regprocedure('public." + function + "') is not null then\n    " + statement + "  end if;\nend $$;\n"

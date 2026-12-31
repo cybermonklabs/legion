@@ -79,8 +79,8 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	for _, function := range searchIndexFunctions {
-		statements = append(statements, "alter function public."+function+onePlanSettingsOf(function))
+	for _, function := range onePlanFunctions {
+		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return statements
 }

@@ -31,9 +31,8 @@ func TestASessionTieOlderThanItsSessionTakesTheSessionsProject(t *testing.T) {
 
 const looserIndex = "another index serves only a part of a key that it looks up, and one plan can take that one"
 
-// plannedForEachRow are the key functions that searchIndexFunctions leaves out, by the reason why. A new key function gets the
-// settings or a reason here.
-var plannedForEachRow = map[string][]string{
+// withoutOnePlan are the key functions that onePlanFunctions leaves out, by the reason why.
+var withoutOnePlan = map[string][]string{
 	looserIndex: {
 		"going_plan_rows_row_security_stamp()",
 		"search_text_versions_spec_row_security_stamp()",
@@ -44,7 +43,6 @@ var plannedForEachRow = map[string][]string{
 		"artifacts_row_security_propagate()",
 		"asks_row_security_propagate()",
 		"check_results_row_security_propagate()",
-		"comments_row_security_propagate()",
 		"components_row_security_propagate()",
 		"definitions_row_security_propagate()",
 		"events_row_security_propagate()",
@@ -59,9 +57,13 @@ var plannedForEachRow = map[string][]string{
 		"request_key_steps_row_security_propagate()",
 		"search_text_versions_row_security_propagate()",
 	},
+	"it writes too, and has had the first setting alone since its first file, because a measurement required it": {
+		"comments_row_security_propagate()",
+	},
 }
 
-// comparedColumn finds the column of p that an index can serve in a condition. A cast of the column keeps an index out.
+// comparedColumn finds the column of p that an index can serve in a condition. A cast of the column keeps an index out, so a
+// key that is looked up with a cast is not judged, also where another index gives the order that the statement asks for.
 var comparedColumn = regexp.MustCompile(`^\(?p\.(\w+) = | = p\.(\w+)\)?$`)
 
 const looserIndexesOf = `with held as (
@@ -107,8 +109,8 @@ func TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes(t *testing.T) {
 		}
 	}
 	slices.Sort(found)
-	if found = slices.Compact(found); !slices.Equal(found, plannedForEachRow[looserIndex]) {
-		t.Errorf("a looser index serves a part of a key that %v look up, want those that plannedForEachRow names for it: %v", found, plannedForEachRow[looserIndex])
+	if found = slices.Compact(found); !slices.Equal(found, withoutOnePlan[looserIndex]) {
+		t.Errorf("a looser index serves a part of a key that %v look up, want those that withoutOnePlan names for it: %v", found, withoutOnePlan[looserIndex])
 	}
 }
 
@@ -136,7 +138,7 @@ func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	}
 }
 
-// replacedBeforeOnePlan are the files that replace a function of searchIndexFunctions without its settings, and that every
+// replacedBeforeOnePlan are the files that replace a function of onePlanFunctions without its settings, and that every
 // database runs before 20261231060000_one_plan gives them.
 var replacedBeforeOnePlan = []string{
 	"20261229080205_content_writer_keys.up.sql",
@@ -157,7 +159,7 @@ var functionHead = regexp.MustCompile(`(?is)create (?:or replace )?function (?:p
 func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
 	t.Parallel()
 	ours := map[string]bool{}
-	for _, function := range searchIndexFunctions {
+	for _, function := range onePlanFunctions {
 		name, _, _ := strings.Cut(function, "(")
 		ours[name] = true
 	}
@@ -199,7 +201,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	var want []string
-	for reason, functions := range plannedForEachRow {
+	for reason, functions := range withoutOnePlan {
 		if reason == "" {
 			t.Errorf("%v have no reason", functions)
 		}
@@ -215,14 +217,22 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 			and 'enable_seqscan=off' = any(p.proconfig)
 			and p.prosrc ~* '\m(insert\s+into|delete\s+from|merge\s+into|update\s+(only\s+)?[a-z_.]+(\s+[a-z_]+)?\s+set)\M'`)
 	}
-	if got := without(database.Pool); !slices.Equal(got, want) {
-		t.Errorf("the key functions without the settings are %v, want those with a reason in plannedForEachRow: %v", got, want)
+	got := without(database.Pool)
+	for _, function := range got {
+		if !slices.Contains(want, function) {
+			t.Errorf("%s lacks a setting of `%s`: give it both in a migration and add it to onePlanFunctions, or add it to withoutOnePlan with the reason", function, strings.TrimSpace(onePlanSettings))
+		}
+	}
+	for _, function := range want {
+		if !slices.Contains(got, function) {
+			t.Errorf("%s has both settings or is gone: take it out of withoutOnePlan", function)
+		}
 	}
 	if got := writing(database.Pool); len(got) != 0 {
 		t.Errorf("%v write under settings that the triggers of others would inherit", got)
 	}
 
-	for _, function := range searchIndexFunctions {
+	for _, function := range onePlanFunctions {
 		name, stamp := strings.CutSuffix(function, "_row_security_stamp()")
 		if !stamp {
 			continue
@@ -231,7 +241,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(rendered, onePlanSettingsOf(function)+" as $$") {
+		if !strings.Contains(rendered, onePlanSettings+" as $$") {
 			t.Errorf("the generator renders %s without its settings, so a migration that replaces it would lose them", function)
 		}
 	}
