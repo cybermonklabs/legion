@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1072,6 +1073,22 @@ func WrongLastSequenceAtZero(err error) bool {
 }
 
 const wrongLastSequenceZero = "wrong last sequence: 0"
+
+func wrongLastSequence(err error) (named uint64) {
+	var description string
+	var legacy *nats.APIError
+	var current *jetstream.APIError
+	switch {
+	case errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence:
+		description = legacy.Description
+	case errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence:
+		description = current.Description
+	}
+	if sequence, ok := strings.CutPrefix(description, "wrong last sequence: "); ok {
+		named, _ = strconv.ParseUint(sequence, 10, 64)
+	}
+	return named
+}
 
 // ExpectedEmptyRefusal is err for a write that expected stream's subject empty, with the refusal
 // WrongLastSequenceAtZero reads answered as ErrUnreadableSubject: never IsCASConflict, so no writer
