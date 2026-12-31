@@ -247,4 +247,41 @@ func TestTheRunnerHoldsEachLockOfADaemonUntilItCommits(t *testing.T) {
 			t.Fatal("the refused run kept its way back's drop of runner_waits")
 		}
 	})
+
+	t.Run("a daemon of a project the run holds that names its hold while the ways back run", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
+		finish := runWaitingOnTheGate(t, st)
+		// The run holds LEGION's locks, so this session can only name itself; the census still reads
+		// LEGION, so the refusal comes from the second read of the daemons alone.
+		sideSession(t, st, "legion LEGION boot 2 pid 7 host test")
+		result, out := finish()
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "started while the ways back ran") || !strings.Contains(out, "legion LEGION boot 2") {
+			t.Fatalf("with a hold session of LEGION named during the run the runner exited %d, want 3 and a refusal of the daemon that started", result.Code)
+		}
+		if !slices.Equal(rowsAsText(t, st, `select count(*)::text from runner_waits`), []string{"1"}) {
+			t.Fatal("the refused run kept its way back's drop of runner_waits")
+		}
+	})
+}
+
+func TestTheRunnerRefusesACommitThatPostgreSQLRefuses(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "deferred", "runner_deferred", 1,
+		"create table runner_deferred_parent (id int primary key);",
+		"create table runner_deferred_child (id int references runner_deferred_parent deferrable initially deferred);",
+		"insert into runner_deferred_child values (1);"))
+	before := databaseState(t, st)
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+	if result.Code != waysback.ExitRefused || !strings.Contains(out, "the commit refused") || !strings.Contains(out, "23503") {
+		t.Fatalf("with a deferred foreign key that the commit refuses the runner exited %d, want 3 and a refusal of the commit with SQLSTATE 23503", result.Code)
+	}
+	if !strings.Contains(out, "changed nothing") {
+		t.Error("the output does not say that the refused commit changed nothing")
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("a refused commit kept a change of the run: extra %q; missing %q", extra, missing)
+	}
 }
