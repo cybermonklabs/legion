@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import {
   AGENT_STREAM_LIMITS,
@@ -45,6 +46,8 @@ import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
+
+const FIRST_READ_WAIT_MS = 1_000
 
 export const LIVE_VIEW_READ_FAILED = "the live view could not read this session's "
 
@@ -116,6 +119,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     : (link.sessionId() ?? options.transcript?.sessionId)
   options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
+  let firstRead: PromiseWithResolvers<void> | undefined
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
     !options.followsSessionId &&
@@ -299,6 +303,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
+        if (firstRead !== undefined) {
+          await Promise.race([
+            firstRead.promise,
+            delay(FIRST_READ_WAIT_MS, undefined, { ref: false }),
+          ])
+        }
+        if (!current()) return
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
         if (applied && current()) {
@@ -361,6 +372,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const read = journalRead
     transcript = undefined
     journalRead = undefined
+    firstRead?.resolve()
+    firstRead = undefined
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -386,7 +399,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
-    let firstRead: (() => void) | undefined
+    const rowsRead = Promise.withResolvers<void>()
+    let releaseFirstRead: (() => void) | undefined
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
         if (current()) placement.backfill(rows, through)
@@ -394,7 +408,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       caughtUp: () => {
         if (!current()) return
         work.historyRead()
-        firstRead?.()
+        releaseFirstRead?.()
+        rowsRead.resolve()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -441,7 +456,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
-    if (owner !== undefined) firstRead = hold.holdFirstRead()
+    if (owner === undefined) return
+    firstRead = rowsRead
+    releaseFirstRead = hold.holdFirstRead()
   }
 
   function stateChangedSources(subject: string): void {

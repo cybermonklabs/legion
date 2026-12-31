@@ -16,12 +16,13 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { settled, span, until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { waitForTranscript } from "../src/legion-claim"
 import {
   CLEARED,
   historyRequest,
@@ -562,18 +563,30 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   }
 })
 
-test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", async () => {
+async function expectTaskChanges(early: boolean): Promise<void> {
   const configDir = await claudeConfig(claudeRows())
+  const rowsMayBeRead = Promise.withResolvers<void>()
+  if (!early) rowsMayBeRead.resolve()
   const live = running(undefined, SESSION, {
     now: () => BEFORE_ROWS,
-    transcript: { configDir, sessionId: SESSION },
+    transcript: {
+      configDir,
+      discover: async (...args) => {
+        await rowsMayBeRead.promise
+        return waitForTranscript(...args)
+      },
+      sessionId: SESSION,
+    },
   })
   try {
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.tasks")
-    const answer = (await until("the replay", () =>
-      live.answered("_INBOX.tasks"),
-    )) as AgentStreamReplay
+    const answered = until("the replay", () => live.answered("_INBOX.tasks"))
+    if (early) {
+      await Promise.race([answered, span(250, "an answer that waits for no row of the transcript")])
+      rowsMayBeRead.resolve()
+    }
+    const answer = (await answered) as AgentStreamReplay
     const changes = answer.frames.flatMap((frame) =>
       frame.kind === "tool-result" &&
       (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
@@ -608,7 +621,13 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
     live.runner.stop()
     live.mod.close()
   }
-})
+}
+
+test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", () =>
+  expectTaskChanges(false))
+
+test("a viewer who attaches before the plugin has read the transcript's rows gets each task result with its change to the list", () =>
+  expectTaskChanges(true))
 
 const CODEX_SESSION = "codex-work"
 
