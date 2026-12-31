@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,18 +81,16 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 		t.Fatalf("the campaign ended with %v, want the crash at its first run's create; it printed:\n%s", err, &tc.out)
 	}
 	st := tc.stateNow()
-	deadline := time.Duration(st.Config.JobDeadline)
-	var run string
+	deadlines := map[string]time.Duration{campaignRolePrepare: 85 * time.Hour, campaignRoleShape: time.Duration(st.Config.JobDeadline)}
+	names := map[string]string{}
 	roles := map[string]bool{}
 	for name, j := range tc.cluster.jobs {
 		after, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
 		if err != nil {
 			continue
 		}
-		roles[j.role] = true
-		if j.role == campaignRoleShape {
-			run = name
-		}
+		roles[j.role], names[j.role] = true, name
+		deadline := cmp.Or(deadlines[j.role], time.Duration(st.Config.JobDeadline))
 		if !j.createdAt.Add(deadline).After(after) {
 			t.Errorf("the %s Job %s, made at %s, takes the deadline %s, which ends before its instance's --delete-after %s", j.role, name, j.createdAt, deadline, after)
 		}
@@ -104,24 +103,27 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$LOADTEST_CLUSTER_LOADGEN\" \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	after, err := time.Parse(time.RFC3339, argAfter(tc.cluster.jobs[run].args, "--delete-after"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	announcement := "end-run: deletes what is left of " + run + "'s run at " + stampUTC(after.Add(20*time.Minute))
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\ncase \" $* \" in\n*jsonpath*) echo 1 ;;\n*' logs '*) printf '%s\\n' "+strconv.Quote(announcement)+" ;;\n*' --ignore-not-found '*) exit 0 ;;\n*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1 ;;\nesac\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	cfg := st.Config
 	cfg.ClusterSh = script
-	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args, tc.cluster.jobs[run].logRun); err != nil {
-		t.Fatal(err)
-	}
-	if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {
-		t.Errorf("cluster.sh run-job was given %q (%v), want the deadline %s as --active-deadline-seconds", given, err, deadline)
-	} else if !strings.HasPrefix(string(given), cfg.HarnessLoadgen+"\n") {
-		t.Errorf("cluster.sh run-job was given the loadgen %q, want the campaign's %q, which filters the samples that a Job carries", given, cfg.HarnessLoadgen)
+	for role, deadline := range deadlines {
+		run := names[role]
+		after, err := time.Parse(time.RFC3339, argAfter(tc.cluster.jobs[run].args, "--delete-after"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		announcement := "end-run: deletes what is left of " + run + "'s run at " + stampUTC(after.Add(20*time.Minute))
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\ncase \" $* \" in\n*jsonpath*) echo 1 ;;\n*' logs '*) printf '%s\\n' "+strconv.Quote(announcement)+" ;;\n*' --ignore-not-found '*) exit 0 ;;\n*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1 ;;\nesac\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args, tc.cluster.jobs[run].logRun); err != nil {
+			t.Fatal(err)
+		}
+		if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {
+			t.Errorf("for the %s, cluster.sh run-job was given %q (%v), want the deadline %s as --active-deadline-seconds", role, given, err, deadline)
+		} else if !strings.HasPrefix(string(given), cfg.HarnessLoadgen+"\n") {
+			t.Errorf("for the %s, cluster.sh run-job was given the loadgen %q, want the campaign's %q, which filters the samples that a Job carries", role, given, cfg.HarnessLoadgen)
+		}
 	}
 	short := newTestCampaign(t, nil)
 	short.start = append(short.start, "-job-deadline", (campaignDeleteAfter - time.Hour).String())
@@ -161,7 +163,7 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		want string
 	}{
 		{[]string{"-run-life", "3h", "-job-deadline", "36h"}, "the run life 3h0m0s"},
-		{[]string{"-copy-life", "36h"}, "-copy-life 36h0m0s"},
+		{[]string{"-copy-life", "85h"}, "-copy-life 85h0m0s"},
 		{[]string{"-run-life", "20h", "-copy-life", "11h", "-job-deadline", "19h"}, "-job-deadline 19h0m0s"},
 	} {
 		tc := newTestCampaign(t, nil)
