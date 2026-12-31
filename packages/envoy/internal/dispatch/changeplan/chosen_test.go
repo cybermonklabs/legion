@@ -397,3 +397,18 @@ func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
 		t.Errorf("the writer was asked for %v; want the free query key q alone, with its description", input.Members)
 	}
 }
+
+func TestEveryRowOfAChosenWriteIsPlanned(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry), "")
+	source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
+	source.scores = map[string]float64{"edit:direct": 0}
+	source.titles = `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`
+	want := []string{
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"The board shows columns."},"body":"Rewords two sentences.","suggestion":{"replace_with":"The board shows its columns."}}`,
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Rewords two sentences.","suggestion":{"replace_with":"Quick to read."}}`,
+	}
+	if _, got := plannedListed(t, source, Request{Words: "suggest rewording both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want a row for each place of the suggestion: %s", got, want)
+	}
+}
