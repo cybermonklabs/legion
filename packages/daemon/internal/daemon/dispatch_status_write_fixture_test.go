@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,39 +46,6 @@ func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	issue.listedSeq = seq
 	b.issues[key] = issue
 	b.retainedWrites[key] = true
-}
-
-func (b *liveDispatch) showResults(answer dispatch.IssueResults) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.results[answer.Issue] = answer
-}
-
-func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Request) bool {
-	rest, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/")
-	if req.Method != http.MethodGet || !ok {
-		return false
-	}
-	artifact, route, _ := strings.Cut(rest, "/")
-	b.mu.Lock()
-	shown := false
-	for _, answer := range b.results {
-		shown = shown || answer.VerificationArtifactID != "" && answer.VerificationArtifactID == artifact
-	}
-	b.mu.Unlock()
-	if !shown {
-		return false
-	}
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case route == "reviews":
-		_, _ = io.WriteString(w, `[{"version":1,"state":"approved","actor":{"kind":"user","id":"operator"},"reason":null,"created_at":"2026-10-27T00:00:00Z"}]`)
-	case route == "versions/1" && req.URL.Query().Get("blocks") == "true":
-		_, _ = io.WriteString(w, `{"markdown":"","number":1,"blocks":[]}`)
-	default:
-		return false
-	}
-	return true
 }
 
 func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEvent {
