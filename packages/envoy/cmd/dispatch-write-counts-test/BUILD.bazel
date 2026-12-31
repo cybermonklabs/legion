@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-write-counts-test",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testpg/testdb",

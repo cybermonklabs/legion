@@ -211,7 +211,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
@@ -336,7 +336,9 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	shortTokens                 *tally
 	sessions                    *refusedSessions
+	unread                      *tally
 	hub                         *hubClock
 }
 
@@ -419,7 +421,10 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	default:
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now())
+	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
+	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < 2*time.Minute {
+		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
+	}
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -436,6 +441,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}
+	}
+	if decision.UnreadAuthority != nil {
+		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
 	}
 }
 
@@ -485,8 +493,9 @@ const unreadEndLife = time.Minute
 // rounded up to a whole second, and never more than userLife. A request that names no time is
 // given the service's time of the receipt, less a reserve, and is refused where the reserve
 // takes all that is left. A login admitted while nobody could read whether its pod or account has
-// ended lasts unreadEndLife at most.
-func loginEnd(issued, received time.Time, decision Decision) (time.Time, bool) {
+// ended lasts unreadEndLife at most. draw takes a part of what is left then, and is nil for a login
+// that gets all of it.
+func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
 	left := min(userLife, decision.Expires.Sub(received))
 	if issued.IsZero() {
 		if left <= unnamedTimeReserve {
@@ -497,6 +506,9 @@ func loginEnd(issued, received time.Time, decision Decision) (time.Time, bool) {
 	if decision.EndUnread {
 		left = min(left, unreadEndLife)
 	}
+	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+		left = shortest + time.Duration(draw()*float64(left-shortest))
+	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 }
 
@@ -504,7 +516,7 @@ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgran
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, decision Decision, refused *Refusal, now time.Time) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, decision Decision, refused *Refusal, now time.Time, draw func() float64) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -518,7 +530,10 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if !decision.Expires.After(now.Round(0)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
-	expires, live := loginEnd(req.IssuedAt, req.Received, decision)
+	if !decision.Drawn {
+		draw = nil
+	}
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision, draw)
 	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
