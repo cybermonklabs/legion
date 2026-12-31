@@ -113,7 +113,9 @@ type Readiness struct {
 //     head passed, or stopped at its limit while ci is optional under main's rules (LeftOutCheckNotPassed
 //     with ci in Check otherwise; LeftOutFactOwnCI where the fact is unread). OwnCIReader's
 //     GitHub implementation passes over completed draft runs with only skipped jobs.
-//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design readiness, its issue must be ready: work
+//     started with any required first approval for an issue whose work runs as tasks, an open
+//     design gate for any other issue (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is
