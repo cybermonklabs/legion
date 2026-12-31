@@ -1,3 +1,4 @@
+import type { AnswerCache } from "./answer-cache";
 import type { Route } from "./http";
 import type { Migration, ReadModel, RefreshStep } from "./model";
 import type {
@@ -31,6 +32,9 @@ export type SurfaceDependencies = {
   sources: Sources;
   store: StoreReader;
   dispatchOrigin?: string;
+  /** The answers that the service's read processes share (`openAnswerCache`); without it, each
+   * request computes its answer. */
+  answers?: AnswerCache;
 };
 /** A main route gets no read model, sources or store: a read on the main event loop delays every
  * request. It reads in a surface child process instead. */
@@ -47,6 +51,9 @@ export type MainRouteDependencies = {
 };
 export type SurfaceProcess = {
   name: string;
+  /** The service starts this process once its read workers run and starts it again when it
+   * stops, instead of a main route starting it for a job. */
+  background?: true;
   run(deps: SurfaceDependencies, channel: SurfaceChannel): Promise<void>;
 };
 export type SurfaceModule = {

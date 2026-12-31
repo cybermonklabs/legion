@@ -45,6 +45,10 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
       if (!found) throw new Error(`No Activity surface process is named ${name}.`);
       return found;
     },
+    /** The surface processes that the service keeps running (`SurfaceProcess.background`). */
+    backgroundProcesses() {
+      return [...processes.values()].filter(({ background }) => background === true);
+    },
     openWriter(path: string, revision?: string) {
       const model = openModel(path, migrations);
       return {

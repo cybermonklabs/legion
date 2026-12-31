@@ -7,13 +7,22 @@ import {
 } from "../../../shared/experiment-api";
 import { experimentId, labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs, utcNanos } from "../../../shared/experiment-window";
+import type { AnswerCache } from "../../answer-cache";
 import { quartersOf } from "../../compare/method";
 import { type ItemNumbers, type ReadItem, readComparison } from "../../compare/read";
 import { defineV2Route } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ProblemCode, ProblemError } from "../../problem";
 import type { StoreReader } from "../../sources/store";
-import { type ExactWindow, enumList, exactWindow, listPage, text } from "../../v2-query";
+import {
+  type DecodedQuery,
+  type ExactWindow,
+  enumList,
+  exactWindow,
+  listPage,
+  text,
+} from "../../v2-query";
+import { answerComparison, comparisonPath } from "./comparison-answers";
 import { type ItemFacts, itemAnswer, itemNumbers, windowText } from "./v2-item";
 import {
   type ItemSelection,
@@ -22,6 +31,7 @@ import {
   readItemFromExperimentReader,
   readPeriodItems,
 } from "./v2-reader";
+import type { ToolProof } from "./v2-tool-cuts";
 
 type ExperimentComparison = z.output<typeof experimentComparisonSchema>;
 
@@ -93,14 +103,16 @@ function windowOfMs(from: number, to: number): ExactWindow {
  * the 10 windows of a comparison read 2 session populations, not 10. A whole window also carries
  * the issue contributions that a verdict needs, which the item read takes in its own read. The
  * store checks each selection's saved tool time once, over its whole window, before the read
- * (`proveItemTools`), and that check serves the periods too. The comparison asks for a whole
- * window and its periods together, so each period waits on its whole window's read, which is
- * kept before the check starts.
+ * (`proveItemTools`), and that check serves the periods too; `proved` hears each check, for an
+ * answer cache that must see what the store verified. The comparison asks for a whole window and
+ * its periods together, so each period waits on its whole window's read, which is kept before the
+ * check starts.
  */
 export function comparisonReader(
   model: ReadModel,
   store: StoreReader,
-  signal: AbortSignal
+  signal: AbortSignal,
+  proved?: (proof: ToolProof | null) => void
 ): ReadItem {
   const answers = new Map<string, Promise<ItemNumbers>>();
   const key = (ref: string, from: number, to: number) => `${ref} ${from} ${to}`;
@@ -139,6 +151,7 @@ export function comparisonReader(
         window: windowOfMs(from, to),
       };
       const tools = await proveItemTools(model, store, selection, signal);
+      proved?.(tools);
       return readPeriodItems(
         model,
         selection,
@@ -184,13 +197,38 @@ function comparedExperiment(key: string, value: string) {
   return { project, id };
 }
 
+export const comparisonQuery = {
+  experiment: text({
+    required: true,
+    description: "The baseline: <KEY>/experiment:<id> for a project's label, or an ID.",
+  }),
+  window: exactWindow("", `in whole milliseconds, because ${wholeMsReason}`),
+  compare_experiment: text({
+    description: "The compared experiment, in the same form; the baseline's when absent.",
+  }),
+  compared: exactWindow("compare_", `in whole milliseconds, because ${wholeMsReason}`),
+  change_at: text({
+    description: `An RFC 3339 time in whole milliseconds, because ${wholeMsReason}: the baseline ends at or before it, the compared starts at or after it.`,
+  }),
+};
+export type ComparisonQuery = DecodedQuery<typeof comparisonQuery>;
+
 /**
  * The v2 experiment routes. Each item route and the comparison read the store before the read
  * model: the store must verify the saved tool time a read shows (`proveItemTools`), so they read
  * on the store's lane (`readsStore`). Their read of the read model then holds the worker's event
  * loop, for seconds at the real size, so each takes a store-lane worker alone (`holdsWorker`).
+ * With `answers`, the comparison serves and keeps whole answers (`answerComparison`).
  */
-export function routes({ model, store }: { model: ReadModel; store: StoreReader }) {
+export function routes({
+  model,
+  store,
+  answers,
+}: {
+  model: ReadModel;
+  store: StoreReader;
+  answers?: AnswerCache;
+}) {
   return [
     defineV2Route({
       path: "/api/v2/projects/{key}/activity/experiments",
@@ -249,23 +287,10 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
       },
     }),
     defineV2Route({
-      path: "/api/v2/activity/experiment-comparison",
+      path: comparisonPath,
       summary:
         "Compare two selections of experiments and windows, before and after a change or side by side (T3's method).",
-      query: {
-        experiment: text({
-          required: true,
-          description: "The baseline: <KEY>/experiment:<id> for a project's label, or an ID.",
-        }),
-        window: exactWindow("", `in whole milliseconds, because ${wholeMsReason}`),
-        compare_experiment: text({
-          description: "The compared experiment, in the same form; the baseline's when absent.",
-        }),
-        compared: exactWindow("compare_", `in whole milliseconds, because ${wholeMsReason}`),
-        change_at: text({
-          description: `An RFC 3339 time in whole milliseconds, because ${wholeMsReason}: the baseline ends at or before it, the compared starts at or after it.`,
-        }),
-      },
+      query: comparisonQuery,
       // The comparison reads no project path key: a malformed experiment value is INVALID_QUERY.
       problems: ["PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentComparisonSchema,
@@ -314,25 +339,31 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
           experiment.project === null
             ? experiment.id
             : experimentLabelKey(experiment.project, `experiment:${experiment.id}`);
-        try {
-          // The comparison gives a minimum only for the measures the design names, and the answer
-          // schema reads the map as it comes; the route's own schema check is the one that holds.
-          const answer = (await readComparison(comparisonReader(model, store, signal), {
-            baseline: { ref: value(baseline), from: query.window.from, to: query.window.to },
-            compared: {
-              ref: value(compared),
-              from: query.compared.from,
-              to: query.compared.to,
-            },
-            changeAt: changeAtMs,
-          })) as unknown;
-          return answer as ExperimentComparison;
-        } catch (error) {
-          // The one check of the request's own rules lives in the comparison (`checkRequest`), so
-          // its words are the refusal.
-          if (error instanceof RangeError) throw new ProblemError("INVALID_QUERY", error.message);
-          throw error;
-        }
+        const compute = async (proved?: (proof: ToolProof | null) => void) => {
+          try {
+            // The comparison gives a minimum only for the measures the design names, and the
+            // answer schema reads the map as it comes; the route's own schema check is the one
+            // that holds.
+            const answer = (await readComparison(comparisonReader(model, store, signal, proved), {
+              baseline: { ref: value(baseline), from: query.window.from, to: query.window.to },
+              compared: {
+                ref: value(compared),
+                from: query.compared.from,
+                to: query.compared.to,
+              },
+              changeAt: changeAtMs,
+            })) as unknown;
+            return answer as ExperimentComparison;
+          } catch (error) {
+            // The one check of the request's own rules lives in the comparison (`checkRequest`),
+            // so its words are the refusal.
+            if (error instanceof RangeError) throw new ProblemError("INVALID_QUERY", error.message);
+            throw error;
+          }
+        };
+        return answers === undefined
+          ? compute()
+          : answerComparison({ model, store, answers }, query, signal, compute);
       },
     }),
   ];

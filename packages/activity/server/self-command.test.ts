@@ -65,8 +65,17 @@ processRow(
       expect((await service.get("/api/probe/ask?question=where")).status).toBe(200);
       const modes = () => command.mock.calls.map(([, ...args]) => args.join(" "));
       await until("the writer to start", () => modes().includes("--refresh"));
+      await until("the warm process to start", () =>
+        modes().includes("--surface experiment-answers")
+      );
       expect(new Set(modes())).toEqual(
-        new Set(["--read model", "--read store", "--refresh", "--surface probe"])
+        new Set([
+          "--read model",
+          "--read store",
+          "--refresh",
+          "--surface probe",
+          "--surface experiment-answers",
+        ])
       );
     } finally {
       command.mockRestore();

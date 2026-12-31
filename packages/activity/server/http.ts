@@ -114,6 +114,28 @@ export type Sent<T> = T extends number
     ? { [K in keyof T]: Sent<T[K]> }
     : T;
 
+/**
+ * A v2 handler's answer as the bytes that the runner sent for an earlier request of the same
+ * answer, after the route's schema check: the runner sends them as they are. Kept bytes, not a
+ * value: an exact number is written as its decimal text (`withExact`), which a value read back
+ * from JSON would write as a double's.
+ */
+export class KeptBody {
+  constructor(readonly body: string) {}
+}
+
+/**
+ * A v2 handler's new answer that a later request may reuse: once the answer passes the route's
+ * schema check within the request's deadline, the runner gives `keep` the exact bytes it sends.
+ * An answer that fails the check, or comes after the deadline, is never given.
+ */
+export class Keepable<T> {
+  constructor(
+    readonly answer: Sent<T>,
+    readonly keep: (body: string) => void
+  ) {}
+}
+
 const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
   value !== null &&
@@ -175,7 +197,9 @@ type V2Route<
    * reads that would share that worker would otherwise wait for it, and stop with it when the pool
    * kills it at the deadline. */
   holdsWorker?: true;
-  handle(context: V2RouteContext<Q, P>): Sent<T> | Promise<Sent<T>>;
+  handle(
+    context: V2RouteContext<Q, P>
+  ): Sent<T> | KeptBody | Keepable<T> | Promise<Sent<T> | KeptBody | Keepable<T>>;
 };
 
 export type Route<T = unknown> = LegacyRoute<T> | V2Route<T>;
@@ -610,10 +634,12 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
                 selection: legacySelection(prepared.route, url),
                 params,
               });
-        const value = await Promise.race([handled, cancelled]);
+        const handledValue = await Promise.race([handled, cancelled]);
         const deadline = requestDeadlines.get(signal);
         if (deadline && performance.now() >= deadline.at) deadline.controller.abort();
         signal.throwIfAborted();
+        if (handledValue instanceof KeptBody) return { status: 200, body: handledValue.body };
+        const value = handledValue instanceof Keepable ? handledValue.answer : handledValue;
         const read = asRead(value);
         const parsed = route.schema.safeParse(read);
         if (!parsed.success) {
@@ -626,8 +652,9 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
             ? problemResult("INTERNAL", invalidResponseText)
             : errorResult(500, "invalid_response", invalidResponseText);
         }
-        const body = read === value ? parsed.data : withExact(parsed.data, value);
-        return { status: 200, body: JSON.stringify(body) };
+        const body = JSON.stringify(read === value ? parsed.data : withExact(parsed.data, value));
+        if (handledValue instanceof Keepable) handledValue.keep(body);
+        return { status: 200, body };
       } catch (cause) {
         if (signal.aborted) return abortedResult(signal);
         return "query" in prepared

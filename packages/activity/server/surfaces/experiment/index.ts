@@ -1,5 +1,6 @@
 import type { StoreReader } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
+import type { SurfaceDependencies, SurfaceProcess } from "../../surface-modules";
+import { warmComparisons } from "./comparison-warm";
 import { gradeMigrations, gradesRefresh } from "./grades";
 import { experimentIssueTimeMigrations, experimentIssueTimeRefresh } from "./issue-time";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
@@ -37,6 +38,24 @@ export function refresh(store: StoreReader) {
   ];
 }
 
-export function routes({ model, store }: Pick<SurfaceDependencies, "model" | "store">) {
-  return [...v2Routes({ model, store })] as const;
+export function routes({
+  model,
+  store,
+  answers,
+}: Pick<SurfaceDependencies, "model" | "store" | "answers">) {
+  return [...v2Routes({ model, store, answers })] as const;
 }
+
+/**
+ * The comparison's warm process: it recomputes the comparisons clients asked for at each new
+ * commit stamp of the read model, so a repeat request answers from the answer cache.
+ */
+export const surfaceProcess: SurfaceProcess = {
+  name: "experiment-answers",
+  background: true,
+  async run({ model, store, answers }) {
+    if (answers === undefined)
+      throw new Error("The comparison warm process needs the answer cache.");
+    await warmComparisons({ model, store, answers }, new AbortController().signal);
+  },
+};

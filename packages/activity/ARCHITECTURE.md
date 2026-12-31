@@ -58,6 +58,15 @@ Each read worker holds a read-only connection and reads the last committed gener
 Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
 The main process's visibility lookup has zero busy timeout.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
+The Experiment comparison keeps its answers in the answers file `<ACTIVITY_DB_PATH>.answers`, a SQLite file that every read worker and the warm process share: the read pool kills a worker at the deadline and gives each comparison a worker of its own, so an answer kept in one worker's memory would rarely serve a repeat request.
+The service deletes the file at each start, and each row holds the revision (`ACTIVITY_REVISION`) and row layout that wrote it; a process reads only rows of its own.
+A row's key is the request, each field of the route's query declaration and `ACTIVITY_EXPERIMENT_PROJECT`, and the read model's commit stamp (`commitStamp` in `server/model/commit-stamp.ts`): the generation ID and `generation.commit_stamp`.
+Each writer transaction that changes what a read shows within a generation (a history part, a refusal, a visibility hold, the timeline indexes) adds 1 to the stamp in that same transaction (`stampCommit`), so a reader sees a change and its stamp together, and no answer is served across a hold or a history part.
+A 200 answer is kept, as the bytes the runner sent, when the stamp did not move while it was computed and each selection's store check of saved tool time succeeded or had nothing to check; a refusal, a 503 and an answer whose store check failed are never kept.
+Before it serves a kept answer, the route asks the store again about each selection's saved tool cuts: when the store verifies other hosts, a privacy fence changed and every kept answer is dropped; when the check fails, the route computes the answer.
+The file keeps at most 32 answers and 32 MiB, the least recently used leave first, and the first answer kept at a new stamp removes those of older stamps.
+A failure of the file never fails a request: the route then computes its answer.
+The warm process (`--surface experiment-answers`) recomputes, one at a time and with each of its threads at the lowest CPU priority (nice 19), the 16 most recently asked comparisons of the last 24 hours that have no answer at the current stamp, each with a limit of 5 minutes instead of the request deadline, so a comparison that answered 503 cold answers from the file on its next request; it tries a comparison that it cannot keep once for each stamp.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
@@ -395,9 +404,12 @@ A session's inspector starts reading the first transcript page when it opens, an
    The child and the main process exchange structured-clone messages over the channel.
    Killing the child also stops a running SQLite statement and hangs up its store requests.
    The service stops and reaps its children on shutdown, including a child whose launch is still in progress.
+   With `background: true`, no route requests it: the service starts it once the read workers serve, starts it again when it stops, after 1 s and doubling to at most 30 s while it keeps stopping within a minute of its start, and kills it on shutdown.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
+The `deps` of a surface's routes and of its surface process hold the service's answer cache (`answers`).
+A writer path that commits rows outside a publication or a history part calls `stampCommit(db)` in the transaction of its change, so that no kept answer outlives the change.
 
 ## Requests
 
