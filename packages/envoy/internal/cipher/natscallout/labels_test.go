@@ -182,7 +182,7 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	var entries []config.NATSService
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
