@@ -318,15 +318,13 @@ func (w questionWork) answered(ctx context.Context, read heldRead, answer agentw
 		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
 	case refusal != nil:
 		return w.ended(ctx, read, refusal)
-	case answer.Cut:
-		return w.unread(ctx, read, agentwire.CallAnswer{Status: answer.Status, Cut: true}, "its answer is too large to read")
 	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
 		return w.unread(ctx, read, answer, "Dispatch could not answer it now")
 	}
 	read.answer = answer
 	if w.holding {
 		w.held = append(w.held, read)
-		return question.Read{Status: answer.Status, Body: answer.Body}, nil
+		return question.Read{Status: answer.Status, Body: answer.Body, Cut: answer.Cut}, nil
 	}
 	return w.savedRead(ctx, read)
 }
@@ -481,7 +479,7 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 	if refusal := refusalOf(err); refusal != nil {
 		return question.Read{}, refusal
 	}
-	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
+	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body, Cut: read.answer.Cut}, nil
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
