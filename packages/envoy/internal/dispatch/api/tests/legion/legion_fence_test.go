@@ -2744,6 +2744,7 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 				if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_invocations`); rows != 1 {
 					t.Errorf("the refused close left %d invocations, want the one its claim bound before the raise", rows)
 				}
+				delete(before, "request_invocations")
 				delete(after, "request_invocations")
 			}
 			apitest.AssertUnchanged(t, "the refused close", before, after)
