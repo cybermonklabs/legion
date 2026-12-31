@@ -218,30 +218,35 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	}
 }
 
-// The launcher says that it dropped the message before the end of the turn, after it, or only when it is asked.
-func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
-	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
-		for _, dropped := range []string{"before", "after", "asked"} {
-			if reason == legionacp.StopReasonFailed && dropped == "asked" {
-				continue // The launcher itself looks on after an error of the model.
+// The launcher says that it dropped the message after the end of the turn, or only during the next one, or
+// nothing at all. No request may come before the next turn: the launcher would refuse it, and no count of
+// turns shows that.
+func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
+	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
+		for _, dropped := range []string{"after the turn", "during the next turn", "never"} {
+			if reason == legionacp.StopReasonFailed && dropped == "never" {
+				continue // Without a new try left, the launcher says it.
 			}
 			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
 				h := startHub(t)
-				h.unsure = dropped != "before"
+				h.unsure = dropped != "after the turn"
 				r := join(t, h)
 				r.put("m1")
 				h.waitFor("m1")
 				h.end(reason)
-				if dropped == "after" {
-					h.mu.Lock()
-					h.dropLocked("m1")
-					h.mu.Unlock()
-				}
-				testwait.Span(t, 500*time.Millisecond, "the message would start the next turn at once, and nothing says that it does not")
+				testwait.Span(t, 500*time.Millisecond, "a request would come at once, and nothing says that none does")
 				h.waitFor()
+				h.wantCalls("m1", legionacp.MethodSteering, acp.AgentMethodSessionPrompt)
 				require.Equal(t, 1, h.turns)
-				h.begin()
+				h.mu.Lock()
+				h.beginLocked("")
+				if dropped == "during the next turn" {
+					h.dropLocked("m1")
+				}
+				h.mu.Unlock()
 				h.waitFor("m1")
+				r.catchUp(h)
+				h.wantCalls("m1", legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodSteering)
 				h.save()
 				r.wantSettled("m1")
 			})

@@ -406,20 +406,21 @@ func (h *hub) retry(message string) {
 
 // endLocked ends the turn. After a stop, or an error of the model without a new try, what waits is nowhere.
 func (h *hub) endLocked(reason acp.StopReason) {
+	var nowhere []string
 	switch reason {
 	case acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted:
-		for _, message := range h.waiting {
-			h.held[message] = true
-			h.lostLocked(message)
-			if !h.unsure {
-				h.dropLocked(message)
-			}
-		}
-		h.waiting = nil
+		nowhere, h.waiting = h.waiting, nil
 	default:
 		clear(h.held)
 	}
 	h.completeLocked(reason)
+	for _, message := range nowhere {
+		h.held[message] = true
+		h.lostLocked(message)
+		if !h.unsure {
+			h.dropLocked(message)
+		}
+	}
 }
 
 func (h *hub) completeLocked(reason acp.StopReason) {

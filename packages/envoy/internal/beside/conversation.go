@@ -50,8 +50,8 @@ type Message struct {
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
 // Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It
-// says so in its answer. A message that it took goes to it again only after a new join, after "dropped", or
-// in the turn after a stop: the launcher itself repeats what the model did not read.
+// says so in its answer. A message that it took goes to it again only after a new join, and in the next turn
+// after "dropped" or after a stop: the launcher itself repeats what the model did not read.
 type Conversation struct {
 	dial func(context.Context) (io.ReadWriteCloser, error)
 	log  *slog.Logger
@@ -61,6 +61,7 @@ type Conversation struct {
 	open    []*entry
 	current *handler
 	at      moment
+	runs    bool // a turn runs, as far as this connection said
 	session string
 	sources json.RawMessage
 	ended   bool
@@ -322,8 +323,8 @@ func (c *Conversation) starts(e *entry, at moment) bool {
 }
 
 // answered notes what the launcher said to a message that was sent at that moment. When a turn began or
-// ended since, a refusal is of before, and the message is offered again. So it is when the launcher took
-// the message and a stop came since.
+// ended since, a refusal is of before, and the message is offered again. When the launcher took the message
+// and a stop came since, nobody knows what became of it.
 func (c *Conversation) answered(ctx context.Context, e *entry, err error, at moment) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
@@ -335,13 +336,15 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	switch {
 	case err == nil && e.state == sending && c.at.stops == at.stops:
 		e.state = sent
-	case err == nil && e.state != sending:
+	case err == nil && e.state == sending:
+		c.forATurn(e)
+	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 		// The next join sends it again.
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
 	case now && (errors.Is(err, acpclient.ErrHeld) || errors.Is(err, acpclient.ErrIdle) && e.Quiet):
 		e.state = held
-	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrHeld), errors.Is(err, acpclient.ErrBusy):
+	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrHeld), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
 		c.change()
 	default:
@@ -349,6 +352,15 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 		c.log.Warn("the launcher refused a message; it is sent again", "message", e.ID, "error", err)
 		c.change()
 	}
+}
+
+// forATurn offers the message in the turn that runs, or else in the next one. The caller holds c.mu.
+func (c *Conversation) forATurn(e *entry) {
+	e.state = held
+	if c.runs {
+		e.state = toSend
+	}
+	c.change()
 }
 
 func (e *entry) wait() time.Duration {
@@ -442,10 +454,11 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			e.state = toSend
+			h.c.forATurn(e)
 		}
 	case legionacp.UpdateTurnStarted:
 		h.c.at.turns++
+		h.c.runs = true
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
@@ -456,6 +469,7 @@ func (h *handler) Update(u acpclient.Update) {
 		}
 	case legionacp.UpdateTurnComplete:
 		h.c.at.turns++
+		h.c.runs = false
 		stop := holdsBack(line.Update.StopReason)
 		if stop {
 			h.c.at.stops++
