@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,6 +71,91 @@ func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.
 		}
 	}
 	return held, nil
+}
+
+// ResolveAttestationJoins projects a local input ID without exposing the intervening plans.
+func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Queryer) error {
+	if !w.Plan.TaskForm() {
+		return nil
+	}
+	graph := NewDependencyGraph(q, nil)
+	for i := range w.Attempts {
+		check := &w.Attempts[i]
+		if !check.Current || check.Report != nil {
+			continue
+		}
+		input, _, err := w.joinedAttestationInput(ctx, graph, check)
+		if err != nil {
+			return err
+		}
+		if input != nil {
+			check.JoinedInputAttempt = input.ID
+		}
+	}
+	return nil
+}
+
+// JoinedAttestationInput finds the report that supplies the exact checkout for an unassigned check.
+func (w *TaskWorkflow) JoinedAttestationInput(ctx context.Context, q store.Queryer, check *TaskAttempt) (*TaskAttempt, []string, error) {
+	return w.joinedAttestationInput(ctx, NewDependencyGraph(q, nil), check)
+}
+
+func (w *TaskWorkflow) joinedAttestationInput(ctx context.Context, graph *DependencyGraph, check *TaskAttempt) (*TaskAttempt, []string, error) {
+	definition := PlanTask(check.Definition)
+	if !w.Plan.TaskForm() || definition.PullRequest != 0 || len(check.Inputs) < 2 ||
+		!definition.Testing() && !definition.ReviewsWork() {
+		return nil, nil, nil
+	}
+	repository := w.attestationRepository(definition.Repository)
+	if repository == "" {
+		return nil, nil, nil
+	}
+	inputs := make(map[string]*TaskAttempt)
+	var ids []string
+	for _, edge := range check.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if input == nil || input.Report == nil || input.Report.Commit == "" ||
+			!strings.EqualFold(repository, w.attestationReportRepository(input)) {
+			continue
+		}
+		if task := w.Plan.TaskByKey(input.TaskKey); task != nil {
+			inputs[task.ID] = input
+			if edge.Attests {
+				ids = append(ids, task.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	id, err := graph.JoinedAttestationTask(ctx, w.Plan, slices.Sorted(maps.Keys(inputs)), ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if input := inputs[id]; input != nil {
+		return input, nil, nil
+	}
+	slices.Sort(ids)
+	return nil, ids, nil
+}
+
+func (w *TaskWorkflow) attestationRepository(repository string) string {
+	if repository == "" && w.Repository != nil {
+		return *w.Repository
+	}
+	return repository
+}
+
+func (w *TaskWorkflow) attestationReportRepository(input *TaskAttempt) string {
+	if pull := input.Report.PullRequest; pull != nil && pull.Repository != "" {
+		return pull.Repository
+	}
+	for _, launch := range input.Launches {
+		if uint64(launch.Number) == input.Report.Launch && launch.Placement != nil {
+			return launch.Placement.Repository
+		}
+	}
+	return w.attestationRepository(input.Definition.Repository)
 }
 
 type dependencyVisibilityKey struct{}

@@ -1,7 +1,8 @@
 kind: Fixed
 body: >-
-  Dispatch refuses a new tester or reviewer plan without an assigned pull request when
-  several tasks in the same repository are attested and none joins the others.
+  Dispatch requires an input that joins the same-repository work in a new tester or reviewer plan
+  that attests several tasks without an assigned pull request. A tester can settle on checks
+  published for its exact joined commit without a pull request.
 time: 2026-12-31T10:16:34Z
 custom:
     Issue: INFRA-3570

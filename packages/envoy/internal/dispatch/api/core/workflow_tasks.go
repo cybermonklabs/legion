@@ -47,6 +47,9 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
 			return err
 		}
+		if err := workflow.ResolveAttestationJoins(ctx, tx); err != nil {
+			return err
+		}
 		answer.TaskWorkflow = workflow
 		answer.OpeningPullRequest = workflow.OpeningGitHubReference.PullRequest()
 		if workflow.Plan != nil {

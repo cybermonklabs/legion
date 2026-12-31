@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -620,6 +621,21 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
+	pullFree, err := workflowstore.PullFreeTestingPlacements(ctx, c.pool, issue)
+	if err != nil {
+		return computed, fmt.Errorf("read the pull-free tester placements of %s: %w", issue, err)
+	}
+	heldSubjects := make(map[checkSetKey]bool, len(subjects)+len(pullFree))
+	for _, subject := range subjects {
+		heldSubjects[checkSetKey{subject.Repo, subject.Head}] = true
+	}
+	for _, bound := range pullFree {
+		key := checkSetKey{strings.ToLower(bound.Repository), bound.Revision}
+		if !heldSubjects[key] {
+			subjects = append(subjects, core.CheckStateSubject{Repo: key.repo, Head: key.head, Current: true})
+			heldSubjects[key] = true
+		}
+	}
 	ownRepo, err := c.ownRepository(ctx, issue)
 	if err != nil {
 		return computed, err
@@ -644,6 +660,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	var mapRepos []string
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
+		if len(subject.PullRequests) == 0 {
+			for _, id := range checkapply.ChecksForPR(doc, subject.Repo, "") {
+				applicable[id] = true
+			}
+		}
 		for _, pr := range subject.PullRequests {
 			ids := checkapply.ChecksForPR(doc, subject.Repo, pr.Branch)
 			reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
@@ -740,7 +761,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
-		if !subject.Current {
+		if !subject.Current || len(subject.PullRequests) == 0 {
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
@@ -780,8 +801,11 @@ func stateAtSubject(check displaymodel.CheckBlock, subject core.CheckStateSubjec
 	if conflicted[subject.Head] {
 		own = met
 	}
-	number := subject.PullRequests[0].Number
-	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number}
+	basis := model.CheckBasis{Kind: model.CheckBasisNamed, Repo: subject.Repo, Commit: subject.Head}
+	if len(subject.PullRequests) != 0 {
+		number := subject.PullRequests[0].Number
+		basis.Kind, basis.PullRequest = model.CheckBasisPullRequest, &number
+	}
 	state := core.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
@@ -888,8 +912,9 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
-func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *core.CheckStateSubject) map[string]displaymodel.CheckBlock {
+func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, exact *core.CheckStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
+	pullFree := exact != nil && len(exact.PullRequests) == 0
 	for _, check := range checks {
 		scope, valid := checkapply.RepoScope(check.CIRepo)
 		if !valid {
@@ -898,6 +923,12 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *co
 			continue
 		}
 		results := slices.Clone(check.Results)
+		if pullFree {
+			results = slices.DeleteFunc(results, func(result displaymodel.CheckResult) bool {
+				repo := cmp.Or(core.DerefString(result.CommitRepo), p.ownRepo)
+				return result.CommitSHA != exact.Head || !strings.EqualFold(repo, exact.Repo)
+			})
+		}
 		for index := range results {
 			result := &results[index]
 			stands := model.CommitOtherCommit
@@ -907,9 +938,11 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *co
 				inScope = scope == resultRepo
 			}
 			switch {
+			case pullFree:
+				stands = model.CommitAtBasis
 			case !inScope:
-			case former != nil:
-				if (scope == "" || scope == former.Repo) && p.at(*result, former.Repo, former.Head) {
+			case exact != nil:
+				if (scope == "" || scope == exact.Repo) && p.at(*result, exact.Repo, exact.Head) {
 					stands = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {

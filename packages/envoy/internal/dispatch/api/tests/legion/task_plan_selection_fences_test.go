@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,12 +27,14 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 	for i, tc := range []struct {
 		name, role, inputRepo string
 		join, namedPull       bool
+		needJoin              bool
 		replay, delegated     bool
 		want                  int
 	}{
 		{name: "independent tester inputs", role: "tester", inputRepo: "ACME/Widgets", want: http.StatusBadRequest},
 		{name: "independent reviewer inputs", role: "reviewer", want: http.StatusBadRequest},
 		{name: "transitive join", role: "tester", join: true, want: http.StatusOK},
+		{name: "join is a normal dependency", role: "tester", join: true, needJoin: true, want: http.StatusOK},
 		{name: "independent repositories", role: "reviewer", inputRepo: "acme/other", replay: true, want: http.StatusOK},
 		{name: "assigned pull request", role: "tester", namedPull: true, want: http.StatusOK},
 		{name: "delegated input evidence", role: "reviewer", delegated: true, want: http.StatusOK},
@@ -52,9 +55,14 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 					map[string]any{"id": "bridge", "role": "implementer", "needs": []string{"build-b"}},
 					map[string]any{"id": "join", "role": "joiner", "needs": []string{"bridge", "build-a"}},
 				)
-				attests = append(attests, "join")
+				if !tc.needJoin {
+					attests = append(attests, "join")
+				}
 			}
 			check := map[string]any{"id": "check", "role": tc.role, "attests": attests}
+			if tc.needJoin {
+				check["needs"] = []string{"join"}
+			}
 			if tc.namedPull {
 				check["repository"], check["pull_request"] = repo, pull
 			}
@@ -82,6 +90,68 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 			}
 		})
 	}
+}
+
+func TestTaskPlanAcceptsAJoinThroughAnotherIssue(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	source := testserver.NewDependencyPlanIssue(t, tour, "a", "join", "test")
+	bridge := testserver.NewDependencyPlanIssue(t, tour, "bridge")
+	const repo = "acme/widgets"
+	a := apitest.WithFields(apitest.GraphTask("a"), map[string]any{"repository": repo, "merges": false})
+	b := apitest.WithFields(apitest.GraphTask("bridge", source.Need("a")), map[string]any{"repository": repo, "merges": false})
+	apitest.WantStatus(t, "register the bridge needing A", tour.Serve(bridge.Selection(t, uuid.NewString(), 2, b)), http.StatusOK)
+	check := map[string]any{"id": "test", "role": "tester", "repository": repo, "attests": []string{"a", "join"}}
+	join := map[string]any{"id": "join", "role": "joiner", "repository": repo, "merges": false}
+	apitest.WantStatus(t, "refuse without any path from the join to A",
+		tour.Serve(source.Selection(t, uuid.NewString(), 2, a, join, check)), http.StatusBadRequest)
+	join["needs"] = []string{bridge.Need("bridge")}
+	apitest.WantStatus(t, "register the join through the other issue",
+		tour.Serve(source.Selection(t, uuid.NewString(), 2, a, join, check)), http.StatusOK)
+
+	team := uuid.NewString()
+	take := func(rig testserver.DependencyPlanIssue, task string) string {
+		t.Helper()
+		slot := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, rig.TaskWorkflowRig).TaskWorkflow, task)
+		body := apitest.TakeTaskBody(team, uuid.NewString(), slot.ReadinessRevision)
+		body["dependency_inputs"] = slot.DependencyInputs
+		path := "/tasks/" + testserver.SelectedDependencyTaskPath(t, rig, task) + "/take"
+		return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task,
+			rig.Call(t, http.MethodPost, path, rig.Daemon, body), http.StatusOK)).Attempt
+	}
+	publish := func(rig testserver.DependencyPlanIssue, task, commit string) string {
+		t.Helper()
+		attempt := take(rig, task)
+		worker := rig.Worker(t, "session-"+task)
+		binding := rig.Confirm(t, attempt, team, worker)
+		apitest.WantStatus(t, "record "+task, rig.Submit(t, attempt, binding, worker,
+			report.Facts{Summary: "Completed " + task, Commit: commit, Body: "{}"}), http.StatusOK)
+		return attempt
+	}
+	const headA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const headBridge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const headJoin = "cccccccccccccccccccccccccccccccccccccccc"
+	publish(source, "a", headA)
+	publish(bridge, "bridge", headBridge)
+	joined := publish(source, "join", headJoin)
+	attempt := take(source, "test")
+	snapshot := testserver.ReadDependencyWorkflow(t, source.TaskWorkflowRig)
+	if got := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, attempt).JoinedInputAttempt; got != joined {
+		t.Fatalf("joined input attempt = %q, want %q", got, joined)
+	}
+	worker := source.Worker(t, "session-check")
+	binding := uuid.NewString()
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the launch requested by a daemon that uses A",
+		source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, source.Daemon, report.Binding{
+			Session: worker.Token, TeamRun: team, BindingID: binding, ReadinessRevision: source.LaunchRevision(t, attempt),
+			Repository: repo, Revision: headA, AgentKey: "tester",
+		}), http.StatusOK))
+	if confirmed.Placement == nil || confirmed.Placement.PullRequest != 0 || confirmed.Placement.Revision != headJoin {
+		t.Fatalf("old daemon's requested placement = %+v, want bound to the reported join %s", confirmed.Placement, headJoin)
+	}
+	apitest.WantStatus(t, "refuse a report that used A instead of the confirmed join", source.Submit(t, attempt, binding, worker,
+		report.Facts{Summary: "Checked only A", Commit: headA, Verdict: "pass", Body: "{}"}), http.StatusConflict)
 }
 
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
