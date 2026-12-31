@@ -250,7 +250,7 @@ type IssuePodReviewCommits interface {
 }
 
 // IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
+// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
 }

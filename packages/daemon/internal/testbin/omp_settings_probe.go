@@ -67,6 +67,7 @@ set -eu
 for name in retry.maxRetries async.maxJobs; do
   "$LEGION_PROBE_OMP" config get "$name" --json > "$LEGION_PROBE_OUTPUT/$name"
 done
+printf '%s' "${PI_CONFIG_FILES-}" >"$LEGION_PROBE_OUTPUT/overlays"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +120,9 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries i
 	cmd.Env = slices.Concat(p.env, env, p.dirs, []string{"LEGION_PROBE_OUTPUT=" + output})
 	if log, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("worker shim: %v\n%s", err, log)
+	}
+	if passed, err := os.ReadFile(filepath.Join(output, "overlays")); err != nil || string(passed) != shimwire.EnvValue(env, "PI_CONFIG_FILES") {
+		t.Errorf("the worker shim gave Oh My Pi the overlays %q (%v), want those of the launch: %q", passed, err, shimwire.EnvValue(env, "PI_CONFIG_FILES"))
 	}
 	if err := testwait.Receive(t, "the worker shim to use the daemon connection", acked); err != nil {
 		t.Fatalf("worker shim connection: %v", err)
