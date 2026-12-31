@@ -291,8 +291,8 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "pending"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "versions"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

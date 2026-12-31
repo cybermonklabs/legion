@@ -22,7 +22,12 @@ type namedPersonFixture struct {
 
 func NewNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
-	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, TestServerOptions{})}
+	return NewNamedPersonFixtureOn(t, TestServerOptions{})
+}
+
+func NewNamedPersonFixtureOn(t *testing.T, options TestServerOptions) namedPersonFixture {
+	t.Helper()
+	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, options)}
 	f.Issue = f.Project(t, apitest.NamedPersonProject)
 	for _, login := range []string{apitest.NamedPersonAuthor, apitest.NamedPersonSilent, apitest.NamedPersonUnlisted, apitest.NamedPersonOwnerListed, apitest.NamedPersonOwnerUnlisted} {
 		SeedMember(t, f.Database, f.Deps, login, "full", "")

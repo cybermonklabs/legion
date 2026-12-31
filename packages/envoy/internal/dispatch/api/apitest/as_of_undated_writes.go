@@ -29,3 +29,29 @@ func AppendAskEventAsAnEarlierRelease(t *testing.T, database *store.Store, issue
 		t.Fatalf("append the %s: %v", kind, err)
 	}
 }
+
+func MemberOf(doc any, path ...string) (any, bool) {
+	value := doc
+	for _, step := range path {
+		switch held := value.(type) {
+		case map[string]any:
+			next, ok := held[step]
+			if !ok {
+				return nil, false
+			}
+			value = next
+		case []any:
+			index := 0
+			for _, digit := range step {
+				index = index*10 + int(digit-'0')
+			}
+			if index >= len(held) {
+				return nil, false
+			}
+			value = held[index]
+		default:
+			return nil, false
+		}
+	}
+	return value, true
+}

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -149,7 +150,7 @@ func (d *listenerDeps) registrationMemorySize() int {
 type keptRegistration struct {
 	body        listenerwire.SubscribeRequest
 	principal   string
-	projects    []string
+	projects    session.TokenProjects
 	brokerToken bool
 	machineID   string
 	registered  registeredSession

@@ -467,8 +467,8 @@ func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
 	t.Parallel()
 	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: &sessionDelivery{}}
 	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
-	if verdict := m.edgeWithholds("ses_unadmitted", msg); verdict.action != frameHold {
-		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
+	if verdict := m.edgeCheckedWithholds("ses_unadmitted", msg, checkedStoredFrame(t, msg.Subject, msg.Data)); verdict.action != frameHold {
+		t.Fatalf("edgeCheckedWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
 			verdict.action, verdict.reason)
 	}
 }
@@ -490,6 +490,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 	_, seq := rig.storeEvent(t, agent)
 
+	rig.storeProjects(t, sessionID, "PRIV")
 	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {

@@ -45,7 +45,7 @@ type slowReturn struct {
 
 func newSlowCreateRig(t *testing.T, options ...session.KnownSessionsOption) *slowCreateRig {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	rig := &slowCreateRig{
 		fake: clocktest.New(time.Now()), tap: testnats.Connect(t, url),
 		reads: testnats.StartProxy(t, url), calls: testnats.StartProxy(t, url),
@@ -86,7 +86,7 @@ func (r *slowCreateRig) recordReads(t *testing.T) int {
 	return reads
 }
 
-func (r *slowCreateRig) removeConsumer(t *testing.T) {
+func (r *expiryRig) removeConsumer(t *testing.T) {
 	t.Helper()
 	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, r.sessionID)); err != nil {
 		t.Fatalf("remove the consumer of %s with no word to the listener: %v", r.sessionID, err)
@@ -236,7 +236,7 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	held.requireNoRequest(t, "in the 5 s of the create")
 
 	rig.land(t, held)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 2)
 	rig.requireToldOnce(t, "once the consumer is made", back, lost)
 	rig.store(t, rig.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -247,12 +247,13 @@ func TestAWalkBesideASlowCreateOwesWhatLiesAfterItsStart(t *testing.T) {
 	rig := newSlowCreateRig(t)
 	read := rig.store(t, rig.inbox())
 	rig.removeConsumer(t)
+	waits := rig.store(t, rig.inbox())
+	rig.setClock(rig.aged(t, walkedAge))
 	rig.attach(t, answerDone)
 	held := rig.comeBackSlowly(t, expiryReturn{epoch: "epoch-2", resume: &read, confirms: true})
 	if held.answer.start != read+1 {
 		t.Fatalf("UNKNOWN: the new consumer starts at %d, want it after the message at %d that the session has read", held.answer.start, read)
 	}
-	waits := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	held.requireNoRequest(t, "while the walk passes the session's mail")
 	rig.requireOwed(t, "beside the create of its consumer", waits)
@@ -317,7 +318,7 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 				held := rig.comeBackSlowly(t, back)
 				held.requireSilent(t)
 				rig.land(t, held)
-				rig.awaitReport(t)
+				rig.awaitReport(t, 1)
 			} else {
 				rig.deregister(t, rig.sessionID, "")
 				serverMakesIt()

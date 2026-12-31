@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -265,7 +266,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	if class := docs.RefusalClass(failure); class != "" || !strings.Contains(failure.Error(), address) {
 		t.Fatalf("the formatted refusal has class %q and message %q, want no class and the address in the message", class, failure.Error())
 	}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	for _, sent := range []struct {
 		method, pattern, key, forward string
@@ -285,7 +286,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			logs := &logtest.Recorder{}
 			logtest.SetDefault(t, logs)
-			table := testserver.ReadOnlyTable()
+			table := apptest.ReadOnlyTable()
 			index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
 				return route.Method == sent.method && route.Pattern == sent.pattern
 			})

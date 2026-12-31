@@ -38,7 +38,14 @@ cat >"$work/bin/stat" <<'SH'
 #!/usr/bin/env bash
 case "${*: -1} $*" in
   "$ON_DISK "*) echo ext2/ext3 ;;
-  *%a*) echo "$((TOTAL_MIB - $(PATH=${PATH#*:} du -sm -- "${*: -1}" | cut -f 1))) * 1048576" ;;
+  *%a*)
+    if [[ ${FAIL_FREE_STAT:-} == first || ( ${FAIL_FREE_STAT:-} == second && -e $WHERE.free-stat ) ]]; then
+      echo 'stat: injected free-space failure' >&2
+      exit 1
+    fi
+    [[ ${FAIL_FREE_STAT:-} != second ]] || touch -- "$WHERE.free-stat"
+    echo "$((TOTAL_MIB - $(PATH=${PATH#*:} du -sm -- "${*: -1}" | cut -f 1))) * 1048576"
+    ;;
   *) PATH=${PATH#*:} exec stat "$@" ;;
 esac
 SH
@@ -88,6 +95,16 @@ start no-room 1001
 check "without room for it, the server keeps its files in the test's directory" \
   "$(is "$directory" "$work/no-room/tmp")"
 check "and one line says why" "$(is "$(grep -c "using the test's directory: " "$work/no-room/stderr")" 1)"
+
+for reading in first second; do
+  name=$reading-free-stat-fails
+  FAIL_FREE_STAT=$reading start "$name" 1
+  check "if the $reading free-space read fails, the server keeps its files in the test's directory" \
+    "$(is "$directory" "$work/$name/tmp")"
+  check "and logs the failed free-space read" \
+    "$(is "$(grep -c "using the test's directory: cannot read free space" "$work/$name/stderr")" 1)"
+  check "and releases the reservation gate" "$(flock -n "$servers" true && echo true || echo false)"
+done
 
 start own-memory 1 "$in_memory"
 check "a test directory in memory keeps the server's files" "$(is "$directory" "$in_memory")"

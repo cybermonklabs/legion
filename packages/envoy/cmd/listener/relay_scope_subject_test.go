@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -51,6 +50,7 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
 	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
 }
 
@@ -77,10 +77,7 @@ func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Env
 func (rig *relayScopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand %s's message over to %s: %v", previous, successor, err)
 	}
@@ -306,6 +303,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		client.subscribeOwn(session)
 		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
+		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
 		item := formsEnvelope(t, withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming "+hidden+" in its summary"), subject))
 		if _, err := rig.owner.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 			t.Fatalf("store the comment on %s: %v", subject, err)

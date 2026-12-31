@@ -93,14 +93,14 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 			t.Fatalf("the listener was called %+v, want two sends on the minted token, marked reviewer", got)
 		}
 		if n := metadata.minted.Load(); n != 1 {
-			t.Fatalf("the metadata server minted %d tokens for two sends, want 1, kept until near its exp", n)
+			t.Fatalf("the metadata server minted %d tokens for two sends, want 1, held for both", n)
 		}
 	})
 
 	t.Run("a metadata server that does not answer for a moment: the send for a role fails as ErrAccountToken, never as no identity, and is not made on the shared token", func(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 		var logs logtest.Buffer
-		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
 		_, err := client.Send(context.Background(), marked)
 		if !errors.Is(err, ErrAccountToken) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) {
 			t.Fatalf("a send for a role while the metadata server does not answer = %v, want ErrAccountToken (retried), not ErrNoListenerIdentity", err)
@@ -178,12 +178,20 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		defer metadata.Close()
 		defer open()
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-		identity := &googleIdentity{audience: "envoy-listener"}
+		client := New("http://listener.invalid", WithGoogleIdentity("envoy-listener"))
+		presented := func(ctx context.Context) (string, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.baseURL, nil)
+			if err != nil {
+				return "", err
+			}
+			err = client.authorize(request, false)
+			return request.Header.Get("Authorization"), err
+		}
 		short, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		shortAnswer := make(chan error, 1)
 		go func() {
-			_, err := identity.token(short, time.Now())
+			_, err := presented(short)
 			shortAnswer <- err
 		}()
 		testwait.Until(t, "the first caller's mint to reach the metadata server", func() (int32, bool) {
@@ -199,7 +207,7 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		for caller := range probes {
 			probes[caller] = &probedContext{Context: context.Background(), probe: make(chan struct{})}
 			go func() {
-				got, err := identity.token(probes[caller], time.Now())
+				got, err := presented(probes[caller])
 				if err != nil {
 					got = "error: " + err.Error()
 				}
@@ -219,7 +227,7 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		})
 		open()
 		for caller := range 3 {
-			if got := testwait.Receive(t, fmt.Sprintf("caller %d of the shared mint to answer once the mint is released", caller+1), results); got != token {
+			if got := testwait.Receive(t, fmt.Sprintf("caller %d of the shared mint to answer once the mint is released", caller+1), results); got != "Bearer "+token {
 				t.Fatalf("a caller waiting on the shared mint got %q, want the minted token", got)
 			}
 		}

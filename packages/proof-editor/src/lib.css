@@ -6,30 +6,8 @@
 @import "./nesting-room.css";
 
 .proof-editor {
-  --a0-color: rgba(255, 100, 100, 0.25);
-  --a1-color: rgba(255, 200, 100, 0.25);
-  --a2-color: rgba(255, 255, 100, 0.25);
-  --a3-color: rgba(100, 255, 100, 0.25);
-  --a4-color: rgba(100, 200, 255, 0.25);
-  --human-color: #6ee7b7;
-  --ai-color: #a5b4fc;
-  --mixed-color: #9c27b0;
-  --provenance-gutter-width: 60px;
-  --provenance-bar-width: 6px;
-
-  /* Default theme variables */
-  --bg-color: white;
-  --text-color: #111;
-  --code-bg: #f5f5f5;
-  --pre-bg: #2d2d2d;
-  --pre-color: #f8f8f2;
-  --blockquote-border: #ddd;
-  --blockquote-color: #666;
-  --font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-size: 16px;
   --line-height: 1.6;
-  --content-max-width: none;
   --heading-weight: bold;
   --heading-align: left;
   --text-align: left;
@@ -50,13 +28,12 @@
 
 .proof-editor-menu-trigger {
   position: absolute;
-  z-index: 5;
   transform: translateY(-50%);
 }
 
 .proof-editor-menu {
   position: absolute;
-  z-index: 6;
+  z-index: var(--layer-popup);
   width: max-content;
   max-width: 100%;
 }
@@ -69,10 +46,7 @@
 
 .proof-link-box {
   position: fixed;
-  /* Above the editor's own floating bars and cards (the link action card stands at 280), and
-     below an open Dispatch panel (300), which must stand over every layer the editor draws
-     (packages/dispatch/web/src/components/AnchoredPanel.test.tsx). */
-  z-index: 290;
+  z-index: var(--layer-popup);
   top: 30%;
   left: 50%;
   display: flex;
@@ -85,11 +59,28 @@
   border-radius: 8px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: 0 8px 32px #0003;
+  box-shadow: 0 8px 32px var(--color-contents-shadow);
 }
 
 .proof-link-box > .proof-link-field {
   flex: 1 1 100%;
+}
+
+.proof-tab-stays {
+  position: fixed;
+  z-index: var(--layer-popup);
+  max-width: min(28rem, calc(100vw - 16px));
+  color: var(--color-text);
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+
+.proof-tab-stays:not(:empty) {
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: 0 8px 32px var(--color-contents-shadow);
 }
 
 @media (any-pointer: coarse) and (min-width: 48rem) {
@@ -127,14 +118,14 @@
 .milkdown .editor.ProseMirror > p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
-  color: #adb5bd;
+  color: var(--color-ink-muted);
   pointer-events: none;
   height: 0;
   font-style: italic;
 }
 
 .proof-task-checkbox {
-  margin-right: 0.5em;
+  margin-right: calc(var(--spacing) * 2);
   transform: translateY(0.08em);
   pointer-events: auto;
 }
@@ -149,7 +140,7 @@
   opacity: 0.9;
 }
 .milkdown li.proof-task-item > p + * {
-  margin-top: 0.5em;
+  margin-top: calc(var(--spacing) * 2);
 }
 
 /*
@@ -184,128 +175,30 @@
   outline: 1px solid Highlight;
 }
 
-span[data-proof="suggestion"][data-kind="insert"] {
-  background-color: rgba(34, 197, 94, 0.25);
-  border-bottom: 2px solid #22c55e;
-}
-
-span[data-proof="suggestion"][data-kind="delete"] {
-  background-color: rgba(239, 68, 68, 0.2);
-  text-decoration: line-through;
-  color: #666;
-}
-
-span[data-proof="suggestion"][data-kind="replace"] {
-  background-color: rgba(239, 68, 68, 0.2);
-  text-decoration: line-through;
-  color: #666;
-}
-
-.mark-replace-insert {
-  background-color: rgba(34, 197, 94, 0.25);
-  border-bottom: 2px solid #22c55e;
-}
-
-.mark-compose-anchor {
-  background-color: rgba(252, 211, 77, 0.22);
-  border-bottom: 2px dashed #f59e0b;
-}
-
-.mark-selection-bar {
-  position: fixed;
-  z-index: 190;
-  display: flex;
-  gap: 6px;
-  padding: 6px 8px;
-  background: #1f1f1f;
-  color: #f5f5f5;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
-  font-size: 12px;
-}
-
-.mark-selection-bar button {
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-size: 12px;
-  padding: 2px 6px;
-}
-
-.mark-selection-bar button:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
-}
-
-.mark-selection-bar-hint {
-  position: fixed;
-  z-index: 191;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(17, 17, 17, 0.92);
-  color: #f5f5f5;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-/* Attestation backgrounds - applied to provenance spans */
-.attestation-a0 {
-  background-color: var(--a0-color) !important;
-}
-.attestation-a1 {
-  background-color: var(--a1-color) !important;
-}
-.attestation-a2 {
-  background-color: var(--a2-color) !important;
-}
-.attestation-a3 {
-  background-color: var(--a3-color) !important;
-}
-.attestation-a4 {
-  background-color: var(--a4-color) !important;
-}
-
 /* Default Theme Typography */
-.milkdown h1 {
-  font-size: 2em;
-  margin-bottom: 0.5em;
-  font-weight: var(--heading-weight);
-  text-align: var(--heading-align);
-}
-.milkdown h2 {
-  font-size: 1.5em;
-  margin-bottom: 0.5em;
-  font-weight: var(--heading-weight);
-  text-align: var(--heading-align);
-}
-.milkdown h3 {
-  font-size: 1.25em;
-  margin-bottom: 0.5em;
+.milkdown :is(h1, h2, h3) {
+  margin-bottom: calc(var(--spacing) * 2);
   font-weight: var(--heading-weight);
   text-align: var(--heading-align);
 }
 .milkdown p {
-  margin-bottom: 1em;
+  margin-bottom: calc(var(--spacing) * 4);
   line-height: var(--line-height);
 }
 .milkdown ul,
 .milkdown ol {
-  margin-bottom: 1em;
+  margin-bottom: calc(var(--spacing) * 4);
+  /* biome-ignore lint/plugin: a list's numbers grow with the text, and so must their indent. */
   padding-left: 1.5em;
 }
 .milkdown li {
-  margin-bottom: 0.25em;
+  margin-bottom: var(--spacing);
 }
 .milkdown code {
   background: var(--code-bg);
-  padding: 2px 6px;
-  border-radius: 3px;
+  padding: 1px 4px;
+  border-radius: 2px;
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
-  font-size: 0.9em;
 }
 .milkdown pre {
   background: var(--pre-bg);
@@ -313,7 +206,7 @@ span[data-proof="suggestion"][data-kind="replace"] {
   padding: 16px;
   border-radius: 6px;
   overflow-x: auto;
-  margin-bottom: 1em;
+  margin-bottom: calc(var(--spacing) * 4);
 }
 .milkdown pre.ProseMirror-selectednode {
   background: var(--pre-bg) !important;
@@ -324,19 +217,20 @@ span[data-proof="suggestion"][data-kind="replace"] {
   background: none;
   padding: 0;
   color: inherit;
+  font-size: var(--text-xs);
 }
 .proof-code-token {
   color: var(--code-dark);
 }
 .proof-code-block {
-  margin-bottom: 1em;
+  margin-bottom: calc(var(--spacing) * 4);
 }
 .proof-code-block .proof-code-block-pre {
   margin-bottom: 0;
 }
 .proof-mermaid-block {
   border: 1px solid color-mix(in srgb, var(--text-color) 10%, var(--bg-color));
-  border-radius: 16px;
+  border-radius: 8px;
   overflow: hidden;
   background:
     radial-gradient(
@@ -355,11 +249,11 @@ span[data-proof="suggestion"][data-kind="replace"] {
   padding: 24px;
 }
 .proof-mermaid-status {
-  padding: 14px 16px 0;
-  color: #b91c1c;
+  padding: 16px 16px 0;
+  color: var(--color-page-failed);
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
-  font-size: 0.88em;
-  line-height: 1.5;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
 }
 .proof-mermaid-source {
   border-top: 1px solid color-mix(in srgb, var(--text-color) 10%, var(--bg-color));
@@ -370,9 +264,8 @@ span[data-proof="suggestion"][data-kind="replace"] {
   list-style: none;
   padding: 12px 16px;
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
-  font-size: 0.82em;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
   color: color-mix(in srgb, var(--text-color) 62%, var(--bg-color));
   user-select: none;
 }
@@ -381,7 +274,7 @@ span[data-proof="suggestion"][data-kind="replace"] {
 }
 .proof-mermaid-source-summary::before {
   content: "Show ";
-  margin-right: 0.55em;
+  margin-right: calc(var(--spacing) * 2);
   color: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
 }
 .proof-mermaid-source[open] > .proof-mermaid-source-summary::before {
@@ -389,7 +282,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
 }
 .proof-mermaid-source .proof-code-block-pre {
   border-radius: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.03);
 }
 @media (max-width: 720px) {
   .proof-mermaid-preview {
@@ -403,7 +295,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
   color: var(--blockquote-color);
 }
 .milkdown a {
-  color: #2484c1;
   text-decoration: none;
 }
 .milkdown a:hover {
@@ -411,30 +302,50 @@ span[data-proof="suggestion"][data-kind="replace"] {
 }
 .milkdown hr {
   border: none;
-  border-top: 1px solid #ddd;
+  border-top: 1px solid var(--color-prose-hr);
+  margin: calc(var(--spacing) * 8) 0;
+}
+
+.milkdown :where(.not-prose) :is(p, ul, ol, pre) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 1em;
+}
+.milkdown :where(.not-prose) :is(h1, h2, h3) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 0.5em;
+}
+.milkdown :where(.not-prose) li {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 0.25em;
+}
+.milkdown :where(.not-prose) hr {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
   margin: 2em 0;
+}
+.milkdown .not-prose code {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its code is measured from it. */
+  font-size: 0.9em;
 }
 
 /*
  * @sjawhar/proof-editor additions.
  * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
  * dispatchAsk mark span (see ../dispatch-marks.ts), and the transient
- * focusMark() pulse. Independent of the rules above: this library's own
- * bar replaces markSelectionBarPlugin's, and dispatchAsk is not part of the
- * unified marks decoration system that styles [data-proof] spans.
+ * focusMark() pulse.
  */
 
 .dispatch-action-bar {
   position: fixed;
-  z-index: 190;
+  z-index: var(--layer-popup);
   display: flex;
-  gap: 6px;
-  padding: 6px 8px;
-  background: #1f1f1f;
-  color: #f5f5f5;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--color-selection-bar);
+  color: var(--color-selection-bar-ink);
+  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
+  border-radius: 9999px;
+  border: 1px solid var(--color-selection-bar-tint);
+  box-shadow: 0 6px 18px var(--color-contents-shadow);
   font-size: 12px;
 }
 
@@ -447,16 +358,16 @@ span[data-proof="suggestion"][data-kind="replace"] {
 }
 
 span[data-dispatch="ask"] {
-  background-color: rgba(168, 85, 247, 0.18);
-  border-bottom: 2px dashed #a855f7;
+  background-color: color-mix(in oklab, var(--color-page-decision) 18%, transparent);
+  border-bottom: 2px dashed var(--color-page-decision);
 }
 
 @keyframes dispatch-mark-pulse {
   0% {
-    box-shadow: 0 0 0 4px rgba(168, 85, 247, 0.45);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-page-decision) 45%, transparent);
   }
   100% {
-    box-shadow: 0 0 0 4px rgba(168, 85, 247, 0);
+    box-shadow: 0 0 0 4px transparent;
   }
 }
 

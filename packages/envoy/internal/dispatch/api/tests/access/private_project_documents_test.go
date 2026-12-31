@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -47,11 +48,15 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && testserver.NamesADocument(route)
+	})
+	table := apptest.Table(false)
 	for _, caller := range callers {
-		for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for _, route := range table {
 			if route.Method != http.MethodGet || !testserver.NamesADocument(route) {
 				continue
 			}
@@ -64,6 +69,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				inputs = append(inputs, struct{ name, number, query string }{"at version 0", "0", ""})
 			}
 			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), "", "")
+			visits.Add(route)
 			for _, spelling := range spellings {
 				for _, input := range inputs {
 					compared++
@@ -121,11 +127,15 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		return route.Method != http.MethodGet && testserver.NamesADocument(route)
+	})
+	table := apptest.Table(false)
 	for sent, caller := range callers {
-		for index, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for index, route := range table {
 			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
@@ -144,6 +154,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			}
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
 			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), cmp.Or(taken, string(testserver.RouteProbeBody(route))), notFoundKey)
+			visits.Add(route)
 			for written, body := range bodies {
 				for spelled, spelling := range spellings {
 					compared++

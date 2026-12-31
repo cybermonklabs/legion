@@ -140,6 +140,7 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
 		TestHooks:       options.TestHooks,
 		DocsTestOptions: options.DocsTestOptions,
+		Metrics:         options.Metrics, Tracer: options.Tracer,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
