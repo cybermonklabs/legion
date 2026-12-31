@@ -231,6 +231,9 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 	if reconcile && !manager && batch.Snapshot && w.reconcileLocked(cluster, resource, batch.Objects) {
 		changed = true
 	}
+	if manager && batch.Snapshot {
+		w.reconcileManagerLocked(batch.Objects)
+	}
 	for _, o := range batch.Objects {
 		if o.Token == "" {
 			continue
@@ -298,6 +301,27 @@ func (w *buildWatched) reconcileLocked(cluster, resource string, objects []Build
 		}
 	}
 	return changed
+}
+
+func (w *buildWatched) reconcileManagerLocked(objects []BuildWatchObject) {
+	listed := map[string]bool{}
+	for _, o := range objects {
+		if o.Job != nil {
+			listed[o.Job.UID] = true
+		}
+	}
+	var gone []BuildWatchObject
+	for _, token := range slices.Sorted(maps.Keys(w.manager)) {
+		for _, uid := range slices.Sorted(maps.Keys(w.manager[token])) {
+			if !listed[uid] {
+				job := w.manager[token][uid]
+				gone = append(gone, BuildWatchObject{Deleted: true, Token: token, Job: &job})
+			}
+		}
+	}
+	for _, o := range gone {
+		w.seeManager(o)
+	}
 }
 
 func (w *buildWatched) seeManager(o BuildWatchObject) {
