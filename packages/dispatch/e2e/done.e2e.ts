@@ -836,7 +836,7 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
       const read = page.waitForRequest((request) => {
         const url = new URL(request.url());
         return next === "answers"
-          ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
+          ? url.pathname === "/api/v2/me/answers" && url.searchParams.get("offset") === "50"
           : url.pathname === "/api/v1/me/replies" &&
               url.searchParams.get("state") === "dismissed" &&
               url.searchParams.has("cursor");

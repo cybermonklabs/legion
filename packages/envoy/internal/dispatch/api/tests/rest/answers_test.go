@@ -115,7 +115,6 @@ func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
 	handler, database := rig.Handler, rig.Database
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mixed answer history", "A spec")
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Ship?")
-	path := "/api/v2/asks/" + ask.ID + "/my-answers"
 	answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
 		map[string]string{"text": "Alice's answer"}, "alice")
 	if answer.Code != http.StatusOK {
@@ -145,6 +144,9 @@ func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
 		{`{"session":"other","session_proven":true,"token_id":"proxy-token","token_name":"reader"}`, true},
 		{`{"session":"other","session_proven":true,"token_id":"different-token","token_name":"reader"}`, true},
 		{`{"session":"cover","session_proven":true}`, true},
+		{`{"session":"judge","session_proven":true,"token_id":"different-token","token_name":"reader"}`, true},
+		{`{"session":"judge","session_proven":true}`, true},
+		{`{"token_id":"proxy-token","token_name":"reader"}`, true},
 	} {
 		var id int64
 		err := database.Pool.QueryRow(t.Context(), copyAnswer, owner, index+10, row.act, row.fromActor).Scan(&id)
@@ -153,45 +155,62 @@ func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	for _, trial := range []struct {
-		query string
-		total int
-		want  []int64
-	}{
-		{"", 6, []int64{ids[4], ids[3], ids[2], ids[1], ids[0], owner}},
-		{"?token_id=proxy-token", 3, []int64{ids[2], ids[1], ids[0]}},
-		{"?token_id=different-token", 1, []int64{ids[3]}},
-		{"?session=judge", 2, []int64{ids[1], ids[0]}},
-		{"?session=other&token_id=proxy-token", 1, []int64{ids[2]}},
-		{"?session=judge&token_id=proxy-token&limit=1&offset=1", 2, []int64{ids[0]}},
-	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+trial.query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s", trial.query, response.Code, response.Body)
-			continue
-		}
-		page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
-		var got []int64
-		for _, row := range page.Items {
-			got = append(got, row.EventID)
-		}
-		if page.Total != trial.total || !reflect.DeepEqual(got, trial.want) {
-			t.Errorf("%s: got total=%d IDs=%v, want total=%d IDs=%v", trial.query, page.Total, got, trial.total, trial.want)
-		}
-	}
-
 	caller := testserver.NewBrokerCaller(t)
 	const token = "reader-proving-a-different-session"
 	credential := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	credential.Person = "alice"
+	credential.Session = apitest.BrokerTestSession
 	rig.Broker.Says(token, credential)
-	response := rig.Serve(caller.Presenting(t, http.MethodGet, path+"?session=judge&token_id=proxy-token", token, nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("reading another session's rows through a session-bound credential: status=%d body=%s", response.Code, response.Body)
-	}
-	page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
-	if page.Total != 2 || len(page.Items) != 2 || page.Items[0].EventID != ids[1] || page.Items[1].EventID != ids[0] {
-		t.Fatalf("session-bound reader's filtered page = %+v, want answer IDs %v", page, []int64{ids[1], ids[0]})
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"scoped", "/api/v2/asks/" + ask.ID + "/my-answers"},
+		{"global", "/api/v2/me/answers"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			check := func(query string, response *httptest.ResponseRecorder, total, limit, offset int, want []int64) {
+				t.Helper()
+				if response.Code != http.StatusOK {
+					t.Errorf("%s: status=%d body=%s", query, response.Code, response.Body)
+					return
+				}
+				page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
+				var got []int64
+				for _, row := range page.Items {
+					got = append(got, row.EventID)
+				}
+				if page.Total != total || page.Limit != limit || page.Offset != offset || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: got total=%d limit=%d offset=%d IDs=%v, want total=%d limit=%d offset=%d IDs=%v",
+						query, page.Total, page.Limit, page.Offset, got, total, limit, offset, want)
+				}
+			}
+			for _, trial := range []struct {
+				query  string
+				total  int
+				limit  int
+				offset int
+				want   []int64
+			}{
+				{"?limit=20", 9, 20, 0, []int64{ids[7], ids[6], ids[5], ids[4], ids[3], ids[2], ids[1], ids[0], owner}},
+				{"?token_id=proxy-token&limit=20", 4, 20, 0, []int64{ids[7], ids[2], ids[1], ids[0]}},
+				{"?token_id=different-token&limit=20", 2, 20, 0, []int64{ids[5], ids[3]}},
+				{"?session=judge&limit=20", 4, 20, 0, []int64{ids[6], ids[5], ids[1], ids[0]}},
+				{"?session=other&token_id=proxy-token&limit=20", 1, 20, 0, []int64{ids[2]}},
+				{"?session=judge&token_id=proxy-token&limit=1", 2, 1, 0, []int64{ids[1]}},
+				{"?session=judge&token_id=proxy-token&limit=1&offset=1", 2, 1, 1, []int64{ids[0]}},
+				{"?session=cover&token_id=proxy-token&limit=20", 0, 20, 0, nil},
+				{"?session=judge&token_id=reader&limit=20", 0, 20, 0, nil},
+			} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, route.path+trial.query, nil, "alice")
+				check(trial.query, response, trial.total, trial.limit, trial.offset, trial.want)
+			}
+
+			const query = "?session=judge&token_id=proxy-token&limit=20"
+			response := rig.Serve(caller.Presenting(t, http.MethodGet, route.path+query, token, nil))
+			check("session-bound credential "+query, response, 2, 20, 0, []int64{ids[1], ids[0]})
+		})
 	}
 }
 
