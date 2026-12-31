@@ -768,7 +768,7 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
-      if (request.kind !== "ask" && sendKind(request) === "comment") {
+      if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
     }

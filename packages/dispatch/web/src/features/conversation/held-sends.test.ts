@@ -165,6 +165,103 @@ test("manual Retry after reload sends the saved issue comment POST", async () =>
   }
 });
 
+test.each([
+  ["manual issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", true],
+  [
+    "manual artifact",
+    { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
+    "/api/v1/artifacts/artifact-1/asks",
+    true,
+  ],
+  ["automatic issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", false],
+  [
+    "automatic artifact",
+    { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
+    "/api/v1/artifacts/artifact-1/asks",
+    false,
+  ],
+] as const)(
+  "%s Ask replay after reload sends its original POST once",
+  async (_name, owner, path, manual) => {
+    const tab = keptTab();
+    const mutationKey = ["comment-composer", path];
+    const key = keyMinted(Date.now());
+    const draft = { body: "Different question in the restored composer", replacement: "" };
+    const ask = {
+      multiple: false,
+      options: [{ label: "Green" }, { label: "Blue" }],
+      urgency: "med",
+    } as const;
+    const body = {
+      multiple: true,
+      options: [{ label: "Red" }, { label: "Blue" }],
+      question: "Which original options?",
+      urgency: "high",
+    };
+    const original = JSON.stringify(body);
+    const statuses: number[] = [];
+    expect(
+      tab.page().keep({
+        carried: "POST",
+        detail: composerSend.keep?.({
+          draft: { ask, draft },
+          mutationKey,
+          request: { ...request, ask, draft, kind: "ask", owner, sendKey: key },
+          rowKey: key,
+        }),
+        key,
+        keyed: true,
+        kind: composerSend.name,
+        label: "Ask",
+        login: "alice",
+        made: "posted",
+        presentation: "composer",
+        pressedAt: Date.now(),
+        request: { body, method: "POST", path },
+        sent: true,
+        state: manual ? { refusal: { kind: "stopped" }, status: "refused" } : { status: "sending" },
+        target: null,
+      })
+    ).toBe(true);
+    async function answer(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      if (
+        url !== path ||
+        init?.method !== "POST" ||
+        new Headers(init.headers).get("Idempotency-Key") !== key
+      ) {
+        throw new Error("Ask replay changed its method, path or key");
+      }
+      if (init.body !== original) {
+        statuses.push(422);
+        return Response.json(
+          { code: "KEY_REUSED", error: "The saved Ask used a different request body" },
+          { headers: { "Idempotency-Key": key }, status: 422 }
+        );
+      }
+      statuses.push(201);
+      return Response.json({ id: "restored-ask" }, { status: 201 });
+    }
+    answer.preconnect = () => {};
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(answer);
+    const { held, writes } = heldOf(tab);
+    try {
+      writes.resume("alice");
+      if (manual) {
+        await settle();
+        expect(fetch).not.toHaveBeenCalled();
+        retryHeld(held, mutationKey);
+      }
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      expect(statuses).toEqual([201]);
+      await waitFor(() => expect(held.get(mutationKey)).toBeUndefined());
+    } finally {
+      writes.clear();
+      fetch.mockRestore();
+      tab.close();
+    }
+  }
+);
+
 test("one send per composer name: out refuses another, refused gives way", async () => {
   const first = Promise.withResolvers<unknown>();
   const createComment = spyOn(api, "createComment")
