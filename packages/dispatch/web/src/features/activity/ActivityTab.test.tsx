@@ -249,6 +249,8 @@ test.each([
       return Array.from({ length: 200 }, (_, index) => message((page.before ?? 0) - 1 - index));
     });
     const client = new DispatchQueryClient(QUERY_DEFAULTS);
+    const layout = installRowLayout();
+    setScrollY(0);
     const view = renderTab({}, client);
     const warning = "Could not refresh the activity. Showing what was last loaded.";
     try {
@@ -278,6 +280,7 @@ test.each([
       );
     } finally {
       view.unmount();
+      layout.restore();
       client.clear();
       getIssueEvents.mockRestore();
     }
@@ -464,6 +467,7 @@ function scrollTo(value: number): void {
 }
 
 function installRowLayout(drawEnd: () => boolean = () => true): { restore: () => void } {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -525,7 +529,8 @@ function installRowLayout(drawEnd: () => boolean = () => true): { restore: () =>
       }
       window.scrollBy = originalScrollBy;
       window.scrollTo = originalScrollTo;
-      Reflect.deleteProperty(window, "scrollY");
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
     },
   };
 }
@@ -743,7 +748,7 @@ const END_OF_LIST = LIST_TOP + 196 * ROW_STEP;
 test.each([
   [
     "Load older, pressed and scrolled out of sight,",
-    { lands: ["region", "Activity"], retryAt: undefined, scrolledTo: END_OF_LIST - 480 },
+    { lands: ["region", "Activity"], retryAt: undefined, scrolledTo: END_OF_LIST - 500 },
   ],
   [
     "Retry of a refresh that failed once Load older was done, pressed and scrolled out of sight,",
@@ -770,6 +775,8 @@ test.each([
         await act(async () => void queryClient.refetchQueries({ queryKey: ["events"] }));
         pressed = await screen.findByRole("button", { name: "Retry" });
         standAt(pressed, retryAt);
+        act(() => scrollTo(retryAt - 60));
+        await afterFrameAndTasks();
         act(() => pressed.focus());
         const newest = Promise.withResolvers<DispatchEvent[]>();
         getIssueEvents.mockReturnValueOnce(newest.promise);

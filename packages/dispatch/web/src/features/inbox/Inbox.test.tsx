@@ -12763,6 +12763,9 @@ test.each([
       const approve = await within(item).findByRole("button", { name: "Approve" });
       await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
       act(() => approve.focus());
+      await user.tab({ shift: true });
+      await user.tab();
+      expect(approve).toHaveFocus();
       await user.keyboard("{Enter}");
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       await user.keyboard("o");
