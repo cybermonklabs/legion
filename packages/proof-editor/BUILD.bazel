@@ -347,6 +347,7 @@ filegroup(
         "tests/live-paste.ts",
         "tests/marks-editor.ts",
         "tests/paste.ts",
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
