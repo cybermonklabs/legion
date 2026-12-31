@@ -43,6 +43,8 @@ type backlogStopDispatch struct {
 	mu                sync.Mutex
 	rowReads          map[string]int
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
+	project           string
+	admitted          map[string]int64
 }
 
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -58,13 +60,24 @@ func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.
 		d.rowReads = map[string]int{}
 	}
 	d.rowReads[key]++
+	return d.issueRowLocked(key)
+}
+
+func (d *backlogStopDispatch) issueRowLocked(key string) (dispatch.Issue, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
 	}
 	summary := d.listed[at]
-	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
+	return dispatch.Issue{Key: summary.Key, Project: d.projectKey(), Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo, LinksKnown: true}, nil
+}
+
+func (d *backlogStopDispatch) projectKey() string {
+	if d.project == "" {
+		return "CAPTURE"
+	}
+	return d.project
 }
 
 func (d *backlogStopDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
@@ -135,7 +148,7 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 	if err != nil {
 		t.Fatal(err)
 	}
-	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, raw)
+	fact, _, err := intake.DecodeDispatchEvent(d.projectKey(), key, raw)
 	if err != nil {
 		t.Fatalf("decode the event of %s's move: %v", key, err)
 	}
@@ -254,26 +267,34 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
 }
 
-// CheckIssueAdmission answers as Dispatch's admission check does: the issue's revision while Dispatch
-// still admits it at the revision the daemon read, 0 for a refusal, and with moveToActive the move of
-// the todo issue to in_progress by the daemon's session.
-func (c backlogStopTasks) CheckIssueAdmission(_ context.Context, key string, revision int64, _ string, moveToActive bool) (int64, error) {
-	c.client.mu.Lock()
-	defer c.client.mu.Unlock()
-	at := slices.IndexFunc(c.client.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
-	if at < 0 {
+func (c backlogStopTasks) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	return c.client.CheckIssueAdmission(ctx, key, revision, reservation, moveToActive)
+}
+
+func (d *backlogStopDispatch) CheckIssueAdmission(_ context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if moved, replayed := d.admitted[reservation]; moveToActive && replayed {
+		return moved, nil
+	}
+	summary, err := d.issueRowLocked(key)
+	if err != nil {
 		return 0, nil
 	}
-	summary := c.client.listed[at]
 	if summary.LastSeq != revision || !summary.HandedOver || summary.Status == record.DoneStatus || dispatch.Parked(summary.Status) || summary.Status == "triage" {
 		return 0, nil
 	}
 	if !moveToActive {
 		return summary.LastSeq, nil
 	}
-	if _, err := c.client.commit(key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, backlogStopTo("in_progress")); err != nil {
+	if _, err := d.commit(key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, backlogStopTo("in_progress")); err != nil {
 		return 0, err
 	}
+	d.statuses = append(d.statuses, "in_progress")
+	if d.admitted == nil {
+		d.admitted = map[string]int64{}
+	}
+	d.admitted[reservation] = summary.LastSeq + 1
 	return summary.LastSeq + 1, nil
 }
 

@@ -792,7 +792,7 @@ func checkReopenedMembers(t *testing.T) {
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
 
 	backlog := board.personMove(t, root.Key, "backlog")
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: backlog, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank, HandedOver: true, StatusChanged: true, PersonActor: retainedPerson.ID}, engine, admission); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", backlog, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the root's park")
@@ -816,12 +816,12 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
-	if daemon.readAsked(member.Key, 0) {
-		t.Fatalf("the issue worker holds or applied a read of %s's tasks before the re-admission, want none: the re-admission asks for it", member.Key)
+	if daemon.readAsked(member.Key) {
+		t.Fatalf("the issue worker holds or applied a read of %s's tasks while the tree was stopped", member.Key)
 	}
 	todo := board.personMove(t, root.Key, "todo")
 	resumeAsTheIssueWorker(t, pool, root.Key)
-	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: todo, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true, StatusChanged: true, PersonActor: retainedPerson.ID}), engine, admission)
+	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, todo), engine, admission)
 	tick := func() {
 		t.Helper()
 		run("the re-admitted tree's starts")
@@ -831,7 +831,7 @@ func checkReopenedMembers(t *testing.T) {
 			}
 		}
 	}
-	daemon.settle(t, sup, rt, root, architect, todo, "the re-admission of "+root.Key+" into its admission slot", func() bool {
+	daemon.settle(t, sup, root, architect, todo.Seq, "the re-admission of "+root.Key+" into its admission slot", func() bool {
 		back := readIssue(t, pool, root.Key)
 		return back != nil && back.Generation > root.Generation && slotHeld(t, pool, root.Key)
 	}, tick)
@@ -843,9 +843,9 @@ func checkReopenedMembers(t *testing.T) {
 		t.Fatalf("after %s's todo, %s = %s at generation %d, stopped by %q; want it still stopped by %s at generation %d",
 			root.Key, member.Key, carried.Phase, carried.Generation, carried.StoppedBy, root.Key, member.Generation)
 	}
-	if queued := startRequestsOf(t, pool, member.Key); daemon.readAsked(member.Key, 0) || len(queued) != 0 {
+	if queued := startRequestsOf(t, pool, member.Key); daemon.readAsked(member.Key) || len(queued) != 0 {
 		t.Fatalf("the root's todo asked for a read of %s's tasks: %t, and queued %+v for it; want neither",
-			member.Key, daemon.readAsked(member.Key, 0), queued)
+			member.Key, daemon.readAsked(member.Key), queued)
 	}
 	if granted := board.granted(); len(granted) != 0 || len(resumesOf(rt, worker)) != 0 {
 		t.Fatalf("the root's todo led to grants %v and member resumes %v; want neither", granted, resumesOf(rt, worker))
@@ -853,10 +853,10 @@ func checkReopenedMembers(t *testing.T) {
 
 	memberTodo := board.personMove(t, member.Key, "todo")
 	resumeAsTheIssueWorker(t, pool, member.Key)
-	applyFact(t, pool, "dispatch", "member-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: member.Key, ResolvedRepo: member.Repo, Seq: memberTodo, Type: "issue.updated", Status: "todo", Title: member.Title, Parent: member.Parent, Rank: member.Rank, HandedOver: true, StatusChanged: true, PersonActor: retainedPerson.ID}), engine, admission)
+	applyFact(t, pool, "dispatch", "member-todo", asTheIssueWorkerReads(t, pool, memberTodo), engine, admission)
 
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-	daemon.settle(t, sup, rt, root, architect, todo, "the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", daemon.launched, tick)
+	daemon.settle(t, sup, root, architect, todo.Seq, "the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", daemon.launched, tick)
 	tick()
 	for _, tc := range []struct {
 		token   claim.Token
@@ -900,7 +900,7 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementer.Wait)
-	daemon.settle(t, sup, rt, root, architect, todo, "the resumed implementer to be given the brief of "+member.Key+"'s task", func() bool {
+	daemon.settle(t, sup, root, architect, todo.Seq, "the resumed implementer to be given the brief of "+member.Key+"'s task", func() bool {
 		held := implementer.Claim()
 		return held.Pending != nil && held.Pending.TaskLaunch != nil && !held.Pending.DeliveredAt.IsZero() && daemon.idle()
 	}, tick)

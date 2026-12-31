@@ -3,11 +3,9 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -36,8 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func readyClaimOf(t *testing.T, sup *supervisor, token claim.Token, role claim.Role) {
@@ -282,26 +278,17 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 
 var retainedPerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
-// retainedBoard is Dispatch for readmissionRig's tree: the rows and event logs of the root and its
-// member, the rank of the line, and the workflow of each. The member's workflow holds its selected
-// plan with one ready task. A take grants that task an attempt, and the workflow then shows the task
-// launch-ready on the attempt, with each launch Dispatch confirmed, as Dispatch shows a taken task.
 type retainedBoard struct {
-	*readmitTaskBoard
-	mu        sync.Mutex
-	rows      map[string]dispatch.Issue
-	logs      map[string][]json.RawMessage
-	member    string
-	parent    dispatch.WorkflowTaskReference
-	plans     map[string]dispatch.WorkflowPlan
-	slot      dispatch.WorkflowTaskSlot
-	attempt   *dispatch.WorkflowAttempt
-	confirmed int
-	// admitted holds the revision each admission check that moved an issue to in_progress answered,
-	// by its reservation, as Dispatch keeps a keyed request's answer.
-	admitted map[string]int64
-	// slotHeld, when set, answers whether the daemon holds issue's admission slot; takenWithoutSlot
-	// counts the takes Dispatch got while it did not.
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	*backlogStopDispatch
+	tasks            *readmitTaskBoard
+	member           string
+	parent           dispatch.WorkflowTaskReference
+	plans            map[string]dispatch.WorkflowPlan
+	slot             dispatch.WorkflowTaskSlot
+	attempt          *dispatch.WorkflowAttempt
+	confirmed        int
 	slotHeld         func(issue string) bool
 	takenWithoutSlot int
 }
@@ -309,77 +296,34 @@ type retainedBoard struct {
 func newRetainedBoard(root, member record.Issue, definition dispatch.WorkflowTask) *retainedBoard {
 	tasks := newReadmitTaskBoard(member.Project)
 	tasks.placement = report.Placement{Workspace: "issue", PlaceKey: member.Key, Repository: member.Repo}
-	row := func(issue record.Issue, status string) dispatch.Issue {
-		return dispatch.Issue{Key: issue.Key, Project: issue.Project, Title: issue.Title, Status: status, Parent: issue.Parent, Rank: issue.Rank,
-			Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: issue.LastDispatchSeq, ResolvedRepo: issue.Repo, LinksKnown: true}
+	board := &backlogStopDispatch{project: root.Project}
+	for _, issue := range []record.Issue{root, member} {
+		board.listed = append(board.listed, dispatch.IssueSummary{
+			Key: issue.Key, Title: issue.Title, Status: cmp.Or(issue.DispatchStatus, issue.Status), Parent: issue.Parent, Rank: issue.Rank,
+			Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: issue.LastDispatchSeq, ResolvedRepo: issue.Repo,
+		})
 	}
-	plan := dispatch.WorkflowPlan{ID: workflow.PlanID(member.Key, member.Generation), Generation: int64(member.Generation),
-		Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{definition}}
-	return &retainedBoard{readmitTaskBoard: tasks,
-		rows:     map[string]dispatch.Issue{root.Key: row(root, cmp.Or(root.DispatchStatus, root.Status)), member.Key: row(member, cmp.Or(member.DispatchStatus, member.Status))},
-		logs:     map[string][]json.RawMessage{},
-		admitted: map[string]int64{},
-		member:   member.Key,
-		parent:   dispatch.WorkflowTaskReference{Issue: root.Key, TaskKey: "default/" + member.Key},
-		plans:    map[string]dispatch.WorkflowPlan{member.Key: plan},
-		slot:     dispatch.WorkflowTaskSlot{ID: definition.ID, Key: importedTaskKey(definition), Role: definition.Role, Ready: true, ReadinessRevision: 1}}
+	delegated := dispatch.WorkflowTask{ID: "member-work", Role: "implementer", Type: "implementation",
+		ChildIssue: member.Key, Text: "Implement the member's work."}
+	planOf := func(issue record.Issue, task dispatch.WorkflowTask) dispatch.WorkflowPlan {
+		return dispatch.WorkflowPlan{ID: workflow.PlanID(issue.Key, issue.Generation), Generation: int64(issue.Generation),
+			Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{task}}
+	}
+	return &retainedBoard{TaskWorkflowClient: tasks, RunReports: tasks, backlogStopDispatch: board, tasks: tasks,
+		member: member.Key, parent: dispatch.WorkflowTaskReference{Issue: root.Key, TaskKey: importedTaskKey(delegated)},
+		plans: map[string]dispatch.WorkflowPlan{root.Key: planOf(root, delegated), member.Key: planOf(member, definition)},
+		slot:  dispatch.WorkflowTaskSlot{ID: definition.ID, Key: importedTaskKey(definition), Role: definition.Role, Ready: true, ReadinessRevision: 1}}
 }
 
-// row answers the row of key; the caller holds b.mu.
-func (b *retainedBoard) row(key string) (dispatch.Issue, error) {
-	row, found := b.rows[key]
-	if !found {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
-	}
-	return row, nil
-}
-
-// listed answers the board's listing; the caller holds b.mu.
-func (b *retainedBoard) listed() []dispatch.IssueSummary {
-	listed := make([]dispatch.IssueSummary, 0, len(b.rows))
-	for _, key := range slices.Sorted(maps.Keys(b.rows)) {
-		listed = append(listed, summaryOf(b.rows[key]))
-	}
-	return listed
-}
-
-// commit stores the status move of key by actor at the issue's next revision, as Dispatch commits it,
-// and answers the row as moved; the caller holds b.mu.
-func (b *retainedBoard) commit(key, status string, actor dispatch.Actor) (dispatch.Issue, error) {
-	row, err := b.row(key)
-	if err != nil {
-		return dispatch.Issue{}, err
-	}
-	row.Status = status
-	row.LastSeq++
-	b.rows[key] = row
-	payload := map[string]any{"key": key, "title": row.Title, "status": status, "rank": row.Rank, "labels": row.Labels,
-		"resolved_repo": row.ResolvedRepo, "external_links": []any{}, "changed": []string{"status"}}
-	if row.Parent != nil {
-		payload["parent"] = *row.Parent
-	}
-	b.logs[key] = append(b.logs[key], issueEvent(key, row.LastSeq, "issue.updated", actor, payload))
-	return row, nil
-}
-
-// personMove is a person's move of key to status. It answers the move's revision.
-func (b *retainedBoard) personMove(t *testing.T, key, status string) int64 {
+func (b *retainedBoard) personMove(t *testing.T, key, status string) intake.DispatchIssue {
 	t.Helper()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	row, err := b.commit(key, status, retainedPerson)
-	if err != nil {
-		t.Fatalf("move %s to %s: %v", key, status, err)
-	}
-	return row.LastSeq
+	return b.move(t, key, "status", retainedPerson, backlogStopTo(status))
 }
 
-// daemonWrite commits the daemon's own status write as Dispatch commits it: by the daemon's session at
-// the issue's next revision, refused with ISSUE_CHANGED when the issue moved past the revision it read.
 func (b *retainedBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	row, err := b.row(issue.Key)
+	row, err := b.issueRowLocked(issue.Key)
 	if err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -387,20 +331,17 @@ func (b *retainedBoard) daemonWrite(issue dispatch.Issue, status string) (dispat
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
 			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
 	}
-	return b.commit(issue.Key, status, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue.Key)})
-}
-
-func (b *retainedBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.listed(), nil
+	if _, err := b.commit(issue.Key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue.Key)}, backlogStopTo(status)); err != nil {
+		return dispatch.Issue{}, err
+	}
+	return b.issueRowLocked(issue.Key)
 }
 
 func (b *retainedBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var children []dispatch.IssueSummary
-	for _, summary := range b.listed() {
+	for _, summary := range b.listed {
 		if intake.ParentKey(summary.Parent) == parent {
 			children = append(children, summary)
 		}
@@ -408,49 +349,10 @@ func (b *retainedBoard) ListChildren(_ context.Context, parent string) ([]dispat
 	return children, nil
 }
 
-func (b *retainedBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.row(key)
-}
-
-func (b *retainedBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if _, err := b.row(key); err != nil {
-		return dispatch.EventPage{}, err
-	}
-	page := dispatch.EventPage{Last: after}
-	for _, raw := range b.logs[key] {
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return dispatch.EventPage{}, err
-		}
-		if event.Seq > after {
-			page.Events, page.Last = append(page.Events, raw), event.Seq
-		}
-	}
-	return page, nil
-}
-
-func (b *retainedBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return storedEvent(b.logs[key], key, id)
-}
-
-func (b *retainedBoard) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, b.listed()), nil
-}
-
 func (b *retainedBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	row, err := b.row(key)
+	row, err := b.issueRowLocked(key)
 	if err != nil {
 		return dispatch.WorkflowSnapshot{}, err
 	}
@@ -463,6 +365,14 @@ func (b *retainedBoard) WorkflowSnapshot(_ context.Context, key string) (dispatc
 		snapshot.Plan = &plan
 	}
 	if key != b.member {
+		member, err := b.issueRowLocked(b.member)
+		if err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		delegated := snapshot.Plan.Tasks[0]
+		child := dispatch.WorkflowIssueState{Issue: member.Key, Status: member.Status, Open: member.Status != record.DoneStatus}
+		snapshot.Children = []dispatch.WorkflowChild{{WorkflowIssueState: child, TaskKey: b.parent.TaskKey, Labeled: member.HandedOver}}
+		snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: delegated.ID, Key: b.parent.TaskKey, Role: delegated.Role, Child: &child}}
 		return snapshot, nil
 	}
 	parent := b.parent
@@ -479,7 +389,7 @@ func (b *retainedBoard) WorkflowSnapshot(_ context.Context, key string) (dispatc
 func (b *retainedBoard) PutTaskPlan(_ context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, err := b.row(issue); err != nil {
+	if _, err := b.issueRowLocked(issue); err != nil {
 		return dispatch.WorkflowPlan{}, err
 	}
 	if plan, selected := b.plans[issue]; selected {
@@ -503,7 +413,7 @@ func (b *retainedBoard) TakeTask(ctx context.Context, issue, task string, take d
 		b.takenWithoutSlot++
 		b.mu.Unlock()
 	}
-	grant, err := b.readmitTaskBoard.TakeTask(ctx, issue, task, take)
+	grant, err := b.tasks.TakeTask(ctx, issue, task, take)
 	if err != nil {
 		return grant, err
 	}
@@ -514,7 +424,7 @@ func (b *retainedBoard) TakeTask(ctx context.Context, issue, task string, take d
 	b.slot.ReadinessRevision++
 	plan := b.plans[issue]
 	b.attempt = &dispatch.WorkflowAttempt{ID: grant.Attempt, Task: b.slot.ID, TaskKey: b.slot.Key, TeamRun: grant.TeamRun,
-		TeamProject: b.rows[issue].Project, PlanID: plan.ID, Current: true, Definition: plan.Tasks[0]}
+		TeamProject: b.projectKey(), PlanID: plan.ID, Current: true, Definition: plan.Tasks[0]}
 	return grant, nil
 }
 
@@ -523,7 +433,7 @@ func (b *retainedBoard) TakeTask(ctx context.Context, issue, task string, take d
 // with its session, binding, agent and placement, a later one fills in a session the launch lacked,
 // and the workflow shows the launch on the attempt.
 func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
-	confirmed, err := b.readmitTaskBoard.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	confirmed, err := b.tasks.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
 	if err != nil {
 		return confirmed, err
 	}
@@ -544,31 +454,8 @@ func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt st
 	return confirmed, nil
 }
 
-// CheckIssueAdmission answers the issue's revision while Dispatch still admits it at the revision the
-// daemon read, and with moveToActive moves the todo issue to in_progress by the daemon's session under
-// the reservation's request key, once; a refused check answers 0, as the production client does.
-func (b *retainedBoard) CheckIssueAdmission(_ context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if moved, replayed := b.admitted[reservation]; moveToActive && replayed {
-		return moved, nil
-	}
-	row, err := b.row(key)
-	if err != nil {
-		return 0, nil
-	}
-	if row.LastSeq != revision || !row.HandedOver || row.Status == record.DoneStatus || dispatch.Parked(row.Status) || row.Status == "triage" {
-		return 0, nil
-	}
-	if !moveToActive {
-		return row.LastSeq, nil
-	}
-	moved, err := b.commit(key, "in_progress", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)})
-	if err != nil {
-		return 0, err
-	}
-	b.admitted[reservation] = moved.LastSeq
-	return moved.LastSeq, nil
+func (b *retainedBoard) granted() []string {
+	return b.tasks.granted()
 }
 
 func (b *retainedBoard) launchesConfirmed() int {
@@ -577,14 +464,18 @@ func (b *retainedBoard) launchesConfirmed() int {
 	return b.confirmed
 }
 
+var retainedSpecApproval = record.EventMark{Seq: 2, At: time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)}
+
+const retainedSpecArtifact = "7c1e9a52-3f4b-4d8e-9a61-2b5c8d0e4f17"
+
 // specApproval answers Dispatch's approval of the root's spec: a person approved version 1, the latest,
 // at the root's revision 2. The approval stays current while the spec is unchanged (Dispatch
 // core/reviews.go applyApprovals), and a request for approval of the unchanged spec opens no ask and
 // leaves it approved (usecases/asking/approval.go RequestApproval).
 func (b *retainedBoard) specApproval() dispatch.Approval {
 	version := 1
-	return dispatch.Approval{State: "approved", LatestVersion: version, Version: &version, Seq: 2,
-		At: time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC), By: retainedPerson, Primary: true}
+	return dispatch.Approval{State: "approved", LatestVersion: version, Version: &version, Seq: retainedSpecApproval.Seq,
+		At: retainedSpecApproval.At, By: retainedPerson, Primary: true}
 }
 
 // retainedOutboxDispatch is the outbox's Dispatch client beside a readmissionDaemon: the outbox fake, whose
@@ -604,8 +495,8 @@ func (d retainedOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string
 func seedApprovedSpec(t *testing.T, pool *store.Pool, records record.Store, root string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root,
-			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: retainedSpecArtifact,
+			LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: retainedSpecApproval, EverOpened: true})
 	}); err != nil {
 		t.Fatalf("seed the approved spec of %s: %v", root, err)
 	}
@@ -672,20 +563,18 @@ func (d *readmissionDaemon) reads(key string) int {
 	return d.read[key]
 }
 
-// readAsked answers whether the issue worker holds a read of key's workflow, in flight or deferred, or
-// applied one after the first before reads. A read leaves the queue only once it is applied.
-func (d *readmissionDaemon) readAsked(key string, before int) bool {
+func (d *readmissionDaemon) readAsked(key string) bool {
 	d.queue.mu.Lock()
 	_, inFlight := d.queue.issues[key]
 	_, deferred := d.queue.retryReads[key]
 	d.queue.mu.Unlock()
-	return inFlight || deferred || d.reads(key) > before
+	return inFlight || deferred || d.reads(key) != 0
 }
 
 func (d *readmissionDaemon) idle() bool {
 	d.queue.mu.Lock()
 	defer d.queue.mu.Unlock()
-	return len(d.queue.issues) == 0 && len(d.queue.retryReads) == 0 && !d.queue.retryRoster
+	return len(d.queue.issues) == 0 && !d.queue.owesRetry()
 }
 
 // launched answers whether Dispatch holds the launch of a task and the daemon owes nothing more.
@@ -700,9 +589,9 @@ func (d *readmissionDaemon) launched() bool {
 // ClearTreeGeneration), and the resumed architect's start has it register that gate again
 // (workflow/architect_start.go writeEarlierGeneration): registerSpec does so once the architect is
 // resumed.
-func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runtime, root record.Issue, architect claim.Token, todo int64, what string, settled func() bool, tick func()) {
+func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token, todo int64, what string, settled func() bool, tick func()) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	supervised := pg.Worker(ctx, pg.ClassSupervise)
 	admission := d.worker.admission
 	testwait.Eventually(t, what, func() bool {
@@ -762,11 +651,10 @@ func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root rec
 	machine, _ := sup.Machine(architect)
 	start := machine.Claim().Pending
 	readmitted := readIssue(t, d.pool, root.Key)
-	if start == nil || readmitted.Generation <= root.Generation {
-		t.Fatalf("the resumed architect of %s holds the start %+v with the root at generation %d, seeded at %d; want a start of the tree re-admitted at a later generation",
-			root.Key, start, readmitted.Generation, root.Generation)
+	if start == nil || readmitted == nil || readmitted.Generation <= root.Generation {
+		t.Fatalf("the architect of %s holds the start %+v with the root at %+v; want a start of the tree re-admitted after generation %d",
+			root.Key, start, readmitted, root.Generation)
 	}
-	t.Logf("the resumed architect's start: %s", start.Task)
 	row, err := d.board.IssueRow(ctx, root.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -778,101 +666,12 @@ func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root rec
 			root.Key, row.LastSeq, read, approval.LatestVersion, todo)
 	}
 	if _, err := intake.ApplyFact(ctx, d.pool, "api", fmt.Sprintf("gate:%s:%d:spec", root.Key, readmitted.Generation), intake.GateRegistered{
-		Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec-" + root.Key, Version: approval.LatestVersion,
+		Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: retainedSpecArtifact, Version: approval.LatestVersion,
 		ReviewedBy: read.Actor, DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: row.LastSeq}, RequestAsk: approval.AskID,
+		RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent", DigestOwed: read.DigestOwed, Verdict: read.Verdict,
+		VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
 		ApprovedVersion: read.Version, ApprovedMark: read.Mark, By: architect, Generation: readmitted.Generation}, d.worker.handlers...); err != nil {
 		t.Fatalf("register the approved spec of %s: %v", root.Key, err)
-	}
-}
-
-// readmissionRig seeds a tree whose root Dispatch closed while its member LEGION-209 kept its
-// implementer, and suspend ends the root's architect and the member's implementer as the tree's
-// linger does. The daemon runs as a readmissionDaemon. readmit moves the root back to todo as a person
-// does and settles the daemon with Dispatch holding the launch of the member's task.
-func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit func(), tick func(time.Duration)) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U",
-		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
-	putOutboxIssue(t, pool, records, root)
-	parent := root.Key
-	member := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 3}
-	putOutboxIssue(t, pool, records, member)
-	seedApprovedSpec(t, pool, records, root.Key)
-	sup, rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	trees := outboxTreeStore(t, pool, root.Key)
-	onTheClaimsStore(sup, trees, false)
-	architect = launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
-	implementer = launchedClaim(t, sup, root.Key, member.Key, claim.RoleImplementer)
-	suspend(sup, architect)
-	suspend(sup, implementer)
-	logs := &syncBuffer{}
-	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", logger)
-	definition := dispatch.WorkflowTask{ID: string(claim.RoleImplementer), Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
-		Type: "implementation", Repository: member.Repo}
-	board := newRetainedBoard(root, member, definition)
-	outboxClient := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}, approval: board.specApproval()}
-	outboxClient.issueRow, outboxClient.statusWritten = board.IssueRow, board.daemonWrite
-	var clock time.Time
-	runner := &outbox{
-		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		notices:   &outboxPublisher{},
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  retainedOutboxDispatch{outboxDispatch: outboxClient, board: board}, handlers: []intake.Handler{engine, admission},
-		now: func() time.Time { return clock }, log: logger,
-		acts: outboxActs{
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-			},
-		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
-	}
-	daemon := newReadmissionDaemon(t, pool, records, engine, admission, board, trees, sup, runner, logs, logger, root)
-	tick = func(by time.Duration) {
-		t.Helper()
-		clock = time.Now().Add(by)
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the outbox: %v", err)
-		}
-		for _, token := range []claim.Token{architect, implementer} {
-			machine, _ := sup.Machine(token)
-			testwait.Returns(t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
-		}
-	}
-	readmit = func() {
-		t.Helper()
-		confirmOutboxNeverMerged(t, pool, root.Key)
-		todo := board.personMove(t, root.Key, "todo")
-		applyFact(t, pool, "dispatch", "todo-again", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: todo, Type: "issue.updated", Status: "todo",
-			Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
-		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-		daemon.settle(t, sup, rt, root, architect, todo, "the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", daemon.launched, func() { tick(0) })
-		tick(0)
-	}
-	return rt, sup, architect, implementer, readmit, tick
-}
-
-func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
-	t.Parallel()
-	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
-		machine, _ := sup.Machine(token)
-		if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the tree of LEGION-208 lingers"}); err != nil {
-			t.Fatalf("the linger's end of %s: %v", token, err)
-		}
-	})
-	readmit()
-	for _, token := range []claim.Token{architect, implementer} {
-		machine, _ := sup.Machine(token)
-		if got := machine.Claim().State; got != supervise.StateLaunching || len(resumesOf(rt, token)) != 1 {
-			t.Fatalf("after re-admission %s is %s with %d resumes, want its session relaunched once", token, got, len(resumesOf(rt, token)))
-		}
 	}
 }
 
