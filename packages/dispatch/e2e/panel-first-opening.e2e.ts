@@ -831,10 +831,12 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
         await page.goto(await path(), { waitUntil: "commit" });
         const opener = await openerOf(page);
         await asked.promise;
+        const dialog = page.getByRole("dialog", { exact: true, name });
+        const start = first === undefined ? null : dialog.getByRole("button", { name: first });
         await opener.focus();
         await page.keyboard.press("Enter");
+        if (start !== null) await expect(start).toBeFocused();
         await page.keyboard.type("2nd nme");
-        const dialog = page.getByRole("dialog", { exact: true, name });
         const box = (first === undefined ? dialog : page).getByLabel(field, { exact: true });
         await expect(box).toHaveValue("2nd nme");
         await page.keyboard.press("ArrowLeft");
@@ -870,9 +872,7 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
         await expect(opener).toBeFocused();
 
         await page.keyboard.press("Enter");
-        await expect(
-          first === undefined ? box : dialog.getByRole("button", { name: first })
-        ).toBeFocused();
+        await expect(start ?? box).toBeFocused();
         expect(await lookOf(dialog), "a later dialog looks otherwise").toEqual(look);
         await page.keyboard.press("Escape");
         await expect(dialog).toHaveCount(0);
@@ -899,10 +899,13 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
       await panels.asked;
       await navigateInApp(page, await path());
       const opener = await openerOf(page);
+      const dialog = page.getByRole("dialog", { exact: true, name });
       await opener.focus();
       await page.keyboard.press("Enter");
+      if (first !== undefined) {
+        await expect(dialog.getByRole("button", { name: first })).toBeFocused();
+      }
       await page.keyboard.type("2nd nme");
-      const dialog = page.getByRole("dialog", { exact: true, name });
       await expect(
         (first === undefined ? dialog : page).getByLabel(field, { exact: true })
       ).toHaveValue("2nd nme");
@@ -973,7 +976,9 @@ for (const end of ["comes", "is refused once", "comes after Back"] as const) {
         await expect(alert).toBeVisible();
         await expect(page.getByRole("dialog", { name: "Rename the epic" })).toHaveCount(0);
         refuse = false;
-        await actions.click();
+        await page.keyboard.press("Escape");
+        await expect(alert).toHaveCount(0);
+        await page.keyboard.press("Enter");
       }
       await expect(panel).toBeVisible();
       await panel.getByText("Rename", { exact: true }).focus();
