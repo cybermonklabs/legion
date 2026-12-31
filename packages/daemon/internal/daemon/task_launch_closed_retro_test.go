@@ -118,7 +118,7 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 		p.refusedThenClosed()
 		p.restartFrom()
 		read := make(chan struct{}, 1)
-		queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, shown dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, shown dispatch.WorkflowSnapshot) error {
 			err := p.w.launchSelectedTask(ctx, shown, shown.Tasks[0])
 			read <- struct{}{}
 			return err

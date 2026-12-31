@@ -87,7 +87,7 @@ func newParkedChildRig(t *testing.T) *parkedChildRig {
 	branches.read[secondDeathRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse(secondDeathRepo), DefaultBranch: "main"}, at: time.Now()}
 	r.w.dispatch, r.w.repositories, r.w.defaultBranches, r.w.bootID = r.parked, repos, branches, "parked-child"
 	r.w.handlers = r.queue.lifecycleHandlers
-	queue, err := newTaskIssueQueue(r.w, r.parked, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(r.w, r.parked, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
