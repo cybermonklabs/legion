@@ -444,37 +444,41 @@ type Deps struct {
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
-	TaskStartDue            func(c Claim)
-	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
-	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
-	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract          int
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c Claim) bool
-	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
-	ProjectReleaseHolds     func() bool
-	PaneDataDirs            func(c Claim) []string
-	TaskConfirmed           func(c Claim)
-	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
-	LaunchStarted           func(c Claim) bool
-	SessionLost             func(c Claim, cause SessionLoss, detail string)
-	SessionStoreFault       func(c Claim, detail string)
-	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
-	ProviderErrorRunReached func(c Claim, reason string)
+	TaskStartDue func(c Claim)
+	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
+	// sweep: a start of the claim waits for that round, or the claim answered it. It runs on the machine, so it
+	// must not wait for the decision. Nil leaves rounds to the sweep.
+	PodRoundWanted           func(issue string)
+	RetireBoundReports       func(context.Context, Claim) (ReportRetirement, error)
+	ReadReportRetryStart     func(context.Context, Claim) (StartWork, error)
+	WorkingCopy              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable             func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity            func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract           int
+	PluginRelaunchable       bool
+	NoPluginInstall          func(c Claim) bool
+	RefreshHeld              func(ctx context.Context, c Claim, contract int, since time.Time) error
+	ProjectReleaseHolds      func() bool
+	PaneDataDirs             func(c Claim) []string
+	TaskConfirmed            func(c Claim)
+	RecordStartFailure       func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	LaunchStarted            func(c Claim) bool
+	SessionLost              func(c Claim, cause SessionLoss, detail string)
+	SessionStoreFault        func(c Claim, detail string)
+	SessionGone              func(session string)
+	RoleHolder               func(ctx context.Context, role string) (notify.Holder, error)
+	ProviderErrorRunReached  func(c Claim, reason string)
 	ArchitectLaunchesFailing func(c Claim)
-	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused       func(WriteRefusal)
-	Paused                  func() (int64, bool)
-	PausedController        func() (int64, bool)
-	PauseStands             func(ctx context.Context, pause int64) error
-	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
-	Worker                  func(context.Context) context.Context
-	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BeforeStartCut          func(ctx context.Context, request RequestEnd)
-	BeforeProcessStart      func(ctx context.Context, c Claim)
+	PromptAnswersReached     func(ctx context.Context, c Claim, reason string) (bool, error)
+	ClaimWriteRefused        func(WriteRefusal)
+	Paused                   func() (int64, bool)
+	PausedController         func() (int64, bool)
+	PauseStands              func(ctx context.Context, pause int64) error
+	PauseLaunchOwed          func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	Worker                   func(context.Context) context.Context
+	BoundWrite               func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut           func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart       func(ctx context.Context, c Claim)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
@@ -1230,13 +1234,17 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
+	// letGo forgets the wait for a pod round; the start keeps it, so that a refusal by the same pod continues
+	// that wait rather than beginning a new one.
+	awaited := m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, noEnd))
+	m.awaitsPod = awaited
 	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
 	if err != nil {
 		return err
 	}
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
-	m.recordAwaitedPod(err)
+	freshPodWait := m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
@@ -1255,10 +1263,16 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) {
+	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
+	// is, and charges no launch, or an issue with several new task agents runs out of launches.
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+		errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
+		}
+		if freshPodWait {
+			m.wantPodRound()
 		}
 		return err
 	}
@@ -2915,20 +2929,36 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
-	m.recordAwaitedPod(cause)
-	return errors.Join(err, m.persist(ctx))
+	fresh := m.recordAwaitedPod(cause)
+	written := m.persist(ctx)
+	if fresh && written == nil {
+		m.wantPodRound()
+	}
+	return errors.Join(err, written)
 }
 
-func (m *Machine) recordAwaitedPod(cause error) {
+// recordAwaitedPod records the pod whose update round the start waits for, and says whether that wait is new.
+func (m *Machine) recordAwaitedPod(cause error) bool {
 	prior := m.awaitsPod
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
-	if errors.As(cause, &refusal) {
-		since := m.deps.Clock.Now()
-		if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
-			since = prior.since
-		}
-		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+	if !errors.As(cause, &refusal) {
+		return false
+	}
+	since := m.deps.Clock.Now()
+	kept := prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod)
+	if kept {
+		since = prior.since
+	}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+	return !kept
+}
+
+// wantPodRound asks for the decision of the issue's pod update round now, once the claim's wait for it is
+// written, so that the decision reads that wait.
+func (m *Machine) wantPodRound() {
+	if want := m.deps.PodRoundWanted; want != nil && m.claim.Issue != "" {
+		want(m.claim.Issue)
 	}
 }
 

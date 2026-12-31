@@ -2358,6 +2358,9 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk now rather than at its next sweep.
+	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2411,7 +2414,30 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	return m.leaveRound(ctx)
+	waited := m.awaitsPod != nil && (m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero())
+	if err := m.leaveRound(ctx); err != nil || !waited {
+		return err
+	}
+	return m.startAfterPodRound(ctx)
+}
+
+// startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather
+// than at its next retry or the next read of its task. The round replaced its pod or ended without it, so the
+// start no longer waits for it: the daemon's task roster starts a task claim (TaskStartDue), and holds no start
+// back for the pod that refused it once that wait is cleared.
+func (m *Machine) startAfterPodRound(ctx context.Context) error {
+	if m.podRoundWaiting && m.relaunch != nil {
+		m.disarm(TimerRelaunch)
+		return relaunchAgain(m, ctx, nil)
+	}
+	m.awaitsPod = nil
+	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
+		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
+		// the pod (View), so the view drops the wait before the roster is asked.
+		m.publish()
+		due(m.current())
+	}
+	return nil
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
@@ -2478,7 +2504,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.wantPodRound()
+	return nil
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {
