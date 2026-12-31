@@ -81,7 +81,9 @@ type SessionEntry struct {
 	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it. A role
 	// claim that records its credential moves it on by one, so a registration judged before that claim
 	// can tell that it landed (EntryCredential); on an entry that nothing narrows the mark stays long
-	// past.
+	// past. A claim through a listener of a release that does not know narrowed_until does not move
+	// it on, and is then still seen where it names other projects, but not where it names the same
+	// ones.
 	NarrowedUntil int64 `json:"narrowed_until,omitempty"`
 	// ClaimedAt is the UpdatedAt that the refresh of a role claim stamped, of the claim that last
 	// recorded its projects on the entry. A claim that refreshed the entry before that one records

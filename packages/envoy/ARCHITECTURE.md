@@ -1689,6 +1689,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
   An edge listener ends a socket when its next token check returns a different effective list.
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
+  Where a claim leaves the holder's entry without the project of a private role, only the messages kept for the role wait: until the entry names the project, the relay acknowledges undelivered each message that goes straight to the holder.
+  An edge listener's relay does so for a role of any project that the entry does not name.
+  Where an edge listener cannot narrow the entry for a registration, it narrows its own admission whatever revision that carries, and the session's frames wait until its next registration or role claim.
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
   Three registrations write before that admission, and none of them changes the recorded principal.
@@ -1700,6 +1703,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge admission says until its registration ends that the entry may be missing (`edgeAdmissions.admitUnstored`), so a refused registration counts it as a sign of a newer one (`narrowRecorded`).
   A role claim counts as newer only once it has landed: it then counts as the edge admission's next turn (`edgeAdmissions.admitClaim`), or, where a registration of the session is under way there, once that has ended (`edgeAdmissions.admitClaimedMeanwhile`).
   One that is refused does neither.
+  A refused registration reads the entry once more after it gave a role or a topic back (`releaseJudgedRoles`, `keepNewerTopics`, `cmd/listener/private_projects.go`), and takes it again where the entry no longer names the project: another refused registration can have narrowed the entry in between, and found nothing to take.
   Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, and refuses a caller that may not with 403.
   Where that check cannot be read either, the session's own broker token still has the session's entry and roles renewed, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either: the listener cannot tell whether that caller may register the session, so it writes nothing and records no missed renewal.
@@ -1771,6 +1775,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A kept message of a private project's role stays on its lane while the entry of the role's holder does not name that project, or Dispatch refused the holder that project at the last check, since the holder's relay would acknowledge it undelivered.
   Every walk of a kept lane holds to that, a handover's and the sweep's.
+  A walk reads the holder's entry from the leader of the entries' bucket before each such copy (`keptRoleWithheld`, `cmd/listener/role_keep.go`), because this listener's own copy of it can still name a project that the holder has given up.
+  The waiting copies are handed over by the claim of the role that records the project for its holder, by the holder's next registration that changes the projects of its entry, or else by the next sweep.
   As a static NATS user the listener beside Dispatch reads no listing of private projects, so its walks then leave the lane of each role whose project its holder does not receive to another listener's.
 
 - Dispatch answers a switch to private once `envoy_private_projects` has held the key of that switch for 3 seconds.
