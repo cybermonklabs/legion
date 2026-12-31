@@ -18,31 +18,32 @@ import (
 )
 
 const (
-	editSuggests  = "edit:suggests"
-	editDirect    = "edit:direct"
-	editWhere     = "edit:where"
-	editDo        = "edit:do:"
-	editBlock     = "edit:block"
-	editBlockOf   = "block:"
-	editHow       = "edit:how"
-	editSeveral   = "edit:several"
-	editTo        = "edit:to:"
-	moveSure      = 0.1
-	movesAsked    = 3
-	doChange      = "change"
-	doRemove      = "remove"
-	doMove        = "move"
-	severalSure   = 0.5
-	whereBefore   = "before:"
-	whereEnd      = "end"
-	whereMissing  = "missing"
-	directSure    = 0.9
-	howDirect     = "direct"
-	howSuggest    = "suggest"
-	blockRunes    = 300
-	documentShown = 8000
-	issueComment  = "/api/v2/issues/{key}/comments"
-	projectNote   = "/api/v2/artifacts/{id}/comments"
+	editSuggests      = "edit:suggests"
+	editDirect        = "edit:direct"
+	editWhere         = "edit:where"
+	editDo            = "edit:do:"
+	editBlock         = "edit:block"
+	editBlockOf       = "block:"
+	editHow           = "edit:how"
+	editSeveral       = "edit:several"
+	editTo            = "edit:to:"
+	moveSure          = 0.1
+	movesAsked        = 3
+	doChange          = "change"
+	doRemove          = "remove"
+	doMove            = "move"
+	severalSure       = 0.5
+	whereBefore       = "before:"
+	whereEnd          = "end"
+	whereMissing      = "missing"
+	directSure        = 0.9
+	howDirect         = "direct"
+	howSuggest        = "suggest"
+	blockRunes        = 300
+	documentShown     = 8000
+	issueComment      = "/api/v2/issues/{key}/comments"
+	projectNote       = "/api/v2/artifacts/{id}/comments"
+	blockEditsPattern = "/api/v2/artifacts/{id}/block-edits"
 )
 
 const suggestsQuestion = "Does `request` ask to change the words of a document: to suggest, propose or make new wording for it, or " +
@@ -77,10 +78,18 @@ var (
 )
 
 type document struct {
-	ID          string `json:"id"`
-	IssueKey    string `json:"issue_key"`
-	Markdown    string `json:"markdown"`
-	DeleteCount int    `json:"delete_count"`
+	ID          string          `json:"id"`
+	IssueKey    string          `json:"issue_key"`
+	Markdown    string          `json:"markdown"`
+	DeleteCount int             `json:"delete_count"`
+	Version     int             `json:"version"`
+	Blocks      []documentRange `json:"blocks"`
+}
+
+type documentRange struct {
+	ID   string `json:"id"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
 }
 
 type block struct {
@@ -89,6 +98,7 @@ type block struct {
 	words    string
 	list     bool
 	at       int
+	start    int
 }
 
 type documentChange struct {
@@ -162,7 +172,7 @@ func (f *filler) edit() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text"}})
+	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
 	if err != nil {
 		return false, err
 	}
@@ -542,6 +552,77 @@ func joinBlocks(near block, first, second string) string {
 }
 
 func (f *filler) directEdit(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
+	operation, held := f.catalogue.Named(http.MethodPost + " " + blockEditsPattern)
+	if !held || doc.Version < 1 || len(blocks) == 0 {
+		return f.editByOps(doc, blocks, change, places, inserted, summary)
+	}
+	edits, mapped := blockEditsOf(doc, suggestedPlaces(blocks, change.gap, places, inserted))
+	if !mapped {
+		return f.editByOps(doc, blocks, change, places, inserted, summary)
+	}
+	f.operation, f.path, f.query = operation, map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
+	f.body = map[string]any{"version": float64(doc.Version), "edits": edits}
+	if doc.DeleteCount != 0 {
+		f.body["delete_count"] = float64(doc.DeleteCount)
+	}
+	return nil
+}
+
+type blockCut struct {
+	from, to int
+	with     string
+}
+
+func blockEditsOf(doc document, places []place) ([]any, bool) {
+	tops := topRanges(doc.Blocks, len(doc.Markdown))
+	cuts := map[int][]blockCut{}
+	for _, p := range places {
+		from, to, held := p.from.at, p.from.at+len(p.from.words), p.from.words
+		if p.with == "" {
+			from, to, held = p.from.start, p.from.start+len(p.from.markdown), p.from.markdown
+		}
+		if from < 0 || to > len(doc.Markdown) || from > to || doc.Markdown[from:to] != held {
+			return nil, false
+		}
+		at := slices.IndexFunc(tops, func(r documentRange) bool { return r.From <= from && to <= r.To })
+		if at < 0 {
+			return nil, false
+		}
+		if p.with == "" && to < tops[at].To && doc.Markdown[to] == '\n' {
+			to++
+		}
+		cuts[at] = append(cuts[at], blockCut{from: from, to: to, with: p.with})
+	}
+	var edits []any
+	for _, at := range slices.Sorted(maps.Keys(cuts)) {
+		top, made := tops[at], cuts[at]
+		slices.SortFunc(made, func(a, b blockCut) int { return a.from - b.from })
+		text := doc.Markdown[top.From:top.To]
+		for n := len(made) - 1; n >= 0; n-- {
+			if n > 0 && made[n-1].to > made[n].from {
+				return nil, false
+			}
+			text = text[:made[n].from-top.From] + made[n].with + text[made[n].to-top.From:]
+		}
+		edits = append(edits, map[string]any{"block": top.ID, "markdown": strings.Trim(text, "\n")})
+	}
+	return edits, len(edits) != 0
+}
+
+func topRanges(ranges []documentRange, size int) []documentRange {
+	sorted := slices.Clone(ranges)
+	slices.SortFunc(sorted, func(a, b documentRange) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(b.To, a.To)) })
+	var tops []documentRange
+	for _, r := range sorted {
+		if r.ID == "" || r.From < 0 || r.To > size || r.From >= r.To || len(tops) != 0 && r.From < tops[len(tops)-1].To {
+			continue
+		}
+		tops = append(tops, r)
+	}
+	return tops
+}
+
+func (f *filler) editByOps(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
 	var ops []any
 	for _, p := range places {
 		op := map[string]any{"op": "replace", "find": p.from.words, "with": p.with}
@@ -695,7 +776,7 @@ func documentBlocks(markdown string) []block {
 		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
 			closeOpen()
 			fence = trimmed[:3]
-			open = &block{markdown: line, at: offset}
+			open = &block{markdown: line, at: offset, start: from}
 			continue
 		case trimmed == "" || thematicBreak.MatchString(text):
 			closeOpen()
@@ -704,18 +785,18 @@ func documentBlocks(markdown string) []block {
 		if marks := headingMarker.FindString(text); marks != "" {
 			closeOpen()
 			words := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text[len(marks):]), "#"))
-			blocks = append(blocks, block{markdown: text, marker: marks, words: words, at: from + len(marks)})
+			blocks = append(blocks, block{markdown: text, marker: marks, words: words, at: from + len(marks), start: from})
 			continue
 		}
 		if marks := listMarks.FindString(text); marks != "" {
 			closeOpen()
-			open = &block{markdown: line, marker: marks, words: text[len(marks):], list: true, at: from + len(marks)}
+			open = &block{markdown: line, marker: marks, words: text[len(marks):], list: true, at: from + len(marks), start: from}
 			continue
 		}
 		if marks := quoteMarker.FindString(text); marks != "" {
 			if open == nil || !strings.HasPrefix(strings.TrimSpace(open.marker), ">") {
 				closeOpen()
-				open = &block{markdown: line, marker: marks, words: text[len(marks):], at: from + len(marks)}
+				open = &block{markdown: line, marker: marks, words: text[len(marks):], at: from + len(marks), start: from}
 				continue
 			}
 			open.markdown += line
@@ -727,7 +808,7 @@ func documentBlocks(markdown string) []block {
 			open.words += "\n" + trimmed
 			continue
 		}
-		open = &block{markdown: line, words: text, at: from}
+		open = &block{markdown: line, words: text, at: from, start: from}
 	}
 	closeOpen()
 	return blocks
