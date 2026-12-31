@@ -13,16 +13,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func invokedAddresses(lenses []api.LensInvokedForTest) []string {
+func invokedAddresses(lenses []issues.LensInvokedForTest) []string {
 	addresses := make([]string, len(lenses))
 	for index, lens := range lenses {
 		addresses[index] = lens.Address
@@ -64,7 +65,7 @@ func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 		t.Fatalf("the read answers the node %+v and the lens %+v, want the spec and no lens", read.On, read.Lens)
 	}
 	for index, want := range []struct {
-		invoked      api.LensInvokedForTest
+		invoked      issues.LensInvokedForTest
 		kind, author string
 	}{
 		{tradeOff, "trade-off", "alice"},
@@ -117,7 +118,7 @@ func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 	requireEveryLensOn(t, "the read of the spec", read)
 }
 
-func requireEveryLensOn(t *testing.T, what string, read api.NodeLensesForTest) {
+func requireEveryLensOn(t *testing.T, what string, read graph.NodeLensesForTest) {
 	t.Helper()
 	lenses := slices.Clone(read.Lenses)
 	if read.Lens != nil {
@@ -143,9 +144,9 @@ func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 	if private.Code != http.StatusCreated {
 		t.Fatalf("add alice's finding: status=%d body=%s", private.Code, private.Body.String())
 	}
-	hiddenFinding := apitest.DecodeBody[api.LensFindingForTest](t, private)
+	hiddenFinding := apitest.DecodeBody[issues.LensFindingForTest](t, private)
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
-	risk := func(heading string, extra map[string]any) api.RiskWrittenForTest {
+	risk := func(heading string, extra map[string]any) issues.RiskWrittenForTest {
 		t.Helper()
 		body := map[string]any{"lens": premortem.Address, "heading": heading, "early_warning": "Writes queue.", "prevention": "Build it concurrently."}
 		for key, value := range extra {
@@ -155,7 +156,7 @@ func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write the risk %q: status=%d body=%s", heading, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.RiskWrittenForTest](t, response)
+		return apitest.DecodeBody[issues.RiskWrittenForTest](t, response)
 	}
 	prevented := risk("The migration locks the table.", map[string]any{"prevented_by": rig.Check})
 	unprevented := risk("The cache goes cold.", nil)
@@ -170,7 +171,7 @@ func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 			t.Errorf("bob's read names %s, which is alice's alone: %s", hidden, response.Body.String())
 		}
 	}
-	bobs := apitest.DecodeBody[api.NodeLensesForTest](t, response)
+	bobs := apitest.DecodeBody[graph.NodeLensesForTest](t, response)
 	if got := testserver.ReadAddresses(bobs.Lenses); !slices.Equal(got, []string{lens.Address, premortem.Address}) {
 		t.Fatalf("bob reads the lenses %v, want %s and then %s", got, lens.Address, premortem.Address)
 	}
@@ -238,7 +239,7 @@ func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 			t.Errorf("bob's read names %s, which he may reach only through alice's own lens", absent)
 		}
 	}
-	bobs := apitest.DecodeBody[api.NodeLensesForTest](t, response)
+	bobs := apitest.DecodeBody[graph.NodeLensesForTest](t, response)
 	if got := testserver.ReadAddresses(bobs.Lenses); !slices.Equal(got, []string{a.Address, c.Address, e.Address}) {
 		t.Fatalf("bob reads the lenses %v, want A, C and E", got)
 	}
@@ -319,7 +320,7 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	a := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	b := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{"triggered_by": a.Address})
 	c := rig.Invoke(rig.Spec, "botec", "alice", nil)
-	pointer := func(lens api.LensInvokedForTest, body map[string]any) *httptest.ResponseRecorder {
+	pointer := func(lens issues.LensInvokedForTest, body map[string]any) *httptest.ResponseRecorder {
 		body["kind"] = graphstore.TupleTriggeredBy
 		return rig.Post(apitest.NodePath("lens/"+lens.ID, "pointers"), body, "alice")
 	}
@@ -403,11 +404,11 @@ func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	}
 	chain := read.Chains[0]
 	t.Logf("the stacked chain lists %d lenses and stops at %v", len(chain.Lenses), chain.StoppedAt)
-	if got, want := testserver.ReadAddresses(chain.Lenses), invokedAddresses(stacked[:api.LensChainDepthForTest]); !slices.Equal(got, want) {
-		t.Fatalf("the stacked chain lists %d lenses %v, want the first %d in the order invoked", len(got), got, api.LensChainDepthForTest)
+	if got, want := testserver.ReadAddresses(chain.Lenses), invokedAddresses(stacked[:graph.LensChainDepthForTest]); !slices.Equal(got, want) {
+		t.Fatalf("the stacked chain lists %d lenses %v, want the first %d in the order invoked", len(got), got, graph.LensChainDepthForTest)
 	}
-	if chain.StoppedAt == nil || *chain.StoppedAt != stacked[api.LensChainDepthForTest].Address {
-		t.Fatalf("the stacked chain stops at %v, want the fifty-first lens %s", chain.StoppedAt, stacked[api.LensChainDepthForTest].Address)
+	if chain.StoppedAt == nil || *chain.StoppedAt != stacked[graph.LensChainDepthForTest].Address {
+		t.Fatalf("the stacked chain stops at %v, want the fifty-first lens %s", chain.StoppedAt, stacked[graph.LensChainDepthForTest].Address)
 	}
 	for index, lens := range chain.Lenses {
 		want := rig.Requirement
@@ -424,30 +425,30 @@ func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	if got := testserver.ReadAddresses(read.Lenses); !slices.Equal(got, invokedAddresses(flat)) {
 		t.Fatalf("the paragraph holds %d lenses, want the sixty in the order invoked", len(got))
 	}
-	listed, past := 0, invokedAddresses(flat[api.LensChainDepthForTest:])
+	listed, past := 0, invokedAddresses(flat[graph.LensChainDepthForTest:])
 	for index, chain := range read.Chains {
 		listed += len(chain.Lenses)
 		for _, lens := range chain.Lenses {
 			if at := slices.Index(past, lens.Address); at >= 0 {
 				t.Errorf("chain %d of the paragraph's read, of %d lenses, holds %s, lens %d of the chain of sixty, past the cut at %d",
-					index+1, len(chain.Lenses), lens.Address, api.LensChainDepthForTest+at+1, api.LensChainDepthForTest)
+					index+1, len(chain.Lenses), lens.Address, graph.LensChainDepthForTest+at+1, graph.LensChainDepthForTest)
 			}
 		}
 	}
-	if listed != api.LensChainDepthForTest || len(read.Chains) != 1 {
+	if listed != graph.LensChainDepthForTest || len(read.Chains) != 1 {
 		t.Fatalf("the paragraph's read lists %d lenses across %d chains, want %d in one chain: a lens past the cut begins no chain of its own",
-			listed, len(read.Chains), api.LensChainDepthForTest)
+			listed, len(read.Chains), graph.LensChainDepthForTest)
 	}
-	if got := testserver.ReadAddresses(read.Chains[0].Lenses); !slices.Equal(got, invokedAddresses(flat[:api.LensChainDepthForTest])) ||
-		read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != flat[api.LensChainDepthForTest].Address {
-		t.Fatalf("the flat chain lists %d lenses stopped at %v, want the first fifty stopped at %s", len(got), read.Chains[0].StoppedAt, flat[api.LensChainDepthForTest].Address)
+	if got := testserver.ReadAddresses(read.Chains[0].Lenses); !slices.Equal(got, invokedAddresses(flat[:graph.LensChainDepthForTest])) ||
+		read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != flat[graph.LensChainDepthForTest].Address {
+		t.Fatalf("the flat chain lists %d lenses stopped at %v, want the first fifty stopped at %s", len(got), read.Chains[0].StoppedAt, flat[graph.LensChainDepthForTest].Address)
 	}
 }
 
 func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	invoked := make([]api.LensInvokedForTest, 0, 120)
+	invoked := make([]issues.LensInvokedForTest, 0, 120)
 	for range cap(invoked) {
 		invoked = append(invoked, rig.Invoke(rig.Paragraph, "botec", "alice", nil))
 	}
@@ -480,11 +481,11 @@ func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 		t.Logf("chain %d lists %d lenses, lens %d to lens %d, and stops at lens %d (0: none)", index+1, len(chain.Lenses),
 			numbered(&chain.Lenses[0].Address), numbered(&chain.Lenses[len(chain.Lenses)-1].Address), numbered(chain.StoppedAt))
 	}
-	if listed != api.LensChainDepthForTest || len(read.Chains) != 1 {
+	if listed != graph.LensChainDepthForTest || len(read.Chains) != 1 {
 		t.Fatalf("the paragraph's read lists %d lenses across %d chains, want %d in one chain: a lens past the cut begins no chain of its own",
-			listed, len(read.Chains), api.LensChainDepthForTest)
+			listed, len(read.Chains), graph.LensChainDepthForTest)
 	}
-	cut := len(invoked) - api.LensChainDepthForTest
+	cut := len(invoked) - graph.LensChainDepthForTest
 	chain := read.Chains[0]
 	if got := testserver.ReadAddresses(chain.Lenses); !slices.Equal(got, addresses[cut:]) || numbered(chain.StoppedAt) != cut {
 		t.Fatalf("the chain lists %d lenses and stops at lens %d, want lens %d to lens %d stopped at lens %d",
@@ -499,7 +500,7 @@ func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 		name, on string
 		stacked  bool
 	}{{"flat", rig.Spec, false}, {"stacked", rig.Requirement, true}} {
-		invoked := rig.InvokeChain(shape.on, api.LensChainDepthForTest, shape.stacked)
+		invoked := rig.InvokeChain(shape.on, graph.LensChainDepthForTest, shape.stacked)
 		read := rig.Lenses(shape.on, "alice")
 		if len(read.Chains) != 1 {
 			t.Fatalf("the %s chain's read answers %d chains, want one", shape.name, len(read.Chains))
@@ -507,7 +508,7 @@ func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 		chain := read.Chains[0]
 		t.Logf("the %s chain lists %d lenses and stops at %v", shape.name, len(chain.Lenses), chain.StoppedAt)
 		if got := testserver.ReadAddresses(chain.Lenses); !slices.Equal(got, invokedAddresses(invoked)) || chain.StoppedAt != nil {
-			t.Fatalf("the %s chain lists %d lenses stopped at %v, want all %d with no stop", shape.name, len(got), chain.StoppedAt, api.LensChainDepthForTest)
+			t.Fatalf("the %s chain lists %d lenses stopped at %v, want all %d with no stop", shape.name, len(got), chain.StoppedAt, graph.LensChainDepthForTest)
 		}
 	}
 }
@@ -520,7 +521,7 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write alice's constraint: status=%d body=%s", written.Code, written.Body.String())
 	}
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, written)
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, written)
 	nobodys := "dispatch://lens/" + uuid.NewString()
 
 	bodies := map[string]string{}

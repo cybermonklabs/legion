@@ -613,72 +613,97 @@ func TestAKeptMessageIsKnownByItsSenderAndWordsWhicheverRoleItNames(t *testing.T
 	}
 }
 
+var holdersCopyPlaces = map[string]bool{"the last one that the holder has": false, "one before a later message": true}
+
+func (r *passRig) sendsALaterOne(t *testing.T) contracts.Envelope {
+	t.Helper()
+	later := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a later message")
+	r.sendsItsOwn(t, &later, http.StatusOK)
+	return later
+}
+
 func TestAKeptMessageWaitsWhileNobodyCanReadWhetherTheHolderTookIt(t *testing.T) {
 	t.Parallel()
-	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
-	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
-	first, second := tookTwoUnderOneKey(t, rig)
-	rig.goesSilent()
-	again := second
-	rig.sendsItsOwn(t, &again, http.StatusAccepted)
-	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
-	agent := contracts.LegacyAgentSubject(passHolder)
-	reads.Damage(agent, rig.stored(t, agent)[1].Sequence)
-	rig.comesBack(t)
-	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Fatalf("the drain ended with %v, want the read of the holder's copy that failed", err)
+	for name, later := range holdersCopyPlaces {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			first, second := tookTwoUnderOneKey(t, rig)
+			want := []contracts.Envelope{first, second}
+			if later {
+				want = append(want, rig.sendsALaterOne(t))
+			}
+			rig.goesSilent()
+			again := second
+			rig.sendsItsOwn(t, &again, http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			agent := contracts.LegacyAgentSubject(passHolder)
+			reads.Damage(agent, rig.stored(t, agent)[1].Sequence)
+			rig.comesBack(t)
+			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("the drain ended with %v, want the read of the holder's copy that failed", err)
+			}
+			if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
+				t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
+			}
+			reads.Heal()
+			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
+				t.Fatalf("drain once the holder's copy can be read: %v", err)
+			}
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), want...)
+		})
 	}
-	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
-		t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
-	}
-	reads.Heal()
-	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
-		t.Fatalf("drain once the holder's copy can be read: %v", err)
-	}
-	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 }
 
 func TestAKeptMessageLetsItsRoleGoWhileNobodyCanReadTheCopyThatADuplicateNames(t *testing.T) {
 	t.Parallel()
-	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
-	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
-	rig.claimed(t, passHolder, passRole, "INFRA")
-	first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that comes twice")
-	rig.sendsItsOwn(t, &first, http.StatusOK)
-	rig.goesSilent()
-	again := first
-	rig.sendsItsOwn(t, &again, http.StatusAccepted)
-	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
-	rig.forgetsItsForwards(t)
-	agent := contracts.LegacyAgentSubject(passHolder)
-	reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
-	rig.comesBack(t)
-	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Fatalf("the drain ended with %v, want the read of the copy that the duplicate names", err)
+	for name, later := range holdersCopyPlaces {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that comes twice")
+			rig.sendsItsOwn(t, &first, http.StatusOK)
+			want := []contracts.Envelope{first}
+			if later {
+				want = append(want, rig.sendsALaterOne(t))
+			}
+			rig.goesSilent()
+			again := first
+			rig.sendsItsOwn(t, &again, http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			rig.forgetsItsForwards(t)
+			agent := contracts.LegacyAgentSubject(passHolder)
+			reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
+			rig.comesBack(t)
+			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("the drain ended with %v, want the read of the copy that the duplicate names", err)
+			}
+			if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
+				t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
+			}
+			requireRefusedRead(t, reads)
+			reads.Heal()
+			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
+				t.Fatalf("drain once the copy can be read: %v", err)
+			}
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), want...)
+		})
 	}
-	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
-		t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
-	}
-	requireRefusedRead(t, reads)
-	reads.Heal()
-	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
-		t.Fatalf("drain once the copy can be read: %v", err)
-	}
-	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first)
 }
 
 func TestAKeptMessageIsHandedOverWhereTheHoldersCopyIsGone(t *testing.T) {
 	t.Parallel()
-	for name, later := range map[string]bool{"the last one that the holder has": false, "one before a later message": true} {
+	for name, later := range holdersCopyPlaces {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPassRig(t)
 			first, second := tookTwoUnderOneKey(t, rig)
 			want := []contracts.Envelope{first}
 			if later {
-				next := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a later message")
-				rig.sendsItsOwn(t, &next, http.StatusOK)
-				want = append(want, next)
+				want = append(want, rig.sendsALaterOne(t))
 			}
 			rig.goesSilent()
 			again := second

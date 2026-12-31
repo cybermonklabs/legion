@@ -8,9 +8,10 @@ body: |-
   `publication_id` and replaces `envoybus.KeptAttemptMsgID`.
   The kept copy of a later attempt names it in the header `Envoy-Keep-Attempt`, and the notice that
   a copy expired reads it there. At the size limit the sender omits that header before an origin
-  header only when the unchanged clear stored id names the same attempt, so no fitting message is
-  newly refused. A copy with no attempt header, including an older release's, still reads its
-  attempt from that message id.
+  header only when the unchanged clear stored id names the same attempt, so the server's size limit
+  refuses no message that it took before. A copy with no attempt header, including an older release's, still reads its
+  attempt from that message id. This holds for a role that a listener serves: the role service's own
+  notice always says attempt 1.
   Upgrade every role service before a Dispatch that states `attempt`, since an older one refuses the
   request. An older listener takes the send, because it does not read `attempt`.
 time: 2026-12-29T08:15:00Z

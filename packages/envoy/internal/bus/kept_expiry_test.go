@@ -108,34 +108,31 @@ func TestARolePublicationIDNamesItsAttemptWithOrWithoutTheAttemptStated(t *testi
 		publicationID string
 		stated        int
 		attempt       int
-		named         bool
 	}{
-		{key, 0, 1, true},
-		{key, 1, 0, false},
-		{later + "2", 0, 2, true},
-		{later + "2", 2, 2, true},
-		{later + "12", 0, 12, true},
-		{later + "2", 3, 0, false},
-		{key, 2, 0, false},
-		{key, -2, 0, false},
-		{later, 0, 0, false},
-		{later + "1", 0, 0, false},
-		{later + "02", 0, 0, false},
-		{later + "+2", 0, 0, false},
-		{later + "2:after:77", 0, 0, false},
-		{later + "99999999999999999999", 0, 0, false},
-		{"publish.post-1:notifications.envoy.kept.role.INFRA.implementer:attempt:2", 0, 0, false},
-		{"publish.post-2:notifications.envoy.kept.role.INFRA.reviewer:attempt:2", 0, 0, false},
-		{"publish.post-1:notifications.envoy.kept.role.INFRA.reviewer", 0, 0, false},
-		{"publish.post-2", 0, 0, false},
-		{"", 0, 0, false},
+		{key, 0, 1},
+		{key, 1, 0},
+		{later + "2", 0, 2},
+		{later + "2", 2, 2},
+		{later + "12", 0, 12},
+		{later + "2", 3, 0},
+		{key, 2, 0},
+		{key, -2, 0},
+		{later, 0, 0},
+		{later + "1", 0, 0},
+		{later + "02", 0, 0},
+		{later + "+2", 0, 0},
+		{later + "2:after:77", 0, 0},
+		{later + "99999999999999999999", 0, 0},
+		{"publish.post-1:notifications.envoy.kept.role.INFRA.implementer:attempt:2", 0, 0},
+		{"publish.post-2:notifications.envoy.kept.role.INFRA.reviewer:attempt:2", 0, 0},
+		{"publish.post-1:notifications.envoy.kept.role.INFRA.reviewer", 0, 0},
+		{"publish.post-2", 0, 0},
+		{"42", 0, 0},
+		{"", 0, 0},
 	} {
-		if attempt, named := RolePublicationAttempt(row.publicationID, key, role, row.stated); attempt != row.attempt || named != row.named {
-			t.Errorf("id %q with attempt %d stated names attempt %d, %v; want %d, %v", row.publicationID, row.stated, attempt, named, row.attempt, row.named)
+		if attempt := RolePublicationAttempt(row.publicationID, key, role, row.stated); attempt != row.attempt {
+			t.Errorf("id %q with attempt %d stated names attempt %d, want %d", row.publicationID, row.stated, attempt, row.attempt)
 		}
-	}
-	if attempt, named := RolePublicationAttempt("42", "42", role, 0); attempt != 1 || !named {
-		t.Errorf("the first attempt under the key 42 names attempt %d, %v; want 1, true", attempt, named)
 	}
 }
 
@@ -176,6 +173,7 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	}
 	for _, id := range []string{
 		"",
+		"42",
 		"takeover-copy",
 		KeptAttemptMsgID("dispatch-7", role, 3),
 		KeptAttemptMsgID(key, "other", 3),

@@ -49,7 +49,7 @@ type taskIssueQueue struct {
 	engine            *engine.Engine
 	work              *workflowRuntime
 	client            dispatch.TaskIssueClient
-	apply             func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error
+	apply             func(context.Context, dispatch.WorkflowSnapshot) error
 	prepare           func(context.Context, string) error
 	lifecycleHandlers []intake.Handler
 	ready             <-chan struct{}
@@ -76,7 +76,7 @@ type taskIssueQueue struct {
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
 }
 
-func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, apply func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error) (*taskIssueQueue, error) {
+func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, apply func(context.Context, dispatch.WorkflowSnapshot) error) (*taskIssueQueue, error) {
 	workers, err := engine.New(engine.Config{Pool: w.pool.PG(), Project: w.dispatchProject, Log: w.log, Now: w.clockNow})
 	if err != nil {
 		return nil, err
@@ -297,14 +297,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		if hint.ParentChanged {
-			change, _, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-			if err != nil {
+			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
 				return err
-			}
-			if change.ParentChanged {
-				if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -340,7 +334,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+	return errors.Join(q.apply(ctx, snapshot), foldErr)
 }
 
 func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, ancestor string) error {
@@ -1745,6 +1739,9 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source stri
 		return err
 	}
 	for _, member := range beneath {
+		if member == key {
+			continue
+		}
 		issue, err := q.readTaskIssue(ctx, "read whether a stop holds an issue beneath a stop notice's recipient", member)
 		if err != nil {
 			return err
@@ -2065,8 +2062,12 @@ func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, rev
 
 var errTaskRosterOfferRefused = errors.New("the reconcile queue held two reconciles of the issue")
 
+func (q *taskIssueQueue) reconciles(issue string) bool {
+	return claim.KeyOfProject(q.work.dispatchProject, issue) || q.tracksOutsideIssue(issue)
+}
+
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
-	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {
+	if !q.reconciles(hint.Issue) {
 		return fmt.Errorf("cannot reconcile issue %q for project %s", hint.Issue, q.work.dispatchProject)
 	}
 	var stopped <-chan struct{}

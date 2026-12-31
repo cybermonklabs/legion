@@ -49,7 +49,7 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 		if daemonCaller(r) {
 			sender.daemon = true
 			sender.repeats = func(held contracts.Envelope) bool {
-				return (held.SourceSession == caller.Session || held.SourceSession == "" && contracts.IsLegionDaemonKey(item.DedupeKey)) && sameSend(item, held)
+				return (held.SourceSession == caller.Session || contracts.IsLegionDaemonKey(item.DedupeKey) && namesNoOtherSender(held, caller.Session)) && sameSend(item, held)
 			}
 		}
 	}

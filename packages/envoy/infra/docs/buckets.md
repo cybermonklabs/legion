@@ -301,4 +301,8 @@ NATS_URLS=<the restored hub> ENVOY_MACHINE_ID=<a listener's machine id> envoy-li
 Run it with the settings and the NATS credential of a listener of that hub, and for an edge listener with its `ENVOY_EDGE_PROJECTS`.
 It opens the role bucket alone, and creates no bucket and no stream.
 It prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when every claim was raised.
-At any other exit keep the listeners at zero, remove the cause that it names, and run it again: a second run raises every claim once more, which is safe.
+Each claim gets an epoch above its restored one, read from the clock of the machine that runs the command.
+So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
+At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
+For a failed claim it names the role and the cause, which you remove first.
+For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.

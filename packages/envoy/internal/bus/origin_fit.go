@@ -26,7 +26,7 @@ func (e *OriginTooLargeError) Error() string {
 
 func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
-func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (fitted nats.Header, originDropped bool, err error) {
+func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64, sourceCheck bool) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
 	tooLarge := payloadTooLarge(size(header), maxPayload)
 	if tooLarge != nil && header.Get(KeptKeyedHeader) != "" {
@@ -43,7 +43,7 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 	if tooLarge := payloadTooLarge(size(without), maxPayload); tooLarge != nil {
 		return header, false, tooLarge
 	}
-	if OriginNamesMore(origin, item) {
+	if OriginNamesMore(origin, item) || sourceCheck && item.Source != "" && item.Source != "agent" {
 		return header, false, &OriginTooLargeError{MessageTooLargeError: MessageTooLargeError{Size: size(header), MaxPayload: maxPayload}, Origin: origin}
 	}
 	return without, true, nil
@@ -51,12 +51,8 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
 	maxPayload := c.payloadLimit()
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, maxPayload)
-	if err != nil || dropped {
-		if without, named := withoutNamedAttempt(msg, item.DedupeKey); named {
-			header, dropped, err = fitHeader(int64(len(msg.Data)), without, item, maxPayload)
-		}
-	}
+	header, _ := headerWithin(msg, item.DedupeKey, true, maxPayload)
+	header, dropped, err := fitHeader(int64(len(msg.Data)), header, item, maxPayload, c.SourceCheckEnabled())
 	if err != nil {
 		return err
 	}
@@ -67,15 +63,19 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 	return nil
 }
 
-func withoutNamedAttempt(msg *nats.Msg, dedupeKey string) (header nats.Header, named bool) {
+func headerWithin(msg *nats.Msg, dedupeKey string, laterCopy bool, limit int64) (nats.Header, error) {
+	refused := windowSendTooLarge(msg, laterCopy, limit)
+	if refused == nil {
+		return msg.Header, nil
+	}
 	role, _, kept := ParseKeptRoleSubject(msg.Subject)
 	attempt := laterAttempt(msg.Header.Get(KeptAttemptHeader))
-	if !kept || attempt == 0 || KeptCopyAttempt(StoredMessage{MsgID: msg.Header.Get(nats.MsgIdHdr)}, dedupeKey, role) != attempt {
-		return nil, false
+	if !kept || attempt == 0 || attemptInKeptMsgID(msg.Header.Get(nats.MsgIdHdr), dedupeKey, role) != attempt {
+		return msg.Header, refused
 	}
-	header = maps.Clone(msg.Header)
+	header := maps.Clone(msg.Header)
 	header.Del(KeptAttemptHeader)
-	return header, true
+	return header, windowSendTooLarge(&nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, laterCopy, limit)
 }
 
 // OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and

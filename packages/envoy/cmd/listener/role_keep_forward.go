@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
 	"unsafe"
 
 	"github.com/nats-io/nats.go"
@@ -112,7 +113,7 @@ func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, hol
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
 	}
 	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
-	return held, stored, nil
+	return held, stored, refuseForgedCopy(cfg, stored)
 }
 
 func sequenceGone(ctx context.Context, client *bus.Client, seq uint64) bool {
@@ -129,7 +130,11 @@ func sameKeptSender(item contracts.Envelope, keep bus.Keep, held contracts.Envel
 	_, toRole := roleframe.RoleOfTopic(item.Topic)
 	_, heldToRole := roleframe.RoleOfTopic(held.Topic)
 	return (item.Topic == held.Topic || toRole && heldToRole) &&
-		(item.SourceSession == held.SourceSession || held.SourceSession == "" && provenDaemons(item, keep))
+		(item.SourceSession == held.SourceSession || provenDaemons(item, keep) && namesNoOtherSender(held, item.SourceSession))
+}
+
+func namesNoOtherSender(held contracts.Envelope, session string) bool {
+	return held.SourceSession == "" && (held.Sender == nil || held.Sender.SessionID == "" || held.Sender.SessionID == session)
 }
 
 func sameKeptEvent(item contracts.Envelope, keep bus.Keep, held contracts.Envelope) bool {
@@ -142,117 +147,104 @@ func provenDaemons(item contracts.Envelope, keep bus.Keep) bool {
 	return daemon && contracts.IsLegionDaemonKey(item.DedupeKey)
 }
 
+const otherCopyMark = ":past-other:"
+
+func pastOtherMsgID(first string, seq uint64) string {
+	return first + otherCopyMark + strconv.FormatUint(seq, 10)
+}
+
 var errKeptKeyConflict = errors.New("the key belongs to another message")
 
 func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (contracts.Envelope, uint64, bool, error) {
 	subject := contracts.LegacyAgentSubject(handed.sessionID)
-	keep := stored.Keep
-	keep.Keyed, keep.Attempt, keep.Since = false, 0, keptCopyStart(stored)
-	keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
-	send := func(item contracts.Envelope, msgID string) (bus.StoredAck, error) {
-		keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
-		return cfg.forwardAndWait(ctx, subject, item, msgID, roleForwardBound(), keep)
+	kept := stored.Keep
+	kept.Keyed, kept.Attempt, kept.Since = false, 0, keptCopyStart(stored)
+	kept.OriginDropped = originDropReport(cfg, originCopyDrain, kept.Origin)
+	named := publisherNamesMessage(handed.item)
+	byCallersKey := keptUnderCallersKey(stored, handed.item)
+	first := handed.msgID(subject)
+	if byCallersKey {
+		first = bus.KeyedMsgID(forward, subject)
 	}
-	hostDedupes := bus.KeyNamesTheMessage(handed.item)
-	marked := keptUnderCallersKey(stored, handed.item)
-	var msgID string
-	if marked {
-		msgID = bus.KeyedMsgID(forward, subject)
-	} else {
-		msgID = handed.msgID(subject)
-	}
-	byKey := marked || hostDedupes
-	ack, err := send(forward, msgID)
-	if marked && errors.Is(err, bus.ErrTooLarge) {
-		forward.DedupeKey = contracts.RoleForwardDedupeKey(handed.item, handed.sessionID)
-		byKey = hostDedupes
-		if actual := handed.msgID(subject); actual != msgID {
-			msgID = actual
-			ack, err = send(forward, msgID)
+	sent, keep, msgID, recovered, duplicate := forward, kept, first, false, false
+	for {
+		if !recovered {
+			keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
 		}
-	}
-	if err == nil && ack.Duplicate && byKey && !publisherNamesMessage(handed.item) {
-		taken, readErr := keyTakenByAnother(ctx, cfg, role, handed.sessionID, keep, forward, ack.Sequence)
-		if errors.Is(readErr, errStoredCopyRefused) {
-			taken, readErr = hostDedupes && !errors.Is(readErr, errStoredCopyOtherKey), nil
+		ack, err := cfg.forwardAndWait(ctx, subject, sent, msgID, roleForwardBound(), keep)
+		if byCallersKey && errors.Is(err, bus.ErrTooLarge) {
+			byCallersKey = false
+			sent.DedupeKey = contracts.RoleForwardDedupeKey(handed.item, handed.sessionID)
+			if actual := handed.msgID(subject); actual != msgID {
+				first, msgID = actual, actual
+				continue
+			}
 		}
-		switch {
-		case readErr != nil:
-			return contracts.Envelope{}, 0, true, readErr
-		case taken && hostDedupes:
+		if err != nil || !ack.Duplicate {
+			return sent, ack.Sequence, duplicate, err
+		}
+		held, copied, err := readForwardedFrame(ctx, cfg, handed.sessionID, sent, ack.Sequence)
+		refused := errors.Is(err, errStoredCopyRefused)
+		if err != nil && !refused {
+			return contracts.Envelope{}, 0, true, err
+		}
+		heldRole := frameRole(held, role)
+		ours := !refused && (named || sameKeptMessage(forward, kept, held) || sameKeptEvent(forward, kept, held))
+		if ours {
+			duplicate = true
+			stands, err := keptCopyStands(ctx, cfg, role, handed.sessionID, held, copied, named)
+			if err != nil || stands {
+				return held, ack.Sequence, true, err
+			}
+			if heldRole == role {
+				held.HolderEpoch = forward.HolderEpoch
+				sent, keep = sentAgain(held, keepPastWithdrawn(cfg, originCopyDrain, keep, copied), cfg.now())
+				recovered, msgID = true, withdrawnForwardMsgID(msgID, ack.Sequence)
+				continue
+			}
+		}
+		if bus.KeyNamesTheMessage(handed.item) && !named && !errors.Is(err, errStoredCopyOtherKey) {
 			return contracts.Envelope{}, 0, true, errKeptKeyConflict
-		case taken:
-			msgID = bus.ForwardMsgID(handed.item.EventID, subject)
-			ack, err = send(forward, msgID)
+		}
+		msgID = pastOtherMsgID(first, ack.Sequence)
+	}
+}
+
+func keptCopyStands(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, held contracts.Envelope, copied bus.StoredMessage, named bool) (bool, error) {
+	if dispatchWrote(held, copied) {
+		entry, err := bucketSessionEntry(ctx, cfg.clk(), cfg.sessions, holder, listenerClaimReadTimeout)
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return false, fmt.Errorf("read where session %s began to read: %w", holder, err)
+		}
+		if err == nil && entry.ConsumerHoldsStored(copied.Sequence) {
+			return true, nil
 		}
 	}
-	if err != nil || !ack.Duplicate {
-		return forward, ack.Sequence, false, err
+	if !named {
+		role = frameRole(held, role)
 	}
-	held, sequence, err := forwardPastLateFrame(ctx, cfg, role, handed.sessionID, keep, forward, msgID, ack.Sequence)
-	return held, sequence, true, err
+	withdrawn, err := lateFrameWithdrawn(ctx, cfg, held, copied, role)
+	return !withdrawn, err
 }
 
 func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, holder string, forward contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	subject := contracts.LegacyAgentSubject(holder)
 	frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
-	if errors.Is(err, nats.ErrMsgNotFound) && !sequenceGone(ctx, cfg.client, seq) {
-		err = fmt.Errorf("%w: %w", &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: subject}, err)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		if !sequenceGone(ctx, cfg.client, seq) {
+			return frame, stored, fmt.Errorf("%w: %v", &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: subject}, err)
+		}
+		err = fmt.Errorf("%w: the stream no longer holds sequence %d of %s", errStoredCopyRefused, seq, subject)
+	}
+	if err == nil {
+		err = refuseForgedCopy(cfg, stored)
 	}
 	return frame, stored, err
 }
 
-func keyTakenByAnother(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, keep bus.Keep, forward contracts.Envelope, seq uint64) (bool, error) {
-	held, stored, err := readForwardedFrame(ctx, cfg, holder, forward, seq)
-	if err != nil {
-		return false, err
+func refuseForgedCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage) error {
+	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
+		return fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, stored.Sequence, stored.Subject, judged.reason)
 	}
-	if !sameKeptMessage(forward, keep, held) && !sameKeptEvent(forward, keep, held) {
-		return true, nil
-	}
-	heldRole := frameRole(held, role)
-	if heldRole == role {
-		return false, nil
-	}
-	return lateFrameWithdrawn(ctx, cfg, held, stored, heldRole)
-}
-
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) (contracts.Envelope, uint64, error) {
-	subject := contracts.LegacyAgentSubject(holder)
-	for {
-		frame, stored, err := readForwardedFrame(ctx, cfg, holder, forward, seq)
-		if errors.Is(err, errStoredCopyRefused) {
-			msgID = withdrawnForwardMsgID(msgID, seq)
-			ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), walked)
-			if err != nil || !ack.Duplicate {
-				return forward, ack.Sequence, err
-			}
-			seq = ack.Sequence
-			continue
-		}
-		if err != nil {
-			return contracts.Envelope{}, 0, err
-		}
-		if dispatchWrote(frame, stored) {
-			entry, err := bucketSessionEntry(ctx, cfg.clk(), cfg.sessions, holder, listenerClaimReadTimeout)
-			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-				return contracts.Envelope{}, 0, fmt.Errorf("read where session %s began to read: %w", holder, err)
-			}
-			if err == nil && entry.ConsumerHoldsStored(stored.Sequence) {
-				return frame, seq, nil
-			}
-		}
-		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
-		if err != nil || !withdrawn {
-			return frame, seq, err
-		}
-		frame.HolderEpoch = forward.HolderEpoch
-		frame, walked = sentAgain(frame, keepPastWithdrawn(cfg, originCopyDrain, walked, stored), cfg.now())
-		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), walked)
-		if err != nil || !ack.Duplicate {
-			return forward, ack.Sequence, err
-		}
-		seq = ack.Sequence
-	}
+	return nil
 }
