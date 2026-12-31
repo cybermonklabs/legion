@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { runStart } from "../../../skills/owner-proxy/scripts/lib/lifecycle.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -71,24 +73,26 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
   for (const tool of ["dispatch", "envoy"]) {
     writeFileSync(join(dir, tool), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
   }
+  function environment(parent = session, head?: string) {
+    return {
+      OMP_SESSION_ID: parent,
+      XDG_STATE_HOME: join(dir, "state"),
+      ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
+      OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
+      PATH: `${dir}:${process.env.PATH}`,
+      FIXTURE: dir,
+      FIXTURE_HEAD: head,
+    };
+  }
   function call(action: string, parent = session, head?: string) {
     const result = Bun.spawnSync([process.execPath, cli, action, "--config", config], {
-      env: {
-        ...process.env,
-        OMP_SESSION_ID: parent,
-        XDG_STATE_HOME: join(dir, "state"),
-        ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
-        OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
-        PATH: `${dir}:${process.env.PATH}`,
-        FIXTURE: dir,
-        FIXTURE_HEAD: head,
-      },
+      env: { ...process.env, ...environment(parent, head) },
     });
     if (result.exitCode !== 0)
       throw new Error(result.stderr.toString() || result.stdout.toString());
     return JSON.parse(result.stdout.toString());
   }
-  return { call, headReads, ledger: openLedger(ledgerPath) };
+  return { call, config, environment, headReads, ledger: openLedger(ledgerPath) };
 }
 
 function plantAnswer(dir: string) {
@@ -167,10 +171,20 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
 test("a new Dispatch start fails if it cannot read a valid event head", async () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-unsafe-head-"));
   try {
-    const { call, ledger } = fixture(dir);
+    const { call, config, environment, ledger } = fixture(dir);
     expect(() => call("start", session, "9007199254740993")).toThrow("invalid event head");
     expect((await ledger.readDays()).some(({ type }) => type === "start")).toBe(false);
-    expect(call("start").started).toBeString();
+    const env = environment();
+    const restore = captureEnvironment(Object.keys(env));
+    try {
+      for (const [name, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      expect((await runStart([], config)).started).toBeString();
+    } finally {
+      restore();
+    }
     expect((await ledger.readDays()).find(({ type }) => type === "start")).toMatchObject({
       event_cursor: 42,
     });
