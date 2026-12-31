@@ -117,6 +117,24 @@ func TestEveryWriteOfTheCatalogueGivesAnExampleOfWordsThatAskForIt(t *testing.T)
 	}
 }
 
+func TestEveryWriteThatNamesAnothersChangeNamesAWriteOfTheCatalogue(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	named := 0
+	for _, operation := range writesWalked(t) {
+		if operation.Same == "" {
+			continue
+		}
+		named++
+		if same, held := catalogue.Named(operation.Same); !held || !same.Writes() {
+			t.Errorf("%s says %s makes its change, and the catalogue holds no such write", operation.Name, operation.Same)
+		}
+	}
+	if named == 0 {
+		t.Fatal("the walk read no write that names another's change, so it could not fail")
+	}
+}
+
 func cmpOr(values ...string) string {
 	for _, value := range values {
 		if value != "" {

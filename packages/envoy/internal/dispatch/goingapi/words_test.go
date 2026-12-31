@@ -52,18 +52,18 @@ func TestARowNamesWhatEachValueHoldsInAPersonsWords(t *testing.T) {
 	}
 }
 
-func TestAWriteThatMakesAnothersChangeNamesAWriteOfTheCatalogue(t *testing.T) {
+func TestAWriteThatMakesAnothersChangeNamesAWriteOrStandsForItself(t *testing.T) {
 	t.Parallel()
 	change := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}"}
 	read := Operation{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}"}
-	for name, same := range map[string]string{"no operation": "PATCH /api/v2/issues/{id}", "a read": read.Name} {
-		state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state", Same: same}
-		if _, err := New([]Operation{change, read, state}, nil, nil); err == nil {
-			t.Errorf("a write whose change %s makes was taken into the catalogue", name)
-		}
+	state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state", Same: read.Name}
+	if _, err := New([]Operation{change, read, state}, nil, nil); err == nil {
+		t.Error("a write whose change a read makes was taken into the catalogue")
 	}
-	state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state", Same: change.Name}
-	if _, err := New([]Operation{change, read, state}, nil, nil); err != nil {
-		t.Fatalf("a write whose change another write makes: %v", err)
+	for name, operations := range map[string][]Operation{"the write it names": {change, read}, "no write of that name": {read}} {
+		state.Same = change.Name
+		if _, err := New(append(operations, state), nil, nil); err != nil {
+			t.Errorf("a write whose change another write makes, in a catalogue that holds %s: %v", name, err)
+		}
 	}
 }

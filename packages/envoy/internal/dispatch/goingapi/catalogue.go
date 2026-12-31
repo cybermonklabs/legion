@@ -27,8 +27,9 @@ import (
 // or a path value of the write holds ("body": "comment") where its name is not that word; Example,
 // on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
-// this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone;
-// and Edits says the write changes a document's text by a batch the bar builds from a person's words.
+// this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
+// and this one where the catalogue holds no such write; and Edits says the write changes a
+// document's text by a batch the bar builds from a person's words.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -300,8 +301,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		index[operation.Name] = at
 	}
 	for _, operation := range held {
-		if at, named := index[operation.Same]; operation.Same != "" && (!named || !held[at].Writes()) {
-			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and the catalogue holds no such write", operation.Name, operation.Same)
+		if at, named := index[operation.Same]; operation.Same != "" && named && !held[at].Writes() {
+			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and that is a read", operation.Name, operation.Same)
 		}
 		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
 			read := operation.Records[member]
