@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -632,9 +631,8 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 			if len(causes) != 1 {
 				t.Fatalf("Shutdown logged %d lines leaving the settlement to the held cursor lock, want one: %v", len(causes), causes)
 			}
-			var refused *pgconn.PgError
-			switch cause := causes[0]; {
-			case errors.As(cause, &refused):
+			switch cause, refused := causes[0], store.ReadSQLState(causes[0]).PgError(); {
+			case refused != nil:
 				t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
 					refused.Code, refused.Message)
 			case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
@@ -708,13 +706,13 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 					}
 
 					err = service.lockSettlementCursor(ctx, tx, artifactID)
-					var refused *pgconn.PgError
+					refused := store.ReadSQLState(err).PgError()
 					switch {
 					case !row.held && err != nil:
 						t.Fatalf("the wait for a free lock answered %v, want nil", err)
 					case row.held && err == nil:
 						t.Fatal("the wait took the lock another connection holds")
-					case row.held && errors.As(err, &refused):
+					case row.held && refused != nil:
 						t.Errorf("the wait for a held lock failed with SQLSTATE %s (%s), want the held lock's answer", refused.Code, refused.Message)
 					}
 					var after string

@@ -124,7 +124,8 @@ func TestAnAskMarkSnoozesUntilATimeWakesOnNullAndRefusesTheRest(t *testing.T) {
 				t.Errorf("%s: %d %s, want 400 SNOOZE_INPUT %q", row.name, response.Code, response.Body.String(), row.refusal)
 			}
 		}
-		stored := apitest.DecodeBody[core.MarkV2ForTest](t, tour.Send(t, get, testserver.TourRequest{Path: path, As: alice}, "")).SnoozedUntil
+		read := apitest.WantStatus(t, "the mark after "+row.name, tour.Send(t, get, testserver.TourRequest{Path: path, As: alice}, ""), http.StatusOK)
+		stored := apitest.DecodeBody[core.MarkV2ForTest](t, read).SnoozedUntil
 		if !row.snoozed {
 			if stored != nil {
 				t.Errorf("%s: the ask is snoozed until %s, want no snooze", row.name, *stored)

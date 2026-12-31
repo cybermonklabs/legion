@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -211,22 +210,18 @@ func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T
 	fake := clocktest.New(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
 	wake := make(chan struct{}, 1)
 	loop := api.ServerGitHubSnippetEvictionsForTest(served, wake, fake)
-	run := dutytest.RunWoken(t, dutytest.Loop{
-		Name:     "the snippet eviction loop",
-		Build:    func(context.Context) duty.WokenLoop { return loop },
-		Register: func(end func()) { testcleanup.Add(t, end) },
-	})
-	after := func(passes int64) dutytest.Wait {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return loop })
+	waitsASecond := func(passes int64, read string) {
 		t.Helper()
-		for {
-			if wait := run.Next(t, fmt.Sprintf("the loop's wait after pass %d", passes)); wait.Passes >= passes {
-				return wait
-			}
+		wait := run.Next(t, "the wait after "+read)
+		for wait.Passes < passes {
+			wait = run.Next(t, "the wait after "+read)
+		}
+		if want := fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
+			t.Fatalf("%s waits until %s (timer %t), want %s", read, wait.At, wait.OK, want)
 		}
 	}
-	if rest := after(1); rest.OK {
-		t.Fatalf("a pass at boot with no copy held waits until %s, want a rest: it has no generation to read", rest.At)
-	}
+	apitest.RestAfter(t, run, 1, "the wait after the pass at boot, which holds no copy and so reads no generation")
 	cache := api.ServerGithubSnippetsForTest(served)
 	core.GitHubSnippetFilesMuForTest(cache).Lock()
 	core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"] = 9
@@ -234,16 +229,13 @@ func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T
 
 	wake <- struct{}{}
 	for pass := int64(2); pass <= 4; pass++ {
-		if wait, want := after(pass), fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
-			t.Fatalf("failed read %d waits until %s (timer %t), want %s", pass-1, wait.At, wait.OK, want)
-		}
+		waitsASecond(pass, fmt.Sprintf("failed read %d", pass-1))
 		fake.Advance(time.Second)
 	}
-	after(5)
+	waitsASecond(5, "failed read 4")
+	fake.Advance(time.Second / 2)
 	wake <- struct{}{}
-	if wait, want := after(6), fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
-		t.Fatalf("the failed read that a wake starts inside a wait waits until %s (timer %t), want %s", wait.At, wait.OK, want)
-	}
+	waitsASecond(6, "the failed read that a wake starts inside a wait")
 	ended, end := context.WithCancel(t.Context())
 	end()
 	if next := loop.Pass(ended); !next.IsZero() {
@@ -253,9 +245,7 @@ func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T
 	apitest.SeedExec(t, database, "the generation table again",
 		`alter table github_repository_generations_away rename to github_repository_generations`)
 	fake.Advance(time.Second)
-	if rest := after(7); rest.OK {
-		t.Errorf("a read that succeeds waits until %s, want a rest", rest.At)
-	}
+	apitest.RestAfter(t, run, 7, "the wait after a read that succeeds")
 	core.GitHubSnippetFilesMuForTest(cache).Lock()
 	defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
 	if generation, held := core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"]; held {
