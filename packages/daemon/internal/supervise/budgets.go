@@ -212,7 +212,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 	return c.LastDeathCause
 }
 
-func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool, release *ReleaseStart) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
@@ -224,7 +224,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+		return m.launchFor(ctx, charged, exempt, false, nil, noEnd, release)
 	})
 	m.relaunch.until = until
 	m.awaitRecord(after)

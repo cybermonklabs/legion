@@ -319,6 +319,12 @@ func (c Claim) ProjectReleased() bool {
 	return c.State == StateQueued && c.ProjectReleaseStopped
 }
 
+// ReleaseStoppedRoot says the claim is its tree's root architect and a project release stopped its process: a
+// launch of it is a release restart, which native task custody and a staged task import order (launchGated, launchTries).
+func (c Claim) ReleaseStoppedRoot() bool {
+	return c.ProjectReleaseStopped && c.treeRoot()
+}
+
 // ReleaseGeneration is the generation a release restart of the claim binds: the stopped process of a released claim
 // that kept its session. Zero binds none.
 func (c Claim) ReleaseGeneration() uint64 {
@@ -647,7 +653,6 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
-	releaseCustodyRead    bool // a release restart read custody under the lock this event holds
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -1015,19 +1020,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		*spawn.UnfinishedGeneration == m.claim.Generation && m.spawnWaitsForAdmission() {
 		return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, errSpawnAdmissionWaiting))
 	}
-	if spawn, ok := ev.(RequestSpawn); ok && spawn.ReleaseStart != nil {
-		start := *spawn.ReleaseStart
-		if !start.Holds(m.claim) {
-			return nil
-		}
-		if err := m.releaseRestartCustody(ctx); err != nil {
-			return m.yieldReleaseRestart(ctx, err, nil, nil)
-		}
-		m.releaseCustodyRead = true
-		defer func() { m.releaseCustodyRead = false }()
-		if err := m.startedBy(ctx, start.Row, nil); err != nil {
-			return err
-		}
+	if spawn, ok := ev.(RequestSpawn); ok && spawn.ReleaseStart != nil && !spawn.ReleaseStart.Holds(m.claim) {
+		return nil
 	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
 		sentBy := m.turnEndGeneration(end)
@@ -2382,26 +2376,38 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 }
 
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	retryingEnded := !requested && m.claim.DeathCharged && !m.claim.ProcessEndedAt().IsZero()
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, retryingEnded)
+	return m.launchFor(ctx, charged, exempt, requested, place, cause, nil)
 }
 
-func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
-	if m.deps.TaskClaim != nil && !m.releaseCustodyRead {
+// launchFor is launchAfter for a launch that may serve a release restart's outbox row (release), which the try that
+// passes the custody read records (launchTries).
+func (m *Machine) launchFor(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, release *ReleaseStart) error {
+	retryingEnded := !requested && m.claim.DeathCharged && !m.claim.ProcessEndedAt().IsZero()
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, retryingEnded, release)
+}
+
+func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool,
+	release *ReleaseStart,
+) error {
+	again := func(ctx context.Context) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded, release)
+	}
+	// A release restart reads custody before the wake pacing, so a claim native custody or a staged import already
+	// holds yields at once rather than after a turn; the try that runs now is decided by this read, and a try that
+	// runs later reads custody again at its own start (launchTries).
+	releaseRestart := release != nil || m.claim.ReleaseStoppedRoot()
+	if releaseRestart {
+		if err := m.releaseRestartCustody(ctx); err != nil {
+			return m.yieldReleaseRestart(ctx, err, func(ctx context.Context, err error) error {
+				return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+			}, nil)
+		}
+	} else if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
 			return err
 		}
 		if exact {
-			if m.claim.ProjectReleaseStopped && m.claim.treeRoot() {
-				if m.claim.State == StateQueued {
-					return m.yieldReleaseRestart(ctx, errReleaseCustodyTaken, nil, nil)
-				}
-				if m.deps.TaskStartDue != nil {
-					m.deps.TaskStartDue(m.current())
-				}
-				return nil
-			}
 			c := m.claim
 			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
 				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
@@ -2415,9 +2421,6 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
 		m.relaunch = nil
 	}
-	again := func(ctx context.Context) error {
-		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
-	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -2426,7 +2429,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		return err
 	}
 	if until, full := m.launchFailuresFull(); full {
-		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt, release)
 	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
@@ -2449,8 +2452,8 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			}
 		}
 	}
-	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+	return m.reserveWake(ctx, exempt, place, func(ctx context.Context, now bool) error {
+		return m.launchNow(ctx, charged, exempt, requested, cause, release, releaseRestart && now)
 	}, again)
 }
 
@@ -2539,7 +2542,9 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+// launchNow starts the launch's tries. release is the outbox row of the release restart the launch serves, and
+// custodyRead says launchGated read custody for the try that runs now, in this same decision.
+func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string, release *ReleaseStart, custodyRead bool) error {
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
@@ -2548,7 +2553,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	m.refusedEarlierRelease = 0
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits,
-		releaseRestart: m.claim.ProjectReleaseStopped && m.claim.treeRoot()}, nil)
+		releaseRestart: release != nil || m.claim.ReleaseStoppedRoot(), releaseStart: release, custodyRead: custodyRead}, nil)
 }
 
 type launchTry struct {
@@ -2556,8 +2561,11 @@ type launchTry struct {
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
 	sessionKept                                            bool
-	releaseRestart                                         bool
-	nativeTaskStartBinding                                 string
+	// releaseRestart marks the tries of a release restart: each reads custody once, at its start (custodyRead says
+	// the caller read it for the first try), and the first that passes records releaseStart's row.
+	releaseRestart, custodyRead bool
+	releaseStart                *ReleaseStart
+	nativeTaskStartBinding      string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2584,14 +2592,6 @@ func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
 	}
 }
 
-// checkReleaseCustody is the custody check ordered with a released architect's process start.
-func (m *Machine) checkReleaseCustody(ctx context.Context, c Claim) error {
-	if !c.ProjectReleaseStopped || !c.treeRoot() {
-		return nil
-	}
-	return m.nativeCustody(ctx, c)
-}
-
 func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
 	if m.deps.TaskClaim == nil {
 		return nil
@@ -2606,7 +2606,7 @@ func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
 	return nil
 }
 
-// releaseRestartCustody is the one custody check of a release restart's try: native task custody took the claim
+// releaseRestartCustody is the one custody read of a release restart's try: native task custody took the claim
 // (errReleaseCustodyTaken), a staged task import holds its kept process (errTaskImportPending), or a read failed
 // (ErrLaunchWaits). yieldReleaseRestart is the one reaction to it.
 func (m *Machine) releaseRestartCustody(ctx context.Context) error {
@@ -2616,10 +2616,12 @@ func (m *Machine) releaseRestartCustody(ctx context.Context) error {
 	return m.checkPendingTaskImport(ctx)
 }
 
-// yieldReleaseRestart reacts to a release restart's custody check. Native custody's claim is queued for the task
-// roster; a pending task import keeps the claim queued on its kept process with its boot relaunch owed; a failed
-// read waits. A try under way (try != nil) frees its pod grant and relaunches at its probe after a failed read.
-func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, try *launchTry, granted *podGrant) error {
+// yieldReleaseRestart is the one reaction to a release restart's custody read and to its try's refusal after the
+// spawn. Native custody's claim is queued for the task roster; a pending task import keeps the claim queued on its
+// kept process with its boot relaunch owed; Dispatch's refusal (ErrReleasedArchitectLeft) queues it with nothing
+// started; a failed read waits for retry, which tries the launch again from the top. A try under way frees its pod
+// grant.
+func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, retry func(context.Context, error) error, granted *podGrant) error {
 	if granted != nil {
 		m.podStartFailed(granted.hold)
 	}
@@ -2628,11 +2630,10 @@ func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, try *launc
 		return m.requeueReleaseRestart(ctx, true)
 	case errors.Is(err, errTaskImportPending):
 		return m.awaitTaskImport(ctx, err)
-	case try != nil:
-		m.relaunchAtProbe(*try)
-		return errors.Join(err, m.persist(ctx))
+	case errors.Is(err, ErrReleasedArchitectLeft):
+		return m.requeueReleaseRestart(ctx, false)
 	}
-	return err
+	return retry(ctx, err)
 }
 
 func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool) error {
@@ -2714,13 +2715,25 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 	}()
 	stopAsked := false
+	retry := func(ctx context.Context, err error) error {
+		m.relaunchAtProbe(l)
+		return errors.Join(err, m.persist(ctx))
+	}
 	for {
-		if l.releaseRestart && !m.releaseCustodyRead {
-			if err := m.releaseRestartCustody(starting); err != nil {
-				return m.yieldReleaseRestart(starting, err, &l, granted)
+		if l.releaseRestart {
+			if !l.custodyRead {
+				if err := m.releaseRestartCustody(starting); err != nil {
+					return m.yieldReleaseRestart(starting, err, retry, granted)
+				}
+			}
+			l.custodyRead = false
+			if l.releaseStart != nil {
+				if err := m.startedBy(starting, l.releaseStart.Row, nil); err != nil {
+					return err
+				}
+				l.releaseStart = nil
 			}
 		}
-		m.releaseCustodyRead = false
 		var token string
 		var hold *podHold
 		if granted != nil {
@@ -2797,8 +2810,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return err
 		}
 		m.podStartFailed(hold)
-		if l.releaseRestart && (errors.Is(err, errReleaseCustodyTaken) || errors.Is(err, ErrReleasedArchitectLeft)) {
-			return m.requeueReleaseRestart(starting, errors.Is(err, errReleaseCustodyTaken))
+		if l.releaseRestart && errors.Is(err, ErrReleasedArchitectLeft) {
+			return m.yieldReleaseRestart(starting, err, retry, nil)
 		}
 		if starting.Err() != nil {
 			if !stopAsked {
@@ -2870,7 +2883,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 		}
 		if until, full := m.launchFailuresFull(); full {
-			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
+			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt, l.releaseStart))
 		}
 		l.charged = true
 		l.waiting = false
@@ -2962,7 +2975,7 @@ func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
 
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, false)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, false, l.releaseStart)
 	})
 }
 
@@ -3535,22 +3548,15 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 }
 
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
-	standing := m.claim
-	check := func(ctx context.Context) error {
-		if err := m.checkReleaseCustody(ctx, standing); err != nil {
-			return err
-		}
-		if m.deps.CheckProcessStart != nil {
-			return m.deps.CheckProcessStart(ctx, standing)
-		}
-		return nil
-	}
-	if err := check(ctx); err != nil {
+	if err := m.checkProcessStart(ctx); err != nil {
 		return err
 	}
-	if !spec.TaskScope && spec.Role == claim.RoleArchitect && (m.deps.CheckProcessStart != nil || standing.ProjectReleaseStopped) {
+	if !spec.TaskScope && spec.Role == claim.RoleArchitect && m.deps.CheckProcessStart != nil {
+		check, standing := m.deps.CheckProcessStart, m.claim
 		spec.OrderProcessStart = m.deps.OrderProcessStart
-		spec.CheckProcessStart = check
+		spec.CheckProcessStart = func(ctx context.Context) error {
+			return check(ctx, standing)
+		}
 	}
 	return prepareTaskProcess(ctx, *spec)
 }
