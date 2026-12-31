@@ -26,6 +26,9 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		natsURL: natsURL, env: []string{"ENVOY_URL=" + listener.url},
 	}, 1)
 	rig.cfg.EnvoyURL = listener.url
+	idleRigEventually(t, "the listener to hold the list of private projects that Dispatch's writer put (envoy_private_projects_unknown 0)", func() bool {
+		return listener.privateProjectsUnknown() == "0"
+	})
 	for _, setting := range sharedScratchBroker().withDaemonIdentity(nil) {
 		name, value, _ := strings.Cut(setting, "=")
 		t.Setenv(name, value)

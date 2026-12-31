@@ -109,7 +109,11 @@ func (p *deliveryRankProof) stateListener() string {
 			fixtureenv.Unset(p.t, name)
 		}
 	}
-	return startIdleRigListener(p.t, p.broker, "delivery-rank-proof", "-private-projects").url
+	listener := startIdleRigListener(p.t, p.broker, "delivery-rank-proof", "-private-projects")
+	idleRigEventually(p.t, "the state listener to hold the list of private projects that Dispatch's writer put (envoy_private_projects_unknown 0)", func() bool {
+		return listener.privateProjectsUnknown() == "0"
+	})
+	return listener.url
 }
 
 func (p *deliveryRankProof) mixed() {
