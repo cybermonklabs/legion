@@ -87,7 +87,8 @@ var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL
 
 // ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
 // private, it leaves out a question of a project that the caller does not see, and one that another personal token of
-// the same author asked, or that no row says which one did.
+// the same author asked, or that no row says which one did. It also leaves out a question of no project from a caller
+// whose list names a project that they do not see, since the answer can hold that project's words.
 func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	credential, err := access.CredentialArgument(caller)
@@ -99,7 +100,8 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
 			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null
 				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
-				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`))
+				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
+				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
 	`, id, credential, access.TokenMark(caller)))
 }
 
@@ -196,7 +198,7 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 }
 
 func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
 	}

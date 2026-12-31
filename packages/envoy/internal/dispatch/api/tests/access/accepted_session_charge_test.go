@@ -416,16 +416,16 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 			return req
 		}
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
-		measured.Send(t, upload(), accesslog.Clip(overlong))
+		measured.Send(t, upload(), accesslog.ClipID(overlong))
 		var kept string
 		if err := stored.Pool.QueryRow(context.Background(),
 			`select left(charged_session, 1000) from request_keys where idempotency_key = $1`, "a-keyed-upload-by-an-overlong-session").Scan(&kept); err != nil {
 			t.Fatalf("read the session stored with the key: %v", err)
 		}
-		if kept != accesslog.Clip(overlong) {
-			t.Fatalf("the key keeps %d or more bytes of the session it was charged to, want the %d the line and the share keep", len(kept), len(accesslog.Clip(overlong)))
+		if kept != accesslog.ClipID(overlong) {
+			t.Fatalf("the key keeps %d or more bytes of the session it was charged to, want the %d the line and the share keep", len(kept), len(accesslog.ClipID(overlong)))
 		}
-		measured.Send(t, upload(), accesslog.Clip(overlong))
+		measured.Send(t, upload(), accesslog.ClipID(overlong))
 	})
 
 	t.Run("both calls of a keyed role-holder write its daemon gate refuses, by the shared token naming a session", func(t *testing.T) {
