@@ -85,7 +85,8 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.ActingPerson(w, r); !ok {
+	person, ok := s.ActingPersonWithCredential(w, r)
+	if !ok {
 		return
 	}
 	var input goingRunInput
@@ -103,6 +104,9 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
+	if err == nil {
+		err = s.HideLostPlaces(r.Context(), person, &chip)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

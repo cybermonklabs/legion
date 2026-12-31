@@ -31,7 +31,7 @@ type goingLine struct {
 }
 
 func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.ActingPerson(w, r)
+	person, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
@@ -50,6 +50,9 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
+	if err == nil {
+		err = s.HideLostPlaces(r.Context(), person, &chip)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

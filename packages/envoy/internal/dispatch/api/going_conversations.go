@@ -94,6 +94,10 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := s.hideLostConversationPlaces(r.Context(), caller, listed, nil); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	items := make([]goingConversation, len(listed))
 	for index, c := range listed {
 		items[index] = s.goingConversationOf(c)
@@ -122,6 +126,10 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.readableGoingPlanCounts(ctx, caller, listed); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := s.hideLostConversationPlaces(ctx, caller, listed, turns); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -175,6 +183,17 @@ func (s *server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 		}
 	}
 	return shown, nil
+}
+
+func (s *server) hideLostConversationPlaces(ctx context.Context, caller model.Actor, listed []goingrun.Conversation, turns []goingrun.Turn) error {
+	places := make([]**goingrun.Context, 0, 2*len(listed)+len(turns))
+	for index := range listed {
+		places = append(places, &listed[index].Context, &listed[index].LatestContext)
+	}
+	for index := range turns {
+		places = append(places, &turns[index].Context)
+	}
+	return s.HideLostPlaces(ctx, caller, places...)
 }
 
 func (s *server) readableGoingPlanCounts(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
