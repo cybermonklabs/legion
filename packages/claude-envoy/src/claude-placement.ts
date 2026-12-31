@@ -1,6 +1,7 @@
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamDeliveredMessage,
   capAgentStreamText,
 } from "@legion/contracts"
 import {
@@ -93,22 +94,25 @@ function withStrings(value: unknown, words: (text: string) => string): unknown {
   return changed && json !== undefined ? JSON.parse(json) : value
 }
 
-function withWords(
-  message: StreamInput,
+function withDelivered(
+  delivered: AgentStreamDeliveredMessage,
   words: (text: string) => string,
-  calls: (part: Part) => unknown = (part) => withStrings(part.arguments, words),
-): StreamInput {
-  if (message.role === "event") {
-    const { content } = message
-    if (typeof content !== "string") return message
-    const shown = words(content)
-    return shown === content ? message : { ...message, content: shown }
-  }
-  const { content } = message
-  if (typeof content === "string") {
-    const shown = words(content)
-    return shown === content ? message : { ...message, content: shown }
-  }
+): AgentStreamDeliveredMessage {
+  const body = words(delivered.body)
+  let changed = body !== delivered.body
+  const notes = delivered.notes.map((note) => {
+    const shown = words(note)
+    if (shown !== note) changed = true
+    return shown
+  })
+  return changed ? { ...delivered, body, notes } : delivered
+}
+
+function withParts(
+  content: readonly Part[],
+  words: (text: string) => string,
+  calls: (part: Part) => unknown,
+): readonly Part[] {
   let changed = false
   const parts = content.map((part) => {
     const text = part.text === undefined ? undefined : words(part.text)
@@ -123,7 +127,29 @@ function withWords(
       ...(args !== undefined && { arguments: args }),
     }
   })
-  return changed ? { ...message, content: parts } : message
+  return changed ? parts : content
+}
+
+function withWords(
+  message: StreamInput,
+  words: (text: string) => string,
+  calls: (part: Part) => unknown = (part) => withStrings(part.arguments, words),
+): StreamInput {
+  if (message.role === "event") {
+    const { content } = message
+    if (typeof content !== "string") return message
+    const shown = words(content)
+    return shown === content ? message : { ...message, content: shown }
+  }
+  const delivered =
+    message.delivered === undefined ? undefined : withDelivered(message.delivered, words)
+  const content =
+    typeof message.content === "string"
+      ? words(message.content)
+      : withParts(message.content, words, calls)
+  return content === message.content && delivered === message.delivered
+    ? message
+    : { ...message, content, ...(delivered !== undefined && { delivered }) }
 }
 
 function heldWords(message: StreamInput): { readonly chars: number; readonly bytes: number } {
@@ -192,6 +218,36 @@ function heldArguments(part: Part): unknown {
   return AGENT_STREAM_TRUNCATION_SUFFIX
 }
 
+function owned(message: StreamInput): StreamInput {
+  if (message.role === "event") {
+    const { content } = message
+    return {
+      ...message,
+      origin: copied(message.origin),
+      ...(typeof content === "string" && { content: copied(content) }),
+    }
+  }
+  const { content, delivered } = message
+  return {
+    ...message,
+    content:
+      typeof content === "string"
+        ? copied(content)
+        : content.map((part) => ({
+            ...part,
+            ...(part.text !== undefined && { text: copied(part.text) }),
+            ...(part.thinking !== undefined && { thinking: copied(part.thinking) }),
+          })),
+    ...(delivered !== undefined && {
+      delivered: {
+        body: copied(delivered.body),
+        notes: delivered.notes.map((note) => copied(note)),
+        sender: copied(delivered.sender),
+      },
+    }),
+  }
+}
+
 function heldRow(row: ProjectedRow): HeldRow {
   const message = row[1]
   const limit =
@@ -202,7 +258,7 @@ function heldRow(row: ProjectedRow): HeldRow {
       : AGENT_STREAM_LIMITS.historyBytes
   const kept = withMessage(
     row,
-    withWords(message, (text) => cut(text, limit), heldArguments),
+    owned(withWords(message, (text) => cut(text, limit), heldArguments)),
   )
   return { row: kept, bytes: heldWords(kept[1]).bytes }
 }

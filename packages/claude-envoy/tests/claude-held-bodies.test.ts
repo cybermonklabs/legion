@@ -5,6 +5,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   agentStreamFramesSubject,
 } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { AGENT_STREAM_RING_BYTES, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { createClaudeAgentStream, type StreamInput } from "../src/agent-stream-claude"
@@ -107,7 +108,7 @@ test("a task notification read from the transcript gives the view its whole summ
   expect(view.words()).toEqual([summary])
 })
 
-function live() {
+function live(cards = false) {
   const view = viewed()
   const stream = createClaudeAgentStream({
     isPane: false,
@@ -121,6 +122,7 @@ function live() {
         view.placement.anchor(message, source),
         false,
       ]),
+    ...(cards && { appendedRow: () => true, tagFor: (row: string) => `dispatch-${row}` }),
   })
   return { ...view, stream }
 }
@@ -446,3 +448,154 @@ test("held Write and Edit calls past the budget keep the heap within it, the old
     expect(full.startsWith(at > 0 ? cut.slice(0, at) : cut)).toBe(true)
   }
 })
+
+const CARD_ROWS = 128
+const CARD_CHARS = 31_990
+const FITTING_CARDS = Math.floor(HELD_BYTES / (2 * CARD_CHARS + 4_096))
+const ARCHITECT = { id: "architect-session", kind: "session" }
+
+function cardBody(index: number): string {
+  return `${index} `.padEnd(CARD_CHARS, "\u03a9")
+}
+
+function dispatchCard(uuid: string, words: string): Extract<ModEvent, { kind: "append" }> {
+  const card = renderInbound(
+    JSON.stringify({
+      event_id: `evt-${uuid}`,
+      issued_at: 1,
+      payload: JSON.stringify({
+        delivery: { attempt: 1, mode: "steer" },
+        event: {
+          actor: ARCHITECT,
+          issue_key: "CORE-1",
+          payload: {
+            author: ARCHITECT,
+            body: words,
+            created_at: "2026-12-31T00:00:00Z",
+            deliveries: [],
+            id: "55555555-5555-4555-8555-555555555555",
+            in_reply_to: null,
+            issue_key: "CORE-1",
+            target: `session:${SESSION}`,
+          },
+          type: "message.created",
+        },
+      }),
+      payload_summary: words.slice(0, 40),
+      source: "dispatch",
+      source_session: ARCHITECT.id,
+      topic: `notifications.agent.${SESSION}`,
+    }),
+    SESSION,
+  ).content
+  return {
+    at: AT,
+    dispatchMessageId: `dispatch-${uuid}`,
+    door: "prompt",
+    kind: "append",
+    message: {
+      content: [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      role: "user",
+      type: "user",
+    },
+    origin: { kind: "plugin", name: "claude-envoy" },
+    uuid,
+    wrote: "message",
+  }
+}
+
+function heldCardBytes(count: number, tagged: boolean): number {
+  const held = live(tagged)
+  for (let index = 0; index < count; index += 1) {
+    held.stream.record(SUBJECT, dispatchCard(`card-${index}`, cardBody(index)))
+  }
+  const waiting = heap()
+  expect(held.drawn()).toEqual([])
+  held.placement.reset()
+  return waiting - heap()
+}
+
+function cardsHeldAndDirect(count: number, tagged: boolean) {
+  const held = live(tagged)
+  for (let index = 0; index < count; index += 1) {
+    held.stream.record(SUBJECT, dispatchCard(`card-${index}`, cardBody(index)))
+  }
+  const drawnWhileWaiting = held.drawn()
+  for (let index = 0; index < count; index += 1)
+    held.placement.place(`card-${index}`, AT, true, false)
+  const direct = live(tagged)
+  for (let index = 0; index < count; index += 1) {
+    direct.placement.place(`card-${index}`, AT, true, false)
+    direct.stream.record(SUBJECT, dispatchCard(`card-${index}`, cardBody(index)))
+  }
+  return { direct: direct.drawn(), drawnWhileWaiting, held: held.drawn() }
+}
+
+test.each([
+  ["a tagged Dispatch message", true],
+  ["an untagged Dispatch card", false],
+] as const)(
+  "held rows of %s keep their words within the held budget: the heap stays within it, the oldest show the truncation mark, and the newest draw as rows placed at once",
+  (_, tagged) => {
+    expect(heldCardBytes(CARD_ROWS, tagged)).toBeLessThan(HELD_BYTES + HEAP_MARGIN)
+    const { direct, drawnWhileWaiting, held } = cardsHeldAndDirect(CARD_ROWS, tagged)
+    expect(drawnWhileWaiting).toEqual([])
+    const whole = direct.map((message) => message.parts.at(-1)?.text ?? "")
+    expect(whole.filter((words, index) => !words.includes(cardBody(index)))).toEqual([])
+    if (tagged)
+      expect(whole).toEqual(Array.from({ length: CARD_ROWS }, (_, index) => cardBody(index)))
+    expect(held).toHaveLength(CARD_ROWS)
+    const same = held.map((message, index) => Bun.deepEquals(message, direct[index]))
+    const firstWhole = same.indexOf(true)
+    expect(firstWhole).toBeGreaterThan(0)
+    expect(same.slice(firstWhole)).not.toContain(false)
+    expect(CARD_ROWS - firstWhole).toBeGreaterThanOrEqual(FITTING_CARDS)
+    for (const [index, message] of held.slice(0, firstWhole).entries()) {
+      const words = message.parts.at(-1)?.text ?? ""
+      expect(message.parts[0]).toEqual(direct[index]?.parts[0])
+      expect(words.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true)
+      expect(whole[index]?.startsWith(words.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))).toBe(
+        true,
+      )
+    }
+  },
+)
+
+function delivered(index: number, where: "body" | "notes"): StreamInput {
+  const words = wideWords(index)
+  return {
+    content: [],
+    delivered: {
+      body: where === "body" ? words : `${index}`,
+      notes: where === "notes" ? [`note: ${index}`, words] : [],
+      sender: "Architect",
+    },
+    role: "user",
+    streamId: `delivered-${index}`,
+    timestamp: AT + index,
+  }
+}
+
+test.each(["body", "notes"] as const)(
+  "held Dispatch messages with their words in the %s keep them within the held budget: the oldest show the truncation mark, and the newest draw as messages placed at once",
+  (where) => {
+    const { direct, held, waiting } = heldAndDirect((index) => delivered(index, where), WIDE_ROWS)
+    expect(waiting).toEqual([])
+    expect(direct.map((message) => message.parts.at(-1)?.text)).toEqual(
+      Array.from({ length: WIDE_ROWS }, (_, index) => wideWords(index)),
+    )
+    expect(held).toHaveLength(WIDE_ROWS)
+    const same = held.map((message, index) => Bun.deepEquals(message, direct[index]))
+    const firstWhole = same.indexOf(true)
+    expect(firstWhole).toBeGreaterThan(0)
+    expect(same.slice(firstWhole)).not.toContain(false)
+    expect(WIDE_ROWS - firstWhole).toBeGreaterThanOrEqual(FITTING_ROWS)
+    for (const [index, message] of held.slice(0, firstWhole).entries()) {
+      const words = message.parts.at(-1)?.text ?? ""
+      expect(words.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true)
+      expect(
+        wideWords(index).startsWith(words.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length)),
+      ).toBe(true)
+    }
+  },
+)
