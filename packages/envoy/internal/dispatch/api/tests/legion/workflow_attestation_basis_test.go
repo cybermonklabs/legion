@@ -27,13 +27,15 @@ func TestJoinedCheckKeepsItsLaunchBasis(t *testing.T) {
 		{name: "repository without the captured producers", edit: func(b *report.Binding) { b.Repository = otherRepository }},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			f, joined := pullFreeJoin(t, false)
+			f, joined := pullFreeJoin(t, false, map[string]any{"id": "pull-test", "role": "tester"})
 			const head = apitest.TaskWorkflowHead
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			apitest.SeedExec(t, f.Database, "attribute the unrelated pull at the exact joined head",
 				`update pull_request_heads set attribution_complete = true, head_ref = 'unrelated'
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			unrelated := f.Take(t, "pull-test", f.Team)
+			f.ConfirmAt(t, unrelated, f.Worker(t, "session-unrelated-same-head"), head)
 			observed := false
 			for _, pull := range f.Workflow(t).PullRequests {
 				observed = observed || pull.Repository == apitest.SettlementRepo && pull.Number == apitest.SettlementPull && pull.Head == head

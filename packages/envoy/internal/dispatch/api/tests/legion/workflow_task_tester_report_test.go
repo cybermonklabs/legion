@@ -72,7 +72,7 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 }
 
-func pullFreeJoin(t *testing.T, attestJoin bool) (testserver.TaskSettlementFixture, string) {
+func pullFreeJoin(t *testing.T, attestJoin bool, additional ...map[string]any) (testserver.TaskSettlementFixture, string) {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
@@ -84,12 +84,15 @@ func pullFreeJoin(t *testing.T, attestJoin bool) (testserver.TaskSettlementFixtu
 	join := map[string]any{"id": "join", "role": "joiner", "merges": false}
 	test := map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}}
 	if attestJoin {
-		f.SetPlan(t, join, test)
+		f.SetPlan(t, append([]map[string]any{join, test}, additional...)...)
 	} else {
 		parts := []string{"left", "right"}
 		join["needs"], test["attests"], test["needs"] = parts, parts, []string{"join"}
-		f.SetPlan(t, map[string]any{"id": "left", "role": "implementer", "merges": false},
-			map[string]any{"id": "right", "role": "implementer", "merges": false}, join, test)
+		f.SetPlan(t, append([]map[string]any{
+			{"id": "left", "role": "implementer", "merges": false},
+			{"id": "right", "role": "implementer", "merges": false},
+			join, test,
+		}, additional...)...)
 		for i, head := range []string{apitest.LifecycleNextHead, strings.Repeat("b", 40)} {
 			attempt := f.Take(t, parts[i], f.Team)
 			worker := f.Worker(t, "session-pull-free-"+parts[i])
