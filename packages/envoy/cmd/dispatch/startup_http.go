@@ -387,7 +387,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, clock.Real(), boot, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, clock.Real(), bootConfig{}, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
