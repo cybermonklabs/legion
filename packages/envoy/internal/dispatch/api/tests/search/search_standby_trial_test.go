@@ -32,7 +32,7 @@ import (
 )
 
 type standbyTrial struct {
-	t                         *testing.T
+	t, outer                  *testing.T
 	w                         *vectorArmWorld
 	server                    *standbyServer
 	primary, standby, limited *store.Store
@@ -48,8 +48,18 @@ func (r *standbyTrial) note(format string, args ...any) {
 
 func (r *standbyTrial) openStandby() {
 	r.sent = &storetest.StatementRecorder{}
-	r.standby = r.server.open(r.t, r.sent)
-	r.limited = storetest.Request(r.t, r.standby)
+	r.standby = r.server.open(r.outer, r.sent)
+	r.limited = storetest.Request(r.outer, r.standby)
+}
+
+func (r *standbyTrial) part(name string, run func()) {
+	if !r.outer.Run(name, func(t *testing.T) {
+		r.t = t
+		defer func() { r.t = r.outer }()
+		run()
+	}) {
+		r.note("THE PART %q FAILED", name)
+	}
 }
 
 func (r *standbyTrial) await() {
@@ -189,7 +199,7 @@ func (r *standbyTrial) searches(database *store.Store) map[string][]string {
 	read := map[string][]string{}
 	for _, lists := range []bool{false, true} {
 		r.w.served.Deps.SearchOneKeywordList, r.w.served.Deps.SearchOneListRestricted = lists, lists
-		for _, reader := range []string{"alice", "rita"} {
+		for _, reader := range []string{"alice", "rita@example.com"} {
 			for _, words := range []string{"aurora tidewater", `"aurora tidewater"`} {
 				for _, filter := range []string{"", "&project=SIDE", "&kind=comment"} {
 					code, body := r.on(database, "/api/v1/search?keywords_only=true&limit=50&q="+url.QueryEscape(words)+filter, reader)
@@ -485,8 +495,8 @@ func (r *standbyTrial) meaning() {
 func (r *standbyTrial) restart() {
 	r.t.Helper()
 	r.logs = append(r.logs, r.server.server.Output.String())
-	r.server.stop(r.t)
-	r.server.start(r.t)
+	r.server.stop(r.outer)
+	r.server.start(r.outer)
 	r.openStandby()
 }
 
@@ -656,7 +666,7 @@ func TestTrialOfASearchOnAHotStandby(t *testing.T) {
 	options.SearchItemsWorkerRuns = true
 	w := newVectorArmWorldWith(t, "ARM", options)
 	w.embedder.Vectors["keel varnish"] = apitest.QueryVector()
-	r := &standbyTrial{t: t, w: w, primary: primary}
+	r := &standbyTrial{t: t, outer: t, w: w, primary: primary}
 	defer func() {
 		t.Errorf("THE TABLE\n%s\nTHE NOTES\n%s", strings.Join(r.table, "\n"), strings.Join(r.notes, "\n"))
 	}()
@@ -664,7 +674,7 @@ func TestTrialOfASearchOnAHotStandby(t *testing.T) {
 	for _, project := range []string{"HOME", "SIDE"} {
 		apitest.CreateInteractionIssue(t, w.handler, project, "Host thread", "")
 	}
-	testserver.SeedMember(t, primary, w.served.Deps, "rita", "restricted", "HOME")
+	testserver.SeedMember(t, primary, w.served.Deps, "rita@example.com", "restricted", "HOME")
 	seedKeywordRows(t, primary, randomKeywordRows(rand.New(rand.NewPCG(7302, 0)), map[string]int{"HOME": 150, "SIDE": 150}))
 	r.seedVectors(1000, 0)
 	graphs(t, primary)
@@ -677,54 +687,77 @@ func TestTrialOfASearchOnAHotStandby(t *testing.T) {
 	r.openStandby()
 	r.note("the copy and the start of the standby took %s", time.Since(began).Round(time.Millisecond))
 	r.note("the standby is in recovery: %v; its limited reader is %v", r.read(r.standby, "", "select pg_is_in_recovery()::text"), r.read(r.limited, "", "select current_user::text"))
-	r.compare("the copy")
-	r.meaning()
-
-	r.save(60)
-	r.compare("240 rows saved, none written out")
-	comment := apitest.SearchComment(t, w.handler, "HOME-1", "alice", "Aurora aurora over the tidewater mark.")
-	apitest.DrainSearchItems(t, t.Context(), primary)
-	r.compare("one more comment by the API")
-	apitest.SeedExec(t, primary, "comments changed", `update comments set body = body || ' tidewater aurora' where issue_key = 'SIDE-1' and body like 'aurora aurora%'`)
-	if deleted := apitest.DispatchRequest(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, map[string]any{}, "alice"); deleted.Code != http.StatusOK {
-		t.Fatalf("delete the comment: %d %s", deleted.Code, deleted.Body)
-	}
-	apitest.DrainSearchItems(t, t.Context(), primary)
-	r.compare("comments changed and one deleted")
-	spillSearchIndexes(t, primary)
-	r.compare("a write-out")
-	r.save(40)
-	r.compare("rows saved after the write-out")
-	for range 9 {
-		r.save(4)
-		spillSearchIndexes(t, primary)
-	}
-	r.join()
-	r.compare("write-outs and joins of segments")
-	r.save(30)
-	r.compare("rows saved after the joins")
-	r.exec(primary, "vacuum search_items")
-	r.compare("a vacuum of search_items")
-	r.save(10)
-	r.restart()
-	r.compare("a restart of the standby, with rows in memory")
-	r.save(10)
-	r.compare("rows saved after the restart")
-	r.exec(primary, "checkpoint")
-	r.save(10)
-	r.compare("a checkpoint and more rows")
-	r.churn()
-	r.compare("the loop of saves, write-outs, joins and vacuums")
-
-	cut := w.Cut(t)
-	w.Fill(t, cut)
-	r.await()
-	target := testserver.WithAsOf(t, "/api/v1/search/results?keywords_only=true&q=aurora+tidewater", cut)
-	code, body := r.on(primary, target, "alice")
-	onStandby, standbyBody := r.on(r.standby, target, "alice")
-	r.row("a search at a cut", "Dispatch's search at a cut", map[string][]string{"cut": {fmt.Sprint(code), body}}, map[string][]string{"cut": {fmt.Sprint(onStandby), standbyBody}})
-
-	r.conflicts()
-	r.warmth()
+	r.part("copy", func() { r.compare("the copy") })
+	r.part("meaning", r.meaning)
+	r.part("saves", func() {
+		r.save(60)
+		r.compare("120 comments saved, none written out")
+	})
+	r.part("one save", func() {
+		apitest.SearchComment(r.t, w.handler, "HOME-1", "alice", "Aurora aurora over the tidewater mark.")
+		apitest.DrainSearchItems(r.t, r.t.Context(), primary)
+		r.compare("one more comment by the API")
+	})
+	r.part("changes", func() {
+		comment := apitest.SearchComment(r.t, w.handler, "HOME-1", "alice", "Aurora aurora over the tidewater mark once more.")
+		apitest.SeedExec(r.t, primary, "comments changed", `update comments set body = body || ' tidewater aurora' where issue_key = 'SIDE-1' and body like 'aurora aurora%'`)
+		apitest.DrainSearchItems(r.t, r.t.Context(), primary)
+		if deleted := apitest.DispatchRequest(r.t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, map[string]any{}, "alice"); deleted.Code != http.StatusOK {
+			r.t.Fatalf("delete the comment: %d %s", deleted.Code, deleted.Body)
+		}
+		apitest.DrainSearchItems(r.t, r.t.Context(), primary)
+		r.compare("comments changed and one deleted")
+	})
+	r.part("write-out", func() {
+		spillSearchIndexes(r.t, primary)
+		r.compare("a write-out")
+	})
+	r.part("saves after the write-out", func() {
+		r.save(40)
+		r.compare("rows saved after the write-out")
+	})
+	r.part("joins", func() {
+		for range 9 {
+			r.save(4)
+			spillSearchIndexes(r.t, primary)
+		}
+		r.join()
+		r.compare("write-outs and joins of segments")
+	})
+	r.part("saves after the joins", func() {
+		r.save(30)
+		r.compare("rows saved after the joins")
+	})
+	r.part("vacuum", func() {
+		r.exec(primary, "vacuum search_items")
+		r.compare("a vacuum of search_items")
+	})
+	r.part("restart", func() {
+		r.save(10)
+		r.restart()
+		r.compare("a restart of the standby, with rows in memory")
+	})
+	r.part("saves after the restart", func() {
+		r.save(10)
+		r.compare("rows saved after the restart")
+	})
+	r.part("checkpoint", func() {
+		r.exec(primary, "checkpoint")
+		r.save(10)
+		r.compare("a checkpoint and more rows")
+	})
+	r.part("churn", r.churn)
+	r.part("after the churn", func() { r.compare("the loop of saves, write-outs, joins and vacuums") })
+	r.part("cut", func() {
+		cut := w.Cut(r.t)
+		w.Fill(r.t, cut)
+		r.await()
+		target := testserver.WithAsOf(r.t, "/api/v1/search/results?keywords_only=true&q=aurora+tidewater", cut)
+		code, body := r.on(primary, target, "alice")
+		onStandby, standbyBody := r.on(r.standby, target, "alice")
+		r.row("a search at a cut", "Dispatch's search at a cut", map[string][]string{"cut": {fmt.Sprint(code), body}}, map[string][]string{"cut": {fmt.Sprint(onStandby), standbyBody}})
+	})
+	r.part("conflicts", r.conflicts)
+	r.part("warmth", r.warmth)
 	r.note("what the standby refused:\n%s", strings.Join(r.refusals(), "\n"))
 }
