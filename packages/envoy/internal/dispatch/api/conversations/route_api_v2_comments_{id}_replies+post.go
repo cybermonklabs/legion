@@ -37,8 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
 			},
 		},
-		Delegation: core.DelegationCommentReplyForAPI,
-		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
 		IDs: v2CommentIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
@@ -49,5 +48,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
 		},
 		RefusalForm: core.RefusalProblem,
+		Delegation:  core.DelegationCommentReplyForAPI,
 	}
 })
