@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
@@ -107,6 +108,7 @@ type Cache struct {
 	tokenHashes map[string][sha256.Size]byte
 	drops       uint64
 	flights     singleflight.Group
+	waits       sync.Map
 	uses        list.List
 	usedAt      map[[sha256.Size]byte]*list.Element
 }
@@ -383,7 +385,8 @@ var ErrStaleAnswer = fmt.Errorf("identity: an answer admitting the caller came %
 
 func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	start := c.startRead()
-	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
+	began, shared := time.Now(), flightKey(key, generation, start.drops)
+	answers := c.flights.DoChan(shared, func() (joined any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				stack := debug.Stack()
@@ -392,7 +395,10 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
 			}
 		}()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+		waitCtx, wait := accesslog.ShareWait(context.WithoutCancel(ctx))
+		c.waits.Store(shared, wait)
+		defer c.waits.Delete(shared)
+		readCtx, cancel := context.WithTimeout(waitCtx, identityReadTimeout)
 		defer cancel()
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
@@ -400,16 +406,20 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 				"bound", identityReadTimeout, "error", err)
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}
-		return flight{answer: answer, read: start}, err
+		return flight{answer: answer, read: start, wait: wait}, err
 	})
 	select {
 	case joined := <-answers:
 		answered, _ := joined.Val.(flight)
+		accesslog.JoinWait(ctx, began, time.Now(), answered.wait)
 		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(IdentityCacheTTL)) {
 			return nil, ErrStaleAnswer
 		}
 		return answered.answer, joined.Err
 	case <-ctx.Done():
+		if wait, running := c.waits.Load(shared); running {
+			accesslog.JoinWait(ctx, began, time.Now(), wait.(*accesslog.SharedWait))
+		}
 		return nil, ctx.Err()
 	}
 }
@@ -417,6 +427,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 type flight struct {
 	answer any
 	read   Read
+	wait   *accesslog.SharedWait
 }
 
 func flightKey(key cacheKey, generation int64, drops uint64) string {

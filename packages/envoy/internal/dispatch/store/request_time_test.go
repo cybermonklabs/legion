@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -233,11 +234,15 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	t.Cleanup(giveBack)
 	logged := captureRequestLines(t)
 
+	var shared *accesslog.SharedWait
+	joined := time.Now()
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
 		serveLogged(func(_ http.ResponseWriter, r *http.Request) {
-			if _, err := database.Pool.Exec(r.Context(), `select 1`); err != nil {
+			ctx, wait := accesslog.ShareWait(r.Context())
+			shared = wait
+			if _, err := database.Pool.Exec(ctx, `select 1`); err != nil {
 				t.Errorf("run the request's statement: %v", err)
 			}
 		})
@@ -253,6 +258,44 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	}
 	if dbCalls := read[1]; dbCalls != 1 {
 		t.Errorf("db_calls = %d, want the request's one statement", dbCalls)
+	}
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+		accesslog.JoinWait(r.Context(), joined, time.Now(), shared)
+	})
+	for _, line := range accesslogtest.Lines(logged.String()) {
+		if first, err := strconv.ParseInt(accesslogtest.Field(line, "db_first_wait_ms"), 10, 64); err != nil || first < held.Milliseconds() {
+			t.Errorf("the line %q has not the first wait of at least %v (%v)", line, held, err)
+		}
+	}
+}
+
+func TestADocumentsOwnPoolsAndGitHubsGiveNoFirstWait(t *testing.T) {
+	t.Parallel()
+	pool := openEmptyTestStore(t).Pool
+	bulk := func() (*pgxpool.Pool, error) { return pool.githubGraphQLPool(true) }
+	targeted := func() (*pgxpool.Pool, error) { return pool.githubGraphQLPool(false) }
+	if !boundHoldsOn(pool.pool) {
+		t.Error("the shared pool gives no first wait")
+	}
+	for _, row := range []struct {
+		name string
+		open func() (*pgxpool.Pool, error)
+		want bool
+	}{
+		{"rooms", pool.Rooms, false},
+		{"document checks", pool.DocumentChecks, false},
+		{"room appends", pool.RoomAppends, false},
+		{"GitHub's bulk calls", bulk, false},
+		{"GitHub's targeted calls", targeted, false},
+		{"horizon", pool.Horizon, true},
+	} {
+		opened, err := row.open()
+		if err != nil {
+			t.Fatalf("open the pool of %s: %v", row.name, err)
+		}
+		if got := boundHoldsOn(opened); got != row.want {
+			t.Errorf("a wait on the pool of %s is a first wait: %t, want %t", row.name, got, row.want)
+		}
 	}
 }
 

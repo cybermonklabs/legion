@@ -1805,6 +1805,10 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, row PoolRow, size int, s
 	if err != nil {
 		return nil, fmt.Errorf("open %s pool: %w", row.Name, err)
 	}
+	switch row.Name {
+	case poolTable[roomsPool].Name, poolTable[documentChecksPool].Name, poolTable[roomAppendsPool].Name, poolTable[githubGraphQLBulkPool].Name, poolTable[githubGraphQLTargetedPool].Name:
+		poolsWithoutBound.Store(opened, true)
+	}
 	*field = opened
 	return opened, nil
 }

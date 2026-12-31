@@ -3,6 +3,8 @@ package events
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 type horizonFlight struct {
@@ -14,6 +16,7 @@ type horizonFlight struct {
 	err                               error
 	abandoned, passedOver, stoodEnded bool
 	sentAt                            time.Time
+	wait                              *accesslog.SharedWait
 }
 
 func (f *horizonFlight) isOverdue() bool {
@@ -45,6 +48,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 	var number, generation uint64
 	var answered error
 	for {
+		began, runs := time.Now(), ctx
 		h.mu.Lock()
 		if ended := h.ended; ended != nil && ended.number > after {
 			number, generation, answered = ended.number, ended.generation, ended.err
@@ -82,6 +86,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 				number: h.started, generation: h.generation,
 				done: make(chan struct{}), finished: make(chan struct{}), overdue: make(chan struct{}),
 			}
+			runs, flight.wait = accesslog.ShareWait(ctx)
 			h.inFlight = flight
 			own.started = append(own.started, flight)
 		}
@@ -90,7 +95,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		if joined {
 			h.afterObservationParkedForTest()
 		} else {
-			go h.run(ctx, flight)
+			go h.run(runs, flight)
 			if passedOver > 0 {
 				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
 					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
@@ -103,9 +108,12 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		}
 		select {
 		case <-end:
+			accesslog.JoinWait(ctx, began, time.Now(), flight.wait)
 		case <-flight.overdue:
+			accesslog.JoinWait(ctx, began, time.Now(), flight.wait)
 			continue
 		case <-ctx.Done():
+			accesslog.JoinWait(ctx, began, time.Now(), flight.wait)
 			return 0, 0, ctx.Err()
 		}
 		if flight.abandoned || flight.passedOver || flight.number <= after {

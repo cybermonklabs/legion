@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -91,14 +92,34 @@ func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	return startTimed(ctx, 0)
+// poolsWithoutBound are the pools on which a request's wait is not its first wait: a document's own
+// and those for calls to GitHub.
+var poolsWithoutBound sync.Map
+
+func boundHoldsOn(pool *pgxpool.Pool) bool {
+	_, without := poolsWithoutBound.Load(pool)
+	return !without
 }
 
-func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+func (requestTimer) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	timing, shared := accesslog.TimingOf(ctx), accesslog.SharedWaitOf(ctx)
+	if timing == nil && shared == nil {
+		return ctx
+	}
+	started := time.Now()
+	if boundHoldsOn(pool) {
+		shared.Begin(started)
+	}
+	return &timedSpan{Context: ctx, timing: timing, started: started}
+}
+
+func (requestTimer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	if span := timedSpanOf(ctx); span != nil {
 		ended := time.Now()
 		span.timing.AddPoolWait(ended.Sub(span.started))
-		span.timing.EndFirstWait(span.started, ended, data.Err == nil)
+		if boundHoldsOn(pool) {
+			span.timing.EndFirstWait(span.started, ended, data.Err == nil)
+			accesslog.SharedWaitOf(ctx).End(ended, data.Err == nil)
+		}
 	}
 }
