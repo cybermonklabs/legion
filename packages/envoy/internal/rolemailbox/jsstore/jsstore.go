@@ -138,9 +138,9 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 	return copies, err
 }
 
-// Parts implements rolemailbox.Store. It asks each stream for a small answer first, so that a missing leader
-// shows within the limit of a read. One answer of a list holds at most 100,000 subjects: a copy that ends
-// between two answers can hide another one, which the next call lists.
+// Parts implements rolemailbox.Store. It asks each stream for a small answer first, again each second, since the
+// list itself has one try, which a missing leader would use up. One answer of a list holds at most 100,000
+// subjects: a copy that ends between two answers can hide another one, which the next call lists.
 func (s *Store) Parts(ctx context.Context) []rolemailbox.Part {
 	parts := make([]rolemailbox.Part, len(s.streams))
 	var group sync.WaitGroup
@@ -187,8 +187,6 @@ const (
 	writeLimit = 5 * time.Second
 	readTry    = time.Second
 	readLimit  = 5 * time.Second
-	listTry    = 5 * time.Second
-	listLimit  = 10 * time.Second
 )
 
 const (
@@ -337,11 +335,11 @@ type infoRequest struct {
 }
 
 func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) {
-	try, limit := readTry, readLimit
+	try := readTry
 	if request.Subjects == wholeStream {
-		try, limit = listTry, listLimit
+		try = readLimit
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
 	return bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
 		return bus.AskTwice(func() (answer, error) {

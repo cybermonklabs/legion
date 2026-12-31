@@ -283,6 +283,16 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	list := func(s *jsstore.Store) error { return s.Parts(t.Context())[ofAB].Err }
 	end := func(s *jsstore.Store) error { return s.End(t.Context(), subject, 1) }
 	var group sync.WaitGroup
+	leaderless := testnats.StartUnansweredSubjectInfoRelayOn(t, url, stream, ">")
+	leaderless.Arm(100)
+	silent := jsstore.New(connect(t, leaderless.URL()))
+	group.Go(func() {
+		began := time.Now()
+		err := list(silent)
+		if took := time.Since(began); !errors.Is(err, rolemailbox.ErrTryAgain) || leaderless.Sent() != 1 || took > limit+busyMachine {
+			t.Errorf("a list whose stream answered the small question and then no more: %v after %d requests and %s", err, leaderless.Sent(), took)
+		}
+	})
 	for _, row := range []struct {
 		name, api  string
 		call       func(*jsstore.Store) error
