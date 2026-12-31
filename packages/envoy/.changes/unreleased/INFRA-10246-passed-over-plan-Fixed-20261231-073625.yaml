@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch lets an issue's daemon replace an owner plan with the default steps of `plan_group` `default` while the owner plan's group is `owner` or unset and the issue has no task attempt. Before, Dispatch kept the owner plan and answered it, so the daemon could not record the group the issue was drawn into.
+time: 2026-12-31T07:36:25Z
+custom:
+  Issue: INFRA-10246

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a project's experiment draws an issue into a variant whose `plan` is `default` after its owner gave it a plan, as an architect does for a child before it moves it to `todo`, Legion passes that plan over: it selects the project's default steps for the issue and tells the architect with a `plan-not-taken` notice. Before, the owner's plan ran under the group `owner`, and Legion never selected the default steps. An owner's plan that has a task attempt stands.
+time: 2026-12-31T07:36:25Z
+custom:
+  Issue: INFRA-10246
