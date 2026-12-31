@@ -16,7 +16,6 @@ import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/cla
 import {
   borderDefault,
   pageInkText,
-  pageLineBorder,
   pageQuietText,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -63,6 +62,7 @@ import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
+import { takesReply, UnsentReply, useUnsentReply } from "./ask-reply-state";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
@@ -79,15 +79,9 @@ import {
   useSendFormRef,
 } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
-import {
-  clearReplyDraft,
-  setReplyDraft,
-  useReplyDraft,
-  useReplyDraftSelected,
-} from "./reply-drafts";
+import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
-import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
   comment,
@@ -183,36 +177,6 @@ interface ReplyUploadDraft {
 
 export type AskThreadQuery = UseQueryResult<AskRead, Error>;
 
-export function askDocumentProject(
-  ask: Pick<Ask, "anchor_artifact">,
-  documentOwner: DocumentOwner | undefined
-): string | undefined {
-  return (documentOwner ?? ask.anchor_artifact)?.project;
-}
-
-export function askUploadOwner(
-  ask: Pick<Ask, "anchor_artifact" | "issue_key">,
-  documentOwner: DocumentOwner | undefined
-): ArtifactOwner | undefined {
-  if (ask.issue_key !== null) return { issue: ask.issue_key };
-  const project = askDocumentProject(ask, documentOwner);
-  return project === undefined ? undefined : { project };
-}
-
-export function takesReply(ask: Pick<Ask, "state">): boolean {
-  return ask.state !== "open";
-}
-
-export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
-  const settled = takesReply(ask);
-  return useReplyDraftSelected(ask.id, (draft) =>
-    settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text
-  );
-}
-
-const UNSENT_REPLY_WHY =
-  "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
-
 const REPLY_WORDS = {
   failed: "Could not post your reply.",
   made: "posted",
@@ -221,50 +185,6 @@ const REPLY_WORDS = {
 
 function replySubject(askId: string): string {
   return `reply:${askId}`;
-}
-
-const ON_PAGE = {
-  ink: pageInkText,
-  quiet: pageQuietText,
-  rule: pageLineBorder,
-} as const;
-
-export function UnsentBox({
-  className,
-  testId,
-  text,
-  why,
-}: {
-  className?: string;
-  testId: string;
-  text: string;
-  why: string;
-}): ReactNode {
-  const tooltips = useTooltips();
-  if (tooltips) {
-    return <UnsentText className={className} testId={testId} text={text} why={why} />;
-  }
-  return (
-    <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
-      data-testid={testId}
-    >
-      <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
-      <p
-        className={`mt-1 max-w-full text-sm whitespace-pre-wrap [overflow-wrap:anywhere] ${ON_PAGE.ink}`}
-      >
-        {text}
-      </p>
-    </div>
-  );
-}
-
-export function UnsentReply({ className, text }: { className?: string; text: string }): ReactNode {
-  return (
-    <div className={className} data-ask-unsent-reply="">
-      <UnsentBox testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
-    </div>
-  );
 }
 
 export function replyRefusal(reply: {

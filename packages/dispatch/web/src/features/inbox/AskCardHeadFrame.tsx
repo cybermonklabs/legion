@@ -1,9 +1,14 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { AskFrameHead } from "./AskFrameHead";
+import { AskThread } from "./AskThread";
+import { AskThreadDisclosure } from "./AskThreadDisclosure";
+import { provideAskThreadViews } from "./ask-thread-part";
 import { PaneCardColumn } from "./pane-card-column";
 import type { PaneScroll } from "./pane-scroll";
 import { useAskSnoozeState } from "./useAskSnooze";
+
+provideAskThreadViews({ AskThread, AskThreadDisclosure });
 
 export interface AskCardHeadFrameProps
   extends Omit<ComponentProps<typeof AskFrameHead>, "snoozeState"> {

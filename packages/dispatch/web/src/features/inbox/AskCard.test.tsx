@@ -1806,10 +1806,9 @@ test("Define is offered over a selection from an open ask's question into its fi
   );
   try {
     const question = await view.findByText(openQuestion.question);
-    const threadElement = view.getByTestId("thread-ask-1");
     const option = view.getByText("Ship");
+    expect(view.queryByTestId("thread-ask-1")).toBeNull();
     expect(precedes(question, option)).toBe(true);
-    expect(precedes(option, threadElement)).toBe(true);
     await expectDefineOffered(view, question, option, option.childNodes.length);
   } finally {
     view.unmount();

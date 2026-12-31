@@ -30,7 +30,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { AskThread, type AskThreadQuery } from "./AskThread";
+import { useUnsentReply } from "./ask-reply-state";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
 

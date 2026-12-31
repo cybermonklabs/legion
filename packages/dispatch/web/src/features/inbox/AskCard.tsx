@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -34,10 +35,10 @@ import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
-import { AskThread, askUploadOwner } from "./AskThread";
-import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
+import { askUploadOwner, takesReply, useUnsentReply } from "./ask-reply-state";
+import { LazyAskThread, LazyAskThreadDisclosure, loadAskThreadViews } from "./ask-thread-part";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
@@ -224,10 +225,19 @@ export const AskCard = memo(function AskCard({
     key: replyQuoteKey,
     ref: completed === null ? openThreadQuoteRef : settledRef,
   };
+  const unsentReply = useUnsentReply(currentAsk);
+  const threadShown =
+    (threadQuery.data?.replies ?? []).length > 0 ||
+    takesReply(currentAsk) ||
+    unsentReply !== "" ||
+    threadQuery.isError;
+  useEffect(() => {
+    if (nearScreen) void loadAskThreadViews().catch(() => undefined);
+  }, [nearScreen]);
   // jscpd:ignore-start: the collapsed disclosure and inline thread have separate composer controls
-  const threadNode =
-    thread === "collapsed" ? (
-      <AskThreadDisclosure
+  const threadNode = !threadShown ? null : thread === "collapsed" ? (
+    <Suspense fallback={null}>
+      <LazyAskThreadDisclosure
         ask={currentAsk}
         currentReplyId={currentReplyId}
         embedded={completed === null}
@@ -239,8 +249,10 @@ export const AskCard = memo(function AskCard({
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
-    ) : (
-      <AskThread
+    </Suspense>
+  ) : (
+    <Suspense fallback={null}>
+      <LazyAskThread
         ask={currentAsk}
         currentReplyId={currentReplyId}
         embedded={completed === null}
@@ -254,7 +266,8 @@ export const AskCard = memo(function AskCard({
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
-    );
+    </Suspense>
+  );
   // jscpd:ignore-end
   const threadInBody = completed === null || documents !== undefined;
   const body = (

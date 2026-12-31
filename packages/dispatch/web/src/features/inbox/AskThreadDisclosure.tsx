@@ -4,14 +4,8 @@ import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
-import {
-  AskReplyComposer,
-  AskThread,
-  type AskThreadProps,
-  takesReply,
-  UnsentReply,
-  useUnsentReply,
-} from "./AskThread";
+import { AskReplyComposer, AskThread, type AskThreadProps } from "./AskThread";
+import { takesReply, UnsentReply, useUnsentReply } from "./ask-reply-state";
 import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
 
 type AskThreadDisclosureProps = Pick<
