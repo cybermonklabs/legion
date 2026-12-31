@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -260,17 +261,19 @@ func (r *ResultsRead) finish(fact *factRead, err error) {
 		r.Meters.Reads.Inc([2]string{"kind", string(fact.kind)}, [2]string{"asker", r.AskerKind},
 			[2]string{"read_only", readOnly}, [2]string{"attempt", attempt}, [2]string{"outcome", outcome})
 	}
-	detail := ""
-	if err != nil {
-		detail = err.Error()
-	}
 	log := r.Log
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Info(ResultsFactReadMessage, "kind", string(fact.kind), "repo", fact.repo, "subject", fact.subject,
+	fields := []any{"kind", string(fact.kind), "repo", fact.repo, "subject", fact.subject,
 		"issue", r.Issue, "asker_kind", r.AskerKind, "asker", r.Asker, "attempt", attempt,
-		"read_only", readOnly, "sends", sends, "outcome", outcome, "error", detail)
+		"read_only", readOnly, "sends", sends, "outcome", outcome}
+	if err != nil {
+		// The error's types and sentinels, never its text: a failed read's text can hold what GitHub
+		// sent back (apirefusal.LogFields).
+		fields = append(fields, apirefusal.LogFields(err)...)
+	}
+	log.Info(ResultsFactReadMessage, fields...)
 }
 
 // ResultsPermit decides each send of a results read: none once Stop ended, none while the
