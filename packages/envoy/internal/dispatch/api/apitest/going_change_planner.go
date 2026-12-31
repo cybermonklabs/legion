@@ -4,6 +4,8 @@ package apitest
 
 import (
 	"context"
+	"strings"
+	"sync"
 )
 
 type ScriptedDecisions struct {
@@ -11,6 +13,18 @@ type ScriptedDecisions struct {
 	Picks map[string]string
 	Held  chan struct{}
 	Left  chan struct{}
+	Shown *ShownStates
+}
+
+type ShownStates struct {
+	sync.Mutex
+	States []string
+}
+
+func (s *ShownStates) All() string {
+	s.Lock()
+	defer s.Unlock()
+	return strings.Join(s.States, "\n")
 }
 
 type ScriptedTitles string

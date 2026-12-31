@@ -7,10 +7,19 @@
     "issue": {
       "type": "string"
     },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "path": {
       "type": "string"
     },
     "project": {
+      "type": "string"
+    },
+    "session": {
       "type": "string"
     }
   },

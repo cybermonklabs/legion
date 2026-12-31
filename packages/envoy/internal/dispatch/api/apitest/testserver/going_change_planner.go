@@ -24,15 +24,46 @@ import (
 
 func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
-	var current atomic.Pointer[apitest.ScriptedDecisions]
+	current := ScriptChangeModels(t, served, first, titles)
+	RunChangePlanner(t, served, limit...)
+	return current
+}
+
+func RunChangePlanner(t *testing.T, served *api.ServerForTest, limit ...func(*core.AgentListener)) {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	planner := core.ServerChangePlannerForTest(served.Server, ctx)
+	for _, set := range limit {
+		set(planner)
+	}
+	go func() {
+		defer close(stopped)
+		core.AgentListenerPlanChangesForTest(planner, ctx)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
+	})
+}
+
+func ScriptChangeModels(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string) *atomic.Pointer[apitest.ScriptedDecisions] {
+	t.Helper()
+	current := new(atomic.Pointer[apitest.ScriptedDecisions])
 	current.Store(first)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
 		var asked struct {
+			State     json.RawMessage
 			Questions map[string]agentloop.Question
 		}
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the decision request: %v", err)
+		}
+		if script.Shown != nil {
+			script.Shown.Lock()
+			script.Shown.States = append(script.Shown.States, string(asked.State))
+			script.Shown.Unlock()
 		}
 		if script.Held != nil {
 			select {
@@ -80,21 +111,7 @@ func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
 	api.ServerDepsForTest(served).ChangeWriter = apitest.ScriptedTitles(titles)
-	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	planner := core.ServerChangePlannerForTest(served.Server, ctx)
-	for _, set := range limit {
-		set(planner)
-	}
-	go func() {
-		defer close(stopped)
-		core.AgentListenerPlanChangesForTest(planner, ctx)
-	}()
-	testcleanup.Add(t, func() {
-		stop()
-		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
-	})
-	return &current
+	return current
 }
 
 func (w CommandWitness) Ask(t *testing.T, input api.GoingRunInputForTest) string {

@@ -48,6 +48,10 @@ type ChangeWorkFieldsForTest struct {
 
 type ChangeWorkForTest = changeWork
 
+var ChangeWorkCarryFilingForTest = (*changeWork).carryFiling
+
+var ChangeWorkProposeFilingForTest = (*changeWork).proposeFiling
+
 var ChangeWorkReadForTest = (*changeWork).read
 
 var ChangeWorkReplyForTest = (*changeWork).reply
@@ -89,6 +93,10 @@ type GoingDocumentBaseForTest = goingDocumentBase
 
 var GoingEndReasonForTest = GoingEndReason
 
+type GoingFilingFailedFieldsForTest struct {
+	Code string
+}
+
 type GoingGrantEndedForTest = GoingGrantEnded
 
 const GoingGrantSessionEndedForTest = goingGrantSessionEnded
@@ -98,6 +106,14 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
 var GoingOneOfArgumentsForTest = goingOneOfArguments
+
+const GoingNewIssueDuplicateForTest = goingNewIssueDuplicate
+
+const GoingNewIssueNotFiledForTest = goingNewIssueNotFiled
+
+const GoingNewIssueSourceGoneForTest = goingNewIssueSourceGone
+
+const GoingNewIssueToolForTest = goingNewIssueTool
 
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
@@ -149,6 +165,10 @@ var ServerChangePlannerForTest = (*Server).changePlanner
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
 const GoingWordsHiddenForTest = GoingWordsHidden
+
+func NewGoingFilingFailedForTest(f GoingFilingFailedFieldsForTest) *goingFilingFailed {
+	return &goingFilingFailed{code: f.Code}
+}
 
 func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -103,6 +105,10 @@ var ServerHidesRunWordsForTest = (*server).HidesRunWords
 var ServerHoldShortCardForTest = (*server).holdShortCard
 
 var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
+
+func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSettings] {
+	return &v.Hooks.NewIssueOverride
+}
 
 var ServerReadFirstLineForTest = (*server).readFirstLine
 

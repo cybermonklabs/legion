@@ -518,6 +518,9 @@ var GoingEndWords = map[string]string{
 	goingModelContentFilter:        "the model's content filter stopped this change",
 	goingModelFailed:               "the model call failed",
 	goingAgentKilled:               "the work on this run stopped",
+	goingNewIssueNotFiled:          "Dispatch did not create the issue",
+	goingNewIssueDuplicate:         "Dispatch found an open issue like it in the project, so it created none",
+	goingNewIssueSourceGone:        "you can no longer read a record that the issue was written from, so Dispatch created none",
 }
 
 var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
@@ -556,7 +559,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a terminal run state")
 	}
 	for _, offer := range req.Offers {
-		if offer != agentwire.OfferContinue {
+		if offer != agentwire.OfferContinue && offer != agentwire.OfferUndo {
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
@@ -565,7 +568,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		reason = GoingEndUnknown
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: reason, Offers: req.Offers,
+		State: req.State, Reason: reason, Offers: req.Offers, Issue: req.Issue,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

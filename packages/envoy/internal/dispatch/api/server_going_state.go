@@ -50,8 +50,12 @@ func registerGoingWrites(s *server) *http.ServeMux {
 	return goingWrites
 }
 
+var goingServerWrites = map[[2]string]bool{
+	{http.MethodPost, "/api/v2/issues/{key}/artifacts"}: true,
+}
+
 func registerGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if goingWriteRoute(route.Method, route.Pattern) {
+	if goingWriteRoute(route.Method, route.Pattern) || goingServerWrites[[2]string{route.Method, route.Pattern}] {
 		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }

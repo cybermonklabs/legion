@@ -127,6 +127,7 @@ go_library(
         "going_command_apply_undo.go",
         "going_conversations.go",
         "going_earlier_answers.go",
+        "going_new_issue.go",
         "going_plan_caller.go",
         "going_plan_store.go",
         "going_plan_undo_lasting.go",

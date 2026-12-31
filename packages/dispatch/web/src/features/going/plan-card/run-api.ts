@@ -41,6 +41,12 @@ export interface RunContext {
   readonly session: string;
 }
 
+export function wireContext(context: RunContext): Omit<RunContext, "issues"> & {
+  readonly issues: string[];
+} {
+  return { ...context, issues: [...context.issues] };
+}
+
 export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
@@ -81,7 +87,12 @@ export function startChangeRun(
       "post",
       "/api/v2/going-runs",
       {},
-      { context, line, words, ...(continues === undefined ? {} : { continues }) }
+      {
+        context: wireContext(context),
+        line,
+        words,
+        ...(continues === undefined ? {} : { continues }),
+      }
     ),
     { ...goingBounds(login), key }
   );

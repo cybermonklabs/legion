@@ -166,6 +166,7 @@ go_library(
         "going_grant.go",
         "going_link_words.go",
         "going_mutation.go",
+        "going_new_issue.go",
         "going_plan_adapter.go",
         "going_plan_caller.go",
         "going_plan_lookups.go",

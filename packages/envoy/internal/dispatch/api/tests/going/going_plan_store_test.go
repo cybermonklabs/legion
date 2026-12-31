@@ -33,7 +33,7 @@ import (
 const (
 	e4PlanWords = "Rename the ferry issues"
 	e4PlanPath  = "/people/e4-raw-path-marker"
-	e4PlanBlock = "e4-raw-selection-marker"
+	e4PlanBlock = "dispatch://FERRY-1/spec#b-e4-raw-selection-marker"
 )
 
 func e4StartRun(t *testing.T, mux http.Handler, db *store.Store, login string) string {

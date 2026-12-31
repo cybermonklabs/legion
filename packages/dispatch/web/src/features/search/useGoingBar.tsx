@@ -11,7 +11,7 @@ import {
   withFrame,
 } from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
-import type { RunContext } from "../going/plan-card/run-api";
+import { type RunContext, wireContext } from "../going/plan-card/run-api";
 
 export interface CardInput {
   readonly context: RunContext;
@@ -58,7 +58,7 @@ export function useGoingBar(trial: CardTrial) {
       void (async () => {
         try {
           const request = await api.createGoingRequest(
-            { context: input.current.context, project, words },
+            { context: wireContext(input.current.context), project, words },
             goingBounds(login)
           );
           active.answer = { ...active.answer, runId: request.id };

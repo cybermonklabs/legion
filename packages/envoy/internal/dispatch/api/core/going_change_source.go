@@ -30,6 +30,7 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
+	changeBlockUnits   = 4000
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -237,6 +238,21 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	return all, nil
 }
 
+func (w *changeWork) block(ctx context.Context, ref string) (*changeplan.Block, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	var answer struct {
+		Node struct{ Text string } `json:"node"`
+	}
+	found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
+	if err != nil || !found {
+		return nil, err
+	}
+	written, _ := text.HeadUnits16(answer.Node.Text, changeBlockUnits)
+	return &changeplan.Block{Ref: ref, Text: written}, w.Note(ctx, "Read the selected text")
+}
+
 type changeComments struct {
 	Items []struct {
 		Author struct{ ID string }
@@ -315,6 +331,23 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 		return err
 	}
 	return w.modelStep(ctx, note, agentwire.Frame{Name: frame, Data: encoded})
+}
+
+func (w *changeWork) keepStep(ctx context.Context, body json.RawMessage, note string, frames ...agentwire.Frame) error {
+	var taken int
+	if err := w.a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce(max(step), 0) from (
+		select step from going_run_steps where run_id = $1::uuid
+		union all select step from going_plans where run_id = $1::uuid
+		union all select step from going_plan_landings where run_id = $1::uuid) taken`, w.run.ID).Scan(&taken); err != nil {
+		return err
+	}
+	w.step = max(w.step, taken) + 1
+	_, refusal := w.a.saveStep(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}, false)
+	if refusal != nil {
+		return refusal
+	}
+	return nil
 }
 
 func pauseFor(ctx context.Context, wait time.Duration) error {

@@ -65,12 +65,26 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 			return 0, err
 		}
 		backend.Holders = holders
+		filed, err := goingFiledPlan(ctx, tx, run.ID)
+		if err != nil {
+			return 0, err
+		}
+		if filed {
+			if err := goingFilingProposal(ctx, tx, run.ID, request.Step, *request.Proposal); err != nil {
+				return 0, err
+			}
+		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
 			return backend.build(ctx, run, *request.Proposal)
 		})
 		if err != nil {
 			return 0, err
+		}
+		if inserted && filed {
+			if plan, err = a.approveFiledPlan(ctx, tx, run.ID, login, *plan, backend); err != nil {
+				return 0, err
+			}
 		}
 		if inserted {
 			return plan.Number, nil

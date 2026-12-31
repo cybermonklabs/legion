@@ -412,6 +412,7 @@ type EndRequest struct {
 	Reason     string   `json:"reason,omitempty"`
 	Used       Budget   `json:"used"`
 	Offers     []string `json:"offers,omitempty"`
+	Issue      string   `json:"issue,omitempty"`
 }
 
 const OfferContinue = "continue"
