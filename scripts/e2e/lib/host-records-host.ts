@@ -138,6 +138,8 @@ export class Host {
   pluginData = "envoy-plugin-data";
   /** The address of Dispatch that a start gives to the host. */
   dispatch: string;
+  /** The Bun that runs the plugin's server, where it is not the driver's own. */
+  serverBun: string | undefined = undefined;
   /** What a start adds to the environment of the host itself. */
   environment: Readonly<Record<string, string>> = {};
   /** Files that each start writes, by their path below the host's root. */
@@ -309,7 +311,7 @@ export class Host {
       isBeside: this.isBeside,
       terminal: this.terminal,
       pluginData: this.pluginData,
-      bun: this.placement === "pod" ? "/usr/local/bin/bun" : process.execPath,
+      bun: this.placement === "pod" ? "/usr/local/bin/bun" : (this.serverBun ?? process.execPath),
       claude:
         this.placement === "pod"
           ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude"

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
 import { handled, restart, tag } from "./host-records-claude-handled";
 import { tenInACall } from "./host-records-claude-saved-cards";
@@ -5412,6 +5412,95 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
 export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
   await changesWithASlowStartHook(scenarios, dir);
+}
+
+/** A person's own Bun runs the plugin's server. This one names a refused connection otherwise than the Bun that the tests run on. */
+const OLDER_BUN = { version: "1.3.14", integrity: "sha512-7OVTAKvwfPmSbIV1HpdOoVVx5VRc427GuPPne93N6vk4eQBPId9nXmZDh9/zGaKPdbVjVtQSZafWQoUjx38Utw==" };
+
+async function olderBun(dir: string): Promise<string> {
+  const into = join(dir, "older-bun");
+  mkdirSync(into, { recursive: true });
+  const npm = Bun.spawn(["npm", "install", "--prefix", into, "--ignore-scripts", "--no-audit", "--no-fund", `@oven/bun-linux-x64@${OLDER_BUN.version}`], { cwd: into, stdout: "pipe", stderr: "pipe" });
+  const [exited, stderr] = await Promise.all([npm.exited, new Response(npm.stderr).text()]);
+  if (exited !== 0) throw new Refusal(`npm did not install Bun ${OLDER_BUN.version}: ${stderr.slice(-400)}`);
+  const at = "node_modules/@oven/bun-linux-x64";
+  const lock = JSON.parse(readFileSync(join(into, "package-lock.json"), "utf8")) as { packages: Record<string, { integrity?: string }> };
+  if (lock.packages[at]?.integrity !== OLDER_BUN.integrity) throw new Refusal(`npm installed another Bun than the pinned one: ${JSON.stringify(lock.packages[at])}`);
+  const bun = join(into, at, "bin/bun");
+  const printed = Bun.spawnSync([bun, "--version"]).stdout.toString().trim();
+  if (printed !== OLDER_BUN.version) throw new Refusal(`The installed Bun calls itself ${printed}`);
+  return bun;
+}
+
+/** The server is killed and leaves its socket's file, and the terminal ends too. The session comes back, and its new server has to take that socket. */
+async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const own = join(dir, "the-session");
+  const bun = await olderBun(dir);
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  host.serverBun = bun;
+  host.environment = { ...host.environment, PATH: `${dirname(bun)}:${process.env.PATH}` };
+  const runsOn = (): string[] => serversOf(host).map(({ pid }) => readlinkSync(`/proc/${pid}/exe`));
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = { standings: serverStandings(host), runsOn: runsOn() };
+  const [socket] = first.standings.flatMap(({ listens }) => listens);
+  const path = readFileSync("/proc/net/unix", "utf8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/)[7] ?? "")
+    .find((each) => socket !== undefined && each.endsWith(`/${socket}`));
+  if (path === undefined) throw new Refusal(`The first server has no socket: ${JSON.stringify(first)}`);
+  for (const { pid } of serversOf(host)) signal(pid, "SIGKILL");
+  await host.kill();
+  const isLeft = existsSync(path);
+  const asked = model.requests.length;
+  const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+  const refusals: string[] = [];
+  await host.start(true, scenarios.rig.plugin, false);
+  await orRefuse("The session that came back starts no server", () => serversOf(host).length > 0);
+  const cameAt = Date.now();
+  const words = { ofAnAgent: tag("after-a-killed-server-of-an-agent"), ofAPerson: tag("after-a-killed-server-of-a-person") };
+  await relay.publish(host.id, words.ofAnAgent);
+  await sentByAPerson(relay, { to: host.id, body: words.ofAPerson, end: cameAt + SHOWS_WITHIN_MS }, () => readBy(words.ofAPerson).length > 0, {
+    refused: (reason) => refusals.push(reason),
+    taken: () => undefined,
+  });
+  await soon(() => readBy(words.ofAnAgent).length > 0, Math.max(0, cameAt + SHOWS_WITHIN_MS - Date.now()));
+  await Bun.sleep(QUIET_MS);
+  await host.capture("final");
+  const transcript = await host.stored("transcript");
+  const seen = {
+    isLeft,
+    first,
+    after: { standings: serverStandings(host), runsOn: runsOn() },
+    refusals: [...new Set(refusals)],
+    messages: Object.fromEntries(
+      Object.entries(words).map(([name, each]) => [
+        name,
+        {
+          readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - cameAt,
+          rows: matching(transcript, host.id, each).length,
+          most: whatTheAgentHad(scenarios, each, asked),
+          isDone: relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+        },
+      ])
+    ),
+  };
+  record(join(dir, "killed-server-on-an-older-bun.jsonl"), { at: Date.now(), ...seen });
+  const said = JSON.stringify(seen);
+  if (!isLeft) throw new Refusal(`The killed server's socket did not stay: ${said}`);
+  if (first.runsOn.length === 0 || [...first.runsOn, ...seen.after.runsOn].some((each) => each !== bun)) throw new Refusal(`A server ran on another Bun: ${said}`);
+  for (const [name, { readAfterMs, rows, most, isDone }] of Object.entries(seen.messages)) {
+    assert(readAfterMs !== null && rows > 0, `${name} never shows after the server was killed: ${said}`);
+    assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice: ${said}`);
+    assert(isDone, `${name} shows and is never settled: ${said}`);
+  }
+}
+
+export async function claudeKilledServerOnAnOlderBun(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await killedServerOnAnOlderBun(scenarios, dir);
 }
 
 const SLEEPS_MS = 12_000;
