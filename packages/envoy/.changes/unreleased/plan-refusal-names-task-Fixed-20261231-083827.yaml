@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A plan version that its caller may not select names the tasks it would change. When the caller
+  is not the plan holder's current architect, the 403 `RUN_REPORT_FORBIDDEN` refusal now ends
+  ", so this version cannot change or remove task <id> of <issue>", with each task of the selected
+  plan that the version changes or removes. A version that changes no task, a write that is no plan
+  of tasks, and a caller that cannot read the issue keep the earlier text.
+time: 2026-12-31T08:38:27Z
+custom:
+    Issue: plan-refusal-names-task
