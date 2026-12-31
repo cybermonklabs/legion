@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Evidence for the pull-request daemon rollback check (INFRA-10310). Do not merge.
+
 prefix=${1:?tag prefix}
 source=${2:?source checkout}
 tag=${3:-}
