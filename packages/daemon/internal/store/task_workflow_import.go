@@ -1467,8 +1467,10 @@ func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 // that recorded another end, which left the process running, gives way to the next release that lists the claim; and
 // At, when a boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion
 // counts where both releases recorded one cluster and namespace and the first read the issue's Sandbox there, since a
-// Sandbox is named for its issue. Where either recorded none, it counts only where no role of the issue started after
-// the first release, since such a start may have made a Sandbox of the issue on another cluster.
+// Sandbox is named for its issue, and never where the first read it there and the later recorded another, which
+// deleted another Sandbox of the issue. Where either recorded none, or the first read no Sandbox of the issue, it
+// counts only where no role of the issue started after the first release, since such a start may have made a Sandbox of
+// the issue on another cluster.
 type ReleaseEnd struct {
 	Stop ReleaseStop
 	At   *time.Time
