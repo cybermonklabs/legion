@@ -157,6 +157,16 @@ func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
 		d.run(t, []onePlaceStep{{[]onePlaceEdit{deleteWords(1, " sky")},
 			onePlaceWant{drawn: "Intro. | A [blue] | skyline report. | Tail.", quote: "blue"}}})
 	})
+	t.Run("an upload of other text, then the accept", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceDelete)
+		d.peerEdits(t, deleteWords(1, " sky"))
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.requireDrawnUntilSettled(t, "after the upload", "Intro. | A [blue] | skyline report. | Tail, changed.")
+		if err := d.accept(bob); err != nil {
+			t.Fatalf("accept the delete: %v", err)
+		}
+		d.requireDrawnUntilSettled(t, "after the accept", "Intro. | A  | skyline report. | Tail, changed.")
+	})
 }
 
 func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
