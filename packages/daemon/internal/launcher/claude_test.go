@@ -1716,7 +1716,8 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 		return errors.New("the database refuses the write")
 	}
 	k.appendRow, k.replaceRow = refuse, refuse
-	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "holds 0 of the 16 bytes") {
+	// The claim of the generation put one byte, a newline, in the row.
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 1 of the 16 bytes") {
 		t.Errorf("the save of a conversation that the database does not take: %v, want a refusal that says what it holds", err)
 	}
 	k.appendRow, k.replaceRow = appendRow, replaceRow
@@ -1725,9 +1726,14 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 	}
 	r.wantRow(rollout, brought, "before the agent runs")
 
-	r.codexKeeper(codexThread, 2)
-	if err := k.saveBrought(t.Context()); err == nil {
-		t.Errorf("a keeper whose claim a later generation holds says that it saved the conversation, want a refusal")
+	// The next generation claims the row, which adds a newline, and saves the same conversation, so the row holds
+	// the whole file: only the claim that the first keeper lost can refuse its save.
+	next := r.codexKeeper(codexThread, 2)
+	r.opens(next)(codexThread)
+	r.save(next)
+	r.wantRow(rollout, brought+"\n", "after the next generation claimed and saved")
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "no longer holds its claim") {
+		t.Errorf("a keeper whose claim a later generation holds: %v, want a refusal that says so", err)
 	}
 }
 
