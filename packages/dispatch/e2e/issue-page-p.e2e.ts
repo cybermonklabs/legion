@@ -1789,7 +1789,7 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
 
 // SLOW(>=2s): 2,088 frames - four at each of 261 widths of the line, at two viewport widths -
 // If this test fails because it is brittle, delete it.
-test("the labels' count names every label the line leaves out, at every width of the line", async ({
+for (let turn = 1; turn <= 8; turn += 1) test(`turn ${turn}: the labels' count names every label the line leaves out, at every width of the line`, async ({
   browser,
 }) => {
   test.setTimeout(240_000);

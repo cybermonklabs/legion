@@ -518,9 +518,9 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
   });
 });
 
-for (const number of [1, 2]) {
+for (const [turn, number] of Array.from({ length: 15 }, (_, turn) => [turn + 1, 2] as const)) {
   // SLOW(>=2s): plays an uploaded tone before revoking a disposable browser session.
-  test(`a real sign-out refuses media version ${number} without disabling HTTP cache @firefox @webkit`, async ({
+  test(`turn ${turn}: a real sign-out refuses media version ${number} without disabling HTTP cache @firefox @webkit`, async ({
     browser,
   }) => {
     const dispatch = new URL(baseUrl);
