@@ -22,8 +22,9 @@ import (
 // admitted parent on an open child, so the state names none, and the parent's why is not blocked and names no
 // wait on the child; without the task workflow both name the wait. On a Dispatch without the workflow route,
 // live admission's read of the parent finds no route and it judges the wait; the state, whose request reads
-// no Dispatch, names the wait too, by the reads of that judgement. The pass that opens the parent's gate runs
-// before the task workflow is on, so the parent has given its slot back by the time the state is read.
+// no Dispatch, names the wait too, also after a linger deadline's pass, which reads no Dispatch, judged on a
+// daemon that publishes the state. The pass that opens the parent's gate runs before the task workflow is on,
+// so the parent has given its slot back by the time the state is read.
 func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,6 +60,10 @@ func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 				if row.Issue == cfRoot {
 					live = row.BlockedBy
 				}
+			}
+			if tc.noRoute {
+				admission.store = publishingStore()
+				applyLingerDeadline(t, pool, admission, "linger-deadline")
 			}
 			var state api.State
 			inTx(t, pool, func(tx pgx.Tx) {
