@@ -156,6 +156,7 @@ type TaskSlot struct {
 	ID                     string                 `json:"id"`
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
+	TakeRepository         string                 `json:"take_repository,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`

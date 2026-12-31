@@ -26,6 +26,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	work := f.Take(t, "work", f.Team)
+	implementer := f.Worker(t, "session-no-pull-implementer")
+	receipt := f.ReportFor(t, work, f.ConfirmRevision(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+		report.Facts{Summary: "Work ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	if receipt.PullRequest != nil {
+		t.Fatalf("the implementation unexpectedly named a pull: %+v", receipt.PullRequest)
+	}
+	review := f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-no-pull-reviewer")
+	f.ReportReview(t, review, f.ConfirmRevision(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
+	slots := generatedRoleSlots(f.Workflow(t), "work", "review")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if index < 0 || !slots[index].Ready || slots[index].Attempt != "" {
+		t.Fatalf("passing review of work with no pull did not produce an unheld ready merger: %+v", slots)
+	}
+	merger := slots[index]
+	team, run := testserver.ActiveTaskTeam(t, f.RouteTour)
+	if core.LegionProjectOfForTest(team.Issue.Key) == core.LegionProjectOfForTest(f.Issue.Key) {
+		t.Fatal("the outside reader needs its own project")
+	}
+	readRepository := func(caller testserver.TourCaller, want string) {
+		t.Helper()
+		response := apitest.WantStatus(t, "read the merger by original slot key",
+			f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
+		view := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, response)
+		index := slices.IndexFunc(view.Tasks, func(slot report.TaskSlot) bool { return slot.Key == merger.Key })
+		if index < 0 || view.Tasks[index].TakeRepository != want {
+			t.Fatalf("generated merger without a pull: slot %+v, want Take repository %q", view.Tasks, want)
+		}
+	}
+	readRepository(team.Daemon, apitest.SettlementRepo)
+	readRepository(testserver.TourPerson("alice"), "")
+	body := apitest.OutsideTaskTakeBody(team.Issue.Key, run, merger.ReadinessRevision, apitest.SettlementRepo, "merger")
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the generated merger using the recorded issue repository",
+		f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(merger.Key)+"/take", team.Daemon, body), http.StatusOK))
+	if grant.Attempt == "" {
+		t.Fatal("the outside team did not get the original generated merger attempt")
+	}
+	readRepository(team.Daemon, apitest.SettlementRepo)
+}
+
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
@@ -564,6 +609,27 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 	}
 	firstSlot := slots[0]
+	type slotRead struct {
+		Key            string `json:"key"`
+		TakeRepository string `json:"take_repository"`
+	}
+	for _, reader := range []struct {
+		caller     testserver.TourCaller
+		repository string
+	}{
+		{f.Daemon, apitest.SettlementRepo},
+		{testserver.TourPerson("alice"), ""},
+	} {
+		type workflowRead struct {
+			Tasks []slotRead `json:"tasks"`
+		}
+		response := apitest.WantStatus(t, "read the ready generated duty", f.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
+		view := apitest.DecodeBody[workflowRead](t, response)
+		i := slices.IndexFunc(view.Tasks, func(slot slotRead) bool { return slot.Key == firstSlot.Key })
+		if i < 0 || view.Tasks[i].TakeRepository != reader.repository {
+			t.Fatalf("the generated duty %s has the wrong Take repository in %+v, want %q", firstSlot.Key, view.Tasks, reader.repository)
+		}
+	}
 	attempt := testserver.TakeGeneratedRolesTask(t, f, firstSlot)
 	worker := f.Worker(t, "session-production-first")
 	binding := uuid.NewString()
