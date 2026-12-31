@@ -1,9 +1,6 @@
-# Test what each push to main merged and restore its Bazel repository downloads.
-# select finds the comparison base and the affected targets once. Each main-cache job builds and tests
-# the part of them that .github/scripts/main-cache-parts.py gives it, since one machine cannot hold the
-# graph of every target. A part that fails, stops or never starts fails the run.
-# Together the two jobs run ci.yaml's ci steps: //:check_ci_workflow_steps holds each step equal to
-# ci's, since a YAML anchor cannot reach another file.
+# Test each push to main in parts because one runner cannot hold the whole graph.
+# The select job finds the base and targets. Any failed or missing part fails the run.
+# //:check_ci_workflow_steps checks that the parts cover every ci.yaml step.
 name: Main cache
 
 on:
@@ -430,9 +427,8 @@ jobs:
         background: true
         timeout-minutes: 11
         env:
-          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
-          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
-          # variable keeps its own 360 s.
+          # Sharing CPUs with Build and test took 160–232 s versus 123–140 s alone.
+          # Older comparison-base checkers use their own 360 s limit.
           LEGION_INVENTORY_TIME_LIMIT: '600'
           # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'

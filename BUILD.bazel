@@ -336,6 +336,22 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_rerun_failures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_rerun_failures_test",
+    ],
+    data = [
+        ".github/scripts/ci-rerun-failures.py",
+        ".github/scripts/ci_rerun_failures_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
