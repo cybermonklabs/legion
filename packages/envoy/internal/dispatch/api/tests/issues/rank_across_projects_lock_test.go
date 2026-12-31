@@ -543,3 +543,28 @@ func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+// testCrossRankCreateBesideMoveAndReadMark: a board move holds its
+// project's rank key while it waits for the moved issue's owner lock, which a read mark holds; the read
+// mark then waits for the project's owner lock. A create that waited for the rank key while it held the
+// project's owner lock would close that ring of three, and PostgreSQL would end one of them with 40P01.
+func testCrossRankCreateBesideMoveAndReadMark(t *testing.T) {
+	r := testserver.NewCrossRankRig(t, nil)
+	a, b, moved := r.Issue("TT", "A", 1), r.Issue("TT", "M", 2), r.Issue("TT", "z", 3)
+	mark := r.HoldOwners(moved)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	move := r.Send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
+	r.AwaitBehind(mark, "move", move)
+	create := r.Send(ctx, "create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "TT", "title": "New in T", "force": true})
+	r.RankKeyWaiter("TT", "create", create)
+	if err := store.LockOwners(testwait.Context(t), mark, store.ProjectOwner("TT")); err != nil {
+		t.Fatalf("the read mark took %s's owner lock and could not take its project's next: %v", moved, err)
+	}
+	if err := mark.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requireCrossRank(t, "move", move, http.StatusOK)
+	apitest.CreatedIssue(t, "create", requireCrossRank(t, "create", create, http.StatusCreated))
+	r.Between(moved, a, b, false)
+}
