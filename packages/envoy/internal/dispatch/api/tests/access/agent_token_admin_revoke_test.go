@@ -95,10 +95,10 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 			return apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/agent-tokens/"+id, nil, token)
 		}
 	}
-	boxSignIn := func(person string) revoke {
+	boxSignIn := func(person string, projects ...string) revoke {
 		caller := testserver.NewBrokerCaller(t)
-		token, answer := person+"'s confirmed box sign-in", apitest.SignInApproveAnswer(caller.Jkt)
-		answer.Person, answer.Session = person, "ses_revoke_"+strings.SplitN(person, "@", 2)[0]
+		token, answer := person+"'s confirmed box sign-in, listing "+strings.Join(projects, " "), apitest.SignInApproveAnswer(caller.Jkt)
+		answer.Person, answer.Session, answer.Projects = person, strings.Join(append([]string{"ses_revoke", strings.SplitN(person, "@", 2)[0]}, projects...), "_"), projects
 		rig.Broker.Says(token, answer)
 		return func(t *testing.T, id string) *httptest.ResponseRecorder {
 			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/agent-tokens/"+id, token, nil))
@@ -130,7 +130,6 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 	for name, revokes := range map[string]revoke{
 		"at a browser":                          atABrowser,
 		"with a token that lists no project":    personToken(apitest.AccessAdmin, nil, model.ScopePerson, model.ScopeApprove),
-		"with a token that lists one project":   personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove),
 		"with a confirmed sign-in of their box": boxSignIn(apitest.AccessAdmin),
 	} {
 		for _, kind := range kinds {
@@ -167,9 +166,10 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 			handler.ServeHTTP(answer, request)
 			return answer
 		}
+		listing := mint(t, apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove).Token
 		for name, credential := range map[string]string{
-			"at a browser": "",
-			"with a personal token that lists a project": mint(t, apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove).Token,
+			"at a browser":          "",
+			"with a personal token": mint(t, apitest.AccessAdmin, nil, model.ScopePerson, model.ScopeApprove).Token,
 		} {
 			for _, kind := range kinds {
 				t.Run(name+"/"+kind.name, func(t *testing.T) {
@@ -192,6 +192,12 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 					}
 					if apitest.Replayed(denied) {
 						t.Error("the server replayed a saved answer for a person it no longer names as an administrator")
+					}
+					narrow := revokeOn(t, f.Handler, token.ID, key, listing)
+					apitest.WantAccess(t, "the same administrator's saved revoke with a token that lists a project", narrow,
+						http.StatusNotFound, apicode.AgentTokenNotFound)
+					if apitest.Replayed(narrow) {
+						t.Error("the server replayed a saved answer for a credential that lists a project")
 					}
 
 					again := revokeOn(t, f.Handler, token.ID, key, credential)
@@ -256,14 +262,16 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		status  int
 		code    apicode.Code
 	}{
-		"another person at a browser":              {browser(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"the token's own owner at a browser":       {browser(apitest.AccessFull), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"a restricted member at a browser":         {browser(apitest.AccessRestricted), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"another person's token":                   {personToken(apitest.AccessOwner, nil, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"another person's confirmed box sign-in":   {boxSignIn(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"an administrator's token without approve": {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
-		"an administrator's approve-only token":    {approveOnly(apitest.AccessAdmin), http.StatusForbidden, apicode.ApproveOnlyToken},
-		"the shared token, which acts for nobody":  {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
+		"another person at a browser":                                   {browser(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"the token's own owner at a browser":                            {browser(apitest.AccessFull), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"a restricted member at a browser":                              {browser(apitest.AccessRestricted), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"another person's token":                                        {personToken(apitest.AccessOwner, nil, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"another person's confirmed box sign-in":                        {boxSignIn(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's token that lists a project":                 {personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's confirmed box sign-in that lists a project": {boxSignIn(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's token without approve":                      {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
+		"an administrator's approve-only token":                         {approveOnly(apitest.AccessAdmin), http.StatusForbidden, apicode.ApproveOnlyToken},
+		"the shared token, which acts for nobody":                       {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
 	} {
 		t.Run(name+" revokes nobody's token", func(t *testing.T) { refuses(t, refused.revokes, refused.status, refused.code) })
 	}

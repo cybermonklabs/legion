@@ -219,7 +219,8 @@ func (s *server) agentTokenRevokerV2(w http.ResponseWriter, r *http.Request) (mo
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !core.Administers(viewer, s.Deps.Admins) {
+	listsProjects := caller.Credential != nil && len(caller.Credential.Projects) != 0
+	if listsProjects || !core.Administers(viewer, s.Deps.Admins) {
 		core.WriteError(w, r, apicode.AgentTokenNotFound, "you can revoke no agent token "+r.PathValue("id")+" here")
 		return model.Actor{}, false
 	}
