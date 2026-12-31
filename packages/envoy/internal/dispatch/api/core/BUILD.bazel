@@ -178,6 +178,7 @@ go_library(
         "going_plan_review.go",
         "going_plan_words.go",
         "going_question.go",
+        "going_read_rows.go",
         "going_read_sources.go",
         "going_read_type.go",
         "going_reads.go",

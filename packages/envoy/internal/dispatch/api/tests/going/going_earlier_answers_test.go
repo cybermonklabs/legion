@@ -303,7 +303,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 	}
 }
 
-func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNeverSaw(t *testing.T) {
+func TestAnAnswerFromAListThatIsOpenToAllIsKeptWithoutTheProjectItsReaderNeverSaw(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
@@ -320,8 +320,8 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(read.Body), "VAULT") {
-		t.Fatalf("GET /api/v2/priorities names no project that bob does not see, so goingReadSources must hold it and this test can go: %s", read.Body)
+	if strings.Contains(string(read.Body), "VAULT") || !strings.Contains(string(read.Body), apitest.CommandWitnessProject) {
+		t.Fatalf("GET /api/v2/priorities reaches bob, who is on no list of private VAULT, as %s: want the work of %s and no word of VAULT", read.Body, apitest.CommandWitnessProject)
 	}
 	sights, err := api.ServerGoingRunSightsForTest(w.Server, ctx, model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}, []string{claim.Run.ID})
 	if err != nil {

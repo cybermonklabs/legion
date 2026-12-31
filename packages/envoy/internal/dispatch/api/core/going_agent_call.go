@@ -415,8 +415,12 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller ResolvedCaller, path
 	s.AgentReads.ServeHTTP(out, req)
 	body := out.body.Bytes()
 	out.body = bytes.Buffer{}
-	return agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
-		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
+	answer, err := s.withholdUnseenRows(ctx, caller.Actor, path, agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
+		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")})
+	if err != nil {
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
+	}
+	return answer
 }
 
 type goingAgentResponse struct {
