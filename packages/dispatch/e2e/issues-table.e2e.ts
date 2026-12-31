@@ -1751,7 +1751,7 @@ The release is available.
     );
     expect((await getIssue(target.key)).status).toBe(target.status);
     expect((await getIssue(source.key)).status).toBe(source.status);
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    expect(await listComments(source.key)).toHaveLength(0);
     await expect(alert).toHaveText(`The source epic ${source.key} remains open: ${message}`);
     expect(writes).toEqual([{ method: "POST", path: dryRun, key: expect.any(String) }]);
     expect(response.request().postDataJSON()).toEqual({ status: "done", dry_run: true });
@@ -2035,7 +2035,7 @@ test("reload mid merge moves current open descendants then records one reason an
     expect((await getIssue(pendingChild.key)).parent).toBe(bridge.key);
     expect((await getIssue(added.key)).parent).toBe(bridge.key);
     expect((await getIssue(source.key)).status).toBe(source.status);
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    expect(await listComments(source.key)).toHaveLength(0);
     await expect(page.getByRole("alert")).toHaveText(
       `The source epic ${source.key} remains open: ${unreadableMessage}`
     );
