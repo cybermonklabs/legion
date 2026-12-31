@@ -48,14 +48,14 @@ func TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld(t *testing.T) {
 	}
 }
 
-// TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival: the line of an owner lookup, GET
+// TestAnOwnerLookupsLineNamesTheRulesWholeReading: the line of an owner lookup, GET
 // /repositories/{id}, names what the shared refusal rule reads in GitHub's answer, as a carried
 // call's line does: non_rate_refusal for a refusal of no rate (unauthorized for a 401, permission
 // for a 403 of a missing permission, whatever its headers say of the rate) and no class, neither
 // for a 404, and no inspection_gap for a body read whole. Here acme's lookup of beta's pull request
 // is answered by the row and beta's is answered, so the enqueue goes on. The named revert:
 // proxy-owner-lookup-copies-the-class-alone.
-func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) {
+func TestAnOwnerLookupsLineNamesTheRulesWholeReading(t *testing.T) {
 	spent := map[string]string{"X-RateLimit-Resource": "core", "X-RateLimit-Remaining": "0", "X-RateLimit-Used": "5000"}
 	for _, row := range []struct {
 		name    string

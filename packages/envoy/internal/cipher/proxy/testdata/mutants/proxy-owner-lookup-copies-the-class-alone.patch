@@ -3,7 +3,7 @@
 # read its answer through readGitHubAnswer, so its line names no non_rate_refusal for a 401 or a
 # permission's 403, and a census of refusals by credential and hour misses each refusal of an owner
 # lookup.
-# must fail: TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival
+# must fail: TestAnOwnerLookupsLineNamesTheRulesWholeReading
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
