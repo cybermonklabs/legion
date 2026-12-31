@@ -59,7 +59,7 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
   The Sandbox stays with the same uid; the next launch removes the record before it writes the first Secret again.
   The one-time rename pass of `repository_renames` leaves such an issue on its old name until no kept volume is left, because the next pod finds its workspace on the volume under that name, and the pass at the issue's close or a later boot writes the new name.
 
-- The relabel of the Sandbox for the tree its issue is in (`ensureSandbox`, `sweep`).
+- A launch's relabel of the Sandbox for the tree its issue is in, where it suspends the Sandbox too (`ensureSandbox`).
 
 When a pod goes before its update round is over and Legion finds its kept volume, the report says that unpushed work is still on that volume.
 For an issue admitted under `codex_issues`, an incompatible storage class or size blocks recovery without replacing its Sandbox or deleting its claim.

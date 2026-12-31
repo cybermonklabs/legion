@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const labelledChild = "LEGION-209"
@@ -128,6 +130,35 @@ func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *test
 			t.Fatal(err)
 		}
 		g.requireTheChildsPod(sandboxUID, podUID, testTree)
+	})
+	t.Run("a hand-over of the child is pending", func(t *testing.T) {
+		t.Parallel()
+		for name, end := range map[string]struct{ home, tree string }{
+			"and then gives the child a tree of its own": {labelledChild, labelledChild},
+			"and then is cancelled":                      {testTree, testTree},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				sandboxUID, podUID := g.childUnder(labelledChild)
+				homeIs := func(home string) {
+					g.store.mu.Lock()
+					defer g.store.mu.Unlock()
+					g.store.homes[labelledChild] = home
+				}
+				homeIs(labelledChild)
+				g.store.running[labelledChild] = runningClaim{tree: testTree, claim: string(childToken) + ":working"}
+				if err := launch(g); !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+					t.Fatalf("a launch in the closing root's tree = %v, want it to wait for the hand-over", err)
+				}
+				g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
+				homeIs(end.home)
+				if err := launchIn(g, end.tree); err != nil {
+					t.Fatal(err)
+				}
+				g.requireTheChildsPod(sandboxUID, podUID, end.tree)
+			})
+		}
 	})
 	t.Run("the child still runs a tree of its own", func(t *testing.T) {
 		t.Parallel()

@@ -80,7 +80,7 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
-var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 

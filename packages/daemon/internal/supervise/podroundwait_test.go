@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
@@ -76,6 +77,27 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	h.wantCalls("Resume", 5)
 	wantWaitLines(2, "after that new wait's retry,")
 	h.wantBudgets(Budgets{LaunchFailures: 2})
+}
+
+func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]error{
+		"another tree holds the issue's Sandbox": runtime.ErrPreviousTreeInUse,
+		"the pod waits for its update round":     &runtime.AwaitingPodRound{Reason: "pod legion-legion-legion-208 carries no exchange identity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.store.PutClaim(h.ctx, queuedClaim())
+			h.start(queuedClaim())
+			h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+			if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, refusal) {
+				t.Fatalf("the task's start answered %v, want %v", err, refusal)
+			}
+			h.wantState(StateQueued)
+			h.wantBudgets(Budgets{})
+		})
+	}
 }
 
 func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {

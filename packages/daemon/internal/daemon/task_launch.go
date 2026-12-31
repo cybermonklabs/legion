@@ -265,12 +265,12 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	return nil
 }
 
-func (w *workflowRuntime) deferBehindPreviousTree(launch store.SavedTaskLaunch, revision int64, err error) error {
+func (w *workflowRuntime) deferBehindPreviousTree(ctx context.Context, m *supervise.Machine, launch store.SavedTaskLaunch, revision int64, err error) error {
 	if !errors.Is(err, runtime.ErrPreviousTreeInUse) {
 		return err
 	}
-	w.deferTaskLaunch(launch, revision, "its issue's previous tree still holds the Sandbox", err)
-	return nil
+	w.deferTaskLaunch(launch, revision, "another tree holds its issue's Sandbox", err)
+	return w.bootStore.ClearUnstartedTaskProcess(ctx, launch.Claim, m.View().Claim.Generation)
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, why string, reason error) {
@@ -718,7 +718,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 					if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 						return err
 					}
-					return w.deferBehindPreviousTree(launch, snapshot.Revision, m.StartTaskProcess(ctx, "", start, nil))
+					return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, m.StartTaskProcess(ctx, "", start, nil))
 				}
 				if noDelivery {
 					m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1034,7 +1034,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		// (taskStartDue), and that pass starts the process.
 		return nil
 	}
-	err = w.deferBehindPreviousTree(launch, snapshot.Revision, err)
+	err = w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, err)
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
 		return err

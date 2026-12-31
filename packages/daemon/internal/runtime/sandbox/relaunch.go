@@ -1258,12 +1258,14 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			ops := treeLabelOps(s, l.spec.Tree)
 			endsPod := s.mode() != modeSuspended
 			if endsPod && s.Labels[labelTree] == s.Labels[labelIssue] {
-				// Where no tree of the issue's own key is live and the issue belongs to the launch's tree, no
-				// role of another tree uses the pod, and its end would take the issue's unpushed work.
 				live, liveErr := r.store.TreeLive(ctx, r.project, l.spec.Issue)
 				home, homeErr := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
 				if err := errors.Join(liveErr, homeErr); err != nil {
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
+				}
+				if !live && home == l.spec.Issue {
+					return nil, fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is being handed over to",
+						runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree])
 				}
 				endsPod = live || home != l.spec.Tree
 			}

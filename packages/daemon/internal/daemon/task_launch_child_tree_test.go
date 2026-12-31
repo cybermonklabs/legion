@@ -81,9 +81,16 @@ func TestATaskWorkerStartsInTheTreeOfItsIssue(t *testing.T) {
 	})
 }
 
+type podWithoutTheWorkersLauncher struct{ *fake.Runtime }
+
+func (podWithoutTheWorkersLauncher) FindTaskProcess(_ context.Context, worker claim.Token, _ uint64) (runtime.Locator, bool, error) {
+	return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod old", worker)
+}
+
 func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
+	p.sup.deps.Runtime = podWithoutTheWorkersLauncher{p.rt}
 	held := fake.SpawnResult{Err: fmt.Errorf("launch the worker: %w", runtime.ErrPreviousTreeInUse)}
 	const waits = 4
 	p.rt.ScriptSpawn(held, held, held, held)
@@ -97,7 +104,7 @@ func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testi
 	}
 	p.deliverSettled()
 	for tries := 1; tries <= waits; tries++ {
-		c, warnings := stored(), loggedLines(t, p.logs.String(), "task launch: its issue's previous tree still holds the Sandbox")
+		c, warnings := stored(), loggedLines(t, p.logs.String(), "task launch: another tree holds its issue's Sandbox")
 		if c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
 			len(p.rt.CallsOf("Spawn")) != tries || len(warnings) != tries {
 			t.Fatalf("after %d tries the worker's claim = %+v with %d spawns and %d warnings, want it queued with none charged and a warning each",
