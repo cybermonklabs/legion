@@ -150,6 +150,15 @@ const ROWS: readonly Row[] = [
     shown: { asked: asked(3, "C", "r2"), id: "r3" },
   },
   {
+    above: ["r1"],
+    facts: facts({ r2: asked(2, "B", "r1") }),
+    lostAbove: 0,
+    name: "new words that continue a run this card did not send, such as the bar's question in the panel, carry it",
+    notCarried: [],
+    said: ["B"],
+    shown: { asked: asked(2, "B", "r1"), id: "r2" },
+  },
+  {
     facts: facts({ r1: r1A }),
     name: "a follow-up waiting for a stopped request shows both while the stop settles",
     notCarried: [],

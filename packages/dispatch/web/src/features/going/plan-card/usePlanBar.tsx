@@ -352,10 +352,15 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   return `Not kept: ${said.join("; ")}.`;
 }
 
-function showNewest(view: HTMLElement): void {
+// Where the newest turn's question stands below the top of the view.
+function newestOffset(view: HTMLElement): number | undefined {
   const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
-  if (turn === null) return;
-  view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  if (turn === null) return undefined;
+  return turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+}
+
+function showNewest(view: HTMLElement): void {
+  view.scrollTop += newestOffset(view) ?? 0;
 }
 
 type Read = "none" | "some" | "all";
@@ -733,12 +738,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
-    placedAt.current = view.scrollTop;
+    placedAt.current = newestOffset(view);
   }, []);
+  // The person scrolled away when the newest question moved in the view. The browser also scrolls
+  // the view when the content above the question grows, but it keeps the question where it was, so
+  // that is no move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
-    if (Math.abs(view.scrollTop - placedAt.current) > 1) following.current = false;
+    const now = newestOffset(view);
+    if (now === undefined || Math.abs(now - placedAt.current) > 1) following.current = false;
   }, []);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
