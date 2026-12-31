@@ -102,36 +102,21 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 	const productionRosterPages = 12
 	pagesOf := func(rows int) int { return (rows + listPageRows - 1) / listPageRows }
 	bigDocument := "/api/v2/artifacts/" + listseed.ID("document", 1) + "/comments?limit=200"
-	byOffset := func(row int) string { return "&offset=" + strconv.Itoa(row) }
-	bySession := func(row int) string {
-		if row == 0 {
-			return ""
-		}
-		return "&after=" + listseed.SessionID(row-1)
-	}
 	for list, want := range map[string]struct {
 		rows int
 		rate float64
-		page func(row int) string
 	}{
-		"/api/v2/issues/" + listseed.BigIssue + "/comments?limit=200":                                                    {sizes.IssueComments, 0.4 * float64(pagesOf(sizes.IssueComments)), byOffset},
-		"/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1) + "&limit=200": {anchored, 0.3 * float64(pagesOf(anchored)), byOffset},
-		bigDocument: {sizes.DocumentComments, 0.5 * float64(pagesOf(sizes.DocumentComments)), byOffset},
-		"/api/v2/agents?limit=200&sort=session_id": {sizes.Sessions, 12.6 * productionRosterPages, bySession},
-		"/api/v2/me/marks?kind=agent&limit=200":    {sizes.People[1].ThreadSessions, 1.6 / routePeople * float64(pagesOf(sizes.People[1].ThreadSessions)-1), byOffset},
-		"/api/v2/me/marks?kind=issue&limit=200":    {sizes.People[0].IssueMarks, 1.0 / routePeople * float64(pagesOf(sizes.People[0].IssueMarks)-1), byOffset},
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?limit=200":                                                    {sizes.IssueComments, 0.4 * float64(pagesOf(sizes.IssueComments))},
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1) + "&limit=200": {anchored, 0.3 * float64(pagesOf(anchored))},
+		bigDocument:                             {sizes.DocumentComments, 0.5 * float64(pagesOf(sizes.DocumentComments))},
+		"/api/v2/me/marks?kind=agent&limit=200": {sizes.People[1].ThreadSessions, 1.6 / routePeople * float64(pagesOf(sizes.People[1].ThreadSessions)-1)},
+		"/api/v2/me/marks?kind=issue&limit=200": {sizes.People[0].IssueMarks, 1.0 / routePeople * float64(pagesOf(sizes.People[0].IssueMarks)-1)},
 	} {
 		pages := pagesOf(want.rows)
-		position, _, _ := strings.Cut(want.page(1), "=")
-		read := map[string]float64{}
-		for _, rt := range mix.Routes {
-			if at, ok := strings.CutPrefix(rt.Template, list); ok && (at == want.page(0) || strings.HasPrefix(at, position+"=")) {
-				read[at] += rt.Weight
-			}
-		}
+		read := listPagesOf(mix, list, "&offset=")
 		sum := 0.0
 		for _, page := range []int{0, (pages - 1) / 2, pages - 1} {
-			at := want.page(page * listPageRows)
+			at := strconv.Itoa(page * listPageRows)
 			if math.Abs(read[at]-want.rate/3) > 0.16 {
 				t.Errorf("page %d of the %d of %s is read %g times a second, want a third of %g", page+1, pages, list, read[at], want.rate)
 			}
@@ -139,6 +124,16 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 		}
 		if len(read) != 3 || math.Abs(sum-want.rate) > 1e-9 {
 			t.Errorf("the pages of %s are read as %v, want its first, middle and last at %g a second together", list, read, want.rate)
+		}
+	}
+	const roster = "/api/v2/agents?limit=200&sort=session_id"
+	rosterPages := listPagesOf(mix, roster, "")
+	if len(rosterPages) != 3 {
+		t.Errorf("the pages of %s are read as %v, want three", roster, rosterPages)
+	}
+	for at, rate := range rosterPages {
+		if math.Abs(rate-12.6*productionRosterPages/3) > 1e-9 {
+			t.Errorf("%s%s is read %g times a second, want a third of %g", roster, at, rate, 12.6*productionRosterPages)
 		}
 	}
 	text, err := os.ReadFile(listsMixName)
@@ -157,6 +152,18 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 			t.Errorf("the mix reads no %s", want)
 		}
 	}
+}
+
+func listPagesOf(mix routeMix, list, position string) map[string]float64 {
+	read := map[string]float64{}
+	for _, rt := range mix.Routes {
+		if rest, ok := strings.CutPrefix(rt.Template, list); ok {
+			if at, ok := strings.CutPrefix(rest, position); ok {
+				read[at] += rt.Weight
+			}
+		}
+	}
+	return read
 }
 
 func TestEveryCommittedRouteMixSendsWholePathsOfAPIV2(t *testing.T) {
