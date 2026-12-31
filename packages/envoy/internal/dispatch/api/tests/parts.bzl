@@ -186,6 +186,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
+    "ci_failures_test": _part(
+        ["ci_failures"],
+        check = _SKIPS_CHECK,
+    ),
+    "child_views_test": _part(
+        ["child_views"],
+        check = _SKIPS_CHECK,
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -227,6 +235,14 @@ _PARTS = {
             "git",
         ],
     ),
+    "issue_create_scope_test": _part(
+        ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
+    "independent_attestation_test": _part(
+        ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -246,6 +262,10 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "managing_close_test": _part(
+        ["managing_close"],
+        check = _SKIPS_CHECK,
+    ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
@@ -254,6 +274,10 @@ _PARTS = {
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
+    "plan_deliveries_test": _part(
+        ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -308,6 +332,14 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "task_take_races_test": _part(
+        ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "task_custody_test": _part(
+        ["task_custody"],
+        check = _SKIPS_CHECK,
     ),
     # The phrase bound case clones its corpus (searchcorpus.PhraseFilled) from the archive that
     # //bazel/postgres:search_corpus_snapshot holds, which its service restores, instead of writing it.
@@ -409,6 +441,7 @@ _PARTS = {
         ["issue_list_filters"],
         check = _SKIPS_CHECK,
         plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_in_one_project_test": _part(
         ["issue_list_gathering_in_one_project"],

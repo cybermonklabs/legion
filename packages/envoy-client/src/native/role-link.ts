@@ -41,7 +41,7 @@ const FRAME_HEADER = "Nats-Stream";
 
 type RoleWire = RoleMailOptions["wire"];
 
-export interface RoleLinkEvents {
+interface RoleLinkEvents {
   readonly up: () => void;
   readonly down: () => void;
   readonly push: (role: string, epoch: bigint) => void;
