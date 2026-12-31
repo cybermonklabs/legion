@@ -50,6 +50,12 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"no list of the title check's columns", func(c *testCampaign) { c.start = dropFlags(c.start, "-title-check-accept") }, "-title-check-accept is required"},
+		{"an empty list of the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "" }, "names no column"},
+		{"a pattern for the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "comments.*" }, "no table.column"},
+		{"the session titles among the title check's columns", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "-title-check-accept")+1] = "comments.body,public.session_titles.title"
+		}, "gap in the scrub"},
 		{"no list of the public projects", func(c *testCampaign) { c.start = dropFlags(c.start, "-public-projects") }, "-public-projects is required"},
 		{"a list of the public projects over 24 hours old", func(c *testCampaign) {
 			c.public = nil

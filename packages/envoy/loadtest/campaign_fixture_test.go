@@ -1884,7 +1884,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),
 		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", testAgentsLoad(10)), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
 			"--headroom-mix", "1.2=" + file("mix-1.2.json", testAgentsLoad(12)), "--headroom-mix", "1.5=" + file("mix-1.5.json", testAgentsLoad(15))}),
-		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
+		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}), "-title-check-accept", testTitleColumns,
 		"-public-projects", file("public-projects.json", publicProjects{ReadAt: at, Keys: tc.public()}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
@@ -2172,9 +2172,11 @@ func testStoppedOnAMiss(err error, st *campaignState) bool {
 		strings.Contains(st.Outcome.Stopped, "missed its floor on server commit "+last.ServerCommit)
 }
 
+const testTitleColumns = "comments.body,artifact_versions.markdown"
+
 func testNextDump(tc *testCampaign, head string) []string {
 	snapshot := tc.clock.now().Truncate(time.Second)
-	args := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(snapshot) + "/", "-dump-snapshot", stampUTC(snapshot)}
+	args := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(snapshot) + "/", "-dump-snapshot", stampUTC(snapshot), "-title-check-accept", testTitleColumns}
 	if head != "" {
 		args = append(args, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
 	}

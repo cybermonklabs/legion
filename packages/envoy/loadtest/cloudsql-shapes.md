@@ -72,6 +72,7 @@ It refuses a copy that other privacy rules, or other private projects than its `
 A campaign takes `--private-projects none` alone, in `-prepare-args`, and gives it to each shape run.
 It takes the public projects' file as `-public-projects`, required with a dump, keeps it as `inputs/public-projects.json` and gives it to each `prepare`, `derive` and `shape` Job.
 A Job is not made, and the campaign exits 5, where the file's 24 hours end before that Job's last window as planned (a preparation's last check, 12 hours or `-copy-time` on, whichever is less): read the file again and give it with `-resume -public-projects FILE`, best beside every other `-resume`.
+Each dump, and the seed, comes with `-title-check-accept`, the columns that the [title check](README.md#ten-times-run) of its copies may pass: a list holds for one dump, and a column that it lacks stops the copy after its restore, so the campaign refuses a dump without one.
 Where the new file lacks a project of the dump's copies, the dump makes no further move or run, each instance is named with the command that deletes it, and the campaign exits 4 for the next dump. A Job already made goes on with the file that it was given.
 Full image-mode seed-finish keeps the outbox, block and settlement waits but leaves residency to the bounded graph wait.
 `seed-finish -image-migrated -only meaning_vectors` and `-only server_work` include residency.

@@ -294,7 +294,7 @@ func TestCampaignGivesShapesReportTheCasesTheOwnersSpecNamesNone(t *testing.T) {
 	tc.tools.depths[head] = 4000
 	before := len(tc.tools.reports)
 	err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest,
+		"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest,
 		"-case-none", "alone=dispatch://example/1", "-case-none", "alone=dispatch://example/2")
 	if st := tc.stateNow(); err != nil || !slices.Equal(st.CaseNone, []string{"alone=dispatch://example/2"}) || len(tc.tools.reports) == before {
 		t.Fatalf("-resume -case-none ended with %v, the state keeping %v after %d reports, want alone's last and a report; it printed:\n%s", err, st.CaseNone, len(tc.tools.reports)-before, &tc.out)

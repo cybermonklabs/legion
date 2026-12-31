@@ -23,7 +23,7 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 			const head = "fedcba9876543210fedcba9876543210fedcba98"
 			tc.tools.depths[head] = 4000
 			err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-				"-dump-snapshot", snapshot.Format(time.RFC3339), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
+				"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
 			st := tc.stateNow()
 			if !errors.As(err, &exit) || exit.status != campaignExitStopped || st.Outcome == nil ||
 				!slices.ContainsFunc(st.Stops, func(s campaignStop) bool {
@@ -148,7 +148,7 @@ func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
 	err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339))
+		"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns)
 	st = tc.stateNow()
 	if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head {
 		t.Fatalf("the next dump is %+v, want it at the fix's server commit %s; the campaign ended with %v and printed:\n%s", st.Dumps, head, err, &tc.out)

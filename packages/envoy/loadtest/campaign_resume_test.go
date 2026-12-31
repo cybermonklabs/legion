@@ -127,8 +127,9 @@ func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
-	next := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + snapshot.Format(time.RFC3339) + "/",
+	noColumns := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + snapshot.Format(time.RFC3339) + "/",
 		"-dump-snapshot", snapshot.Format(time.RFC3339)}
+	next := append(slices.Clone(noColumns), "-title-check-accept", "messages.body")
 	for _, refused := range []struct {
 		args  []string
 		names string
@@ -136,6 +137,7 @@ func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.
 		{append(slices.Clone(tc.start), "-taken", "ep-32-cache"), "-taken comes with -resume"},
 		{[]string{"-state", tc.state, "-resume", "-taken", "ep-32-cache"}, "give the dump's flags"},
 		{append(slices.Clone(next), "-taken", "db-huge-1"), "no shape or ladder run"},
+		{append(noColumns, "-taken", "ep-32-cache"), "-title-check-accept is required with each dump"},
 	} {
 		if err := tc.run(refused.args...); err == nil || !strings.Contains(err.Error(), refused.names) {
 			t.Errorf("%v ended with %v, want a refusal naming %s", refused.args, err, refused.names)
@@ -152,6 +154,11 @@ func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.
 		}
 	}
 	slices.Sort(dump2)
+	for _, j := range st.Jobs {
+		if want := map[int]string{1: testTitleColumns, 2: "messages.body"}[j.Dump]; j.Role == campaignRolePrepare && argAfter(tc.cluster.jobs[j.Name].args, "--title-check-accept") != want {
+			t.Errorf("dump %d's copy %s accepts the columns %q, want its own dump's %q", j.Dump, j.Name, argAfter(tc.cluster.jobs[j.Name].args, "--title-check-accept"), want)
+		}
+	}
 	if want := []string{"ep-32-cache/control", "ep-32-cache/control-delay", "ep-32-cache/second"}; st.Taken != "ep-32-cache" || !slices.Equal(dump2, want) {
 		t.Errorf("the campaign took %q and ran %v on dump 2, want ep-32-cache and %v", st.Taken, dump2, want)
 	}

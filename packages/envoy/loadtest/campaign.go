@@ -751,6 +751,7 @@ type campaignDump struct {
 	Headroom     *bool            `json:"headroom"`
 	Done         string           `json:"done,omitempty"`
 	ServerCommit string           `json:"server_commit"`
+	TitleColumns string           `json:"title_check_accept"`
 	Bounds       []string         `json:"bounds,omitempty"`
 	BoundsRecord json.RawMessage  `json:"bounds_record,omitempty"`
 	Depths       map[string]int64 `json:"depths,omitempty"`
@@ -2760,7 +2761,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
-	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--public-projects", "--seed-manifest", "--seed-issue",
+	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
 	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
@@ -2834,6 +2835,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	} else {
 		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix, "--public-projects", cfg.PublicProjects)
 	}
+	args = append(args, "--title-check-accept", d.TitleColumns)
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
 	pass := c.versionPass()
 	args = append(args, "--production-env", pass.Name+"="+pass.Value)
@@ -7694,7 +7696,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 	return b, source, nil
 }
 
-var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "public-projects", "second-run", "taken", "held-ruling",
+var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review"}
@@ -8124,6 +8126,10 @@ public-projects.sql read them at most 24 hours ago. Each prepare, derive and sha
 would check its copy past those 24 hours, as planned, is not made: the campaign exits 5, its other Jobs
 going on, and takes a newer file with -resume. Where the file lacks a project of the dump's copies, those
 copies are gone, each with the command that deletes it, and the campaign exits 4 for the next dump.
+-title-check-accept LIST, required with each dump and with the seed, names the columns in which the title
+check of a copy of that dump finds a session's title or folder and which hold text that people or agents
+wrote themselves, as table.column, comma-separated. A copy stops at any other such column after its restore
+and is lost. A list is read from one dump and holds for that dump alone; session_titles.title is refused.
 Exits 0 with a named shape or, for a dry run, once its rule ended at one, 3 when the campaign
 stopped (the reason on stdout and in state.json's outcome), 4 when the dump's runs ended and the
 next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
@@ -8213,6 +8219,7 @@ A common defect stays held until -first-passed.`)
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
 		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour for F times the agents, which the runs with headroom steps take")
 	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
+	titleColumns := fs.String("title-check-accept", "", "the columns that the title check of this dump's copies may find a session's title or folder in, table.column, comma-separated (required with -dump-bucket and with -seed-manifest); with -resume and no dump, the list that each copy made from then on takes")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
 	neighbourProfile := fs.String("neighbour-profile", "", "neighbour-profile's output, which the copies' neighbour databases and the shared runs' load take, made from the catalog snapshot pair the campaign reads, or from the dry run's seed sizes where it reads none (required with a shared shape)")
@@ -8355,11 +8362,16 @@ A common defect stays held until -first-passed.`)
 	case given["seed-manifest"] != given["seed-issue"]:
 		return errors.New("-seed-manifest and -seed-issue go together: the replay manifest whose seed the dry run restores, and the issue whose file artifacts its parts are")
 	case given["seed-manifest"] && given["public-projects"]:
-		return errors.New("-public-projects goes with a dump of production: a seed's projects are made up, so -seed-manifest takes none")
+		return errors.New("-public-projects goes with a dump of production: the replay's seed holds one public project alone, so -seed-manifest takes none")
 	case given["seed-issue"] && !issueKeyShape.MatchString(*seedIssue):
 		return fmt.Errorf("-seed-issue %q is not an issue key", *seedIssue)
 	case given["seed-manifest"] && !*dryRun:
 		return errors.New("-seed-manifest goes with -dry-run: the counted campaign runs on a masked dump, -dump-bucket, -dump-prefix and -dump-snapshot")
+	}
+	if given["title-check-accept"] {
+		if err := checkCampaignTitleColumns(*titleColumns); err != nil {
+			return err
+		}
 	}
 	var snapshot time.Time
 	if given["dump-snapshot"] {
@@ -8505,6 +8517,8 @@ A common defect stays held until -first-passed.`)
 			switch {
 			case last.Done == "":
 				return fmt.Errorf("dump %d (snapshot %s) still runs, so a next dump is refused: resume without the dump's flags", last.Index, stampUTC(last.Snapshot))
+			case *titleColumns == "":
+				return errors.New("-title-check-accept is required with each dump: a list is read from one dump's copy, and a column that it lacks stops the next dump's copy after its restore")
 			case !snapshot.After(last.Snapshot):
 				return fmt.Errorf("-dump-snapshot %s is not after dump %d's %s", *dumpSnapshot, last.Index, stampUTC(last.Snapshot))
 			case c.deadCopies(last) != "":
@@ -8518,7 +8532,7 @@ A common defect stays held until -first-passed.`)
 					return err
 				}
 			}
-			st.Dumps = append(st.Dumps, &campaignDump{Index: last.Index + 1, Bucket: *dumpBucket, Prefix: *dumpPrefix, Snapshot: snapshot, ServerCommit: st.Config.ServerCommit})
+			st.Dumps = append(st.Dumps, &campaignDump{Index: last.Index + 1, Bucket: *dumpBucket, Prefix: *dumpPrefix, Snapshot: snapshot, ServerCommit: st.Config.ServerCommit, TitleColumns: *titleColumns})
 		}
 		for _, name := range secondRun {
 			if !slices.Contains(st.SecondRun, name) {
@@ -8569,6 +8583,9 @@ A common defect stays held until -first-passed.`)
 			}
 			st.DegradedRuling = *degradedRuling
 			c.say("the database owner ruled on the dry run's degraded causes outside the shape (%s): the runs may start", st.DegradedRuling)
+		}
+		if given["title-check-accept"] {
+			st.Dumps[len(st.Dumps)-1].TitleColumns = *titleColumns
 		}
 		if given["public-projects"] {
 			if last.SeedManifest != "" {
@@ -8727,7 +8744,7 @@ A common defect stays held until -first-passed.`)
 		}
 	} else {
 		if err := c.start(ctx, c.dir, given, campaignStart{
-			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue,
+			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue, titleColumns: *titleColumns,
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
@@ -8782,6 +8799,7 @@ type campaignStart struct {
 	table, bucket, prefix                 string
 	snapshot                              time.Time
 	seedManifest, seedIssue               string
+	titleColumns                          string
 	upArgs, replayArgs, prepareArgs       string
 	aprimeSQL, neighbourProfile, headroom string
 	neighbourSchemaArgs                   string
@@ -8801,7 +8819,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
-		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source"}
+		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept"}
 	if in.seedManifest == "" {
 		required = append(required, "public-projects")
 	}
@@ -9125,7 +9143,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err := checkCampaignGraphQLCosts(cfg.UpArgs); err != nil {
 		return err
 	}
-	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}
+	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit, TitleColumns: in.titleColumns}
 	if in.seedManifest != "" {
 		m, _, err := readSeedManifest(in.seedManifest)
 		if err != nil {

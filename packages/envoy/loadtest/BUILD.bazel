@@ -329,6 +329,7 @@ go_library(
         "campaign_sql_proxy.go",
         "campaign_swap.go",
         "campaign_table.go",
+        "campaign_title_columns.go",
         "campaign_topup.go",
         "campaign_warmup.go",
         "catalog_price.go",

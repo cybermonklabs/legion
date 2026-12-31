@@ -329,7 +329,7 @@ func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testi
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
 	err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339))
+		"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns)
 	st = tc.stateNow()
 	for _, j := range st.Jobs {
 		if j.Role != campaignRoleShape || j.Dump != 2 || j.Shape != "prod-32" || j.Kind != shapeKindFirst {

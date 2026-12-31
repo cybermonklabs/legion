@@ -439,7 +439,7 @@ See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen res
 
 **The title check.**
 Before the time shift, `loadgen copy` samples session titles and origin folders of 24 characters or more; after it, and before any replica, it counts the rows of every column that still hold one.
-A column that holds one stops the copy, unless `--title-check-accept LIST` of `cluster.sh copy`, `prepare` or `tenfold` names it as `table.column`, a column whose text people or agents wrote themselves.
+A column that holds one stops the copy, unless `--title-check-accept LIST` of `cluster.sh copy`, `prepare` or `tenfold`, or the campaign's `-title-check-accept`, names it as `table.column`, a column whose text people or agents wrote themselves.
 A copy of the replay's seed needs the list too, since that seed holds real rows; only `dispatch-seed`'s data has an empty sample, and its check is recorded as skipped.
 The log and *copy.json*'s `title_check` name columns and counts, never a value.
 

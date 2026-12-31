@@ -737,7 +737,7 @@ func TestCampaignHoldsANewServerCommitsHostsWhileItsNewInputWaitsForItsDryRun(t 
 	tc.tools.depths[head] = 4000
 	snapshot := tc.clock.now().Truncate(time.Second)
 	err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest,
+		"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest,
 		"-recall-value", "window_rows=500")
 	st := tc.stateNow()
 	v := st.RecallVersions[len(st.RecallVersions)-1]
