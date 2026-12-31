@@ -196,7 +196,7 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
 	if isRefusalStatus(answer.Status) {
-		readRefusal(response, false, q.recorder(answer, response.Header))
+		readRefusal(response, false, false, q.recorder(answer, response.Header))
 	}
 }
 
@@ -502,12 +502,12 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
 	switch {
 	case isRefusalStatus(response.StatusCode):
-		readRefusal(response, isGraphQL, q.recorder(answer, response.Header))
+		readRefusal(response, isGraphQL, false, q.recorder(answer, response.Header))
 	case response.StatusCode == http.StatusOK && isGraphQL:
 		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
 		compressed, supported := quotaBodyEncoding(response.Header)
 		if capture == nil || !capture.bufferedQuota || compressed || !supported {
-			readRefusal(response, true, q.recorder(answer, response.Header))
+			readRefusal(response, true, false, q.recorder(answer, response.Header))
 			return
 		}
 		answer.RequestID = quotaRequestID(response.Header)
@@ -553,7 +553,7 @@ func LogRefusal(log *slog.Logger, installation, app, path string, status int, he
 	answer := quotaResponseHeaders(installation, path, response, at)
 	answer.App = app
 	recorded := false
-	readRefusal(response, false, func(result quotaBodyResult) {
+	readRefusal(response, false, false, func(result quotaBodyResult) {
 		answer.Kind = result.kind
 		if result.kind != NoLimit {
 			answer.RequestID = quotaRequestID(header)
