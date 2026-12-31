@@ -53,7 +53,7 @@ func (s *Store) SeedDeliveryState(ctx context.Context, safe int64, size int) (bo
 		), wanted as materialized (
 			select id from ahead order by id limit $3
 		), missing as materialized (
-			select id from wanted w where (select s.id from event_delivery_state s where s.id = w.id) is null
+			select id from wanted w where w.id not in (select s.id from event_delivery_state s)
 		), page as materialized (
 			select e.* from events e where e.id in (select id from missing) order by e.id for no key update of e skip locked
 		), seeded as (
