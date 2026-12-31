@@ -252,7 +252,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, ids, viewer)
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
