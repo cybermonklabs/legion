@@ -1536,6 +1536,7 @@ type replayRow struct {
 	sources   map[string]string // the previous release's source
 	refusal   []string          // each is in the refusal; none means the replay accepts
 	accepted  []string          // each is in the replay's acceptance lines
+	absent    []string          // each is in neither the refusal nor the output
 }
 
 func runReplayRows(t *testing.T, rows []replayRow) {
@@ -1548,6 +1549,11 @@ func runReplayRows(t *testing.T, rows []replayRow) {
 				sources = olderSource(tc.older...)
 			}
 			out, err := replayVerdict(t, tc.previous, tc.harness, tc.candidate, sources)
+			for _, unwanted := range tc.absent {
+				if strings.Contains(out, unwanted) || err != nil && strings.Contains(err.Error(), unwanted) {
+					t.Errorf("the verdict (%v, output %q) has %q", err, out, unwanted)
+				}
+			}
 			if len(tc.refusal) == 0 {
 				if err != nil {
 					t.Fatalf("the replay refused: %v", err)
@@ -2449,6 +2455,19 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\tif n > 0 {\n\t\twalk(ctx, tx, []string{parts[0]}, n-1)\n\t}\n}\n" +
 				"func forget(ctx context.Context, tx pgx.Tx) { walk(ctx, tx, []string{\"delete from claims\"}, 2) }\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+		// A value that still grows after maxRounds stops the scan only where its type lets it: a list of
+		// bytes a write reaches changes no list of strings or functions, and a string a call of a
+		// function value reads changes no function it can call.
+		{name: "a list of bytes a recursive call grows, which a write reaches", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func grow(b []byte) {\n\tcopy(b, \"z\")\n\tgrow([]byte(string(b) + \"x\"))\n}\nfunc sqlOf() string { return \"delete from audit\" }\n" +
+				"var steps = []func() string{sqlOf}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tgrow([]byte(\"a\"))\n\t_, _ = tx.Exec(ctx, steps[0]())\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "after 30 rounds; 0 of ", "no call of a function value depends on one"}},
+		{name: "a string a recursive call grows, which a call of a function value reads", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func sqlOf() string { return \"delete from audit\" }\nfunc pick(name string) func() string { _ = name; return sqlOf }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, name string) {\n\t_, _ = tx.Exec(ctx, pick(name)())\n\tforget(ctx, tx, name+\"x\")\n}\n" +
+				"func start(ctx context.Context, tx pgx.Tx) { forget(ctx, tx, \"a\") }\n"),
+			refusal: []string{"a value built through a recursive call the check stopped following after 30 rounds, at jobs/jobs.go:"},
+			absent:  []string{"a call of a function value whose functions"}},
 		{name: "two appends onto one list with room", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tbase := make([]string, 0, 4)\n\ta := append(base, \"delete from audit\")\n" +
 				"\t_ = append(base, \"delete from claims\")\n\tfor _, sql := range a {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
@@ -2469,7 +2488,12 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
 				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens[0] = \"0); delete from claims; select (1\"\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
-			refusal: []string{"a list or map that code at jobs/jobs.go:10:2 can change after its literal at jobs/jobs.go:11:"}},
+			refusal: []string{"a list or map whose element is set at runtime at jobs/jobs.go:10:2"}},
+		{name: "a list a loop appends to, which a store through another name then changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\talias := tokens\n\talias[0] = \"0); delete from claims; select (1\"\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:11:2 can change after its literal at jobs/jobs.go:12:"}},
 		{name: "a list a loop appends to, which another assignment replaces", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
 				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens = []string{\"3\"}\n" +
@@ -2548,7 +2572,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 
 		// The scan stops following a value after 30 rounds; a call that sends SQL and reads such a
 		// value, by the nodes it read and not by its values, refuses, and every call does when such
-		// a value gives the functions a function value can be.
+		// a value, of a type that can hold a function, gives the functions a function value can be.
 		{name: "a value a recursive call builds without end, which a call that sends SQL reads", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\t_, _ = tx.Exec(ctx, \"delete from claims where token = '\"+grow(\"\", 3)+\"'\")\n}\n" +
 				"func grow(s string, n int) string {\n\tif n == 0 {\n\t\treturn s\n\t}\n\treturn grow(s+\"x\", n-1)\n}\n"),
@@ -2556,8 +2580,8 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a function value whose call a recursive call without end gives", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tf := pick(grow(\"\", 3))\n\t_, _ = tx.Exec(ctx, \"delete from \"+f())\n}\n" +
 				"func forgetToo(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from claims where token = 1\") }\n" +
-				"func pick(s string) func() string { return func() string { return \"claims\" } }\n" +
-				"func grow(s string, n int) string {\n\tif n == 0 {\n\t\treturn s\n\t}\n\treturn grow(s+\"x\", n-1)\n}\n"),
+				"func pick(s any) func() string { return func() string { return \"claims\" } }\n" +
+				"func grow(s string, n int) any {\n\tif n == 0 {\n\t\treturn s\n\t}\n\treturn grow(s+\"x\", n-1)\n}\n"),
 			refusal: []string{"a call of a function value whose functions a recursive call the check stopped following after 30 rounds gives, at jobs/jobs.go:"}},
 
 		// os/exec runs: psql is read; another SQL client, a wrapper that names one or whose

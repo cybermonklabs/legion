@@ -1666,15 +1666,18 @@ func (flow *goFlow) settle() {
 // frozenReach walks the reads each sink's last reading made, and the reads of each node it reached,
 // to the nodes settle stopped following after maxRounds. The walk follows the nodes computations
 // read, not their values: a sink none of whose reads reaches a stopped node read only nodes whose
-// values are complete. A sink that reaches one refuses, and so does every sink when a stopped node
-// feeds which functions a call of a function value can reach, since that call's edges are then
-// incomplete. Bounded says what the walk found.
+// values are complete. A stopped node can miss only values of its own Go type, so the walk leaves a
+// node that gives the written lists or the appends into a list's room only for a node whose values
+// can reach a list of strings or functions: those two read only the lists in the values they read.
+// A sink that reaches a stopped node refuses, and so does every sink when a stopped node whose values
+// can reach a function feeds which functions a call of a function value can reach, since that
+// call's edges are then incomplete. Bounded says what the walk found.
 func (flow *goFlow) frozenReach() {
 	if len(flow.frozen) == 0 {
 		flow.bounded = fmt.Sprintf("The Go scan reached a fixed point in %d rounds; it stopped following no value", flow.number+1)
 		return
 	}
-	first := func(from map[flowNode]struct{}) (flowNode, bool) {
+	first := func(from map[flowNode]struct{}, counts func(flowNode) bool) (flowNode, bool) {
 		seen := map[flowNode]bool{}
 		queue := slices.Collect(maps.Keys(from))
 		var found []flowNode
@@ -1685,11 +1688,12 @@ func (flow *goFlow) frozenReach() {
 				continue
 			}
 			seen[key] = true
-			if flow.frozen[key] {
+			if flow.frozen[key] && counts(key) {
 				found = append(found, key)
 			}
+			hub := key.what == nodeWritten || key.what == nodeAppended
 			for next := range flow.reads[key].nodes {
-				if !seen[next] {
+				if !seen[next] && (!hub || holdsList(flow.nodeType(next))) {
 					queue = append(queue, next)
 				}
 			}
@@ -1703,13 +1707,13 @@ func (flow *goFlow) frozenReach() {
 	}
 	reached := 0
 	for _, sink := range flow.sinks {
-		if key, ok := first(sink.reads); ok {
+		if key, ok := first(sink.reads, func(flowNode) bool { return true }); ok {
 			reached++
 			sink.values.add(unknownAt(fmt.Sprintf("a value built through a recursive call the check stopped following after %d rounds, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
 		}
 	}
 	target := "no call of a function value depends on one"
-	if key, ok := first(flow.targets); ok {
+	if key, ok := first(flow.targets, func(key flowNode) bool { return holdsFunction(flow.nodeType(key)) }); ok {
 		target = "a call of a function value depends on one, at " + flow.program.position(key.pos) + ", so every call that sends SQL refuses"
 		for _, sink := range flow.sinks {
 			sink.values.add(unknownAt(fmt.Sprintf("a call of a function value whose functions a recursive call the check stopped following after %d rounds gives, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
@@ -1717,6 +1721,144 @@ func (flow *goFlow) frozenReach() {
 	}
 	flow.bounded = fmt.Sprintf("The Go scan stopped following %d values after %d rounds; %d of %d calls that send SQL read one and refuse; %s",
 		len(flow.frozen), maxRounds, reached, len(flow.sinks), target)
+}
+
+// nodeType gives the Go type of the values a node holds, nil where the check knows none.
+func (flow *goFlow) nodeType(key flowNode) types.Type {
+	switch key.what {
+	case nodeVariable, nodeParam:
+		switch k := key.key.(type) {
+		case *types.Var:
+			return k.Type()
+		case *types.Const:
+			return k.Type()
+		}
+	case nodeUse:
+		if use, ok := key.key.(builderUse); ok {
+			return use.v.Type()
+		}
+	case nodeResult, nodeItem:
+		expr, ok := key.key.(ast.Expr)
+		if !ok {
+			return nil
+		}
+		t := flow.program.infoAt(expr.Pos()).Types[expr].Type
+		if tuple, ok := t.(*types.Tuple); ok {
+			if key.index < 0 || key.index >= tuple.Len() {
+				return nil
+			}
+			return tuple.At(key.index).Type()
+		}
+		return t
+	case nodeResults:
+		var signature *types.Signature
+		switch fn := key.key.(type) {
+		case *ast.FuncDecl:
+			signature = flow.signature[fn]
+		case *ast.FuncLit:
+			signature, _ = flow.program.infoAt(fn.Pos()).Types[fn].Type.(*types.Signature)
+		}
+		if signature == nil || key.index < 0 || key.index >= signature.Results().Len() {
+			return nil
+		}
+		return signature.Results().At(key.index).Type()
+	}
+	return nil
+}
+
+// holdsFunction says whether a value of type t can hold or reach a function value.
+func holdsFunction(t types.Type) bool {
+	return reachesType(t, func(t types.Type) bool {
+		_, fn := t.Underlying().(*types.Signature)
+		return fn
+	}, map[types.Type]bool{})
+}
+
+// holdsList says whether a value of type t can hold or reach a list, map, array or channel whose
+// elements or keys can hold or reach a string or a function value.
+func holdsList(t types.Type) bool {
+	return reachesType(t, func(t types.Type) bool {
+		var inner []types.Type
+		switch u := t.Underlying().(type) {
+		case *types.Slice:
+			inner = []types.Type{u.Elem()}
+		case *types.Array:
+			inner = []types.Type{u.Elem()}
+		case *types.Chan:
+			inner = []types.Type{u.Elem()}
+		case *types.Map:
+			inner = []types.Type{u.Key(), u.Elem()}
+		default:
+			return false
+		}
+		for _, elem := range inner {
+			if reachesType(elem, func(t types.Type) bool {
+				switch u := t.Underlying().(type) {
+				case *types.Basic:
+					return u.Info()&types.IsString != 0
+				case *types.Signature:
+					return true
+				}
+				return false
+			}, map[types.Type]bool{}) {
+				return true
+			}
+		}
+		return false
+	}, map[types.Type]bool{})
+}
+
+// reachesType says whether t, or a type a value of t holds as an element, key, field or pointed-to
+// value, is a type is accepts. An interface or a type parameter can hold any value, and a type the
+// check does not know can be any type, so each counts.
+func reachesType(t types.Type, is func(types.Type) bool, seen map[types.Type]bool) bool {
+	if t == nil {
+		return true
+	}
+	t = types.Unalias(t)
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if _, param := t.(*types.TypeParam); param {
+		return true
+	}
+	if is(t) {
+		return true
+	}
+	var inner []types.Type
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() == types.Invalid || u.Kind() == types.UnsafePointer
+	case *types.Interface, *types.Signature:
+		return true
+	case *types.Pointer:
+		inner = []types.Type{u.Elem()}
+	case *types.Slice:
+		inner = []types.Type{u.Elem()}
+	case *types.Array:
+		inner = []types.Type{u.Elem()}
+	case *types.Chan:
+		inner = []types.Type{u.Elem()}
+	case *types.Map:
+		inner = []types.Type{u.Key(), u.Elem()}
+	case *types.Struct:
+		for field := range u.Fields() {
+			inner = append(inner, field.Type())
+		}
+	case *types.Tuple:
+		for v := range u.Variables() {
+			inner = append(inner, v.Type())
+		}
+	default:
+		return true
+	}
+	for _, x := range inner {
+		if reachesType(x, is, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // targetValues gives the functions a function value can be, noting each node it read in targets.

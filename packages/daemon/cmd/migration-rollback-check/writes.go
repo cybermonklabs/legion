@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"reflect"
 	"strings"
 )
 
@@ -925,10 +926,26 @@ func (flow *goFlow) gapZero(o origin, pos token.Pos) originSet {
 // the values that go where the flow does not follow them, which writes are to lists the source
 // made new, and the zero values of fields.
 func (flow *goFlow) settleEffects() {
+	// A type parameter's reach is resolved once for each way it reaches outside code: a type
+	// argument that holds a type parameter whose arguments lead back to it queues it again, and
+	// resolving it again marks nothing new.
+	type reachKey struct {
+		param     *types.TypeParam
+		reference bool
+		marks     uintptr
+	}
+	resolved := map[reachKey]bool{}
 	for {
 		flow.closeOutside(flow.outside)
 		flow.closeOutside(flow.decoded)
-		pending := flow.pendingReach
+		var pending []pendingReach
+		for _, p := range flow.pendingReach {
+			key := reachKey{p.param, p.reference, reflect.ValueOf(p.marks).Pointer()}
+			if !resolved[key] {
+				resolved[key] = true
+				pending = append(pending, p)
+			}
+		}
 		flow.pendingReach = nil
 		if len(pending) == 0 {
 			break
