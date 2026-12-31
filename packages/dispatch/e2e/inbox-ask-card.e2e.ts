@@ -2701,3 +2701,56 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
     `Priority of ${issue.key} P1`
   );
 });
+
+// SLOW(>=2s): one question seeded, its card read at 1024 and 1440 px awake and snoozed, and its clock pressed at each.
+test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const look = async (control: Locator, what: string) => {
+    await expect(control, what).toBeVisible();
+    return control.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const band = node.closest("[data-ask-card-actions]");
+      return {
+        band: band === null ? "" : getComputedStyle(band).backgroundColor,
+        fill: getComputedStyle(node).backgroundColor,
+        height: box.height,
+        ink: getComputedStyle(node).color,
+        width: box.width,
+      };
+    });
+  };
+  for (const width of [1024, 1440]) {
+    const at = `at ${width} px`;
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`${INBOX}&item=${ask.id}`);
+    await page.mouse.move(0, 0);
+    const head = (await headControls(page)).locator("[data-ask-card-head]");
+    const awake = await look(head.locator("[data-inbox-snooze]"), `${at} the clock that snoozes`);
+    expect(awake.width, `${at} Snooze is its clock alone`).toBeLessThanOrEqual(36);
+
+    await snoozeAsk(ask.id, new Date(Date.now() + 13 * 3_600_000).toISOString());
+    await page.reload();
+    await page.mouse.move(0, 0);
+    const back = head.locator("[data-inbox-unsnooze]");
+    const snoozed = await look(back, `${at} the clock that takes the snooze back`);
+    expect.soft(snoozed.fill, `${at} the snoozed clock's fill`).not.toBe(awake.fill);
+    expect.soft(snoozed.fill, `${at} the snoozed clock against the head`).not.toBe(snoozed.band);
+    expect.soft(snoozed.ink, `${at} the snoozed clock's ink`).not.toBe(awake.ink);
+    expect
+      .soft({ height: snoozed.height, width: snoozed.width }, `${at} the snoozed clock's box`)
+      .toEqual({ height: awake.height, width: awake.width });
+
+    await back.click();
+    await expect(
+      head.locator("[data-inbox-snooze]"),
+      `${at} one press takes the snooze back`
+    ).toBeVisible();
+  }
+});
