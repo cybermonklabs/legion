@@ -71,12 +71,12 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
-// Kubeconfig and GkeCluster each name the cluster the hub's Kubernetes provider reaches; set exactly
-// one. Kubeconfig is a secret input, and the provider takes it as a secret however the caller gave
+// Kubeconfig and GkeCluster each name the cluster the hub's Kubernetes providers reach; set exactly
+// one. Kubeconfig is a secret input, and the providers take it as a secret however the caller gave
 // it. GkeCluster is the GKE cluster's endpoint, CA certificate and name: the hub checks each value
 // and renders from them the kubeconfig whose user runs gke-gcloud-auth-plugin, which holds no
-// credential, and the provider takes that kubeconfig plain, also where the CA certificate came as a
-// secret, so a preview can read the namespace of each object through the provider.
+// credential, and the providers take that kubeconfig plain, also where the CA certificate came as a
+// secret, so a preview can read the namespace of each object through its provider.
 //
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
