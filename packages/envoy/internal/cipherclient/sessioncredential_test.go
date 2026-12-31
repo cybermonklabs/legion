@@ -179,6 +179,10 @@ func TestRuntimeTokenFileCarriesOriginNonceAcrossRequests(t *testing.T) {
 	t.Parallel()
 	const target, nonce = "https://example.test", "fixture-origin-nonce"
 	env := tokenFileEnv(t)
+	key, err := readRoleKey(env[KeyDirVar])
+	if err != nil {
+		t.Fatal(err)
+	}
 	replaceTokenFile(t, env[TokenFileVar], "fixture-token", env[SessionVar], time.Now().Add(time.Hour))
 	c, err := NewSessionCredential(SessionCredentialConfig{Origin: target, Getenv: getenvOf(env)})
 	if err != nil {
@@ -188,6 +192,7 @@ func TestRuntimeTokenFileCarriesOriginNonceAcrossRequests(t *testing.T) {
 	want := []string{"", nonce, ""}
 	transport := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
+		assertCredentialProof(t, r.Header.Get("Authorization"), r.Header.Get("DPoP"), http.MethodPost, target, key)
 		_, claims, err := decodeProof(r.Header.Get("DPoP"))
 		if err != nil || sent >= len(want) {
 			t.Error("origin received an invalid or unexpected proof")
@@ -199,7 +204,8 @@ func TestRuntimeTokenFileCarriesOriginNonceAcrossRequests(t *testing.T) {
 	}))
 	for n := range want {
 		if n == 2 {
-			writeRoleKey(t, env[KeyDirVar], testKey(t))
+			key = testKey(t)
+			writeRoleKey(t, env[KeyDirVar], key)
 		}
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, io.NopCloser(strings.NewReader("one-shot body")))
 		if err != nil || r.GetBody != nil {

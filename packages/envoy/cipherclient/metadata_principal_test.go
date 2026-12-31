@@ -115,15 +115,20 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 						}
 					}
 					answer.Store(&b)
-					if scenario == "memory" {
+					var presented string
+					switch scenario {
+					case "memory":
 						if send(request) != initial || len(trades()) != 1 {
 							t.Error("the same credential did not reuse the fresh token after the metadata account changed")
 						}
-						request = newTransport()
-					} else if scenario == "disk" {
-						request = newTransport()
+						child := runCommand(t, buildSessionRequest(t), env, "-session", cfg.Session, o.server.URL+originPath)
+						child.checkHTTPResult(t, http.StatusOK, 0)
+						presented = metadataOriginToken(t, o, thumbprint)
+					case "disk":
+						presented = send(newTransport())
+					default:
+						presented = send(request)
 					}
-					presented := send(request)
 					if presented == initial {
 						t.Error("after the default account changed to B, the origin received account A's token")
 					}
