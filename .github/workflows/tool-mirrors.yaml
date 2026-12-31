@@ -40,10 +40,11 @@ on:
         type: string
         default: ""
 
-# The concurrency is per job. A pull request's newer head cancels its older check. Every publish
-# writes the same package, so the publish runs share one group and run one at a time; `queue: max`
-# keeps each waiting run (GitHub's default queue would replace a waiting run with the next one,
-# which could drop a dispatch's `ref`), and no publish is cancelled.
+# The concurrency is per job. A pull request's newer head cancels its older check; its other events
+# at the same head wait for the check in progress. Every publish writes the same package, so the
+# publish runs share one group and run one at a time; `queue: max` keeps each waiting run (GitHub's
+# default queue would replace a waiting run with the next one, which could drop a dispatch's
+# `ref`), and no publish is cancelled.
 
 permissions:
   contents: read
@@ -53,7 +54,7 @@ jobs:
     if: github.event_name == 'pull_request'
     concurrency:
       group: tool-mirrors-check-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

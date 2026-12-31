@@ -20,10 +20,11 @@ For each row it reads the tag, then the blob, then:
   neither present          filled: `mirror_from` is fetched, `mirror_member` is taken out of it
                            where the row names one, the bytes are held to the digest and pushed,
                            and the blob and the tag are read back.
-  neither, upstream down   cold: a warning, and no push. A later run fills it. "Down" is a
-                           connection that fails or times out, a response cut short of its
-                           Content-Length, or a 5xx, 408 or 429 answer; any other 4xx fails the
-                           row, since no later run cures a wrong address.
+  neither, upstream down   cold: a warning, and no push. A later run fills it. The download is
+                           ci_tools_curl of .github/scripts/ci-tools.sh, the one every reader of a
+                           copy makes: it retries any failure for about a minute and bounds each
+                           attempt to the row's max_time, and a row it cannot fetch is cold. A wrong
+                           address is cold too, as it was for the copier this replaces.
 
 The tag is read first because ORAS stores a copy's blob before its tag: a run that overlaps
 another run's push and sees the tag also sees the blob, so it does not take a copy in flight for
@@ -45,18 +46,14 @@ get their copies before it merges.
 
 import argparse
 import hashlib
-import http.client
 import json
 import re
 import shutil
-import ssl
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
-import urllib.error
-import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -71,7 +68,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # OCI's tag grammar (distribution-spec, "Pulling manifests").
 TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 MEDIA_TYPE = "application/octet-stream"
-FETCH_ATTEMPTS = 3
+# The download every reader of a copy makes, so a row this script calls cold is one a reader could
+# not fetch either.
+CI_TOOLS = ROOT / ".github/scripts/ci-tools.sh"
+# More curl arguments for ci_tools_curl, after its own: a later --retry replaces its ladder of a
+# minute. The tests shorten it here.
+CURL_ARGS = ()
+# Exits of the download that are this run's fault, not the upstream's.
+OWN_EXITS = {23: "could not write the download (curl exit 23)", 125: "could not load .github/scripts/ci-tools.sh",
+             126: "could not run curl", 127: "found no curl"}
 READ_BACK_WAITS = (1, 2, 4, 8)
 # Rows tried at once. Each row is two registry reads and, for a missing copy, one download.
 WORKERS = 8
@@ -208,36 +213,20 @@ def sha256(path):
 
 
 def fetch(url, dest, max_time):
-    """The bytes url serves, at dest, or Unavailable after FETCH_ATTEMPTS tries.
+    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it gives up.
 
-    A connection that fails or times out, a response that ends before its Content-Length, or a
-    5xx, 408 or 429 answer, is an outage. Any other 4xx says the address is wrong or the asset is
-    gone, which no later run cures, so it fails the row. A local write error is this run's own and
-    fails the row too."""
-    request = urllib.request.Request(url, headers={"User-Agent": "legion-publish-tool-mirrors"})
-    reason = ""
-    for attempt in range(FETCH_ATTEMPTS):
-        if attempt:
-            time.sleep(2 ** attempt)
-        with open(dest, "wb") as out:
-            try:
-                with urllib.request.urlopen(request, timeout=max_time) as answer:
-                    length, written = answer.headers.get("Content-Length", ""), 0
-                    while block := answer.read(1 << 20):
-                        written += out.write(block)
-                # http.client returns what arrived when a sized response ends early, and raises
-                # nothing, so a cut transfer would read as bytes of the wrong digest.
-                if length.isdigit() and written != int(length):
-                    reason = f"the response ended after {written} of its {length} bytes"
-                    continue
-                return
-            except urllib.error.HTTPError as error:
-                if 400 <= error.code < 500 and error.code not in (408, 429):
-                    raise RowError(f"{url} answered {error.code}: mirror_from is wrong or the asset is gone") from None
-                reason = f"HTTP {error.code}"
-            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, ssl.SSLError) as error:
-                reason = str(getattr(error, "reason", error)) or type(error).__name__
-    raise Unavailable(f"{url} did not serve the bytes after {FETCH_ATTEMPTS} tries ({reason})")
+    Any exit of curl but its write error is the upstream's: a refused or hung connection, an attempt
+    past max_time (28), a response cut short (18), or an HTTP error, 404 among them (22). A write
+    error, or no helper or curl to run, is this run's own and fails the row."""
+    ran = subprocess.run(["bash", "-c", '. "$1" || exit 125; shift; ci_tools_curl "$@"', "fetch",
+                          str(CI_TOOLS), str(dest), str(max_time), url, *CURL_ARGS],
+                         check=False, capture_output=True, text=True)
+    if ran.returncode == 0:
+        return
+    said = (ran.stderr.strip().splitlines() or [""])[-1]
+    if ran.returncode in OWN_EXITS:
+        raise RowError(f"{OWN_EXITS[ran.returncode]} for {url}: {said}")
+    raise Unavailable(f"{url} did not serve the bytes (curl exit {ran.returncode}: {said})")
 
 
 def extract(archive, member, url, dest):
