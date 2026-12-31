@@ -513,13 +513,14 @@ export interface DocumentTextRead {
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
   const read = `**/api/v1/artifacts/${artifactId}/text`;
   return {
-    fail: () =>
-      page.route(read, (route) =>
+    fail: async () => {
+      await page.route(read, (route) =>
         route.fulfill({
           json: { code: "UNAVAILABLE", error: "Dispatch is starting" },
           status: 503,
         })
-      ),
+      );
+    },
     serve: () => page.unroute(read),
   };
 }

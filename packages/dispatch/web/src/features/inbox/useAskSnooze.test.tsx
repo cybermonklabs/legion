@@ -1561,7 +1561,7 @@ for (const { act: pressed, keys, name, after, before, taken } of [
     const save = async (until: string | null) => {
       served.rows = [issueAsk({ id: "ask-1", snoozed_until: until })];
       await act(async () => {
-        saved.resolve({ snoozed_until: until });
+        saved.resolve({ snoozed_until: until ?? undefined });
         await afterFrameAndTasks();
       });
     };
