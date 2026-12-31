@@ -13101,7 +13101,9 @@ test("an Approve of the Inbox that is refused says so as an approval in its row,
   const { unmount } = renderInbox("/?group=none&item=ask-c");
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await user.click(await within(pane).findByRole("button", { name: "Approve" }));
+    const approve = await within(pane).findByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(approve);
     expect(await within(pane).findByRole("alert")).toHaveTextContent("only a reviewer approves");
     const other = RETRY_APPROVAL_ROWS.find(({ id }) => id !== "ask-c")?.id ?? "";
     await selectRow(user, other);
