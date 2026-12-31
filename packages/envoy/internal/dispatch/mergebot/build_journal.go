@@ -2,12 +2,14 @@ package mergebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // The kinds of the build-service tester's journal events. The journal is append-only: each event
@@ -122,6 +124,18 @@ type BuildEvent struct {
 // ReplayableResult reports whether the event can supply a result for a new decision.
 func (e BuildEvent) ReplayableResult() bool {
 	return e.Kind == BuildResult && (e.Bound || e.Result != "passed" && e.Result != "failed")
+}
+
+// MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
+// holds no U+0000, and a container's termination message or a test's log can carry one, so each NUL
+// in the event's text is written as U+FFFD (nuljson.WithoutNul).
+func (e BuildEvent) MarshalJSON() ([]byte, error) {
+	type fields BuildEvent
+	encoded, err := json.Marshal(fields(e))
+	if err != nil {
+		return nil, err
+	}
+	return nuljson.WithoutNul(encoded), nil
 }
 
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")

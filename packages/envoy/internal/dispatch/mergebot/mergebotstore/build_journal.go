@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 func stagingTester(tester string) string {
@@ -22,18 +21,10 @@ func stagingTester(tester string) string {
 
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
-func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
-	payload, err := json.Marshal(e)
-	if err != nil {
-		return nil, err
-	}
-	return nuljson.WithoutNul(payload), nil
-}
-
 // AppendBuildEvent inserts one event of the build-service tester's journal. Rows are never
 // updated or deleted.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
-	payload, err := buildEventPayload(e)
+	payload, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
@@ -102,7 +93,7 @@ func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time
 	if e.MainCommit == "" || e.MainBase == "" || e.MainTree == "" || e.MainCommit == e.MainBase {
 		return fmt.Errorf("the final confirmed layer of %s staging %s needs a commit, its first parent, and its tree", e.Repo, e.Staging)
 	}
-	payload, err := buildEventPayload(e)
+	payload, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
@@ -219,7 +210,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		return mergebot.Cause{}, err
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
-	payload, err := buildEventPayload(e)
+	payload, err := json.Marshal(e)
 	if err != nil {
 		return mergebot.Cause{}, err
 	}
