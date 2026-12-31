@@ -182,7 +182,7 @@ func TestAConnectionThatTheHubEndsTooLateIsRefused(t *testing.T) {
 	relay.Misdirect(0, 5, "the.login")
 	conn := testnats.Connect(t, relay.URL())
 	const never = 0
-	for left, taken := range map[time.Duration]bool{time.Minute: true, 10*time.Minute + 10*time.Second: true, 10*time.Minute + 11*time.Second: false, 15 * time.Minute: false, never: false} {
+	for left, taken := range map[time.Duration]bool{time.Minute: true, 10 * time.Minute: true, 10*time.Minute + time.Millisecond: false, 15 * time.Minute: false, never: false} {
 		ends.Store(int64(left))
 		got, err := loginLeft(testwait.Context(t), conn)
 		if (err == nil) != taken || taken && got != left {
