@@ -18,7 +18,7 @@ type TaskWaitFacts struct {
 type taskWaitFactsKey struct{}
 
 func (a *Admission) ReconcileTaskWait(ctx context.Context, tx pgx.Tx, facts TaskWaitFacts) error {
-	ctx = context.WithValue(ctx, taskWaitFactsKey{}, facts)
+	ctx = withChildWaitLine(context.WithValue(ctx, taskWaitFactsKey{}, facts))
 	op := &operation{Admission: a, fact: factRun{name: "task wait", began: a.now()}}
 	_, released, err := op.promote(ctx, tx)
 	if err != nil {

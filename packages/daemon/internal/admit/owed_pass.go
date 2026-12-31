@@ -66,6 +66,7 @@ type passRun struct {
 	paused      bool
 	admitted    int
 	released    int
+	childWaits  childWaitLine
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
@@ -173,6 +174,9 @@ func (a *operation) endFact(ctx context.Context) {
 	if run := a.fact.pass; run != nil {
 		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
 			run.reads = *reads
+		}
+		if line, ok := ctx.Value(childWaitLineKey{}).(*childWaitLine); ok {
+			run.childWaits = *line
 		}
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })
@@ -286,17 +290,22 @@ func (a *Admission) oweDebt(wrote, repairs bool) {
 func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
 	a.mu.Lock()
+	if run.childWaits.read {
+		a.rebuildUnjudged(run.childWaits)
+	}
+	a.unjudgedPaused = run.paused
 	var rests []parentRest
-	if run.report.Owed {
+	if run.report.Owed && !run.paused {
 		rests = a.restUnjudged()
 	}
-	due := a.unjudgedDue()
-	if due && !run.report.Owed {
+	due := !run.paused && a.unjudgedDue()
+	kept := due && !run.report.Owed
+	if kept {
 		run.report.Paid = run.paidAtBegin
 	}
 	report := run.report
 	a.paid = max(a.paid, report.Paid)
-	if !report.Began.Before(a.lastPass.Began) {
+	if !kept && !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
 	}
 	if !report.Began.Before(a.unsettled.Began) {
@@ -305,7 +314,7 @@ func (a *Admission) passed(run *passRun) {
 	owe := due && a.owed <= a.paid
 	timer, after := a.owedTimer, a.unjudgedRestAfter
 	a.mu.Unlock()
-	if timer != nil {
+	if timer != nil && !kept {
 		timer.Passed(report)
 	}
 	a.startRests(rests, after)

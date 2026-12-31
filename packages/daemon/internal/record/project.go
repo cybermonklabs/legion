@@ -362,7 +362,6 @@ type LineFacts struct {
 	VisibleBlockers     map[string]VisibleBlockers
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
-	UnjudgedParents     map[string]struct{}
 	childrenFirst       map[string]ChildWait
 	pass                *passChain
 }

@@ -261,7 +261,9 @@ func TestAParentWhoseReadFailedIsJudgedOnceDispatchAnswersAgain(t *testing.T) {
 			r.answers.fail(errors.New("Dispatch answered 503 Service Unavailable"))
 			r.boot()
 			r.recover()
-			r.owedPass()
+			if !r.owedPass() {
+				t.Fatalf("after a boot and a listing recovery with no reading of %s, no owed pass is due: %s", childWaitParent, r.state())
+			}
 			if r.judged() {
 				t.Fatalf("the owed pass judged the child wait of %s while Dispatch failed its read: %s", childWaitParent, r.state())
 			}
@@ -275,6 +277,49 @@ func TestAParentWhoseReadFailedIsJudgedOnceDispatchAnswersAgain(t *testing.T) {
 			if r.owes() {
 				t.Fatalf("after the owed pass judged the wait of %s, a pass is still owed: %s", childWaitParent, r.state())
 			}
+		})
+	}
+}
+
+func TestTheOwedPassJudgesAParentsChildWaitThoughATickComesEverySecond(t *testing.T) {
+	t.Parallel()
+	for _, started := range []bool{false, true} {
+		t.Run(childWaitCase(started), func(t *testing.T) {
+			t.Parallel()
+			r := newChildWaitRig(t, started)
+			r.w.owedPasses = newOwedPassTimer()
+			r.admission.UseOwedPassTimer(r.w.owedPasses)
+			r.boot()
+			r.recover()
+			ctx, stop := context.WithCancel(t.Context())
+			var running sync.WaitGroup
+			running.Add(2)
+			go func() {
+				defer running.Done()
+				r.w.wakeForOwedPasses(ctx)
+			}()
+			go func() {
+				defer running.Done()
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case at := <-ticker.C:
+						_, err := intake.ApplyFact(ctx, r.pool, "controller", fmt.Sprintf("tick-%d", at.UnixNano()), intake.ControllerTick{}, r.w.handlers...)
+						if err != nil && ctx.Err() == nil {
+							t.Errorf("apply a controller tick: %v", err)
+						}
+					}
+				}
+			}()
+			defer func() {
+				stop()
+				running.Wait()
+			}()
+			testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond,
+				"the daemon's owed pass judges the child wait of "+childWaitParent+" while a controller tick comes every second", r.judged)
 		})
 	}
 }

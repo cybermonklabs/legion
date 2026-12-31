@@ -258,29 +258,48 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 	return record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: from, Summary: hold.Summary, Verdict: hold.Verdict, Reason: reason}
 }
 
-func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild, owed []record.OwedStart) (bool, error) {
+type childrenStop struct {
+	scope  TaskScope
+	stands phase.Phase
+	pr     *record.PullRequest
+	entry  record.Run
+}
+
+func (e *Engine) childrenStopOf(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (childrenStop, bool, error) {
 	if !record.OpenChildHolds(issue.Phase) || len(open) == 0 || issue.WaitsOnChildren() {
-		return false, nil
+		return childrenStop{}, false, nil
 	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
-		return false, err
+		return childrenStop{}, false, err
 	}
 	stands := s.at()
 	if !record.OpenChildHolds(stands) || !unboundChildrenHold(s.plan) {
-		return false, nil
+		return childrenStop{}, false, nil
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
-	if record.IssueMerged(pr) {
-		return false, nil
+	if err != nil || record.IssueMerged(pr) {
+		return childrenStop{}, false, err
 	}
 	entry, exempt, err := e.samePhaseExempt(ctx, tx, s)
 	if err != nil || exempt {
+		return childrenStop{}, false, err
+	}
+	return childrenStop{scope: s, stands: stands, pr: pr, entry: entry}, true, nil
+}
+
+// HoldsForChildren reports whether StopForChildren moves the started issue to awaiting_children for its open children.
+func (e *Engine) HoldsForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
+	_, holds, err := e.childrenStopOf(ctx, tx, issue, open)
+	return holds, err
+}
+
+func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild, owed []record.OwedStart) (bool, error) {
+	stop, holds, err := e.childrenStopOf(ctx, tx, issue, open)
+	if err != nil || !holds {
 		return false, err
 	}
+	s, stands, pr, entry := stop.scope, stop.stands, stop.pr, stop.entry
 	role := s.walk.endingRole(stands)
 	w := s.walk
 	hold := childrenHold{Start: stands, Open: open}

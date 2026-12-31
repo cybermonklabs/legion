@@ -74,6 +74,7 @@ type Admission struct {
 
 	unjudged          map[string]*unjudgedParent
 	childWaitsJudged  map[string]childWaitJudgement
+	unjudgedPaused    bool
 	unjudgedRestAfter func(time.Duration, func())
 
 	waitsLogged map[string][]string
@@ -316,7 +317,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
-	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	ctx = withChildWaitLine(context.WithValue(ctx, factReadsKey{}, new(int)))
 	switch read := fact.(type) {
 	case intake.RankOrder:
 		if read.Project != a.project {
@@ -923,7 +924,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		name = "admit.Reconcile"
 	}
 	op.fact = factRun{name: name, repairs: true, began: a.now()}
-	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	ctx = withChildWaitLine(context.WithValue(ctx, factReadsKey{}, new(int)))
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}
@@ -3056,25 +3057,14 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if a.taskAdmission == nil {
 		return facts, nil
 	}
-	a.mu.Lock()
-	remembered := a.childWaitsJudged
-	a.mu.Unlock()
-	judged := make(map[string]childWaitJudgement)
-	facts.UnjudgedParents = make(map[string]struct{})
+	judging := a.childWaitJudging(ctx, issues, facts)
 	for _, issue := range issues {
-		judgement, known := judgedChildWait(ctx, issue, remembered)
-		if known {
-			judged[issue.Key] = judgement
-		}
-		if leavesChildWaitUnjudged(issue, facts, judgement, known) {
-			facts.UnjudgedParents[issue.Key] = struct{}{}
-		}
+		judging.judge(ctx, tx, issue, facts)
 		if !a.usesLegacyChildWaits(ctx, issue) {
 			facts.SuppressImplicitChildWaits(issue)
 		}
 	}
-	unjudged := facts.UnjudgedParents
-	afterCommitBeforeNextFact(ctx, func() { a.rebuildUnjudged(unjudged, judged) })
+	judging.end()
 	return facts, nil
 }
 

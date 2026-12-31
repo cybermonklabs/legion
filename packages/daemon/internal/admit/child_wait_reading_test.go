@@ -73,6 +73,12 @@ func (p *planAnswers) at(revision int64) {
 	p.revision = revision
 }
 
+func (p *planAnswers) plan(tasks []dispatch.WorkflowTask) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tasks = tasks
+}
+
 type heldRests struct {
 	mu    sync.Mutex
 	waits []time.Duration
@@ -154,10 +160,17 @@ func admittedParentAt(t *testing.T, pool *pgxpool.Pool, key, rank string, lastSe
 
 func startedParent(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedStarted(t, pool, cfRoot, phase.Implementing, nil)
-	seedPullRequest(t, pool, cfRoot, 42, record.PullRequestOpen)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: cfRoot, Role: claim.RoleImplementer, Claim: "implementer"}, 3,
-		"Continue LEGION-1. Issue: LEGION-1. Phase: implementing.", fixedNow.Add(-time.Hour))
+	startedParentWith(record.PullRequestOpen)(t, pool)
+}
+
+func startedParentWith(state record.PullRequestState) func(*testing.T, *pgxpool.Pool) {
+	return func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		seedStarted(t, pool, cfRoot, phase.Implementing, nil)
+		seedPullRequest(t, pool, cfRoot, 42, state)
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: cfRoot, Role: claim.RoleImplementer, Claim: "implementer"}, 3,
+			"Continue LEGION-1. Issue: LEGION-1. Phase: implementing.", fixedNow.Add(-time.Hour))
+	}
 }
 
 func recoverIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admission *Admission) {
@@ -443,6 +456,11 @@ func TestAParentWhoseReadFailsStaysUnjudgedAndIsReadAgainAfterItsRest(t *testing
 			if waits := rests.taken(); len(waits) != 1 {
 				t.Fatalf("the owed pass that could not read %s gave %d rests %v, want one", cfRoot, len(waits), waits)
 			}
+			oweOnePass(t, pool, admission)
+			owedPassReading(t, pool, admission, tc.reads...)
+			if waits := rests.taken(); len(waits) != 1 {
+				t.Fatalf("an owed pass inside the rest of %s gave it the rests %v, want only the first: a resting parent keeps its rest", cfRoot, waits)
+			}
 
 			tickUnread(t, pool, admission, "tick-in-the-rest")
 			if owed, paid := owedCounts(admission); owed != paid {
@@ -612,6 +630,189 @@ func TestARestartRebuildsTheUnjudgedParentsFromTheLine(t *testing.T) {
 	owedPassReading(t, pool, restarted, cfRoot)
 	if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt == nil {
 		t.Fatalf("the owed pass after the restart read the step-based plan of %s and left its child wait unjudged: %+v", cfRoot, got)
+	}
+}
+
+var childOpenings = []struct {
+	name string
+	open func(*testing.T, *pgxpool.Pool, *Admission)
+}{
+	{name: "the mirror records the child", open: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
+		t.Helper()
+		seedMirrorChild(t, pool, cfFirst, "in_progress", cfRoot)
+	}},
+	{name: "the child's own Dispatch fact", open: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		t.Helper()
+		releaseChild(t, pool, admission, "child-opens", cfFirst, cfRoot, 2)
+	}},
+}
+
+func parentReadBeforeItsChild(t *testing.T, answers *planAnswers) (*pgxpool.Pool, *Admission) {
+	t.Helper()
+	pool, admission := planParent(t, admittedParent(0), false, answers)
+	bootWithDebt(t, pool, admission, true)
+	owedPassReading(t, pool, admission, cfRoot)
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+	if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil {
+		t.Fatalf("the fixture parent %s with no open child waits: %+v", cfRoot, got)
+	}
+	if owed, paid := owedCounts(admission); owed != paid {
+		t.Fatalf("the fixture's owed pass left owed %d and paid %d, want them equal", owed, paid)
+	}
+	return pool, admission
+}
+
+func TestAParentReadAsStepBasedBeforeItsFirstChildOpensIsReadAgainOnceTheChildOpens(t *testing.T) {
+	t.Parallel()
+	for _, tc := range childOpenings {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, admission := parentReadBeforeItsChild(t, answering(stepPlan))
+			tc.open(t, pool, admission)
+			for i := range 3 {
+				tickUnread(t, pool, admission, fmt.Sprintf("tick-%d", i))
+			}
+			owed, paid := owedCounts(admission)
+			if got := unjudgedParents(admission); !slices.Equal(got, []string{cfRoot}) || owed <= paid {
+				t.Fatalf("the owed pass read the step-based plan of %s before %s opened; after %s and three ticks with no other reading, "+
+					"the unjudged parents are %v with owed %d and paid %d: the old reading counts as a judgement, so no owed pass reads "+
+					"the parent again and it keeps its slot without waiting on its child", cfRoot, cfFirst, tc.name, got, owed, paid)
+			}
+
+			owedPassReading(t, pool, admission, cfRoot)
+			if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt == nil {
+				t.Fatalf("the owed pass read the step-based plan of %s with its child %s open and left it without its wait: %+v", cfRoot, cfFirst, got)
+			}
+			tickUnread(t, pool, admission, "tick-after-the-wait")
+			if owed, paid := owedCounts(admission); owed != paid {
+				t.Fatalf("a tick after %s waits on its child left owed %d and paid %d, want them equal", cfRoot, owed, paid)
+			}
+		})
+	}
+}
+
+func TestAParentWhosePlanTurnsTaskFormAtTheSameRevisionIsNotMadeToWaitByAnOldReading(t *testing.T) {
+	t.Parallel()
+	answers := answering(stepPlan)
+	pool, admission := parentReadBeforeItsChild(t, answers)
+	answers.plan(taskPlan)
+	seedMirrorChild(t, pool, cfFirst, "in_progress", cfRoot)
+	for i := range 3 {
+		tickUnread(t, pool, admission, fmt.Sprintf("tick-%d", i))
+	}
+	if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil {
+		t.Fatalf("passes with no reading made %s wait on %s by its step-based reading at revision 7, though its plan is "+
+			"task-form at that revision now: %+v", cfRoot, cfFirst, got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+
+	owedPassReading(t, pool, admission, cfRoot)
+	if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil {
+		t.Fatalf("the owed pass read the task-form plan of %s and made it wait on %s: %+v", cfRoot, cfFirst, got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+	if got := unjudgedParents(admission); len(got) != 0 {
+		t.Fatalf("the owed pass read the task-form plan of %s and left the unjudged parents %v, want none", cfRoot, got)
+	}
+}
+
+func TestAReadOfRetainedWorkJudgesNoParentForTheOwedPassAfterIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		applies bool
+	}{
+		{name: "a tick, then the owed pass", applies: true},
+		{name: "a tick, then the owed pass fails"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, admission := planParent(t, admittedParent(0), true, answering(stepPlan))
+			rankBoot(t, pool, admission)
+			drainRank(t, pool, admission)
+			if owed, paid := owedCounts(admission); owed <= paid {
+				t.Fatalf("the fixture's boot left owed %d and paid %d, want an owed pass due for %s", owed, paid, cfRoot)
+			}
+			_, _, last := admission.OwedPasses()
+			reading := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+			if _, err := store.ReadOnly(reading, testpg.ForProject(pool), "read retained tree work for admission", admission.RetainedWork); err != nil {
+				t.Fatalf("read the retained work: %v", err)
+			}
+			if got := unjudgedParents(admission); !slices.Equal(got, []string{cfRoot}) {
+				t.Errorf("the read of retained work, which is no pass, left the unjudged parents %v, want [%s]: it judged the parent "+
+					"though nothing acted on its reading", got, cfRoot)
+			}
+			tickUnread(t, pool, admission, "tick-before-the-owed-pass")
+
+			if !tc.applies {
+				owed, paid := owedCounts(admission)
+				if got := unjudgedParents(admission); !slices.Equal(got, []string{cfRoot}) || owed <= paid {
+					t.Fatalf("with the owed pass failed after the tick, the unjudged parents are %v with owed %d and paid %d: "+
+						"nothing reads %s again", got, owed, paid, cfRoot)
+				}
+				return
+			}
+			id := fmt.Sprintf("owed-pass:%s:test:%d", admission.project, owedPassDelivery.Add(1))
+			if _, err := intake.ApplyFact(reading, testpg.ForProject(pool), "owed-pass", id, intake.OwedPass{Since: last.Began}, admission); err != nil {
+				t.Fatalf("apply the owed pass: %v", err)
+			}
+			if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt == nil {
+				owed, paid := owedCounts(admission)
+				t.Fatalf("the owed pass after the tick held a reading of the step-based plan of %s and left it without its wait: "+
+					"owed %d, paid %d, unjudged parents %v", cfRoot, owed, paid, unjudgedParents(admission))
+			}
+		})
+	}
+}
+
+func TestAStartedParentThatTheEngineWouldNotStopForItsChildrenIsNotUnjudged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state record.PullRequestState
+		want  []string
+	}{
+		{state: record.PullRequestOpen, want: []string{cfRoot}},
+		{state: record.PullRequestMerged},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			t.Parallel()
+			pool, admission := planParent(t, startedParentWith(tc.state), true, answering(stepPlan))
+			rankBoot(t, pool, admission)
+			drainRank(t, pool, admission)
+			recoverUnread(t, pool, admission)
+			if got := unjudgedParents(admission); !slices.Equal(got, tc.want) {
+				t.Fatalf("the started parent %s with its pull request %s and its child %s open leaves the unjudged parents %v, want %v: "+
+					"the engine stops a started parent for its children only before its pull request merges", cfRoot, tc.state, cfFirst, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPausedProjectOwesNoPassForAnUnjudgedParent(t *testing.T) {
+	t.Parallel()
+	answers := answering(stepPlan)
+	answers.fail(cfRoot, answered503)
+	pool, admission := planParent(t, admittedParent(0), true, answers)
+	rests := holdRests(admission)
+	bootWithDebt(t, pool, admission, true)
+	recoverUnread(t, pool, admission)
+	owedPassReading(t, pool, admission, cfRoot)
+
+	pause := pauseTestProject(t, pool, fixedNow)
+	tickUnread(t, pool, admission, "paused-tick")
+	if ended := rests.end(); ended != 1 {
+		t.Fatalf("%d rests ended, want 1", ended)
+	}
+	tickUnread(t, pool, admission, "paused-tick-after-the-rest")
+	if owed, paid := owedCounts(admission); owed > paid {
+		t.Fatalf("while %s is paused, the end of the rest of %s and a tick left owed %d and paid %d: a paused pass judges nothing, "+
+			"so the parent owes no pass", testProject, cfRoot, owed, paid)
+	}
+
+	endTestPause(t, pool, pause, fixedNow)
+	tickUnread(t, pool, admission, "tick-after-the-pause")
+	if owed, paid := owedCounts(admission); owed <= paid {
+		t.Fatalf("after the pause of %s ended, a tick left owed %d and paid %d: no owed pass reads %s again", testProject, owed, paid, cfRoot)
 	}
 }
 
