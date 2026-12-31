@@ -95,9 +95,8 @@ const legionV30470 = "af2e0f8545044c2cd0e6648b43bbc5961682c943"
 // TestWaysBackManifestPrintsTheManifestOfARelease reads the files of legion-v30.47.0 from this
 // checkout. A checkout cloned without file contents (--filter=blob:none) asks its origin for each
 // file it lacks, over the origin's protocol, which TestMain's fixtureenv.Guard refuses for every
-// test: so this test allows https and ssh for its own run.
-//
-//nolint:paralleltest // it sets GIT_ALLOW_PROTOCOL for the whole process (t.Setenv).
+// test: so this test allows https and ssh for its own run. t.Setenv sets the variable for the whole
+// process, so the test does not run in parallel.
 func TestWaysBackManifestPrintsTheManifestOfARelease(t *testing.T) {
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file:https:ssh")
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
