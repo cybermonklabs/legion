@@ -114,6 +114,14 @@ With less than two minutes left it gets all that is left, without a draw, and th
 Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
+
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
 One call spends the introspection address bucket once.
