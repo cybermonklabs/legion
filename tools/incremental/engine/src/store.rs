@@ -456,6 +456,11 @@ impl Store {
     /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
     /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
     pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
+        self.packed_without(unit, &[])
+    }
+
+    /// [`Store::packed`], where these keys of [`Maker::by`] do not go along: what the caller says of itself only here.
+    pub fn packed_without(&self, unit: &str, without: &[&str]) -> Result<Option<Packed>> {
         let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
             return Ok(None);
         };
@@ -469,7 +474,9 @@ impl Store {
         let withdrawn = self.withdrawn()?;
         let (of_it, off) = (withdrawn.records.get(&first).cloned(), withdrawn.forbids_all());
         let carried = Record { of: Some(first.clone()), ..(**record).clone() };
-        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[carried]);
+        let mut maker = Maker::clone(&record.maker);
+        maker.by.retain(|key, _| !without.contains(&key.as_str()));
+        let (name, bytes) = file::write_records(&self.facts, &maker, record.at_ms, &[carried]);
         Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect(), first, withdrawn: of_it, off }))
     }
 
@@ -1472,6 +1479,21 @@ pub struct Collected {
     pub objects: usize,
 }
 
+/// What the caller of [`Store::collect_by`] promises to the records whose maker has its key in [`Maker::by`]: for each text
+/// of the key, how many of the newest records of a unit stay, and for how long a unit stays that nobody used. The engine
+/// gives the key no meaning of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Keeps {
+    /// The key.
+    pub key: String,
+    /// Each text with its number and its age.
+    pub of: HashMap<String, (usize, Duration)>,
+}
+
+/// The results that the caller still uses, by unit: each one as some of its outputs, by name, with the content that
+/// [`Kept::Path`] says of each ([`Store::collect_by`]). The engine gives them no meaning of its own.
+pub type InUse = HashMap<String, Vec<BTreeMap<String, String>>>;
+
 impl Store {
     /// Removes the files of records that were refused when the store was opened. Another version may have written them.
     pub fn drop_refused(&mut self) -> Result<()> {
@@ -1516,6 +1538,27 @@ impl Store {
     ///
     /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
+        self.collect_by(age, newest, None, &InUse::new())
+    }
+
+    /// [`Store::collect`], where the caller promises results for each text of one key of [`Maker::by`] by itself
+    /// ([`Keeps`]). A record whose maker has the key is kept by the promise for its text: the newest of its unit, plug-in,
+    /// version and text, and its unit and text used within that age. A record with a text that has no promise goes: nobody
+    /// keeps it. A record without the key is kept by `newest` and `age`, among all records of its unit, plug-in and version,
+    /// as by [`Store::collect`]: so a store of such records alone is collected as there, and later records with the key put
+    /// them out of the newest.
+    ///
+    /// Beside all that, it keeps for each result in `in_use` the newest record of its unit that has those outputs, whatever its
+    /// age and its text. Where two records have them, the older one is not kept by that. An unknown unit or output keeps
+    /// nothing, and so do a record that is not complete or did not end well, a record that was withdrawn, and an empty list
+    /// of outputs.
+    pub fn collect_by(
+        &mut self,
+        age: Duration,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<Collected> {
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
@@ -1525,7 +1568,8 @@ impl Store {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";
             return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
         }
-        let newest = newest.max(self.most_runs()?);
+        let most = self.most_runs()?;
+        let newest = newest.max(most);
         let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
         let oldest = since(age);
         // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
@@ -1534,19 +1578,62 @@ impl Store {
             used_at.insert(name.to_owned(), used);
             false
         })?;
-        let within = |record: &Record| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
+        let used_since =
+            |record: &Record, oldest: SystemTime| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
+        // What the caller promised to the records of a text: how many of the newest, and since when one has to be used.
+        let promised = |text: &str| {
+            let (newest, age) = *keeps?.of.get(text)?;
+            Some((newest.max(most), since(age)))
+        };
+        let withdrawn = self.withdrawn()?;
         let mut goes: HashSet<String> = HashSet::new();
-        for all in self.records.values() {
-            let is_used = all.iter().any(|record| within(record));
-            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
+        for (unit, all) in &self.records {
+            let is_used = all.iter().any(|record| used_since(record, oldest));
+            let mut used_of: HashSet<&str> = HashSet::new();
             for record in all {
-                let ranks = ranks.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
-                let is_complete = record.complete == Complete::Yes;
-                if !(is_used && is_complete && ranks.newer_than(record) < newest) {
+                let text =
+                    text_of(record, keeps).filter(|text| promised(text).is_some_and(|(_, at)| used_since(record, at)));
+                if let Some(text) = text {
+                    used_of.insert(text);
+                }
+            }
+            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
+            let mut ranks_of: HashMap<(&str, &str, &str), Ranks> = HashMap::new();
+            for record in all {
+                let (plugin, version) = (record.maker.plugin.as_str(), record.maker.version.as_str());
+                let stays = record.complete == Complete::Yes && {
+                    let newer = ranks.entry((plugin, version)).or_default().newer_than(record);
+                    match text_of(record, keeps) {
+                        None => is_used && newer < newest,
+                        Some(text) => promised(text).is_some_and(|(newest, _)| {
+                            let newer = ranks_of.entry((plugin, version, text)).or_default().newer_than(record);
+                            used_of.contains(text) && newer < newest
+                        }),
+                    }
+                };
+                if !stays {
                     goes.insert(record.id.clone());
                 }
             }
-            if is_used {
+            let mut kept_in_use = false;
+            for outputs in in_use.get(unit).into_iter().flatten().filter(|outputs| !outputs.is_empty()) {
+                let has = |record: &Record| {
+                    outputs.iter().all(|(name, content)| {
+                        matches!(record.outputs.get(name), Some(Kept::Path(_, its)) if its == content)
+                    })
+                };
+                let used = all.iter().find(|record| {
+                    record.complete == Complete::Yes
+                        && record.ended == Ended::Done
+                        && !withdrawn.records.contains_key(record.first())
+                        && has(record)
+                });
+                if let Some(record) = used {
+                    goes.remove(&record.id);
+                    kept_in_use = true;
+                }
+            }
+            if is_used || !used_of.is_empty() || kept_in_use {
                 keep_who_left_something(all, &mut goes);
             }
         }
@@ -1895,6 +1982,11 @@ fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
         Kept::Text(_) => None,
     };
     record.outputs.values().filter_map(place).collect()
+}
+
+/// The text of the caller's key in the maker of a record ([`Keeps`]), where both are there.
+fn text_of<'r>(record: &'r Record, keeps: Option<&Keeps>) -> Option<&'r str> {
+    keeps.and_then(|keeps| record.maker.by.get(&keeps.key)).map(String::as_str)
 }
 
 /// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
