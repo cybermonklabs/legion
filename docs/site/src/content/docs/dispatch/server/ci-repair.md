@@ -52,7 +52,8 @@ If the intake cannot commit the evidence, the batch stays unacknowledged for red
 Once the durable's acknowledgement floor passes a row, the durable will not deliver that copy again: the floor passes a copy only when it is acknowledged, when its delivery limit is spent, or when the stream removed it.
 The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
 At each watch the intake deletes the rows the floor passed, and records each run of consecutive copies among them as lost, one gap row of the durable's proof (reason `fetched_not_applied`, with `durable_proved`) from its first copy's publish time to its last one's, unless a copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
-A copy whose claim still waits on a hold counts as lost. To read its object, the repair still needs a checkpoint prefix or an operator purge for that range.
+A copy whose claim still waits on a hold counts as lost.
+To read its object, the repair still needs a checkpoint prefix or an operator purge for that range.
 A copy in the batch that the watch judges keeps its row, though the floor passed it: the lane may still apply the copy it holds after the stream removed it, and a later watch judges the row if the lane hands the copy back.
 A run is an observation of its own: it may name copies a quiet tail, a jump's span or a purge also names, and each copy still counts once ([CI intake](/legion/dispatch/server/ci-intake/)).
 A copy this lane handed back for a retry keeps its fetch row, so the intake both records it in a quiet tail and proves it lost once the floor passes it.
@@ -148,7 +149,8 @@ A context with an unanswered receipt reads `ci_copy_not_applied` until the repai
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
 A measured legacy gap with no recorded reason keeps its own `gap_to` until one covered range of its epoch contains the whole gap.
 For measured gaps with a recorded reason, covered ranges of the same stream epoch can jointly release their copies.
-A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch. Receipt coverage alone leaves its warning open.
+A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch.
+Receipt coverage alone leaves its warning open.
 The per-copy cutoff rule below applies only to those rows.
 Each held copy uses the earliest `gap_to` of the rows that still hold it.
 The intake records a gap's extent for each loss its copy durable's deliveries prove, each quiet tail and each jump's span, and the purge command records the extent of what it removes.
@@ -172,11 +174,13 @@ The pass can record receipt coverage for a proved range while a request is ineli
 The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
 While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
-Only the ordinary scan can finish the range. It resumes at `after_raw`, `after_receipt`, and `after_guid`.
+Only the ordinary scan can finish the range.
+It resumes at `after_raw`, `after_receipt`, and `after_guid`.
 A pass that paged a range before a later pass moved it back to `waiting` changes nothing of it, even where another pass made it ready again at the same cursor.
 Stage one saves its cursor under the copy-lane lock while its writer generation still matches.
 A claim holds only for a receipt inside the range that authorized it and while that range is ready under the bound the pass read.
-The claim takes the range's row for share. If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
+The claim takes the range's row for share.
+If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
 
 The repository's App authorizes the read.
 The repair reads check runs, suites and workflow jobs by object ID and workflow runs by ID and attempt.
@@ -185,7 +189,8 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 A read the request budget refuses before it is sent is tried again in a later pass.
 A sent read that leaves the receipt unsettled keeps its claim.
 A GraphQL status query asks for its own cost (`rateLimit` `cost`) so the repair charges the points from that answer to its own request budget.
-Each HTTP redirect spends from the same pass request budget. If the budget refuses a redirect after the first request was sent, that read keeps its claim.
+Each HTTP redirect spends from the same pass request budget.
+If the budget refuses a redirect after the first request was sent, that read keeps its claim.
 A receipt stays for as long as nothing covers it.
 Once its own message is applied, the next delivery reconcile pass deletes it, with three exceptions.
 A receipt whose message is still held in part stays until the rest is applied.
