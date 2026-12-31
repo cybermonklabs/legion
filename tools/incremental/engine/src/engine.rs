@@ -4799,7 +4799,7 @@ impl<'a> Engine<'a> {
                 && let Some(at) = at(path)
             {
                 has_missing |= self.missing.contains(unit) && maybe.is_at(&at);
-                if !self.doubted.contains_key(&at) {
+                if !self.doubted.contains_key(&at) && !self.doubted_dirs.contains_key(&at) {
                     asked.add(&at, "");
                 }
             }
@@ -4840,7 +4840,22 @@ impl<'a> Engine<'a> {
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
         let nobodys = left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
         let stays = stays.chain(nobodys).chain(of_missing.iter().map(|(unit, one)| (unit, one)));
-        let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
+        // Of a directory that was an output as a whole all counts that was in it, and it does so itself as each directory here: what is
+        // not in it is not there from nothing either. Where nobody can say what was in it, all counts that anybody looks for there.
+        let (stays, mut wholes): (Vec<_>, BTreeSet<PathBuf>) = (stays.collect(), BTreeSet::new());
+        let mut inside: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for (unit, one) in stays.iter().filter(|(_, one)| one.whole.as_ref().is_some_and(|whole| whole.0 == one.path)) {
+            let Some(entries) = self.store.entries(&one.content).ok().flatten() else { continue };
+            let Some(dir) = at(&one.path).filter(|dir| maybe.contains_key(dir)) else { continue };
+            let files = entries.into_iter().filter_map(|(below, entry)| in_a_whole(&one.path, &below, entry));
+            inside.extend(files.filter_map(|(path, _)| Some((at(&path)?, (*unit).clone()))));
+            wholes.insert(dir);
+        }
+        let mut stays: BTreeMap<_, _> =
+            stays.into_iter().filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
+        for (at, unit) in inside {
+            stays.entry(at).or_insert(unit);
+        }
         self.without_outputs(&mut stays);
         self.without_outputs_of_others(&mut stays, &real);
         let mut lines: BTreeMap<PathBuf, (String, bool)> = BTreeMap::new();
@@ -4871,7 +4886,7 @@ impl<'a> Engine<'a> {
             of_missing.or_else(of_one).map(|(unit, why)| (dir.clone(), unit, why))
         };
         let empty: Vec<_> = empty.filter_map(line).collect();
-        stays.retain(|at, _| !self.doubted.contains_key(at));
+        stays.retain(|at, _| !self.doubted.contains_key(at) && !wholes.contains(at));
         dirs.retain(|at, _| !self.doubted_dirs.contains_key(at));
         let is_new = !stays.is_empty() || !dirs.is_empty();
         self.doubted.append(&mut stays);
@@ -5285,6 +5300,7 @@ impl<'a> Engine<'a> {
         if !fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) {
             return;
         }
+        left.add_dir(place, &path.place, &path.path, now, unit);
         let whole = Rc::new((path.clone(), content.to_owned()));
         let Some(entries) = self.store.entries(content).ok().flatten() else {
             // Nobody can say what was in it, and it is one that was left all the same if its content is that.

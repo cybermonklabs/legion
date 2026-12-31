@@ -1610,6 +1610,43 @@ fn nothing_is_kept_that_rests_on_what_a_unit_left_that_was_not_put_back() {
     }
 }
 
+/// `one` left a directory that was its output as a whole. What was in it is not there from nothing, nor is the directory itself. But
+/// whoever looks for something that is not in it finds nothing either way: he is kept, and the words say which of them is a directory.
+#[test]
+fn what_was_not_in_a_whole_directory_that_was_left_is_no_reason_to_run() {
+    let left = "out/d/: x deep/y";
+    for (looks, named) in [
+        ("reads out/d/none", None),
+        ("reads out/d/none/below", None),
+        ("reads out/d/deep/none", None),
+        ("lists out/d/none", None),
+        ("reads out/d/x", Some(("out/d/x", "file"))),
+        ("reads out/d/deep/y", Some(("out/d/deep/y", "file"))),
+        ("reads out/d", Some(("out/d", "directory"))),
+        ("reads out/d/deep", Some(("out/d/deep", "directory"))),
+        ("reads out/d/deep/../../own", Some(("out/d/deep", "directory"))),
+        ("lists out/d", Some(("out/d", "directory"))),
+        ("lists out", Some(("out/d", "directory"))),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        let says = Says { needs: [("read", "one")].into(), ..Says::new(&scratch) };
+        let read = format!("read 1 {looks}");
+        let drive = |one: &str| says.drive(&[("one", one), ("read", &read)], &[]);
+        drive(left);
+        drive("far/1");
+        for _ in 0..2 {
+            let ends = drive("far/1");
+            let does = if named.is_some() { "ran" } else { "kept" };
+            assert_eq!(words(&ends), format!("one kept, read {does}"), "{looks}: {ends:?}");
+            let Some((path, what)) = named else { continue };
+            let why = format!("{:?}", ends["read"]);
+            assert!(why.contains(&format!("it looked where {path} is, which a result of one left")), "{looks}: {why}");
+            assert!(why.contains(&format!("until somebody deletes that {what}")), "{looks}: {why}");
+        }
+    }
+}
+
 /// `two` gives a whole directory in which a file lies that `one` left, and does not empty it. So the file is in the result of `two`,
 /// which is never kept with it, and it is no more an output of now for that: whoever opens it is not kept either, until it goes.
 #[test]
