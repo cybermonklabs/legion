@@ -968,7 +968,7 @@ var storedWork atomic.Pointer[func(StoredWork)]
 // and a test that calls it runs beside no other. It does not see the renders inside
 // pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
 // two blocks in the place of one, reaches them and renders and reads back the whole document there.
-// pmdoc.CountReadBacksForTest counts the parse of each.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
 func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	previous := storedWork.Swap(&report)
 	return func() { storedWork.Store(previous) }
