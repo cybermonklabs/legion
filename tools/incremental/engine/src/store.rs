@@ -268,6 +268,8 @@ pub struct Store {
     /// (the output's, and the host's own): the stamp, links and digest as the read found them, before the store's name of it moved
     /// its time of a change ([`Store::read_before`]).
     read_before: RefCell<Vec<(PathBuf, world::Stamp, u64, String)>>,
+    /// The path of the file whose stamp [`Store::put_stamped`] takes as the store reads it, and that stamp once it has one.
+    stamp_read: RefCell<Option<(PathBuf, Option<world::Stamp>)>>,
     /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
     file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
@@ -353,6 +355,7 @@ impl Store {
             named: RefCell::default(),
             copies: RefCell::default(),
             read_before: RefCell::default(),
+            stamp_read: RefCell::default(),
             file_device: Cell::default(),
             object_damaged: RefCell::default(),
             put: RefCell::default(),
@@ -1257,6 +1260,27 @@ impl Store {
         self.put_through(path, search)
     }
 
+    /// As [`Store::put`], and the stamp of the file at the path as the store's read found it: that of the open file right before
+    /// the read, where it still had that one right after it. `None` where no such file was read there: a directory, a link, or a
+    /// file whose stamp moved during the read. It costs a look at the open file before the read and one after.
+    pub fn put_stamped(&self, path: &Path, search: &mut Search) -> (Result<Option<String>>, Option<world::Stamp>) {
+        *self.stamp_read.borrow_mut() = Some((path.to_owned(), None));
+        let put = self.put(path, search);
+        (put, self.stamp_read.borrow_mut().take().and_then(|(_, stamp)| stamp))
+    }
+
+    /// Whether the file at this path is the one whose stamp [`Store::put_stamped`] takes.
+    fn takes_stamp(&self, path: &Path) -> bool {
+        self.stamp_read.borrow().as_ref().is_some_and(|(wanted, _)| wanted == path)
+    }
+
+    /// Takes the stamp that the read of that file found.
+    fn found_stamp(&self, stamp: Option<world::Stamp>) {
+        if let Some((_, found)) = &mut *self.stamp_read.borrow_mut() {
+            *found = stamp;
+        }
+    }
+
     /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
     pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
         match world::content(path, &mut |object| self.put_object(object, search)) {
@@ -1276,7 +1300,12 @@ impl Store {
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
+                let stamps = self.takes_stamp(path);
+                let (digest, is_written_to, stamp) =
+                    world::take_in_stamped(path, &scratch, stamps, &mut |part| search.part(part))?;
+                if stamps {
+                    self.found_stamp(stamp);
+                }
                 if is_written_to {
                     self.written_to.borrow_mut().push(path.to_owned());
                 }
@@ -1327,8 +1356,15 @@ impl Store {
         let scratch = self.scratch();
         search.begin();
         let objects = self.dir.join("objects");
-        let taken = world::take_in_beside(path, &beside, &objects, device, &scratch, &mut |part| search.part(part))?;
-        let world::Beside::Same { digest, is_written_to, at_scratch, named, read } = taken else { return Ok(None) };
+        let stamps = self.takes_stamp(path);
+        let taken =
+            world::take_in_beside(path, &beside, &objects, device, &scratch, stamps, &mut |part| search.part(part))?;
+        let world::Beside::Same { digest, is_written_to, at_scratch, named, read, stamped } = taken else {
+            return Ok(None);
+        };
+        if stamps {
+            self.found_stamp(stamped);
+        }
         let object = self.object(&digest);
         if at_scratch {
             fs::rename(&scratch, &object)?;

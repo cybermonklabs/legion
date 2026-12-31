@@ -40,6 +40,7 @@ fn what_a_record_misses_is_the_same_once_the_store_is_read_again() {
         Gap::OutputGone { output: output() },
         Gap::OutputUnread { output: output() },
         Gap::OutputChanged { output: output() },
+        Gap::OutputNotLeft { output: output() },
         Gap::OutputUnsure { output: output() },
         Gap::WroteWhatItRead { path: text("r/x") },
         Gap::Raced { path: text("r/x"), unit: text("v"), others: Vec::new() },

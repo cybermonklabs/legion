@@ -3256,9 +3256,24 @@ pub fn copy_into(from: &Path, to: &Path) -> io::Result<io::Result<String>> {
 /// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
 /// its bytes.
 pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
+    take_in_stamped(path, to, false, see).map(|(digest, is_written_to, _)| (digest, is_written_to))
+}
+
+/// [`take_in`], and with `stamp` the stamp of the open file right before the read, where it still has that one right after the
+/// read: a look at the open file before and one after. A look that fails gives none.
+pub fn take_in_stamped(
+    path: &Path,
+    to: &Path,
+    stamp: bool,
+    see: &mut (dyn FnMut(&[u8]) + Send),
+) -> io::Result<(String, bool, Option<Stamp>)> {
     reading(path, || {
         let (file, is_written_to) = open(path)?;
-        Ok((copy_from(file, Some(to), see)?, is_written_to))
+        let look = || if stamp { file.metadata().ok().map(|there| Stamp::of(&there)) } else { None };
+        let before = look();
+        let digest = copy_from(&file, Some(to), see)?;
+        let held = before.filter(|before| look() == Some(*before));
+        Ok((digest, is_written_to, held))
     })
 }
 
@@ -3284,6 +3299,9 @@ pub enum Beside {
         named: Option<(Stamp, SystemTime)>,
         /// Its stamp and links as the read found them, before the link moved its time of a change.
         read: (Stamp, u64),
+        /// Where a stamp was asked for, that of the open file of the output right before the read, where it still had that one
+        /// right after it ([`take_in_stamped`]).
+        stamped: Option<Stamp>,
     },
 }
 
@@ -3296,13 +3314,15 @@ pub enum Beside {
 /// already, its time of a change moves, as a new name's would: a collection takes the age of a file with several names from
 /// it, and this run names the object in a record only later.
 ///
-/// All of this is done with files that are open in the thread that reads ([`reading`]): another one has none of them.
+/// All of this is done with files that are open in the thread that reads ([`reading`]): another one has none of them. With
+/// `stamp` it also gives the stamp of the output's own file as the read found it, as [`take_in_stamped`] does.
 pub fn take_in_beside(
     path: &Path,
     beside: &Path,
     objects: &Path,
     device: u64,
     scratch: &Path,
+    stamp: bool,
     see: &mut (dyn FnMut(&[u8]) + Send),
 ) -> io::Result<Beside> {
     thread_local! {
@@ -3340,6 +3360,8 @@ pub fn take_in_beside(
                 && (is_itself || (other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size]));
         }
         PARTS.set((part, theirs));
+        let after = if stamp { file.metadata().ok().map(|after| Stamp::of(&after)) } else { None };
+        let stamped = after.filter(|after| *after == Stamp::of(&opened));
         let read = other.metadata()?;
         let is_whole = is_itself || matches!(other.read(&mut [0]), Ok(0));
         if !(is_same && is_whole && Stamp::of(&read) == before) {
@@ -3358,7 +3380,7 @@ pub fn take_in_beside(
             return Ok(Beside::Other);
         }
         let named = (Stamp::of(&last) == before).then_some((before, from));
-        Ok(Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()) })
+        Ok(Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()), stamped })
     })
 }
 
@@ -3493,7 +3515,7 @@ pub(crate) fn is_still_leased(file: &File) -> bool {
     unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) == libc::c_int::from(libc::F_RDLCK) }
 }
 
-fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+fn copy_from(mut from: impl Read, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
     thread_local! {
         /// Most files are small, and to have so much memory anew for each costs more than to read it.
         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };

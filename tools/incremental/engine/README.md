@@ -317,6 +317,16 @@ Use them only if the new result is the same as one from nothing.
   What changed after the unit began counts as before: the record of a unit that read such a file is not used.
   A part that is missing or not as described ends the run with an error that names the file.
 
+- `left` says what the run left at an output, by the output's name, as you saw it once the unit was over: `"left": {"o": {"digest": "…"}, "p": {"stamp": {…}}}`.
+  A `digest` is the content as the engine writes it: of a file the SHA-256 of its bytes in lowercase hex, with or without ` x` behind it; of a directory or a link only the engine's own content of it (`tree …`, `link …`).
+  A `stamp` is what `fstat` said of a plain file at the place of the output itself, in the form of `before` in `read`, with `changed` and `modified` as `[seconds, nanoseconds]`.
+  A stamp never holds for a directory or a link, also not for a link into your cache.
+  The engine keeps such an output only where its store reads that there; a stamp has to be that of the file right before the store's read and right after it.
+  Else somebody wrote in the place of the output between the end of the unit and that read: the record is not complete (gap `output_not_left`), and the next run starts the unit and says why.
+  A name of `left` that is no output of the line, or that of a `text` output, is never what a run left, and makes the record not complete too.
+  An output that `left` does not name is kept as the store reads it, as it is without `left`.
+  A digest costs nothing more; a stamp costs a look at the open file before the store's read and one after it.
+
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
 Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.

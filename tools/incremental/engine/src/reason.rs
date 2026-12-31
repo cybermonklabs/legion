@@ -153,6 +153,12 @@ pub enum Gap {
         /// The name of the output.
         output: String,
     },
+    /// An output is not what its run left there, as the plug-in says that ([`crate::message::Ran::left`]): somebody wrote in its
+    /// place before the store read it.
+    OutputNotLeft {
+        /// The name of the output.
+        output: String,
+    },
     /// Nobody can tell whether an output is what its unit made, or what it leads to.
     OutputUnsure {
         /// The name of the output.

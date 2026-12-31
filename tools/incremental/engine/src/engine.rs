@@ -6185,7 +6185,7 @@ impl<'a> Engine<'a> {
             let mut search = self.world.places().search();
             self.store.copies_are(&ran.copies);
             for (name, output) in &ran.outputs {
-                let kept = self.keep(output, &mut search)?;
+                let kept = self.keep(output, ran.left.get(name), &mut search)?;
                 if let Some(path) = self.store.written_to().first()
                     && !matches!(ran.complete, Complete::No(_))
                 {
@@ -6194,12 +6194,27 @@ impl<'a> Engine<'a> {
                     ran.complete = Complete::No(Missing::new(Gap::OutputOpen { output: name.clone() }, why));
                 }
                 match kept {
-                    Ok(kept) => drop(outputs.insert(name.clone(), kept)),
+                    Ok((kept, not_left)) => {
+                        if let Some(why) = not_left
+                            && !matches!(ran.complete, Complete::No(_))
+                        {
+                            let why = format!("its output {name} {why}");
+                            ran.complete = Complete::No(Missing::new(Gap::OutputNotLeft { output: name.clone() }, why));
+                        }
+                        drop(outputs.insert(name.clone(), kept));
+                    }
                     Err(why) => {
                         ran.ended = Ended::Failed;
                         ran.word = Some(why);
                     }
                 }
+            }
+            // What it says its run left at a name that is none of its outputs is nothing that the store read.
+            if let Some(name) = ran.left.keys().find(|name| !ran.outputs.contains_key(*name))
+                && !matches!(ran.complete, Complete::No(_))
+            {
+                let why = format!("it says what its run left at {name}, which is none of its outputs");
+                ran.complete = Complete::No(Missing::new(Gap::OutputNotLeft { output: name.clone() }, why));
             }
             self.store.copies_are(&BTreeMap::new());
             // A host's file that the store kept was seen before its name moved the file's time of a change: a unit decided
@@ -6643,12 +6658,20 @@ impl<'a> Engine<'a> {
         Some(Asked::Got(question, answer))
     }
 
-    /// Keeps an output, or says why that cannot be one.
-    fn keep(&self, output: &Output, search: &mut Search) -> Result<std::result::Result<Kept, String>> {
+    /// Keeps an output, or says why that cannot be one. Where the plug-in says what its run left there, also why what the
+    /// store read is not that, where it is not ([`Engine::not_left`]).
+    fn keep(
+        &self,
+        output: &Output,
+        left: Option<&crate::message::Left>,
+        search: &mut Search,
+    ) -> Result<std::result::Result<(Kept, Option<String>), String>> {
         let path = match output {
             Output::Text(text) => {
                 search.whole(text.as_bytes());
-                return Ok(Ok(Kept::Text(text.clone())));
+                // A text lies at no place, so nothing that a run left at one is it.
+                let not_left = left.map(|_| "is a text, and a run leaves none at a place".to_owned());
+                return Ok(Ok((Kept::Text(text.clone()), not_left)));
             }
             Output::Path(path) => path,
         };
@@ -6659,11 +6682,12 @@ impl<'a> Engine<'a> {
         if !places.is_below(path) {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
-        // A link of the host's checkout is its copy of a content, kept as that content, as a copy or a hard link would be.
-        let put = if self.world.leads_into_checkout(&at) {
-            self.store.put_through(&at, search)
-        } else {
-            self.store.put(&at, search)
+        // A link of the host's checkout is its copy of a content, kept as that content, as a copy or a hard link would be. A
+        // stamp is of the file at the place itself: never of one that a link there leads to.
+        let (put, stamp) = match left {
+            _ if self.world.leads_into_checkout(&at) => (self.store.put_through(&at, search), None),
+            Some(crate::message::Left::Stamp(_)) => self.store.put_stamped(&at, search),
+            _ => (self.store.put(&at, search), None),
         };
         let content = match put {
             Ok(content) => content,
@@ -6678,7 +6702,7 @@ impl<'a> Engine<'a> {
             }
         };
         let not_there = || format!("it says that it made {path}, which is not there");
-        Ok(match content {
+        let kept = match content {
             // A link that leads nowhere is not there for whoever reads the output, as for the client's own check.
             Some(content) if world::link_target(&content).is_some() => match fs::metadata(&at) {
                 Ok(_) => Ok(Kept::Path(places.relative(path), content)),
@@ -6694,7 +6718,37 @@ impl<'a> Engine<'a> {
             },
             Some(content) => Ok(Kept::Path(places.relative(path), content)),
             None => Err(not_there()),
-        })
+        };
+        Ok(kept.map(|kept| {
+            let not_left = match (&kept, left) {
+                (Kept::Path(_, content), Some(left)) => Self::not_left(left, content, stamp),
+                _ => None,
+            };
+            (kept, not_left)
+        }))
+    }
+
+    /// Why what the store read at the place of an output is not what its run left there, as the plug-in says that, where it is
+    /// not: the content that the store read, and the stamp of the file that it read there where it found one. Of a file, the
+    /// digest of its bytes stands for it also where its owner may run it.
+    fn not_left(left: &crate::message::Left, content: &str, stamp: Option<world::Stamp>) -> Option<String> {
+        let what = match left {
+            crate::message::Left::Digest(digest) => {
+                let (kind, bare) = world::kind_of(content);
+                if digest == content || matches!(kind, Kind::File | Kind::Program) && digest == bare {
+                    return None;
+                }
+                format!("that had the content {digest}, and the store read {content}")
+            }
+            crate::message::Left::Stamp(stamped) => match stamp {
+                Some(stamp) if stamp == world::Stamp::given(stamped) => return None,
+                Some(_) => "the file there has another stamp than the one that it had then".to_owned(),
+                None => {
+                    "it says a stamp, and the store read no file there that kept one stamp while it read it".to_owned()
+                }
+            },
+        };
+        Some(format!("is not what its run left there: {what}"))
     }
 
     /// The path that each output that is a symbolic link leads to, as the link names it from its own directory. Such an

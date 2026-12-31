@@ -746,6 +746,7 @@ fn not_done(unit: &str) -> Ran {
         ended: Ended::Failed,
         word: None,
         outputs: BTreeMap::new(),
+        left: BTreeMap::new(),
         asked: Vec::new(),
         parts: Vec::new(),
         used: None,

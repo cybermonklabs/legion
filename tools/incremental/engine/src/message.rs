@@ -806,6 +806,12 @@ pub struct Ran<Q = Question> {
     /// Its outputs by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Output>,
+    /// What its run left at outputs of these names, as the plug-in saw it once the run was over ([`Left`]). The engine keeps
+    /// such an output only where its store reads that there. Else the record is not complete, and the next run starts the unit:
+    /// somebody can have written in its place between the end of the run and that read. An output that is not named here is
+    /// kept as the store reads it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, Left>,
     /// For a file of an output, by its whole path as the engine finds it, also in an output that is a directory: a file of the
     /// host's own with the same bytes, such as its cache's copy. The store keeps that file itself in place of a copy of its own,
     /// as another name of it, where it is no link, nobody may write it, it is this user's on the file system of the store, and
@@ -941,6 +947,18 @@ pub struct Stamped {
     pub changed: (i64, i64),
     /// `st_mtime` and its nanoseconds.
     pub modified: (i64, i64),
+}
+
+/// What a run left at the place of an output ([`Ran::left`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Left {
+    /// `{"digest": "…"}`: its content as the engine writes it ([`crate::world::content`]). Of a file the digest of its bytes is
+    /// enough, also where its owner may run it; of a directory or a link it is that content alone.
+    Digest(String),
+    /// `{"stamp": {…}}`: the stamp of a plain file at the place itself. The store's read of it has to find this stamp, before
+    /// the read and after it. It never holds for a directory or a link, also not for a link to a file.
+    Stamp(Stamped),
 }
 
 /// An output of a unit.
