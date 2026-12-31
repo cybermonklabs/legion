@@ -885,6 +885,11 @@ ONE_MACHINE = {
 
 # Seen where `ctypes` lies in the interpreter's own file, and in no other Python.
 IN_THE_INTERPRETER = {
+    "a name that is no text is taken for the number of a directory": (
+        "python.item && is_number(python.item(args, 0))",
+        "python.item",
+        "hides_no_later_list",
+    ),
     "what C code makes from the interpreter's file is Python's": (
         "    return (announced & what & ~WRITES) && is_named(what, dir, path);",
         "    return 1;",
