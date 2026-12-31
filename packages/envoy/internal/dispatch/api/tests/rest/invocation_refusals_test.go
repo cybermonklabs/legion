@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -502,6 +501,14 @@ func TestInvocationRefusalEnriches5xx(t *testing.T) {
 func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	problem := func(padding int) []byte {
+		body, err := apirefusal.ProblemOf("REFUSED", "Refused", http.StatusConflict,
+			[]byte(`{"code":"REFUSED","error":"The write is refused.","padding":"`+strings.Repeat("x", padding)+`"}`))
+		if err != nil {
+			t.Error(err)
+		}
+		return body
+	}
 	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
 		thing := r.PathValue("thing")
 		if thing == "ok" {
@@ -518,10 +525,9 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		const opening, closing = `{"code":"REFUSED","error":"`, `"}`
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", apirefusal.ProblemContentType)
 		w.WriteHeader(http.StatusConflict)
-		_, _ = io.WriteString(w, opening+strings.Repeat("x", size-len(opening)-len(closing))+closing)
+		_, _ = w.Write(problem(size - len(problem(0))))
 	})
 	send := func(thing, key string, size int) *httptest.ResponseRecorder {
 		return apitest.InvocationRequest(t, mux, http.MethodPost, fmt.Sprintf("/api/v2/test/%s/writes?size=%d", thing, size), nil, "alice", "a-large-refusal", strings.Repeat("d", 64), key)
