@@ -55,6 +55,7 @@ GitHub's push time has whole seconds, so a force push, or a push that creates or
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
+A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile or repair pass invalidates the branch's saved file lists for it; each pass tries that before it reads GitHub and again after those reads, so a failed queue read or comparison does not leave the old lists in use.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
 When the worker cannot prove the history, the list stays on the capped REST path.

@@ -621,14 +621,3 @@ func readChangesPending(ctx context.Context, q store.Queryer) (bool, error) {
 	}
 	return pending, nil
 }
-
-func CursorAge(ctx context.Context, q store.Queryer, now time.Time) (time.Duration, bool, error) {
-	var oldest *time.Time
-	if err := q.QueryRow(ctx, `select min(updated_at) from issue_facts_cursor`).Scan(&oldest); err != nil {
-		return 0, false, fmt.Errorf("read the age of the Legion facts' cursors: %w", err)
-	}
-	if oldest == nil {
-		return 0, false, nil
-	}
-	return now.Sub(*oldest), true, nil
-}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The launcher reads, writes, restores and removes the files of a Claude Code conversation through
+  directories that it opens one at a time from `/`, and follows no symlink on the way. A symlink at
+  any directory of such a path refuses the start with a sentence that names it; during a run the save
+  or the read that meets one fails, is logged and is tried again at the next one. A restored file is
+  written to a new file with a name of its own and renamed in the directory that is open. A
+  transcript path outside the config directory is refused.
+time: 2026-12-31T06:11:08Z
+custom:
+    Issue: INFRA-8609
