@@ -5,10 +5,10 @@ import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../ap
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,
@@ -85,9 +85,9 @@ export interface NodeActs {
   undo(): void;
 }
 
-type NodePatch = (node: ConversationNode) => ConversationNode;
+export type NodePatch = (node: ConversationNode) => ConversationNode;
 
-function patchRead(
+export function patchRead(
   client: QueryClient,
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>
