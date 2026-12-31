@@ -77,18 +77,30 @@ type saidShortfall struct {
 }
 
 func (m *Manager) exchangeGranted(ctx context.Context, appID, jwt, installation string, request mintRequest) (Lease, error) {
-	if granted, listed := m.listedGrant(appID, installation, request); listed {
-		lease, err := m.exchangeWithin(ctx, appID, jwt, installation, request, granted)
+	listed, fresh := m.listedGrant(appID, installation, request)
+	var refused error
+	if fresh {
+		lease, err := m.exchangeWithin(ctx, appID, jwt, installation, request, listed)
 		if !grantRefused(err) {
 			return lease, err
 		}
 		m.dropListedGrant(appID, installation)
+		refused = err
 	}
 	granted, err := m.grantedPermissions(ctx, appID, jwt, installation)
 	if err != nil {
 		return Lease{}, err
 	}
+	if refused != nil && sameAsk(request.permissions, listed, granted) {
+		return Lease{}, refused
+	}
 	return m.exchangeWithin(ctx, appID, jwt, installation, request, granted)
+}
+
+func sameAsk(asked, listed, granted map[string]string) bool {
+	fromList, _ := narrowToGranted(asked, listed)
+	fromRead, _ := narrowToGranted(asked, granted)
+	return maps.Equal(fromList, fromRead)
 }
 
 func (m *Manager) exchangeWithin(ctx context.Context, appID, jwt, installation string, request mintRequest, granted map[string]string) (Lease, error) {
