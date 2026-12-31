@@ -13,6 +13,7 @@ const (
 	RoleServiceAnswerMaxBytes  = 16384
 	RoleServiceTextMaxBytes    = 4096
 	RoleAuthorityMaxBytes      = 16384
+	RoleSendProjectsMax        = 64
 	RoleUnavailableRetryMS     = 1000
 	RoleUnnamedIdentity        = "-"
 	RoleUnverified             = "unverified"

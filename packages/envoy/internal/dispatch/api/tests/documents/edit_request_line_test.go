@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -180,15 +181,16 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 	replaceSecond := map[string]any{"ops": changeSecond("")}
 
 	for _, test := range []struct {
-		name        string
-		project     string
-		body        map[string]any
-		open        bool
-		otherWrites string
-		clientLeft  bool
-		limit       time.Duration
-		status      int
-		want        map[string]string
+		name          string
+		project       string
+		body          map[string]any
+		open          bool
+		otherWrites   string
+		clientLeft    bool
+		cancelRefused bool
+		limit         time.Duration
+		status        int
+		want          map[string]string
 	}{
 		{
 			name: "a document that is not open", project: "SHUT", body: replaceSecond, status: http.StatusOK,
@@ -219,6 +221,11 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
 		},
 		{
+			name: "ended by its client while the database takes no cancel, so the lock never answers", project: "GONE", body: replaceSecond,
+			clientLeft: true, cancelRefused: true, status: http.StatusInternalServerError,
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
+		},
+		{
 			name: "ended by its own time limit before it had the lock", project: "LATE", body: replaceSecond, limit: 2 * time.Second, status: http.StatusTooManyRequests,
 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
 		},
@@ -244,7 +251,16 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			if err := store.LockOwner(t.Context(), hold, store.IssueOwner(key)); err != nil {
 				t.Fatalf("take the issue's lock for the other writer: %v", err)
 			}
-			editHandler, pid := testserver.OneConnectionHandler(t, deps)
+			config := deps.Store.Pool.Config()
+			dial := config.ConnConfig.DialFunc
+			var refuseDials atomic.Bool
+			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if refuseDials.Load() {
+					return nil, errors.New("the database takes no new connection")
+				}
+				return dial(ctx, network, address)
+			}
+			_, editHandler, pid := testserver.OneConnectionServerOn(t, deps, config)
 			ctx, closeRequest := context.WithCancel(store.WithTurnWait(store.WithBeforeCommit(t.Context(), func(context.Context, pgx.Tx) error {
 				requests.Advance(commit)
 				return nil
@@ -267,6 +283,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 				}
 			}
 			if test.clientLeft {
+				refuseDials.Store(test.cancelRefused)
 				closeRequest()
 			} else if test.limit == 0 {
 				if err := hold.Commit(t.Context()); err != nil {
@@ -360,8 +377,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  noOperations,
 		},
 		{
-			name: "a row deleted with a precondition from a document that is open", project: "LIVE", open: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "30"},
+			name: "a row deleted with a precondition from a document that is open, in the copy made before the lock", project: "LIVE", open: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "0"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -370,8 +387,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  noOperations,
 		},
 		{
-			name: "a row deleted with a precondition from an open document that lacks a stored update, which is loaded whole to change it", project: "LACKS", open: true, behind: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
+			name: "a row deleted with a precondition from an open document that lacks a stored update, which the copy made before the lock takes", project: "LACKS", open: true, behind: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "20"},
 			ops:  deleteRow(1),
 		},
 		{

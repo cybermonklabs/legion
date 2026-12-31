@@ -69,6 +69,7 @@ an issue stays without the issue's key. A session that the reader may not see is
 also where it made or changed a session group, and a session group that holds one is left out; its
 other sessions stand under their own titles. The last error of the reconcile, which can name any
 issue, is given as `The last delivery reconcile failed.` to a reader who does not see every project.
+`last_event_at` is null for that reader, because the last GitHub event can be one of such a project.
 When a reader's access changes, the next answer of an open view follows it. An open view that shows
 a pull request keeps it when an issue of such a project links it, until the view is read again.
 
