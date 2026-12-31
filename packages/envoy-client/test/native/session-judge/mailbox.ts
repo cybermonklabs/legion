@@ -39,6 +39,7 @@ export function movesTo(facts: Facts, store: string, leads = false): Facts {
     reached: 0n,
     confirmedPlace: 0n,
     receipts: NO_RECEIPTS,
+    fullGaps: facts.store === "" ? facts.fullGaps : new Set(),
     had: NONE,
     refusing: new Map([...facts.refusing].filter(([, one]) => one.store === store)),
     waits: waitsAt(facts.waits, store, facts.store !== ""),
