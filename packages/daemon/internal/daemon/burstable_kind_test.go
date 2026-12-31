@@ -259,6 +259,14 @@ func (firstLaunchStore) ReadIssueHome(_ context.Context, _, issue string) (runti
 	return runtime.IssueHome{Tree: issue, TreeLive: true, OwnTreeLive: true}, nil
 }
 
+func (s firstLaunchStore) ActOnIssueHome(ctx context.Context, project, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
+	home, err := s.ReadIssueHome(ctx, project, issue)
+	if err != nil {
+		return err
+	}
+	return act(ctx, home)
+}
+
 func (firstLaunchStore) ClaimLive(context.Context, claim.Token) (bool, error) { return false, nil }
 func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil

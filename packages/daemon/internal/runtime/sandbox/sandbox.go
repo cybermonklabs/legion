@@ -1447,31 +1447,28 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 		return err
 	}
 	defer release()
-	live, err := r.store.TreeLive(ctx, r.project, tree)
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: %w", err)
-	}
-	if live {
-		return nil
-	}
-	home, held, _, err := r.sandboxHome(ctx, issue, tree)
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: %w", err)
-	}
-	if home != "" && (labelValue(home) == tree || held != "") {
-		return nil
-	}
-	s, err := decodeSandbox(u)
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
-	}
-	if home != "" {
-		if err := r.relabelForHome(ctx, s, home); err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
+	// The act is decided on a read of the issue's home that holds back every move of the issue and every change of
+	// its trees until the act is made, so a move that commits after the read cannot meet a delete or a relabel
+	// decided before it. The tree on the label opens again only under the same hold, so it is read inside it too.
+	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
+		live, err := r.store.TreeLive(ctx, r.project, tree)
+		if err != nil || live {
+			return err
 		}
-		return nil
-	}
-	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
+		home, held, _ := homeFrom(read, issue, tree)
+		if home != "" && (labelValue(home) == tree || held != "") {
+			return nil
+		}
+		s, err := decodeSandbox(u)
+		if err != nil {
+			return fmt.Errorf("decode Sandbox %s: %w", name, err)
+		}
+		if home != "" {
+			return r.relabelForHome(ctx, s, home)
+		}
+		return r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree)
+	})
+	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
 	return nil
