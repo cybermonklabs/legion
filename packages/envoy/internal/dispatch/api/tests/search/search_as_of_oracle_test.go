@@ -288,7 +288,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 				beyond[others.kind] += len(others.ids)
 			}
 			for _, kind := range core.SearchIndexedKindsForTest {
-				if want := !few || kind == "comment"; want && beyond[kind] == 0 {
+				if want := !few || kind == "document"; want && beyond[kind] == 0 {
 					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
 				}
 			}
