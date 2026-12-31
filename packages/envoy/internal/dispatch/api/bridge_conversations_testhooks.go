@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -81,15 +80,6 @@ type CommentListWarmPlanFieldsForTest struct {
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
 
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
