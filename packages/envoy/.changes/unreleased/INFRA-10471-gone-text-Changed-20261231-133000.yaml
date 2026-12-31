@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `410 API_V1_ENDED` answer to a request under `/api/v1` that no route serves now gives one shell command that fetches the newest `dispatch` command into a new directory under `/tmp` and prints its path. The command leaves the installed plugin as it is, so it also works in a Legion pod, where the answer said to install nothing. The answer also says that the request stored nothing and how to tell that a `dispatch` command is old. It no longer has an update command for Codex.
+time: 2026-12-31T13:30:00Z
+custom:
+  Issue: INFRA-10471
