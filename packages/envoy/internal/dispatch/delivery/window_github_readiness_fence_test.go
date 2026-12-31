@@ -607,11 +607,11 @@ func TestARulesetWakeDropsTheRulesOfAFirstWriteItWaitedFor(t *testing.T) {
 	}
 }
 
-// A ruleset wake that has locked the repository's row holds a readiness write of a pull request with
-// no facts row: the write waits for the wake, then reads its fence and stores nothing.
+// A ruleset wake (writeRulesetWake) that has not committed holds a readiness write of a pull request
+// with no facts row: the write waits for the wake, then reads its fence and stores nothing.
 //
-// Fails where the write takes no lock that orders it with the wake, so it inserts the row where the
-// wake's update cannot see it, before the wake writes its fence.
+// Fails where the write takes no lock that orders it with the wake, so it reads no fence of the wake,
+// which has not committed, and stores facts under the rules it read before the wake.
 func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -627,7 +627,8 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = wake.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := wake.Exec(ctx, `select from merge_window_repositories where repo = 'acme/widgets' for no key update`); err != nil {
+	if err := writeRulesetWake(ctx, wake, windowSource{repo: "acme/widgets", p: map[string]string{"kind": "ruleset"},
+		wakes: []string{"acme/widgets"}}); err != nil {
 		t.Fatal(err)
 	}
 	stored := make(chan error, 1)
@@ -636,11 +637,6 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 		stored <- err
 	}()
 	queuedBehind(t, wake, "the readiness write", stored)
-	if _, err := wake.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-		values ('acme/widgets', $1, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`,
-		mergewindow.RulesetWakeFenceID); err != nil {
-		t.Fatal(err)
-	}
 	if err := wake.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
