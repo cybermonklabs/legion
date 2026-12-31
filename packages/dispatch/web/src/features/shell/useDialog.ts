@@ -37,6 +37,10 @@ function isTextField(element: HTMLElement): boolean {
   return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
 }
 
+function takesLetters(element: HTMLElement): boolean {
+  return isTextField(element) || element.matches('[aria-haspopup="listbox"]');
+}
+
 export function dialogOpen(): boolean {
   return innermostModal() !== null;
 }
@@ -141,7 +145,8 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 }
 
 function firstFieldOf(container: HTMLElement): HTMLElement | undefined {
-  return focusRecords.get(container)?.namedField?.current ?? ownField(container);
+  const named = focusRecords.get(container)?.namedField?.current;
+  return named != null && !named.matches(":disabled") ? named : ownField(container);
 }
 
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
@@ -227,7 +232,7 @@ function recordOpening(
   }
   if (!dialogOwnsFocus(container, active)) {
     const named = initialFocusRef?.current;
-    if (named != null && isTextField(named)) {
+    if (named != null && takesLetters(named)) {
       named.focus();
       record.namedFieldTookFocus = document.activeElement === named;
     }

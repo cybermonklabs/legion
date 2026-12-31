@@ -367,6 +367,7 @@ export function ComposeDialog({
   useHeldThroughAnswer(out !== null && !pastDeadline);
   const formFocus = useRef<Element | null>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
+  const recipientsRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const noted = formFocus.current;
     if (sent === null || noted === null) return;
@@ -609,6 +610,7 @@ export function ComposeDialog({
       backdrop={50}
       className="space-y-3"
       data-testid="compose-dialog"
+      initialFocusRef={recipientsRef}
       label="New message"
       onClose={closeOrAsk}
       {...ARM_ON_PRESS}
@@ -636,6 +638,7 @@ export function ComposeDialog({
             onChange={changeRecipients}
             selected={recipients}
             triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            triggerRef={recipientsRef}
           />
           {recipients.length === 0 ? null : (
             <ul aria-label="Each recipient's state" className="space-y-1">

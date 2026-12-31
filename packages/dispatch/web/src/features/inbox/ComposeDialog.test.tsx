@@ -9,7 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -289,6 +289,26 @@ function outcomeOf(session: string): string {
   const row = document.querySelector(`[data-compose-outcome="${session}"]`);
   return row?.textContent ?? "(no outcome drawn)";
 }
+
+test("Recipients has the focus before a frame is drawn, so every letter typed at once is searched for", async () => {
+  const user = userEvent.setup({ delay: null });
+  const runFrames = holdFrames();
+  const dialog = renderDialog();
+  try {
+    try {
+      expect(screen.getByRole("button", { name: pickNamed("Recipients") })).toHaveFocus();
+      await user.keyboard("Rev");
+      expect(screen.getByRole("combobox", { name: "Search agents" })).toHaveValue("Rev");
+    } finally {
+      await runFrames();
+    }
+    const search = screen.getByRole("combobox", { name: "Search agents" });
+    expect(search, "the frame took the focus").toHaveFocus();
+    expect(search).toHaveValue("Rev");
+  } finally {
+    dialog.restore();
+  }
+});
 
 test("three recipients get the Issue picker and send one comment in the mode picked", async () => {
   const user = userEvent.setup();
