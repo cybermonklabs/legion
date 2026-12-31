@@ -67,6 +67,7 @@ interface Server {
   reads: number;
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
+  answerAfter?: Promise<void>;
   asks?: IssueAskRow[];
 }
 
@@ -142,6 +143,7 @@ async function withTree(
     const { ops } = request.body as { ops: NodeOperation[] };
     given.sent.push(ops);
     const refusal = given.refuse?.(ops);
+    await given.answerAfter;
     if (refusal !== undefined) throw refusal;
     return applyOps(given, ops);
   }) as never);
@@ -372,24 +374,132 @@ test("Edit saves the words when the writer leaves the row, never after a pause, 
   });
 });
 
-test("an edit refused as NODE_CHANGED keeps the field and its words open, with the note on the action line", async () => {
-  const given = server();
-  given.refuse = () =>
-    new ApiError(409, {
+const OTHER_WORDS = "Another writer saved these words first.";
+
+function changedMeanwhile(given: Server): void {
+  given.refuse = (ops) => {
+    const stale = ops.some(
+      (op) => op.op === "text" && op.node === R1_ADDRESS && op.revision !== "52"
+    );
+    if (!stale) return undefined;
+    given.page = {
+      ...given.page,
+      nodes: given.page.nodes.map((node) =>
+        node.id === IDS.r1 ? { ...node, revision: "52", text: OTHER_WORDS } : node
+      ),
+    };
+    return new ApiError(409, {
       code: "NODE_CHANGED",
       error: "The node changed.",
       ...({ current_revision: "52", node: R1_ADDRESS } as object),
     });
+  };
+}
+
+function holdAnswers(given: Server): () => void {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  given.answerAfter = promise;
+  return () => act(() => resolve());
+}
+
+const editorOf = (row: HTMLElement) =>
+  within(row).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+
+test("an edit refused as NODE_CHANGED closes its row, which keeps the note and draws the writer's words; opened again the field holds them, left unchanged it sends nothing, and changed words go once at the newer revision", async () => {
+  const given = server();
+  changedMeanwhile(given);
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
-    const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
-    await user.type(field, " Mine.");
+    await user.type(editorOf(row(R1)), " Mine.");
+    const mine = editorOf(row(R1)).value;
     await user.keyboard("{Escape}");
     await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
-    const kept = within(row(R1)).getByRole("textbox", {
-      name: TREE_WORDS.editLabel,
-    }) as HTMLTextAreaElement;
-    expect(kept.value.endsWith(" Mine."), "the refused edit lost the writer's words").toBe(true);
+    await waitFor(() => expect(given.reads).toBeGreaterThan(1));
+    expect(within(row(R1)).queryByRole("textbox"), "the refusal opened the field again").toBeNull();
+    expect(document.activeElement).toBe(row(R1));
+    expect(wordsOf(row(R1)).textContent).toBe(mine);
+
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    expect(editorOf(row(R1)).value).toBe(mine);
+    await user.keyboard("{Escape}");
+    expect(within(row(R1)).queryByRole("textbox")).toBeNull();
+    await act(() => Bun.sleep(50));
+    expect(given.sent, "unchanged words were sent again").toHaveLength(1);
+    expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged);
+    expect(wordsOf(row(R1)).textContent).toBe(mine);
+
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " Twice.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([
+      { node: R1_ADDRESS, op: "text", revision: "52", text: `${mine} Twice.` },
+    ]);
+    await waitFor(() => expect(noteOf(row(R1))).toBe(""));
+    expect(wordsOf(row(R1)).textContent).toBe(`${mine} Twice.`);
+  });
+});
+
+for (const way of ["another saved row it edits", "a new row it opened with Enter"] as const) {
+  test(`a refusal that comes while the writer types in ${way} leaves that field, its words and the focus alone, and the refused words stand in their own row`, async () => {
+    const given = server();
+    changedMeanwhile(given);
+    const answer = holdAnswers(given);
+    await withTree(given, async ({ row, user }) => {
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      await user.type(editorOf(row(R1)), " Mine.");
+      const mine = editorOf(row(R1)).value;
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(given.sent).toHaveLength(1));
+      if (way === "another saved row it edits") {
+        act(() => row(R3).focus());
+        await waitFor(() => expect(row(R3).getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("e");
+      } else {
+        await user.keyboard("{Enter}");
+      }
+      const open = await waitFor(() => {
+        const field = document.activeElement;
+        if (!(field instanceof HTMLTextAreaElement)) throw new Error("no field took the focus");
+        return field;
+      });
+      const before = open.value;
+      await user.keyboard("Half");
+      answer();
+      await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+      await user.keyboard(" and the rest.");
+      expect(document.activeElement, "the refusal took the focus").toBe(open);
+      expect(open.value).toBe(`${before}Half and the rest.`);
+      expect(within(row(R1)).queryByRole("textbox")).toBeNull();
+      expect(wordsOf(row(R1)).textContent).toBe(mine);
+    });
+  });
+}
+
+test("a refusal that comes after the writer left the row and before the next key leaves Enter to open the next row, and the words typed go there", async () => {
+  const given = server();
+  changedMeanwhile(given);
+  const answer = holdAnswers(given);
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " Mine.");
+    const mine = editorOf(row(R1)).value;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    answer();
+    await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+    expect(document.activeElement).toBe(row(R1));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.activeElement?.closest<HTMLElement>("[data-tree-line]");
+      if (found == null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("The next words.");
+    expect(line.querySelector("textarea")?.value).toBe("The next words.");
+    expect(within(row(R1)).queryByRole("textbox")).toBeNull();
+    expect(wordsOf(row(R1)).textContent).toBe(mine);
+    expect(given.sent).toHaveLength(1);
   });
 });
 
