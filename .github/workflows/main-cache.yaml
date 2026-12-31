@@ -501,7 +501,8 @@ jobs:
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          # The plan's decision when this run has one, so every job of the run selects the same tests.
+          LEGION_BUILD_SERVICE: ${{ env.LEGION_RUN_BUILD_SERVICE == 'true' || env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server

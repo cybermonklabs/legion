@@ -1925,8 +1925,8 @@ sh_test rule //pkg/new:moved
         chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
         self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
                          {name: plan['env'][name] for name in ('BASE', 'MERGE')})
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}'}
-                         | chosen, prepare['outputs'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}',
+                          'build-service': "${{ secrets.BUILD_SERVICE != '' }}"} | chosen, prepare['outputs'])
         self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
         base_step, = [step for step in ci['steps'] if step.get('name') == 'Find the comparison base']
         self.assertEqual({'CI_MERGE': '${{ needs.prepare-packages.outputs.merge }}',
@@ -1956,6 +1956,48 @@ sh_test rule //pkg/new:moved
         fetch, = [step for step in ci['steps'] if step.get('name') == 'Fetch the completed package tests']
         self.assertEqual('bazel-bep-part-${{ github.run_attempt }}-*', fetch['with']['pattern'])
         self.assertEqual('${{ runner.temp }}/package-results', fetch['with']['path'])
+
+    def test_every_job_of_a_run_selects_with_the_plans_build_service_switch(self):
+        # The package workers and ci each select the required tests, and ci refuses a worker's
+        # record unless the lists match. The build service's switch changes the list, and a job reads
+        # its secret when it starts, so a secret set or deleted between two jobs of one run used to
+        # fail the run (run 52990317107: the worker started with the secret, ci without it).
+        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
+        select, = [step for step in ci['steps'] if step.get('id') == 'affected']
+        switch = select['env']['LEGION_BUILD_SERVICE']
+        secrets = ('secret', '')
+        for planned, at_worker, at_ci in [(p, w, c) for p in secrets for w in secrets for c in secrets]:
+            with self.subTest(planned=planned, worker=at_worker, ci=at_ci):
+                decided = github_value(prepare['outputs'].get('build-service', "''"),
+                                       {'secrets': {'BUILD_SERVICE': planned}})
+                needs = {'needs': {'prepare-packages': {'outputs': {'build-service': str(decided).lower()}}}}
+                selected = []
+                for job, secret in ((worker, at_worker), (ci, at_ci)):
+                    env = {name: github_value(value, needs) for name, value in job['env'].items()
+                           if name == 'LEGION_RUN_BUILD_SERVICE'}
+                    selected.append(github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}))
+                self.assertEqual([bool(planned)] * 2, selected, switch)
+        for secret in ('secret', ''):
+            # Without a plan (a merge bot push, or Main cache), the job's own secret decides.
+            self.assertIs(bool(secret), github_value(switch, {'env': {}, 'secrets': {'BUILD_SERVICE': secret}}))
+        # The plan runs the pull request's ci-merge.py, so it reads the environment's secret but gets
+        # no OIDC token that names the environment.
+        self.assertEqual({'name': 'build-service', 'deployment': False}, prepare['environment'])
+        self.assertEqual({'contents': 'read'}, prepare['permissions'])
+        for job in (worker, ci):
+            self.assertEqual('${{ needs.prepare-packages.outputs.build-service }}', job['env']['LEGION_RUN_BUILD_SERVICE'])
+        # The plan's decision only selects tests. Signing in to the build service still needs the job's own
+        # secret and OIDC token, so a decision made before the secret was deleted grants nothing.
+        signs_in = []
+        for job in (worker, ci):
+            for step in job['steps']:
+                if 'LEGION_RUN_BUILD_SERVICE' in repr(step):
+                    self.assertEqual('affected', step.get('id'), step.get('name'))
+                if 'BUILD_SERVICE' in step.get('env', {}):
+                    self.assertIn('secrets.BUILD_SERVICE', step['env']['BUILD_SERVICE'])
+                    signs_in.append(step.get('id'))
+        self.assertIn('tailnet', signs_in)
 
     def test_planning_step_reads_the_merge_parent_not_the_proposed_helpers(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
