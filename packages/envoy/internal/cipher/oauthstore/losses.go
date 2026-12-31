@@ -83,13 +83,19 @@ func (s *Store) storeGrant(ctx context.Context, claims oauthwire.Claims, write f
 	return s.Commit(ctx)
 }
 
-// EndTokensSQL ends the active rows of oauth_access_tokens for which where holds. It locks them in
-// the order of their signatures, as each statement does that ends several tokens, so that two that
-// end the same tokens never wait for each other.
+// EndTokensSQL ends the active rows of oauth_access_tokens for which where holds, once it has locked
+// them (LockTokensSQL).
 func EndTokensSQL(where string) string {
-	return `with named as materialized (select signature from oauth_access_tokens
-			where active and ` + where + ` order by signature for no key update)
+	return `with named as materialized (` + LockTokensSQL(where) + `)
 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
+}
+
+// LockTokensSQL locks the active rows of oauth_access_tokens for which where holds in the order of
+// their signatures, as each statement does that ends several tokens, so that two that end the same
+// tokens never wait for each other.
+func LockTokensSQL(where string) string {
+	return `select signature from oauth_access_tokens
+			where active and ` + where + ` order by signature for no key update`
 }
 
 // EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in

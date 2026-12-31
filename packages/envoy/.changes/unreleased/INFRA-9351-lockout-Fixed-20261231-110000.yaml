@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Ending the sign-ins of an account that no longer holds its address (`POST /v1/person-subjects/revoke`)
+  and a loss of access of the same person no longer block each other. Before, if the broker got both at
+  the same moment and the person had more than one sign-in or machine login, each could wait for a token
+  that the other held. The database then ended one of the two after a second, and that request failed.
+time: 2026-12-31T11:00:00Z
+custom:
+  Issue: INFRA-9351
