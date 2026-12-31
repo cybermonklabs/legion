@@ -94,7 +94,7 @@ type Answer =
   | ((signal: AbortSignal | null | undefined) => Response | Promise<Response>)
   | Error;
 
-const RECEIVED_PATH = /^\/api\/v1\/request-keys\/([^/]+)\/received$/;
+const RECEIVED_PATH = /^\/api\/v2\/request-keys\/([^/]+)\/received$/;
 
 interface Asked {
   readonly key: string;
@@ -216,7 +216,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
 
     expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(
-      answers.map(() => "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank")
+      answers.map(() => "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank")
     );
     expect(sent.map((request) => request.body)).toEqual(answers.map(() => JSON.stringify(input)));
     for (const request of sent) expect(request.headers).not.toHaveProperty("Idempotency-Key");
@@ -313,7 +313,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
         status,
       });
       expect(error.message).toStartWith(
-        "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank answered"
+        "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank answered"
       );
     }
   );
@@ -324,7 +324,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted([
       json(posted),
       json(posted),
-      json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
+      json(routeAnswer("PATCH /api/v2/issues/{key}", { key: "DSP-1", status: "testing" })),
       json(
         routeAnswer("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", {
           project: "DSP",
