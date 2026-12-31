@@ -41,7 +41,7 @@ interface Rig {
 const VIEWS = {
   "the issue page's query": issueResultsQuery(KEY),
   "the Dashboard's query": standingResultsQuery(KEY, false),
-  "the Verification tab's query": standingResultsQuery(KEY, true),
+  "the Verification view's query": standingResultsQuery(KEY, true),
   "the opened list of earlier results": checkHistoryQuery(KEY, "c-ci"),
 };
 
