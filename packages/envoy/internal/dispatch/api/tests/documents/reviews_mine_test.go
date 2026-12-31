@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -104,6 +106,75 @@ func TestMyReviewsFilters(t *testing.T) {
 	}
 	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil); response.Code != http.StatusForbidden {
 		t.Fatalf("shared credential: %d %s", response.Code, response.Body)
+	}
+
+	const v2 = "/api/v2/me/reviews"
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice"); response.Header().Get("Link") != apitest.SuccessorLinkOf(v2) {
+		t.Fatalf("the v1 read's Link = %q, want %q", response.Header().Get("Link"), apitest.SuccessorLinkOf(v2))
+	}
+	at := func(when time.Time) string { return url.QueryEscape(when.Format(time.RFC3339Nano)) }
+	second := reviews[2].CreatedAt
+	for _, want := range []struct {
+		query         string
+		rows          []int
+		total         int
+		limit, offset int
+	}{
+		{"", []int{3, 2, 1, 0}, 4, 50, 0},
+		{"?limit=1&offset=1", []int{2}, 4, 1, 1},
+		{"?offset=4", nil, 4, 50, 4},
+		{"?project=TEST&offset=9", nil, 2, 50, 9},
+		{"?from=" + at(second), []int{3, 2}, 2, 50, 0},
+		{"?to=" + at(second), []int{1, 0}, 2, 50, 0},
+		{"?from=" + at(second.Add(time.Nanosecond)), []int{3}, 1, 50, 0},
+		{"?to=" + at(second.Add(time.Nanosecond)), []int{2, 1, 0}, 3, 50, 0},
+		{"?from=" + at(reviews[1].CreatedAt) + "&to=" + at(second), []int{1}, 1, 50, 0},
+		{"?from=" + at(second) + "&to=" + at(second), nil, 0, 50, 0},
+		{"?project=OTHER", []int{3, 2}, 2, 50, 0},
+		{"?project=TEST&project=OTHER", []int{3, 2, 1, 0}, 4, 50, 0},
+		{"?root=" + root.Key, []int{1, 0}, 2, 50, 0},
+		{"?root=" + child.Key, []int{1}, 1, 50, 0},
+		{"?through_token=true", []int{1}, 1, 50, 0},
+		{"?through_token=false", []int{3, 2, 0}, 3, 50, 0},
+		{"?token_name=review-reader", []int{1}, 1, 50, 0},
+		{"?token_name=absent", nil, 0, 50, 0},
+		{"?project=TEST&root=" + root.Key + "&through_token=true&token_name=review-reader&from=" + at(reviews[1].CreatedAt) + "&to=" + at(second), []int{1}, 1, 50, 0},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, v2+want.query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s%s: %d %s", v2, want.query, response.Code, response.Body)
+			continue
+		}
+		page := apitest.DecodeBody[core.PageForTest[model.ArtifactReview]](t, response)
+		var got, ids []string
+		for _, item := range page.Items {
+			got = append(got, item.ID)
+		}
+		for _, index := range want.rows {
+			ids = append(ids, reviews[index].ID)
+		}
+		if page.Items == nil || !slices.Equal(got, ids) || page.Total != want.total || page.Limit != want.limit || page.Offset != want.offset {
+			t.Errorf("GET %s%s = %s; want items %v, total %d, limit %d, offset %d", v2, want.query, response.Body, ids, want.total, want.limit, want.offset)
+		}
+	}
+	for query, code := range map[string]apicode.Code{
+		"?since=" + at(second):                             apicode.QueryKeyUnknown,
+		"?until=" + at(second):                             apicode.QueryKeyUnknown,
+		"?from=" + at(second.Add(1)) + "&to=" + at(second): apicode.InvalidQuery,
+		"?from=bad":          apicode.InvalidQuery,
+		"?through_token=yes": apicode.InvalidQuery,
+		"?limit=201":         apicode.InvalidLimit,
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, v2+query, nil, "alice")
+		if refused, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || refused != code.Name() {
+			t.Errorf("GET %s%s: %d %s, want 400 %s", v2, query, response.Code, response.Body, code.Name())
+		}
+	}
+	was := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil)
+	refused := apitest.SessionRequest(t, handler, http.MethodGet, v2, nil)
+	wasCode, _ := testserver.RefusalOf(t, was)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != wasCode {
+		t.Errorf("shared credential: %d %s, want the v1 read's 403 %s", refused.Code, refused.Body, wasCode)
 	}
 }
 

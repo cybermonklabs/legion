@@ -364,6 +364,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/asks/{id}/rewrites/stream": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
+	"GET /api/v2/me/reviews": {
+		{Name: "a from that is after its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/me/threads": {
 		{Name: "an after outside the dismissed threads", Change: refusalQuery("after", "1"), Code: apicode.InvalidQuery},
 	},

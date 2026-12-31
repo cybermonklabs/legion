@@ -67,7 +67,7 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query str
 	if err != nil {
 		t.Fatalf("%s: read the replaced statement: %v", query, err)
 	}
-	response, err := api.CollectMyReviewsForTest(rows, limit, offset)
+	response, err := api.CollectMyReviewsForTest(rows, model.Viewer{All: true}, limit, offset)
 	if err != nil {
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}

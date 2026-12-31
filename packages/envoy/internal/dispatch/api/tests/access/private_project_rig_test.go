@@ -1216,3 +1216,80 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 		}
 	}
 }
+
+type ownReviews struct{ seen, byParent, hidden string }
+
+func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
+	t.Helper()
+	filed := func(project string) model.Issue {
+		return apitest.CreatedIssue(t, "file an issue of "+project+" under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "Reviewed by " + login, "spec": "# Reviewed\n", "parent": f.Hidden.Issue, "assignee": login, "force": true,
+		}))
+	}
+	seen, hidden := filed(apitest.SightSeen), filed(apitest.SightHidden)
+	reviews := ownReviews{
+		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
+		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
+	}
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
+		values ($1, 1, 'approved', 'parent_owner', '{"kind":"session","id":"ses-parent-architect"}', $2) returning id::text`,
+		seen.PrimaryArtifactID, f.Hidden.Issue).Scan(&reviews.byParent); err != nil {
+		t.Fatalf("store the approval of HIDDEN's architect: %v", err)
+	}
+	f.WalkMarkers = append(f.WalkMarkers, reviews.hidden)
+	return reviews
+}
+
+func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	reviews := map[string]ownReviews{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			reviews[login] = seedOwnReviews(t, f, login)
+		}
+	})
+	read := func(login, query string) (core.PageForTest[core.MyReviewRead], string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.ID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: reviews %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
+	require(apitest.SightOutsider, "", 2, outsider.byParent, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=2", 2)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightControl, "", 3, control.byParent, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=3", 3)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 3, control.byParent, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for login, above := range map[string]string{apitest.SightOutsider: "", apitest.SightControl: f.Hidden.Issue} {
+		listed, body := read(login, "?project="+apitest.SightSeen)
+		if len(listed.Items) != 2 {
+			t.Fatalf("SEEN's reviews as %s: %s, want 2", login, body)
+		}
+		var parent string
+		if named := listed.Items[0].ParentIssueKey; named != nil {
+			parent = *named
+		}
+		if parent != above || listed.Items[0].Root != above || listed.Items[1].Root != above {
+			t.Errorf("SEEN's reviews as %s: %s, want the parent and the root %q", login, body, above)
+		}
+	}
+}
