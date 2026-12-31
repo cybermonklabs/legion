@@ -89,13 +89,13 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 }
 
 func (l *Layout) finish(spanCells int, r *renderer, blankEmptyCode bool) {
-	l.incremental = l.incremental && l.canSpliceOpening() && !blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
+	l.incremental = l.incremental && canSpliceOpening(l.flags) && !blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	l.footnotes = r.footnoteLabels
 	l.compactStructure()
 }
 
-func (l *Layout) canSpliceOpening() bool {
-	return len(l.flags) >= 2 && (l.flags[0]&blockHorizontalRule == 0 || l.flags[1]&blockHorizontalRule != 0)
+func canSpliceOpening(flags []blockFlags) bool {
+	return len(flags) >= 2 && (flags[0]&blockHorizontalRule == 0 || flags[1]&blockHorizontalRule != 0)
 }
 
 func markerClass(block *Node) blockFlags {

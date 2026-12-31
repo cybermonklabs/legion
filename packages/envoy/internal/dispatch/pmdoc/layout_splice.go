@@ -133,7 +133,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		}
 	}
 	s.r.b.WriteByte('\n')
-	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 || !next.canSpliceOpening() {
+	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
 		return nil, nil
 	}
 	answered := s.r.blockOffsets
@@ -156,6 +156,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 
 func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spliceChange, bool) {
 	change := spliceChange{labelsKept: true}
+	var opening [2]blockFlags
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -166,6 +167,9 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 					return spliceChange{}, false
 				}
 			}
+			if index < len(opening) {
+				copy(opening[index:], l.flags[old:old+run.Blocks])
+			}
 			old, index = old+run.Blocks, index+run.Blocks
 		case BlockChanged, BlockInserted:
 			for range run.Blocks {
@@ -174,6 +178,9 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 					return spliceChange{}, false
 				}
 				written := asWritten(node)
+				if index < len(opening) && written.Type == "hr" {
+					opening[index] = blockHorizontalRule
+				}
 				labels := FootnoteDefinitionLabels(written)
 				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
 				change.labelsKept = change.labelsKept && len(labels) == 0
@@ -187,6 +194,9 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 			change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 			old += run.Blocks
 		}
+	}
+	if !canSpliceOpening(opening[:min(index, len(opening))]) {
+		return spliceChange{}, false
 	}
 	if !change.labelsKept {
 		change.labels = l.spliceLabels(runs, change.touched)

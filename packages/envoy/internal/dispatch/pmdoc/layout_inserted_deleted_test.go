@@ -268,8 +268,15 @@ func TestSpliceKeepsTwoHorizontalRulesWhenTheOpeningParagraphMoves(t *testing.T)
 	check(newBlockChanger(doc, "deleted", "drop the paragraph").remove().done(), "***\n\n---\n\nAfter é.\n")
 	check(newBlockChanger(doc, "inserted", "restore the paragraph").insert(lead).done(), "Lead.\n\n---\n\n---\n\nAfter é.\n")
 	check(newBlockChanger(doc, "deleted", "drop the paragraph again").remove().done(), "***\n\n---\n\nAfter é.\n")
+	replacement := &Node{Type: "hr", Attrs: Attrs{BlockID: Some("replacement-rule")}}
+	check(newBlockChanger(doc, "changed", "replace the first rule").replace(replacement).done(), "***\n\n---\n\nAfter é.\n")
 
 	dropSecondRule := newBlockChanger(doc, "deleted", "drop the second rule").keep(1).remove().done()
+	if _, ok := layout.readChange(dropSecondRule.runs, func(at int) (*Node, error) {
+		return dropSecondRule.next.Children[at], nil
+	}); ok {
+		t.Fatal("Splice prepared an edit that leaves a single opening rule")
+	}
 	if assertSpliceIsWhole(t, dropSecondRule.name, markdown, offsets, layout, dropSecondRule.next, dropSecondRule.runs) {
 		t.Fatal("Splice accepted a single opening rule")
 	}
