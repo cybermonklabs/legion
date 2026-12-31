@@ -650,6 +650,134 @@ func TestACIFailureFollowsAReplacementAttemptRecordedWhileSending(t *testing.T) 
 	testCIFailureWhileSending(t, "attempt")
 }
 
+func TestAReplacementAfterThePostSendReadLearnsOfTheCheckInItsBrief(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	old := checkFailureSession(t, sessions, "ci-before-finish-"+r.project, issue, "tester")
+	next := sessions.startController("ci-after-read-"+r.project, true)
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	initial := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	attempt := initial.Attempts[0]
+	oldLaunch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, old.session)
+	oldLaunch.Session = old.session
+	current := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	const nextAttempt = "00000000-0000-4000-8000-000000000093"
+	current.Attempts[0].ID, current.Attempts[0].Launches = nextAttempt, nil
+	for i := range current.Tasks {
+		if current.Tasks[i].Attempt == attempt.ID {
+			current.Tasks[i].Attempt = nextAttempt
+		}
+	}
+	var replaced atomic.Bool
+	setHead := serveCIFailureReceiptSnapshot(r, issue, initial, func(snapshot *dispatch.WorkflowSnapshot) {
+		if replaced.Load() {
+			snapshot.Tasks, snapshot.Attempts = current.Tasks, current.Attempts
+		}
+	})
+
+	atFinish, continueFinish := make(chan struct{}), make(chan struct{})
+	var pause sync.Once
+	releaseFinish := sync.OnceFunc(func() { close(continueFinish) })
+	defer releaseFinish()
+	r.boot(func(o *overrides) {
+		o.failOutboxFinish = func(row record.OutboxRow) error {
+			if row.Issue != issue || row.Kind != record.OutboxKindRoleMessage {
+				return nil
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return err
+			}
+			if check := payload.(record.RoleMessage).CheckFailure; check != nil && check.Attempt == attempt.ID {
+				pause.Do(func() {
+					close(atFinish)
+					<-continueFinish
+				})
+			}
+			return nil
+		}
+	})
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	select {
+	case <-atFinish:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the notice did not reach outbox settlement:\n%s", r.logs.String())
+	}
+	requireCIFailureReceiptCount(t, r, sessions, old, 1)
+	t.Logf("the original attempt received %d notices before settlement", old.framesOf(ciFailureSummary(reloadFailureHead)))
+
+	id := oldLaunch.TaskLaunch
+	id.Attempt = nextAttempt
+	launch, err := r.st.ReserveTaskLaunch(ctx, id, oldLaunch.TeamRun, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.RecordTaskSession(ctx, launch, next.session); err != nil {
+		t.Fatal(err)
+	}
+	releaseCIFailureClaim(t, sessions, old)
+	registerCheckFailureSession(t, sessions.listener, next, string(role))
+	replaced.Store(true)
+	err = store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		held, err := store.TaskLaunchStillCurrent(ctx, tx, oldLaunch)
+		if err == nil && !held {
+			return errors.New("the original launch no longer looks current to settlement")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseFinish()
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+
+	confirmation := report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+		Workspace: "issue", PlaceKey: issue, Repository: liveRepo, PullRequest: reloadFailurePull, Revision: reloadFailureHead,
+	}}
+	want := fmt.Sprintf("The CI job for check \"build\" failed for %s#%d at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-build",
+		liveRepo, reloadFailurePull, reloadFailureHead, issue)
+	for _, tc := range []struct {
+		name string
+		edit func(*dispatch.WorkflowSnapshot, *dispatch.WorkflowAttempt)
+		want int
+	}{
+		{name: "current failure", want: 1},
+		{name: "check passed", edit: func(view *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowAttempt) {
+			check := &view.Checks[0].Checks[0]
+			check.State, check.Reason, check.CI = "yes", "pass", "success"
+		}},
+		{name: "pull head moved", edit: func(view *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowAttempt) {
+			view.PullRequests[0].Head = reloadFailureOtherHead
+		}},
+		{name: "merger", edit: func(_ *dispatch.WorkflowSnapshot, attempt *dispatch.WorkflowAttempt) {
+			attempt.Definition.Role = "merger"
+		}},
+		{name: "retro", edit: func(_ *dispatch.WorkflowSnapshot, attempt *dispatch.WorkflowAttempt) {
+			attempt.Definition.Role = "retro"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view, worker := current, current.Attempts[0]
+			view.PullRequests, view.Checks = slices.Clone(view.PullRequests), slices.Clone(view.Checks)
+			view.Checks[0].Checks = slices.Clone(view.Checks[0].Checks)
+			if tc.edit != nil {
+				tc.edit(&view, &worker)
+			}
+			brief, err := renderTaskLaunchBrief(view, worker, launch, confirmation, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Count(brief, "The CI job for check ")
+			t.Logf("the replacement brief contains %d CI failure notices", lines)
+			if lines != tc.want || strings.Count(brief, want) != tc.want {
+				t.Errorf("the replacement brief has %d CI failure notices, want %d with the exact evidence:\n%s", lines, tc.want, brief)
+			}
+		})
+	}
+}
+
 func testCIFailureWhileSending(t *testing.T, change string) {
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
