@@ -49,8 +49,10 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // newProjectionRun, which skips the test where there is no database.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
+	t.Cleanup(func() { writeProjectionParserTrace(t) })
 	ctx := context.Background()
 	t.Run("no migration writes a projected table", func(t *testing.T) {
+		setProjectionTracePhase("migrations")
 		requireNoMigrationWritesAProjection(t)
 	})
 	run := newProjectionRun(t)
@@ -82,6 +84,7 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 		requireProjectionKindControls(t, ctx, run)
 	})
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
+		setProjectionTracePhase("routines")
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
 	})
 	t.Run("the deferred counters mark the comment and its replies only at commit", func(t *testing.T) {
