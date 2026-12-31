@@ -103,14 +103,6 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 
 const diagnosisCleanupTimeout = 1 * time.Second
 
-const (
-	lockNotAvailable     = pgerrcode.LockNotAvailable
-	deadlockDetected     = pgerrcode.DeadlockDetected
-	serializationFailure = pgerrcode.SerializationFailure
-)
-
-const queryCanceled = pgerrcode.QueryCanceled
-
 // Locking.GiveWayTo and Locking.GiveWayKey name the sessions the lock watch cancels: a session of
 // the current database whose application_name is GiveWayTo and that holds GiveWayKey, a
 // session-level advisory key taken with pg_advisory_lock(bigint), granted in that database.
@@ -387,22 +379,22 @@ func lockTimedOut(err error) bool {
 
 func isLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable
 }
 
 func lostDeadlock(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected
 }
 
 func lostSerialization(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.SerializationFailure
 }
 
 func refusedAtOnce(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
 }
 
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -829,7 +821,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 
 func mayBeTheCutsCancel(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
 }
 
 func DiagnoseLockTimeout(ctx context.Context, err error) {

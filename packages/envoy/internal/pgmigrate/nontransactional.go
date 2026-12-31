@@ -404,11 +404,9 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 	return cmp.Or(m.StatementTimeout, override, IndexBuildStatementTimeout)
 }
 
-const uniqueViolation = pgerrcode.UniqueViolation
-
 func uniqueBuildError(err error, index indexStatement) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
 		return err
 	}
 	detail := pgErr.Detail
