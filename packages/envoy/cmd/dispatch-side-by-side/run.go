@@ -198,6 +198,7 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 		r.moved = map[string]string{}
 	}
 	now := time.Now()
+	request.Replay = slices.Clone(request.Replay)
 	for _, read := range request.Clock {
 		if _, known := r.moved[read.Text]; !known {
 			r.moved[read.Text] = now.Add(read.Offset).UTC().Format(read.Layout)
@@ -205,6 +206,11 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 		to := r.moved[read.Text]
 		request.Target = strings.NewReplacer(read.Text, to, url.QueryEscape(read.Text), url.QueryEscape(to)).Replace(request.Target)
 		request.Body = bytes.ReplaceAll(request.Body, []byte(read.Text), []byte(to))
+		for k := range request.Replay {
+			row := &request.Replay[k]
+			row.Old = bytes.ReplaceAll(row.Old, []byte(read.Text), []byte(to))
+			row.New = bytes.ReplaceAll(row.New, []byte(read.Text), []byte(to))
+		}
 	}
 	return request
 }
