@@ -53,6 +53,7 @@ func UnderOneSchema[T any](ctx context.Context, work func(Schema) (T, error)) (T
 	for {
 		schema := ServedSchema()
 		made, err := work(schema)
+		afterSchemaRun()
 		if ServedSchema() == schema {
 			return made, schema, err
 		}

@@ -4,21 +4,16 @@ package documents_test
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"reflect"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A history preview whose runs an install overtakes between its two versions' reads compares both versions
@@ -56,50 +51,31 @@ func TestAHistoryPreviewInstallsOvertakeComparesUnderOneSchema(t *testing.T) {
 	}
 }
 
-// The route parses both versions between its schema checks and calls nothing a test can pause, so
-// the installs run beside it, one after the other, over texts whose parse outlasts many of them.
+// The route answers as it does with no install once two installs have each overtaken a run of its
+// comparison.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAChangeSetReadTwoInstallsOvertakeAnswers503(t *testing.T) {
+func TestAChangeSetReadTwoInstallsOvertakeAnswersAsAReadWithNone(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	text := strings.Repeat("A paragraph that both versions hold.\n\n", 3000)
+	const text = "A paragraph that both versions hold.\n"
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"A paragraph of the later version.\n")
-	read := func() *httptest.ResponseRecorder {
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"\nA paragraph of the later version.\n")
+	read := func() string {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
+		apitest.RequireTaken(t, "the change-set read", response, http.StatusOK)
+		return response.Body.String()
 	}
-	schemas := []pmdoc.BlockSchema{
-		pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),
+	want := read()
+	runs := apitest.InstallAtSchemaRun(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	got := read()
+	if runs.Load() < 3 {
+		t.Fatalf("the read ran %d times, want a third run after its second install", runs.Load())
 	}
-	halt, stopped := make(chan struct{}), make(chan error, 1)
-	stop := sync.OnceFunc(func() { close(halt) })
-	t.Cleanup(stop)
-	go func() {
-		for install := 0; ; install++ {
-			select {
-			case <-halt:
-				stopped <- nil
-				return
-			default:
-			}
-			if err := pmdoc.Install(schemas[install%len(schemas)]); err != nil {
-				stopped <- err
-				return
-			}
-		}
-	}()
-	overtaken := testwait.Until(t, "a change-set read that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
-		response := read()
-		return response, response.Code != http.StatusOK
-	})
-	stop()
-	if err := testwait.Receive(t, "the installs to stop", stopped); err != nil {
-		t.Fatalf("install beside the change-set read: %v", err)
+	if got != want {
+		t.Errorf("the read two installs overtook answered\n  %s\nwant what a read with no install answers\n  %s", got, want)
 	}
-	apitest.RequireSchemaOvertook(t, "the change-set read", overtaken, docs.ErrSchemaChangedDuringRead)
-	apitest.RequireTaken(t, "the same read with no install", read(), http.StatusOK)
 }

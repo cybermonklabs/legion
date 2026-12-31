@@ -23,6 +23,11 @@ func InstallAtDocumentCheck(t *testing.T, service *docs.Service, schemas ...pmdo
 	return installAtChecks(t, service.OnWriteSchemaCheckForTest, "the check of a document step", schemas)
 }
 
+func InstallAtSchemaRun(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
+	t.Helper()
+	return installAtChecks(t, pmdoc.OnSchemaRunForTest, "a run under one schema", schemas)
+}
+
 func installAtChecks(t *testing.T, onCheck func(func()), at string, schemas []pmdoc.BlockSchema) *atomic.Int32 {
 	t.Helper()
 	checks := new(atomic.Int32)

@@ -206,3 +206,22 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 	}
 	return UseManifestForTest(encoded)
 }
+
+var onSchemaRun atomic.Pointer[func()]
+
+func afterSchemaRun() {
+	if ran := onSchemaRun.Load(); ran != nil {
+		(*ran)()
+	}
+}
+
+// OnSchemaRunForTest calls ran after each run of UnderOneSchema's work, before the schema that run
+// began under is compared with the served one; nil calls nothing. A schema that ran installs
+// overtakes that run.
+func OnSchemaRunForTest(ran func()) {
+	if ran == nil {
+		onSchemaRun.Store(nil)
+		return
+	}
+	onSchemaRun.Store(&ran)
+}
