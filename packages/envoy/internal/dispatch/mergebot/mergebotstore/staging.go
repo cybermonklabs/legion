@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,16 @@ func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]m
 func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+}
+
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[[]memberRow])
+	return membersOf(slices.Concat(members...)), err
 }
 
 func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
