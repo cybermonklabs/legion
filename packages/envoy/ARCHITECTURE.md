@@ -433,6 +433,23 @@ The four share one module, which pins their dependency versions, and one image; 
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
+- A process's open documents are held to a quarter of its memory limit, or to 1 GiB where it has none (`internal/dispatch/docs/roomlimit.go`), because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
+  A document that does not fit closes others that nothing uses to make room.
+  If it still does not fit, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
+  A document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
+  The price is 512 KiB and 96 bytes for each stored byte, which covers the densest document that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads: many writers typed it and half of it is deleted.
+  A document is also charged 40 bytes for each client id that it refuses: the writers of a history that a rebuild replaced, and those of whom the page check refused a parked part.
+  Those ids live as long as the open document and the room's instance only points weakly at them (`roomClients`): an idle database connection keeps the context of its last query, and through it the instance of a closed document.
+  A page writes only under the document's text (`prosemirror`) and its marks (`marks`): a room applies nothing of a page's update that writes under another root, and answers it as not applied (`installPageUpdateCheck`).
+  The part of an update that waits for a missing edit shows its root only once that edit arrives, and is refused then.
+  A fold shortens the stored rows and leaves the open document as it is, with its items apart, so it lowers the charge no further than to 512 KiB plus 512 bytes for each item.
+  Deleted text needs no price of its own: what a cut leaves of a text holds at most twice its own length (`ContentString.Splice` in the ygo fork).
+  A process's first document also sets up what the process holds once, less than 1 MiB, and no document is charged for that.
+  An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
+  When one of those uses ends, the process checks the limit again and closes documents that nothing uses.
+  Within the limit, a document that nothing uses stays open until its idle minute ends, or, where a save opened it, until that save ends.
+  A document larger than the limit keeps its full price beside its capped charge, so the cap cannot hide that it must close once unused.
+
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
   `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
@@ -615,7 +632,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A caller never waits for the room's catch-up lock and for a rooms connection at once: where it finds the room busy, it gives its connection back before it waits.
   So the callers that wait for one busy room leave the rooms connections to other documents, and a settlement, which waits for that lock with its transaction open, never waits for another read to reach a connection.
   Those callers take turns, and a settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
-  The queue of that work holds at most 1,024 rooms and issues, or the room cap plus 24 when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
+  The queue of that work holds at most 1,024 rooms and issues, or 24 more than the documents that the limit on their memory can keep open when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
   A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
   Neither a message nor a reread writes the document's editor.

@@ -943,9 +943,9 @@ func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	}
 }
 
-func requireDocumentCap(t *testing.T, documents *docs.Service, capOf func(rooms, connections int) int, name, value string, want int) {
+func requireDocumentCap(t *testing.T, documents *docs.Service, name, value string, want int) {
 	t.Helper()
-	if got := capOf(documents.RoomCapsForTest()); got != want {
+	if got := documents.ConnectionCapForTest(); got != want {
 		t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
 	}
 }
