@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -49,17 +50,15 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals      context.Context
-	stopSignals  context.CancelFunc
-	lines        eventline.StopWindow
-	grace        time.Duration
-	marks        []eventline.Option
-	holdLines    bool
-	serveFailure bool
-	holdStop     bool
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cancelWork   context.CancelCauseFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	lines       eventline.StopWindow
+	grace       time.Duration
+	marks       []eventline.Option
+	holds       testHolds
+	ctx         context.Context
+	cancel      context.CancelFunc
+	cancelWork  context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -90,6 +89,8 @@ type startupState struct {
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
+	intakeLimits              delivery.IntakeLimits
+	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string
@@ -176,7 +177,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
-	fileText                                          api.FileTextWakes
+	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
