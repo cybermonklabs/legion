@@ -85,6 +85,9 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 
 	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "yes", ""
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	if republished := issueCheckSerial(t, f); republished <= failSerial {
+		t.Fatalf("the pass's states were republished at serial %d, want one after the failure's serial %d", republished, failSerial)
+	}
 	requireTesterDecision(t, f, first.ID, "fail", failSerial)
 	requireOneReturn("republishing the pass's states")
 
@@ -109,7 +112,8 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	requireTesterDecision(t, f, second.ID, "fail", issueCheckSerial(t, f))
 	requireTesterDecision(t, f, first.ID, "fail", failSerial)
-	if view := f.Workflow(t); apitest.TaskSlotIn(t, view, "work").Attempt == returned || apitest.TaskSlotIn(t, view, "next").Ready {
+	if view := f.Workflow(t); apitest.TaskSlotIn(t, view, "next").Ready ||
+		apitest.TaskAttemptIn(t, view, apitest.TaskSlotIn(t, view, "work").Attempt).Previous != returned {
 		t.Fatalf("the new attempt's failure did not return %s: %+v", returned, view)
 	}
 }
@@ -158,6 +162,11 @@ func TestCurrentTesterWithoutATestedRevisionTellsTheArchitectOnce(t *testing.T) 
 		if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, first.ID) {
 			t.Fatalf("%s left owner notices %+v, want one to %s naming receipt %s", label, notices, owner.Token, first.ID)
 		}
+		var keyed int
+		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from delivery_intents where dedupe_id = $1`,
+			"task-tester-wait:"+first.ID).Scan(&keyed); err != nil || keyed != 1 {
+			t.Fatalf("%s left %d notice intents keyed to receipt %s, want one: %v", label, keyed, first.ID, err)
+		}
 	}
 	requireInTesting("the report")
 	for _, replayKey := range []string{key, uuid.NewString()} {
@@ -166,8 +175,12 @@ func TestCurrentTesterWithoutATestedRevisionTellsTheArchitectOnce(t *testing.T) 
 		}
 		requireInTesting("a replay of the report")
 	}
+	before := issueCheckSerial(t, f)
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
 		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+	if after := issueCheckSerial(t, f); after <= before {
+		t.Fatalf("the failure was published at serial %d, want one after %d", after, before)
+	}
 	requireInTesting("a failure at a head the report did not name")
 }
 
