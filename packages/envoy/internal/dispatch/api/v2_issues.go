@@ -31,7 +31,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	artifacts := apiissues.IssueArtifactsUnread
-	if readsArtifacts || wants("approval_gate") {
+	if readsArtifacts {
 		artifacts = apiissues.IssueArtifactsWithHeads
 	}
 	parts, err := (&apiissues.Server{Server: s.Server}).ReadIssueParts(r.Context(), s.RequestReader(r), key, apiissues.IssueReadParts{
@@ -113,7 +113,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	if wants("approval_gate") {
-		gate := parts.VisibleApprovalGate(r.Context())
+		gate := parts.ApprovalGate()
 		core.RegisterApprovalGateTrees(reader, gate)
 		answer.ApprovalGate = &gate
 	}

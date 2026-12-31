@@ -47,8 +47,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its design gate waits for, as {step, artifact_id, approval}: a line for each step its project gates, in the " +
 			"project's order, or one line for its primary document, with no step, where the project gates none or the " +
 			"issue is a child in its project, with artifact_id and approval null where that document does not exist, and " +
-			"approval the one its row in artifacts carries; conversation_nodes, whether its conversation tree (GET " +
-			"/api/v2/issues/{key}/tree?view=conversation) holds a requirement or a check in any state, a gone one too: " +
+			"approval in the shape a row of artifacts carries; conversation_nodes, whether its conversation tree (GET " +
+			"/api/v2/issues/{key}/tree?view=conversation) holds a requirement or a check in any state, except one that its own writer withdrew: " +
 			"posts and asks do not count, and a node the caller cannot see is not counted; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +

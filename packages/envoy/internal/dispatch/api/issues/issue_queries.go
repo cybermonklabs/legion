@@ -916,7 +916,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 		Issue: parts.Issue, Blocks: parts.Blocks, PlanNeeds: parts.PlanNeeds, PlanNeededBy: parts.PlanNeededBy,
 		Progress: parts.Progress, PullRequest: parts.PullRequest,
 		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
-		ApprovalGate: parts.VisibleApprovalGate(ctx),
+		ApprovalGate: parts.ApprovalGate(),
 	}
 	if requested.ReferencedByCount {
 		read.ReferencedByCount = &parts.ReferencedByCount
@@ -936,6 +936,9 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string, parts IssueReadParts) (IssueRead, error) {
+	if parts.ApprovalGate && parts.Artifacts == IssueArtifactsUnread {
+		parts.Artifacts = IssueArtifactsWithHeads
+	}
 	read := IssueRead{asks: &asks.Answer{}}
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
