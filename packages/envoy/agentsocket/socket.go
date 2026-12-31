@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/agentsession"
 )
 
 // Options selects the socket, harness policy, the maximum time for one call and the User-Agent of
@@ -23,12 +25,14 @@ type Options struct {
 	UserAgent string
 }
 
-// Client binds one command or tool server to the first valid owner it observes. A call whose
-// connection fails before any byte of its write went out dials the socket again every 50 ms until
-// Options.Timeout ends, and then fails not_connected with nothing written. A write whose bytes went
-// out and whose answer was lost is never sent again: it fails OUTCOME_UNKNOWN. A call whose own
-// context ends first stops at once and fails CANCELLED: applied no, or unknown when its write's
-// bytes went out; Unwrap gives the context's error.
+// Client binds one command or tool server to the first valid owner it observes. A GET /session
+// answer whose session is not a UUID binds nothing, and the call fails with an error that wraps
+// agentsession.ErrInvalidSocketSession and is no *Error. A call whose connection fails before any
+// byte of its write went out dials the socket again every 50 ms until Options.Timeout ends, and
+// then fails not_connected with nothing written. A write whose bytes went out and whose answer was
+// lost is never sent again: it fails OUTCOME_UNKNOWN. A call whose own context ends first stops at
+// once and fails CANCELLED: applied no, or unknown when its write's bytes went out; Unwrap gives
+// the context's error.
 type Client struct {
 	options Options
 	shared  *binding
@@ -201,8 +205,8 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 	if err := exchange(tracked, reader, http.MethodGet, "/session", nil, &session); err != nil {
 		return Session{}, err
 	}
-	if session.Session == "" || strings.ContainsAny(session.Session, " \t\r\n\x00") {
-		return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "the socket did not return a valid session"}
+	if _, ok := agentsession.SessionID(session.Session); !ok {
+		return Session{}, fmt.Errorf("%w: %q is not a session id", agentsession.ErrInvalidSocketSession, session.Session)
 	}
 	if c.shared.owner != "" && c.shared.owner != session.Session {
 		c.shared.changed = true
