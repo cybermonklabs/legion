@@ -485,6 +485,26 @@ func TestListActorsReadsEveryPage(t *testing.T) {
 	}
 }
 
+// The token exchange of the egress tests. Each field holds a value that no other field holds, so a
+// value that the client writes to or reads from the wrong protobuf field shows.
+const (
+	jwtAudience  = "https://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"
+	tokenURL     = "https://sts.googleapis.com/v1/token"
+	stsResource  = "https://storage.googleapis.com/"
+	stsAudience  = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"
+	stsScope     = "https://www.googleapis.com/auth/cloud-platform"
+	stsTokenType = "urn:ietf:params:oauth:token-type:access_token"
+	stsOptions   = `{"userProject":"legion-infra"}`
+)
+
+func exchangeRule() Rule {
+	return Rule{Kind: RuleHTTPS, Hostnames: []string{"storage.googleapis.com"}, Ports: []int32{443}, Headers: []CredentialHeader{{
+		Header: "Authorization", Prefix: "Bearer ", ActorJWTAudiences: []string{jwtAudience}, ActorJWTSeconds: 900,
+		TokenExchange: &TokenExchange{URL: tokenURL, Resources: []string{stsResource}, Audiences: []string{stsAudience}, Scopes: []string{stsScope},
+			RequestedTokenType: stsTokenType, Parameters: []FormEntry{{Key: "options", Value: stsOptions}}},
+	}}}
+}
+
 func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 	t.Parallel()
 	c := fake(t).c
@@ -500,18 +520,7 @@ func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 			Header: "X-Legion-Actor-Token", Prefix: "Bearer ", ActorJWTAudiences: []string{"https://stream.legion.internal"}, ActorJWTSeconds: 600,
 		}}},
 		{Kind: RuleHTTP, Hostnames: []string{"plain.legion.internal"}, Ports: []int32{8080}},
-		{Kind: RuleHTTPS, Hostnames: []string{"storage.googleapis.com"}, Ports: []int32{443}, Headers: []CredentialHeader{{
-			Header: "Authorization", Prefix: "Bearer ", ActorJWTSeconds: 900,
-			ActorJWTAudiences: []string{"https://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"},
-			TokenExchange: &TokenExchange{
-				URL:                "https://sts.googleapis.com/v1/token",
-				Resources:          []string{"https://storage.googleapis.com/"},
-				Audiences:          []string{"//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"},
-				Scopes:             []string{"https://www.googleapis.com/auth/cloud-platform"},
-				RequestedTokenType: "urn:ietf:params:oauth:token-type:access_token",
-				Parameters:         []FormEntry{{Key: "options", Value: `{"userProject":"legion-infra"}`}},
-			},
-		}}},
+		exchangeRule(),
 	}
 	second := []Rule{{Kind: RuleTLSPassthrough, Hostnames: []string{"stream.legion.internal"}, Ports: []int32{443, 8443}}}
 	noPorts := []Rule{
@@ -529,6 +538,90 @@ func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 		if !ok || !reflect.DeepEqual(got, step.want) {
 			t.Fatalf("put %+v, read back %v (%+v), want %+v", step.put, ok, got, step.want)
 		}
+	}
+}
+
+func TestPutEgressPolicyWritesEachTokenExchangeFieldToItsProtobufField(t *testing.T) {
+	t.Parallel()
+	r := fake(t)
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-15-abcdefgh").Ref
+	must(t, r.c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}))
+	p, err := r.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: &ateapi.ObjectRef{Atespace: space, Name: ref.Name}, Name: "default"})
+	must(t, err)
+	if len(p.GetRules()) != 1 || len(p.GetRules()[0].GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
+		t.Fatalf("the stored policy is %v, want one HTTPS rule with one header", p)
+	}
+	h := p.GetRules()[0].GetHttps().GetEffects().GetReplaceHeaders()[0]
+	x := h.GetTokenExchange()
+	for _, f := range []struct {
+		field     string
+		got, want []string
+	}{
+		{"header", []string{h.GetHeader()}, []string{"Authorization"}},
+		{"prefix", []string{h.GetPrefix()}, []string{"Bearer "}},
+		{"token_exchange.token_url", []string{x.GetTokenUrl()}, []string{tokenURL}},
+		{"token_exchange.subject_actor_jwt.audiences", x.GetSubjectActorJwt().GetAudiences(), []string{jwtAudience}},
+		{"token_exchange.resources", x.GetResources(), []string{stsResource}},
+		{"token_exchange.audiences", x.GetAudiences(), []string{stsAudience}},
+		{"token_exchange.scopes", x.GetScopes(), []string{stsScope}},
+		{"token_exchange.requested_token_type", []string{x.GetRequestedTokenType()}, []string{stsTokenType}},
+	} {
+		if !slices.Equal(f.got, f.want) {
+			t.Errorf("the stored header's %s is %q, want %q", f.field, f.got, f.want)
+		}
+	}
+	if got := x.GetSubjectActorJwt().GetExpirationSeconds(); got != 900 {
+		t.Errorf("the stored header's token_exchange.subject_actor_jwt.expiration_seconds is %d, want 900", got)
+	}
+	if got := x.GetAdditionalParameters(); len(got) != 1 || got[0].GetKey() != "options" || got[0].GetValue() != stsOptions {
+		t.Errorf("the stored header's token_exchange.additional_parameters are %v, want options=%s", got, stsOptions)
+	}
+	if h.GetActorJwt() != nil || h.GetCredentialUri() != "" {
+		t.Errorf("the stored header also has actor_jwt %v or credential_uri %q, want neither", h.GetActorJwt(), h.GetCredentialUri())
+	}
+}
+
+func TestEgressPolicyReadsEachTokenExchangeFieldFromItsProtobufField(t *testing.T) {
+	t.Parallel()
+	r := fake(t)
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-16-abcdefgh").Ref
+	_, err := r.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
+		Actor: &ateapi.ObjectRef{Atespace: space, Name: ref.Name},
+		EgressPolicy: &ateapi.EgressPolicy{
+			Metadata: &ateapi.ResourceMetadata{Atespace: space, Name: "default"},
+			Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+				Hostnames: []string{"storage.googleapis.com"},
+				Ports:     &ateapi.Ports{Numbers: []int32{443}},
+				Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+					Header: "Authorization",
+					Prefix: "Bearer ",
+					TokenExchange: &ateapi.TokenExchangeSource{
+						TokenUrl:             tokenURL,
+						SubjectActorJwt:      &ateapi.ActorJwtSource{Audiences: []string{jwtAudience}, ExpirationSeconds: 900},
+						Resources:            []string{stsResource},
+						Audiences:            []string{stsAudience},
+						Scopes:               []string{stsScope},
+						RequestedTokenType:   stsTokenType,
+						AdditionalParameters: []*ateapi.FormEntry{{Key: "options", Value: stsOptions}},
+					},
+				}}},
+			}}},
+		},
+	})
+	must(t, err)
+	got, ok, err := r.c.EgressPolicy(ctx, ref)
+	must(t, err)
+	want := exchangeRule()
+	if !ok || len(got) != 1 || len(got[0].Headers) != 1 || got[0].Headers[0].TokenExchange == nil {
+		t.Fatalf("read %v (%+v) from the protobuf fixture, want one HTTPS rule with one token exchange header", ok, got)
+	}
+	if x, wx := *got[0].Headers[0].TokenExchange, *want.Headers[0].TokenExchange; !reflect.DeepEqual(x, wx) {
+		t.Errorf("the token exchange read from the protobuf fixture is %+v, want %+v", x, wx)
+	}
+	if !reflect.DeepEqual(got, []Rule{want}) {
+		t.Errorf("read %+v from the protobuf fixture, want %+v", got, []Rule{want})
 	}
 }
 
