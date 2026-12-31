@@ -265,8 +265,8 @@ func sessionJWTPayload(raw string) []byte {
 
 func (c *lockedSessionCache) refusedOnDisk(token string) bool {
 	var marked [sha256.Size * 2]byte
-	n, err := c.lock.ReadAt(marked[:], 0)
-	if err == io.EOF && n == 0 {
+	_, err := c.lock.ReadAt(marked[:], 0)
+	if err == io.EOF {
 		return false
 	}
 	if err != nil {

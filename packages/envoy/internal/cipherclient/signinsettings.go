@@ -202,9 +202,9 @@ func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 	if clientID == "" || secretFile == "" {
 		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them", SignInClientIDVar, SignInClientSecretFileVar)
 	}
-	secret, err := os.ReadFile(secretFile)
+	secret, err := readDispatchFile(secretFile)
 	if err != nil {
-		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w", SignInClientSecretFileVar, redact.File(err))
+		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w", SignInClientSecretFileVar, credentialFileError(err))
 	}
 	issuer := strings.TrimSpace(getenv(SignInIssuerVar))
 	if issuer == "" {
