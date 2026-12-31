@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Role mail: a role that the host has given up no longer stays with this session when a restore of the service brings an old lease back. Once the looks of the first 12 minutes are over, the library looks at each such role again at the first heartbeat 5 minutes or more after the last answered look, for as long as the program runs, and releases a lease that names this process. While no heartbeat stands, the service pushes no message, so the library reads the mail of each role that it holds every 90 seconds. A page that is not the first and shows a new `gap_at` is dropped, and the mail is read from the start: the host gets what the library already held, then the gap, then the rest in order. No plugin uses role mail yet.
+time: 2026-12-31T12:00:00Z
+custom:
+    Issue: INFRA-9025

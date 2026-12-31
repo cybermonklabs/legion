@@ -36,6 +36,7 @@ export interface Heartbeat {
   readonly tries: number;
   readonly since: number | undefined;
   readonly silent: boolean;
+  readonly mailAt: number;
   readonly refused: boolean;
   readonly unfit: string | undefined;
 }
@@ -44,6 +45,7 @@ export interface HeartbeatStep {
   readonly heartbeat: Heartbeat;
   readonly send?: { readonly beat: number; readonly end: boolean };
   readonly regular: boolean;
+  readonly readsMail: boolean;
   readonly tell: readonly SessionNotice[];
   readonly at?: number;
 }
@@ -62,6 +64,7 @@ export function newHeartbeat(): Heartbeat {
     tries: 0,
     since: undefined,
     silent: false,
+    mailAt: 0,
     refused: false,
     unfit: undefined,
   };
@@ -105,16 +108,22 @@ export function heartbeatStep(
     tell.push({ kind: "presence-silent", since: silentAt - SILENT_MS });
     state = { ...state, silent: true };
   }
+  const standsNone = state.silent || state.refused || state.unfit !== undefined;
+  const isUnpushed = standsNone && state.up && !isEnd;
+  const readsMail = isUnpushed && now >= state.mailAt;
+  if (readsMail) state = { ...state, mailAt: now + SESSION_HEARTBEAT_MS };
   const due = [
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
+    ...(isUnpushed ? [state.mailAt] : []),
     ...(isEnd ? state.presences.map(({ at }) => at + ANSWER_MAX_MS) : []),
   ];
   return {
     heartbeat: state,
     ...(send === undefined ? {} : { send }),
     regular: send !== undefined && isRegular,
+    readsMail,
     tell,
     ...(due.length === 0 ? {} : { at: Math.min(...due) }),
   };

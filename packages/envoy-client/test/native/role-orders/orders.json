@@ -2583,6 +2583,39 @@
       ]
     },
     {
+      "name": "the release after the 12 minutes is done after a look that follows a restore",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "a quarter of an hour",
+        "release",
+        "release arrives",
+        "an old lease comes back",
+        "time",
+        "a second",
+        "ask",
+        "time",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "a new connection comes in the moment in which a slow look has gone out, and the look goes again",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "a slow look",
+        "connection"
+      ]
+    },
+    {
       "name": "a slow look names the session before, and a claim from before that look wins",
       "events": [
         "want",

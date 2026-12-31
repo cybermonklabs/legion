@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { HostWord } from "../native/host";
-import { EMPTY_ROW, forget, giveNext, put, putNext, type Row, takeWord } from "../native/row";
+import { EMPTY_ROW, forget, giveNext, put, type Row, takeWord } from "../native/row";
 
 const before = (left: string, right: string): boolean => left < right;
 
@@ -13,7 +13,7 @@ test("a row orders plain values by its caller and keeps a returned value's place
     ],
     before
   );
-  row = putNext(row, { key: "word", item: "word" }, () => false);
+  row = put(row, [{ key: "word", item: "word" }], (one) => one === "word");
   const first = giveNext(row, 0);
   expect(first.give?.item).toBe("word");
   row = takeWord(first.row, first.give?.call ?? 0, "handled", 0, () => true).row;

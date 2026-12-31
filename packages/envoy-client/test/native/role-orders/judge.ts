@@ -9,6 +9,7 @@ const LET_GO_MS = 11_000;
 const RECEIPTS_FIRST_MS = 10_000;
 const TOLD_AT_LAST_MS = 5 * 60_000;
 const LOOKS_MS = 12 * 60_000;
+const SLOW_LOOK_MS = 5 * 60_000;
 const LONGEST_PAUSE_MS = 60_000;
 const LONGEST_REPEAT_MS = 24_000;
 const YOUNG_MS = 10_000;
@@ -105,6 +106,10 @@ export class RoleJudge {
   isPending = false;
   isDoubled = false;
   hasLookedLast = false;
+  lookedAt = Number.NEGATIVE_INFINITY;
+  hasBeaten = false;
+  isLastSlow = false;
+  askedAfter: number | undefined;
   moves = 0;
   lastRead = 0;
   spoke = 0;
@@ -115,8 +120,6 @@ export class RoleJudge {
   isLossOpen = false;
   givingBack: string | undefined;
   contested: { readonly at: number; readonly call: number } | undefined;
-  isRestoredLate = false;
-  isRestoredAfterLooks = false;
   mayAskOwn = false;
   isReadAnswered = false;
   askedInVain: Knowledge | undefined;
@@ -201,6 +204,16 @@ export class RoleJudge {
     );
   }
 
+  get slowLookAt(): number {
+    const isGivenUp = !this.isWanted && this.claimedAt > Number.NEGATIVE_INFINITY;
+    const isQuiet = isGivenUp && this.hasLookedLast && this.askedAfter === undefined;
+    return isQuiet ? this.lookedAt + SLOW_LOOK_MS : Number.POSITIVE_INFINITY;
+  }
+
+  #isSlowLookDue(now: number): boolean {
+    return now >= this.slowLookAt;
+  }
+
   #isFree(now: number): boolean {
     return this.#service.isFree(now, this.wasOurs ? undefined : this.previous);
   }
@@ -272,15 +285,20 @@ export class RoleJudge {
         this.reads += 1;
         this.askedInVain = undefined;
         if (this.word !== undefined) this.word.looks += 1;
-        const isOfRole = this.isHeard || this.question !== undefined;
+        const isKnown = this.isWanted && this.knowsOurs;
+        const isOfRole = this.isHeard || isKnown || this.askedAfter !== undefined;
         const isOfWish = this.isBlind && !this.word?.isEnded;
-        const isRepeat = this.lastRead > 0 && !this.isReadAnswered;
+        const isRepeat = this.lastRead > 0 && !this.isReadAnswered && !this.isLastSlow;
         this.isReadAnswered = false;
         const isOther = !isOfRole && !isOfWish && !isRepeat && !this.mayAskOwn;
         this.mayAskOwn = false;
-        if (this.hasLookedLast && isOther && !this.#isWaiting(now)) {
+        const isGivenUp = this.hasLookedLast && this.endedAt === undefined;
+        flight.isSlowLook = isGivenUp && isOther && !this.#isWaiting(now);
+        if (flight.isSlowLook && !(this.hasBeaten && this.#isSlowLookDue(now))) {
           this.fail("the looks go on after one that went out after the 12 minutes is answered");
         }
+        this.isLastSlow = flight.isSlowLook;
+        this.hasBeaten = false;
         if (this.look?.at === now && this.look.moves === this.moves) {
           this.fail("the same look goes again at once, and nothing has moved");
         }
@@ -360,8 +378,6 @@ export class RoleJudge {
     if (word !== undefined) word.claims += 1;
     this.contested = undefined;
     this.hasLookedLast = false;
-    this.isRestoredLate = false;
-    this.isRestoredAfterLooks = false;
     if (this.isPending) this.pendingWaits += 1;
     this.pendingAt = undefined;
     this.doubtedAt = undefined;
@@ -405,6 +421,23 @@ export class RoleJudge {
     if (isOfHold && !this.isRefused && this.told?.kind !== "lost" && (!isRepeat || isEnding)) {
       this.fail("a role that the host wants is released");
     }
+  }
+
+  beats(): void {
+    this.hasBeaten = true;
+  }
+
+  isPassedOver({ isSlowLook }: Flight, answer: RoleAnswer): boolean {
+    return isSlowLook && ownEpochIn(answer) === undefined;
+  }
+
+  looked(flight: Flight, answer: RoleAnswer, now: number): void {
+    const isDefinite = answer.result !== "unavailable";
+    if (isDefinite && flight.id === this.lastRead) this.isReadAnswered = true;
+    if (isDefinite && flight.sentAt - this.claimedAt >= LOOKS_MS) this.hasLookedLast = true;
+    if (isDefinite) this.lookedAt = Math.max(this.lookedAt, flight.sentAt);
+    if (isDefinite && flight.id > (this.askedAfter ?? flight.id)) this.askedAfter = undefined;
+    this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
   }
 
   answered(flight: Flight, answer: RoleAnswer, now: number): Answered {
@@ -469,15 +502,10 @@ export class RoleJudge {
     const { leftOver } = this;
     const isOfOldRelease = verb === "release" && epoch === leftOver?.epoch;
     const isOfLeftOver = isOfOldRelease && leftOver !== undefined && flight.id > leftOver.after;
-    if (verb === "read") {
-      const isDefinite = answer.result !== "unavailable";
-      if (isDefinite && flight.id === this.lastRead) this.isReadAnswered = true;
-      if (isDefinite && flight.sentAt - this.claimedAt >= LOOKS_MS) this.hasLookedLast = true;
-      this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
-    } else {
+    if (verb === "read") this.looked(flight, answer, now);
+    else {
       const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
-      const isCrossed = answer.result === "done" && flight.id < this.lastRead;
-      if (!isSecond && (!isOfOldRelease || isCrossed)) this.moves += 1;
+      if (!isSecond && !isOfOldRelease) this.moves += 1;
     }
     if (isRefusal) {
       this.isHeard = false;
@@ -503,10 +531,6 @@ export class RoleJudge {
       verb === "release" && leftOver?.isLate && epoch !== undefined && epoch > leftOver.epoch;
     const isLook = verb === "read" && isOfHolder && answer.result !== "unavailable";
     const isFoundGone = isLook && leftOver !== undefined && flight.id > leftOver.after;
-    if (own !== undefined && !flight.isFromBeforeRestore) {
-      this.isRestoredLate = false;
-      this.isRestoredAfterLooks = false;
-    }
     if (isLeftOver) {
       const isLate = newest.who === OURS && newest.epoch > then.epoch;
       const after = this.#calls.all.length;
@@ -693,9 +717,12 @@ export class RoleJudge {
   hears(notice: RoleNotice, now: number): void {
     if (notice.kind === "silent") {
       this.silentAt = now;
-      const isDone = this.#calls.all.every((flight) => flight.isSettled || !asksWho(flight));
-      if (this.isRefused && isDone && !this.isNamed("release", now)) {
+      const isOver = (flight: Flight) => flight.isSettled || flight.isSlowLook || !asksWho(flight);
+      const isDone = this.#calls.all.every(isOver) && !this.isNamed("release", now);
+      if (this.isRefused && isDone) {
         this.fail("the host hears silent for a role that its rights do not reach");
+      } else if (!this.isWanted && this.hasLookedLast && isDone && !this.isOwed) {
+        this.fail("the host hears silent for a role that it has given up");
       }
     }
     if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
@@ -758,6 +785,7 @@ export class RoleJudge {
   asks(ask: number, now: number): void {
     this.moves += 1;
     this.question = { ask, reads: this.reads, wasBusy: this.#calls.busyUntil() > now };
+    this.askedAfter = this.#calls.all.length;
   }
 
   isAnswered(ask: number, isKnown: boolean, now: number): void {
@@ -777,8 +805,10 @@ export class RoleJudge {
     const { believed } = this;
     const isGoing = this.isLetGo && believed !== undefined && !this.over.has(believed);
     const waitsForMail = isGoing || this.isWithHost;
-    const isInTime = now - this.claimedAt < LOOKS_MS || this.#isWaiting(now);
-    return this.word !== undefined && isInTime && isFree && !waitsForMail;
+    if (this.word === undefined || waitsForMail) return false;
+    if (now - this.claimedAt < LOOKS_MS || this.#isWaiting(now)) return isFree;
+    const isBusy = this.#calls.busyUntil() > now || this.isNamed("read", now);
+    return !isBusy && this.#isSlowLookDue(now);
   }
 
   isClaimDue(now: number): boolean {
@@ -887,24 +917,12 @@ export class RoleJudge {
     }
   }
 
-  restored(): void {
-    const isLost = this.told?.kind === "lost" && this.word?.isEnded === true;
-    const isBarred = this.told?.kind === "not-allowed" && !this.#service.isAllowed;
-    const isOver = !this.isWish || isLost || isBarred;
-    this.isRestoredLate = this.hasLookedLast && isOver;
-    this.isRestoredAfterLooks = this.hasLookedLast;
-    for (const flight of this.#calls.all) flight.isFromBeforeRestore ||= flight.isServed;
-  }
-
   rested(now: number): void {
     const { word, told } = this;
     const { ours, isAllowed, hasMessage } = this.#service;
     const isHeld = ours !== undefined && !ours.handedBack;
-    const isAllowedAgain = this.isWish && told?.kind === "not-allowed" && isAllowed;
-    if (isHeld && this.isRestoredLate && !isAllowedAgain) return;
     if (!this.isWish || word === undefined) {
-      const isExcepted = this.isRestoredAfterLooks;
-      if (isHeld && !isExcepted) this.fail("a role that the host gave up is still held");
+      if (isHeld) this.fail("a role that the host gave up is still held");
       return;
     }
     if (isHeld) {
