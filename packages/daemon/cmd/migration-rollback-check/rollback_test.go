@@ -241,7 +241,9 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
-	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
+	// Every release replay holds store logger records, so each run here holds one, the same on both schemas.
+	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"}` + "\n" +
+		`{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
 	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
 	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
 	packages := `{"Package":"` + store + `","Action":"pass"}` + "\n" + `{"Package":"` + record + `","Action":"fail"}` + "\n"
@@ -376,6 +378,11 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		for _, pkg := range []string{store, record} {
 			if migrated {
 				stream.WriteString(event(pkg, "TestOldRead", "output", cloneMarker+"\n"))
+			}
+			if pkg == store {
+				// Every release replay holds store logger records, so each run here holds one in the store
+				// package, the same on both schemas; the cases compare the record package's.
+				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
 		}
@@ -1448,6 +1455,94 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	}
 }
 
+// TestAReplayThatReadsNoStoreLoggerRecordIsUnknown runs replays whose packages pass on both schemas. When no
+// replay package holds a store logger record on either schema, as after a change of the logger's format, the check
+// cannot see the records, so it says UNKNOWN and refuses. One record of any kind on either schema is enough.
+func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const unknown = "UNKNOWN: no store logger record was read on either schema in any replay package"
+	const notice = "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"
+	event := func(pkg, name, action, output string) string {
+		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
+	run := func(migrated bool, lines map[string][]string) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if migrated {
+				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			for _, line := range lines[pkg] {
+				stream.WriteString(event(pkg, "TestOldRead", "output", line+"\n"))
+			}
+			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(event(pkg, "", "pass", ""))
+		}
+		return stream.String()
+	}
+	for _, tc := range []struct {
+		name                     string
+		untouched, migrated      map[string][]string
+		wantUnknown, wantRefusal bool
+	}{
+		{name: "no record on either schema", wantUnknown: true},
+		{
+			name:        "lines that the store's logger wrote in another format",
+			untouched:   map[string][]string{record: {"2026-12-31T01:00:44Z INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"}},
+			migrated:    map[string][]string{record: {"2026-12-31T01:14:17Z INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"}},
+			wantUnknown: true,
+		},
+		{name: "an outbox notice on both schemas", untouched: map[string][]string{store: {notice}}, migrated: map[string][]string{store: {notice}}},
+		{
+			name:      "a tree lock retry record on both schemas",
+			untouched: map[string][]string{store: {`2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`}},
+			migrated:  map[string][]string{store: {`2026/12/31 01:14:17 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`}},
+		},
+		{
+			name: "a lost commit reply and its pool close on both schemas",
+			untouched: map[string][]string{store: {
+				`2026/12/31 01:00:44 WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can transaction=6071 hooks=1 error="conn closed" status_error="read the status of transaction 6071: closed pool"`,
+				"2026/12/31 01:00:45 ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run transaction=6071 hooks=1",
+			}},
+			migrated: map[string][]string{store: {
+				`2026/12/31 01:14:17 WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can transaction=277473 hooks=1 error="conn closed" status_error="read the status of transaction 277473: closed pool"`,
+				"2026/12/31 01:14:18 ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run transaction=277473 hooks=1",
+			}},
+		},
+		{name: "an outbox notice on the untouched schema only", untouched: map[string][]string{store: {notice}}, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := readReplayOutput(io.Discard, strings.NewReader(run(false, tc.untouched)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := readReplayOutput(io.Discard, strings.NewReader(run(true, tc.migrated)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			err = compareReplay(&out, "v41.29.0", old, next)
+			if got := strings.Count(out.String(), unknown+"\n"); tc.wantUnknown && got != 1 || !tc.wantUnknown && strings.Contains(out.String(), unknown) {
+				t.Errorf("output = %q, want %q %d times", out.String(), unknown, map[bool]int{true: 1}[tc.wantUnknown])
+			}
+			switch {
+			case tc.wantUnknown && (err == nil || !strings.Contains(err.Error(), unknown)):
+				t.Errorf("compareReplay = %v, want it to hold %q", err, unknown)
+			case !tc.wantUnknown && err != nil && strings.Contains(err.Error(), unknown):
+				t.Errorf("compareReplay = %v, want no %q", err, unknown)
+			case !tc.wantUnknown && tc.wantRefusal != (err != nil):
+				t.Errorf("compareReplay = %v, want a refusal %t", err, tc.wantRefusal)
+			}
+		})
+	}
+}
+
 func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
@@ -1736,6 +1831,11 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 			}
 			if migrated {
 				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			if pkg == store {
+				// Every release replay holds store logger records, so each run here holds one, the same on
+				// both schemas.
+				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
 			stream.WriteString(event(pkg, "", "pass", ""))
