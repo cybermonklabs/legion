@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# people-lossj-bazel.sh BASE: the targets that joining the broker, Dispatch and the hub tests can change
+exec bash wipcheck/people-losscipher-bazel.sh "$1" //packages/envoy/cmd/cipherd/... //packages/envoy/internal/dispatch/access/... //packages/envoy/internal/dispatch/cipher/... //packages/envoy/internal/lossdispatchtest/... //packages/envoy/internal/cipher/wire/... //packages/envoy/cipherwire/... //packages/envoy/internal/cipher/ends/... //packages/envoy/internal/cipher/api/... //packages/envoy/cmd/cipher-refgen/... //packages/envoy/scripts:airlock_mutants_apply_test //packages/envoy:edited_migrations //packages/envoy:squawk_migrations //docs/site:broker_reference_test //docs/site:broker_refusals_test //:gazelle_test
