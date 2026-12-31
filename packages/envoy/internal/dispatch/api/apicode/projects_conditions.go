@@ -16,6 +16,8 @@ var (
 	ProjectInputInvalid = Condition{"project input invalid"}
 	// ProjectKeyHeld is a project's key another project has.
 	ProjectKeyHeld = Condition{"project key held"}
+	// KeptProjectUnseen is the project that a repeated create made and that its caller no longer sees.
+	KeptProjectUnseen = Condition{"kept project unseen"}
 )
 
 var (

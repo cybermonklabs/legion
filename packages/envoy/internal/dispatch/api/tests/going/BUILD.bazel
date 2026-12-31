@@ -50,6 +50,7 @@ go_test(
         "going_run_issue_patch_test.go",
         "going_run_owner_test.go",
         "going_run_reader_test.go",
+        "going_stop_replay_access_test.go",
         "going_test.go",
         "going_tools_adapter_test.go",
         "going_unsent_asks_test.go",
