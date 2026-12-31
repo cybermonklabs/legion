@@ -17,8 +17,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -136,7 +139,7 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 			t.Fatalf("the refused embedding of the question ended with %v, want %v", err, core.ErrShuttingDown)
 		}
 		check := api.ServerRelatedCheckForTest(served, t.Context(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
 		if check.Outcome != core.RelatedNotMadeForTest || check.Missing != core.RelatedSearchFailedMissingForTest {
 			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
@@ -185,7 +188,7 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		}
 		for _, counted := range []*duty.Work{&served.Subscriptions, &served.AgentSubscriptions} {
 			running := api.ServerRunSubscriptionForTest(served, t.Context(), counted, func(context.Context) { ran = true })
-			testwait.Receive(t, "the refused subscription's completed lifetime", api.RunningSubscriptionDoneForTest(running))
+			testwait.Receive(t, "the refused subscription's completed lifetime", access.RunningSubscriptionDoneForTest(running))
 		}
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "late", func() (core.GitHubSnippetFile, bool, error) {
@@ -208,7 +211,7 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		if admitted {
 			t.Fatal("the stop of admission left the press-time read admitted")
 		}
-		if _, err := api.PressTimeWaitForTest(press, t.Context()); err == nil {
+		if _, err := conversations.PressTimeWaitForTest(press, t.Context()); err == nil {
 			t.Fatal("a refused press-time read did not settle its result")
 		}
 	})

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -84,7 +85,7 @@ func TestADefineReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		rig := testserver.NewRewriteRig(t, nil)
 		askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 		api.ServerBackgroundForTest(rig.Served).Stop()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
 		requireShuttingDown(t, "a Define once admission stopped", response)
 		if rows := apitest.CountRows(t, rig.Database, `select count(*) from definitions where ask_id = $1::uuid`, askID); rows != 0 {
 			t.Fatalf("the refused Define committed %d definitions, want none", rows)
@@ -103,7 +104,7 @@ func TestADefineReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		holder := apitest.LockedTable(t, rig.Database, "definitions")
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
 		}()
 		storetest.WaitForLockWaiters(t, holder, 1)
 		api.ServerBackgroundForTest(rig.Served).Stop()
@@ -314,7 +315,7 @@ type stopWindowClock struct {
 func (c *stopWindowClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
 	var caller [1]uintptr
 	runtime.Callers(2, caller[:])
-	if frame, _ := runtime.CallersFrames(caller[:]).Next(); strings.HasSuffix(frame.Function, ".(*server).waitForAgentStop") {
+	if frame, _ := runtime.CallersFrames(caller[:]).Next(); strings.HasSuffix(frame.Function, ".(*Server).WaitForAgentStop") {
 		c.once.Do(func() {
 			close(c.reached)
 			<-c.release
@@ -384,7 +385,7 @@ func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 	t.Run("admission stopped between its two reservations and its launches", func(t *testing.T) {
 		t.Parallel()
 		window := &stopWindowClock{Fake: clocktest.New(time.Now()), reached: make(chan struct{}), release: make(chan struct{})}
-		defer window.Set(window.Now().Add(api.StopAnswerWaitForTest + api.LateStopAnswerWindowForTest))
+		defer window.Set(window.Now().Add(conversations.StopAnswerWaitForTest + conversations.LateStopAnswerWindowForTest))
 		stream := agentstream.NewMemory()
 		stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 		entered, held := make(chan struct{}), make(chan struct{})
@@ -414,7 +415,7 @@ func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the stop request whose workers launched once admission stopped answered %d %s, want 200 with the session's answer", response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[api.AgentInterruptResponseForTest](t, response); got.Outcome != agentstream.NothingToStop {
+		if got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, response); got.Outcome != agentstream.NothingToStop {
 			t.Fatalf("the stop request whose workers launched once admission stopped answered %+v, want the session's %s", got, agentstream.NothingToStop)
 		}
 		testwait.Receive(t, "shutdown's join once the stop's workers and its outcome log ended", joined)
