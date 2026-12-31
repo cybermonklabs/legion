@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A stop notice for a closed issue that is the root of its own recorded tree no longer triggers
+    repeated Dispatch reads. The daemon records the first attempt as processed so a later listing
+    can reopen the issue. When stored parents form a cycle, a stop notice no longer queues another
+    read of its own recipient.
+time: 2026-12-30T11:39:40Z
+custom:
+    Issue: INFRA-9179

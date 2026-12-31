@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -28,7 +29,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
     ],

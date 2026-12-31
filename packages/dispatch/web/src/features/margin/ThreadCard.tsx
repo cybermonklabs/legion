@@ -25,6 +25,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -679,7 +680,9 @@ export function ThreadCard({
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+              <div
+                className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
+              >
                 {actionableSuggestion || decisionUnread ? null : root.resolved &&
                   !terminalSuggestion ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
