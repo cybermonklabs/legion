@@ -263,10 +263,10 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   );
   await frameAndTask(page);
   await expect
-    .poll(() => questionAtRest(hand.question), {
-      message: "the question box reaches the height of its rewritten words",
+    .poll(() => cardAtRest(hand.card), {
+      message: "the question and options boxes reach the height of their rewritten words",
     })
-    .toBe(true);
+    .toBe("at rest");
   const pane = inboxPane(page);
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
   await expect(answer).toBeInViewport();
@@ -279,25 +279,35 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
 });
 
-function questionAtRest(question: Locator): Promise<boolean> {
-  return question.evaluate((box) => {
-    const words = box.firstElementChild;
-    if (words === null) return false;
-    const inside = window.getComputedStyle(words);
-    const around = window.getComputedStyle(box);
-    const edges = [
-      inside.marginTop,
-      inside.marginBottom,
-      around.paddingTop,
-      around.paddingBottom,
-      around.borderTopWidth,
-      around.borderBottomWidth,
-    ].reduce((sum, edge) => sum + (Number.parseFloat(edge) || 0), 0);
-    const natural = words.getBoundingClientRect().height + edges;
-    const easing = box
-      .getAnimations()
+function cardAtRest(card: Locator): Promise<string> {
+  return card.evaluate((root) => {
+    const easing = root
+      .getAnimations({ subtree: true })
       .some((ease) => ease instanceof CSSTransition && ease.transitionProperty === "height");
-    return !easing && Math.abs(box.getBoundingClientRect().height - natural) <= 0.5;
+    if (easing) return "a height eases in the card";
+    const boxes = [
+      ["question", root.querySelector("[data-ask-question]")],
+      ["options", root.querySelector("[data-ask-option]")?.closest("fieldset")?.parentElement],
+    ] as const;
+    for (const [name, box] of boxes) {
+      const words = box?.firstElementChild;
+      if (box == null || words == null) return `the card draws no ${name} box`;
+      const inside = window.getComputedStyle(words);
+      const around = window.getComputedStyle(box);
+      const edges = [
+        inside.marginTop,
+        inside.marginBottom,
+        around.paddingTop,
+        around.paddingBottom,
+        around.borderTopWidth,
+        around.borderBottomWidth,
+      ].reduce((sum, edge) => sum + (Number.parseFloat(edge) || 0), 0);
+      const natural = words.getBoundingClientRect().height + edges;
+      if (Math.abs(box.getBoundingClientRect().height - natural) > 0.5) {
+        return `the ${name} box is not at the height of its words`;
+      }
+    }
+    return "at rest";
   });
 }
 
