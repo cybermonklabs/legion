@@ -29,8 +29,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
   So a field one client starts to send or read fails its own suite, and a field added to the corpus fails the other client's until it follows.
   The signer mirrors `packages/envoy/internal/dpopproof`, the wire names `packages/envoy/internal/cipher/oauthwire`, and the pool, person and GitHub Actions sources port the Go client's.
 
-- Both halves read and write the device-login file one way, which `packages/envoy/internal/cipherclient/testdata/device-login-files.json` holds them to, and take the same lock beside it before a refresh, so a Go process and a Bun process on one machine never spend one refresh token twice.
-  A refresh token the broker replaced works for five minutes; spent after that, it ends every refresh token of the login.
+- Both halves read and write the device-login file one way, which `packages/envoy/internal/cipherclient/testdata/device-login-files.json` holds them to, and take the same lock beside it before a refresh, so one process on a machine refreshes the login at a time, Go or Bun.
+  A refresh token the broker replaced still works for five minutes, so a refresh whose answer was lost is sent again inside that window; spent after it, it ends every refresh token of the login.
 
 - Each exchange identity is read when it is traded, not once at start, because the grant issues no refresh token.
   A token-file session takes no part in the exchange or its renewal loop.
@@ -44,8 +44,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 ## Decisions
 
-- This package alone makes a device login (`dispatch login --device`).
-  It makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one; the Go client reads, refreshes and trades a login this package made.
+- This package alone runs the device login flow (`dispatch login --device`).
+  It makes the kind of machine login the Go helper makes, so a machine with no Go binary and no systemd can make one; the Go client reads, refreshes and trades the file it writes.
 
 - The metadata source never uses `fetch` or a global agent: those can follow proxy variables, and a proxy would be handed the machine's identity token.
 
