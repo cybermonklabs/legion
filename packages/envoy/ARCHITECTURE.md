@@ -1676,9 +1676,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
-  Each record has a number, one higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  Each record has a number, higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
   The loss of one bucket stops nothing, and the next minute pass writes the record there again.
   Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
+  Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone write a record, and the time in seconds is the lowest number that they give: after a loss of both nobody can read the last number, and every process that has seen it must still follow the new record.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.

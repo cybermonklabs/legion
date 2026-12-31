@@ -34,6 +34,7 @@ type Bucket struct {
 	signals *roleservice.Signals
 	logger  *slog.Logger
 	ask     func(key string) (judge func(revision uint64, value []byte) error)
+	looks   bool
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
@@ -84,7 +85,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 			if err != nil {
 				return roleservice.Record{Value: last.Value, Revision: newest}, err
 			}
-			if last.Revision == newest {
+			if last.Revision == newest || b.looks {
 				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
 			}
 			var landed bool

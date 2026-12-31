@@ -58,6 +58,14 @@ func rights() []string {
 	return allow
 }
 
+func writerRights() []string {
+	allow := []string{testnats.StoreFailureSubject}
+	for _, bucket := range bothBuckets {
+		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket, "$KV."+bucket+"."+bus.RoleGroupSmall, "$KV."+bucket+"."+bus.RoleGroupRest)
+	}
+	return allow
+}
+
 type rig struct {
 	cluster *testnats.Cluster
 	conn    *nats.Conn
@@ -67,6 +75,7 @@ type rig struct {
 	reader  string
 	blind   string
 	pusher  string
+	writer  string
 }
 
 func start(t *testing.T) *rig {
@@ -74,18 +83,20 @@ func start(t *testing.T) *rig {
 	readerSeed, reader := testnats.User(t)
 	blindSeed, blind := testnats.User(t)
 	pusherSeed, pusher := testnats.User(t)
+	writerSeed, writer := testnats.User(t)
 	_, all := testnats.User(t)
 	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
-	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, pusher: pusherSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", "$JS.API.STREAM.INFO.%s", "$JS.API.STREAM.MSG.GET.%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", %q] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, all, all))}
+`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	r.calls = r.clientAs(t, r.cluster.Servers[0].URL(), r.pusher)
@@ -129,6 +140,16 @@ func (r *rig) client(t *testing.T, url string) *nats.Conn {
 func (r *rig) clientAs(t *testing.T, url, seed string) *nats.Conn {
 	t.Helper()
 	return testnats.Connect(t, url, testnats.SeedOption(t, seed))
+}
+
+func (r *rig) asWriter(t *testing.T, url string) *nats.Conn {
+	t.Helper()
+	conn, err := nats.Connect(url, nats.NoReconnect(), testnats.SeedOption(t, r.writer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
 }
 
 func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {

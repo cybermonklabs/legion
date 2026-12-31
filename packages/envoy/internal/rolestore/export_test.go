@@ -3,6 +3,7 @@ package rolestore
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -22,4 +23,9 @@ func ProjectsIn(list *Bucket) roleservice.Projects {
 // AtLeader asks as every read of the stores does.
 func AtLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	return atLeader(ctx, ask)
+}
+
+// ChangeGroupAt is ChangeGroup by another clock.
+func ChangeGroupAt(ctx context.Context, conn *nats.Conn, now func() time.Time, key string, change GroupChange) (GroupWrite, error) {
+	return groupWriter{conn, now}.change(ctx, key, change)
 }

@@ -31,9 +31,12 @@ type groups struct {
 	logger  *slog.Logger
 }
 
+var errUnfit = errors.New("the settings of the bucket are wrong")
+
 type groupStore struct {
 	name   string
 	open   func(ctx context.Context) (*Bucket, error)
+	unfit  func(bucket string, config jetstream.StreamConfig) error
 	bucket atomic.Pointer[Bucket]
 }
 
@@ -57,7 +60,7 @@ func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roles
 	g := groups{seen: seen, signals: signals, logger: logger}
 	var away []error
 	for i, name := range groupBuckets {
-		g.stores[i] = &groupStore{name: name, open: func(ctx context.Context) (*Bucket, error) {
+		g.stores[i] = &groupStore{name: name, unfit: unfit, open: func(ctx context.Context) (*Bucket, error) {
 			bucket, err := openBucket(ctx, conn, name, signals, logger)
 			if err == nil {
 				bucket.ask = seen.groups[i].Ask
@@ -173,7 +176,10 @@ func (s *groupStore) read(ctx context.Context) (groupsRead, error) {
 		return groupsRead{}, err
 	}
 	read.at = info.TimeStamp
-	return read, unfit(s.name, info.Config)
+	if err := s.unfit(s.name, info.Config); err != nil {
+		return groupsRead{}, fmt.Errorf("%w: %w", errUnfit, err)
+	}
+	return read, nil
 }
 
 func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
@@ -198,6 +204,8 @@ func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
 		if errors.Is(stored.why, roles.ErrNewerGroup) {
 			stored.Said = roles.GroupNewer
 		}
+	case record.Revision > 0:
+		stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
 	}
 	return stored, nil
 }

@@ -1,0 +1,224 @@
+package rolestore
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/roleservice"
+)
+
+// ErrGroupExists is the error of CreateGroup where one of the two stores has something under the key.
+var ErrGroupExists = errors.New("the group has a record already")
+
+// GroupCopy is what became of the write into the second store of the groups' records.
+type GroupCopy uint8
+
+const (
+	// CopyWritten is a second store that holds the record too.
+	CopyWritten GroupCopy = iota
+	// CopyMissing is a second store that does not exist.
+	CopyMissing
+	// CopyBehind is a second store that exists and did not take the write.
+	CopyBehind
+)
+
+// GroupWrite is a record that counts from now on, since the first store took it. The next minute pass of a role
+// service brings a second store that does not hold it up to the first. CopyError says why CopyBehind did not take
+// the write.
+type GroupWrite struct {
+	Record    roles.Group
+	Copy      GroupCopy
+	CopyError error
+}
+
+// GroupChange is what ChangeGroup changes. Each field without a value stays as it is, so a list of roles that is
+// empty and not nil takes every role out of the small group.
+type GroupChange struct {
+	Side         roles.GroupSide
+	Roles        []string
+	LeasesLostAt time.Time
+	RestoredAt   time.Time
+}
+
+// CreateGroup writes the first record of a group, under bus.RoleGroupSmall or bus.RoleGroupRest. It writes nothing
+// and answers ErrGroupExists if either store has something under the key, also if that is no record: where the
+// first store alone was lost, the record of the second one counts.
+//
+// CreateGroup, ChangeGroup and ReplaceGroup are the only ways to write a group's record outside a move. They set
+// the number themselves: the time in seconds since 1970, or one more than the highest number that either store
+// has. They write nothing if the clock of the caller and that of the store differ by more than ten seconds, if the
+// first store gives no answer, if a store could lose a record by its settings, if a server lists a record that it
+// does not return, or if a later release wrote one. They need the rights to ask STREAM.INFO and STREAM.MSG.GET of
+// both streams and to publish the key in both. After any other error the record may be written, and the same call
+// can be made again. That the first store still waits for its first records
+// (topology.RoleGroupKeysMetadataKey) stops none of them.
+func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.Group) (GroupWrite, error) {
+	return groupWriter{conn, time.Now}.create(ctx, key, record)
+}
+
+// ChangeGroup changes the record of a group on a stack that runs. It refuses if the two stores give no record that
+// counts (roles.JoinGroup), and a change of the side or of the roles while a move is not finished. A new side ends
+// nothing at the former one: whoever names one has stopped both before.
+func ChangeGroup(ctx context.Context, conn *nats.Conn, key string, change GroupChange) (GroupWrite, error) {
+	return groupWriter{conn, time.Now}.change(ctx, key, change)
+}
+
+// ReplaceGroup writes a whole record over whatever the stores have: a spoiled one, two that disagree, or one of a
+// move that was cut off. It keeps nothing of them. It is for a time when no role service, no listener and no mover
+// writes, since it holds back no late write of the other side.
+func ReplaceGroup(ctx context.Context, conn *nats.Conn, key string, record roles.Group) (GroupWrite, error) {
+	return groupWriter{conn, time.Now}.replace(ctx, key, record)
+}
+
+type groupWriter struct {
+	conn *nats.Conn
+	now  func() time.Time
+}
+
+type groupState struct {
+	key    string
+	stores [len(groupBuckets)]*groupStore
+	read   [len(groupBuckets)]storedGroup
+	counts roles.Group
+}
+
+var errOtherWriter = errors.New("another writer was first")
+
+func (w groupWriter) create(ctx context.Context, key string, record roles.Group) (GroupWrite, error) {
+	if err := outsideAMove(key, record); err != nil {
+		return GroupWrite{}, err
+	}
+	state, err := w.look(ctx, key)
+	if err != nil {
+		return GroupWrite{}, err
+	}
+	if second := state.read[1]; second.Said == roles.GroupUnread && !bus.BucketMissing(second.why) {
+		return GroupWrite{}, fmt.Errorf("nobody can say whether bucket %s has a record of %s: %w", groupBuckets[1], key, second.why)
+	}
+	for i, stored := range state.read {
+		if stored.Said != roles.GroupAbsent && stored.Said != roles.GroupUnread {
+			return GroupWrite{}, fmt.Errorf("%w: %s in bucket %s", ErrGroupExists, key, groupBuckets[i])
+		}
+	}
+	written, err := w.write(ctx, state, record)
+	if errors.Is(err, errOtherWriter) {
+		return GroupWrite{}, fmt.Errorf("%w: %w", ErrGroupExists, err)
+	}
+	return written, err
+}
+
+func (w groupWriter) change(ctx context.Context, key string, change GroupChange) (GroupWrite, error) {
+	state, err := w.look(ctx, key)
+	if err != nil {
+		return GroupWrite{}, err
+	}
+	record := state.counts
+	switch {
+	case record.Side == "":
+		return GroupWrite{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s",
+			key, groupBuckets[0], state.read[0].differs(record), groupBuckets[1], state.read[1].differs(record))
+	case !record.StartedAt.IsZero() && (change.Side != "" || change.Roles != nil):
+		return GroupWrite{}, fmt.Errorf("the move of %s that began at %s is not finished", key, record.StartedAt)
+	}
+	record.Side = cmp.Or(change.Side, record.Side)
+	record.LeasesLostAt = cmp.Or(change.LeasesLostAt, record.LeasesLostAt)
+	record.RestoredAt = cmp.Or(change.RestoredAt, record.RestoredAt)
+	if change.Roles != nil {
+		record.Roles = change.Roles
+	}
+	return w.write(ctx, state, record)
+}
+
+func (w groupWriter) replace(ctx context.Context, key string, record roles.Group) (GroupWrite, error) {
+	if err := outsideAMove(key, record); err != nil {
+		return GroupWrite{}, err
+	}
+	state, err := w.look(ctx, key)
+	if err != nil {
+		return GroupWrite{}, err
+	}
+	return w.write(ctx, state, record)
+}
+
+func outsideAMove(key string, record roles.Group) error {
+	if record.Side == roles.GroupMoving || !record.StartedAt.IsZero() {
+		return fmt.Errorf("the record for %s is one of a move, which only the mover writes", key)
+	}
+	return nil
+}
+
+func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
+	g := groups{seen: NewSeen(w.now)}
+	for i, name := range groupBuckets {
+		g.stores[i] = &groupStore{name: name, unfit: losesRecords, open: func(ctx context.Context) (*Bucket, error) {
+			bucket, err := openBucket(ctx, w.conn, name, nil, slog.New(slog.DiscardHandler))
+			if err == nil {
+				bucket.looks = true
+			}
+			return bucket, err
+		}}
+	}
+	before := w.now()
+	read, joined := g.both(ctx)
+	after := w.now()
+	state := groupState{key: key, stores: g.stores, read: [len(groupBuckets)]storedGroup{read[0].records[key], read[1].records[key]}, counts: joined[key].Group}
+	for i, stored := range state.read {
+		away := stored.Said == roles.GroupUnread && (i == 0 || errors.Is(stored.why, errUnfit) || errors.Is(stored.why, bus.ErrUnreadableSubject))
+		if away || stored.Said == roles.GroupNewer {
+			return groupState{}, fmt.Errorf("read %s in bucket %s: %w", key, groupBuckets[i], stored.why)
+		}
+	}
+	if !roleservice.ClockAgrees(read[0].at, before, after) {
+		return groupState{}, fmt.Errorf("the clock here says %s and that of the store %s, more than ten seconds apart", after, read[0].at)
+	}
+	return state, nil
+}
+
+func (w groupWriter) write(ctx context.Context, state groupState, record roles.Group) (GroupWrite, error) {
+	record.Number = uint64(w.now().Unix())
+	for _, stored := range state.read {
+		record.Number = max(record.Number, stored.Group.Number+1)
+	}
+	text, err := roles.EncodeGroup(state.key, record)
+	if err != nil {
+		return GroupWrite{}, err
+	}
+	written := GroupWrite{}
+	if written.Record, err = roles.DecodeGroup(state.key, text); err != nil {
+		return GroupWrite{}, err
+	}
+	if err := state.put(ctx, 0, text); err != nil {
+		return GroupWrite{}, err
+	}
+	second := state.read[1]
+	switch {
+	case bus.BucketMissing(second.why):
+		written.Copy = CopyMissing
+	case second.Said == roles.GroupUnread:
+		written.Copy, written.CopyError = CopyBehind, second.why
+	default:
+		if written.CopyError = state.put(ctx, 1, text); written.CopyError != nil {
+			written.Copy = CopyBehind
+		}
+	}
+	return written, nil
+}
+
+func (s groupState) put(ctx context.Context, store int, text []byte) error {
+	landed, err := s.stores[store].bucket.Load().Write(ctx, s.key, text, s.read[store].revision)
+	if err == nil && !landed {
+		err = errOtherWriter
+	}
+	if err != nil {
+		return fmt.Errorf("write %s in bucket %s: %w", s.key, groupBuckets[store], err)
+	}
+	return nil
+}
