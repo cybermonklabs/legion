@@ -445,3 +445,23 @@ const HeaderUpstream = "Cipher-Upstream"
 const UpstreamGitHub = "github"
 
 const AppOperationAnswerLimit = 4 << 20
+
+// MaxAccessLosses is the most losses that POST /v1/access-losses takes in one request.
+const MaxAccessLosses = 500
+
+// AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
+// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
+// own for the loss, so the broker can tell a repeated note from a second loss.
+type AccessLoss struct {
+	ID         string    `json:"id"`
+	Person     string    `json:"person,omitempty"`
+	Project    string    `json:"project,omitempty"`
+	Limited    bool      `json:"limited,omitempty"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// AccessLosses is the body that POST /v1/access-losses takes. A 204 says yes to each loss in it, and any
+// other answer to none.
+type AccessLosses struct {
+	Losses []AccessLoss `json:"losses"`
+}

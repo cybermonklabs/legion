@@ -22,7 +22,12 @@ const (
 	KindPersonSignInApprove = wire.KindPersonSignInApprove
 )
 
+// MaxAccessLosses is internal/cipher/wire.MaxAccessLosses, which Dispatch cuts its notes to.
+const MaxAccessLosses = wire.MaxAccessLosses
+
 type (
+	AccessLoss                  = wire.AccessLoss
+	AccessLosses                = wire.AccessLosses
 	ApproverGrantResp           = wire.ApproverGrantResp
 	ApproverGrantsResponse      = wire.ApproverGrantsResponse
 	DecisionResponse            = wire.DecisionResponse
