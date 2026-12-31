@@ -37,6 +37,7 @@ import {
   createDeliveryCoordinator,
   createStoreHold,
   createStoreSilence,
+  retryPauseMs,
   type StoreHold,
   type StoreHoldOptions,
 } from "@legion/envoy-client/host/record-delivery"
@@ -87,7 +88,12 @@ import {
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
 import { cameBy } from "./came-by-move"
-import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
+import {
+  CHANNEL_INBOX_LIMIT,
+  type ChannelInboxEntry,
+  channelInboxEntry,
+  payloadShownAsTextLine,
+} from "./channel-inbox"
 import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
@@ -96,14 +102,13 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
+import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
 
-const STORE_RETRY_MS = 250
 const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
@@ -372,12 +377,12 @@ export function createClaudeRecordRuntime(
   let rowWake = Promise.withResolvers<void>()
   let outageLine: { readonly reason: string; readonly at: number } | undefined
 
-  const outageWait = async (reason: string): Promise<void> => {
+  const outageWait = async (reason: string, tries = 0): Promise<void> => {
     if (outageLine?.reason !== reason || now() - outageLine.at >= OUTAGE_LINE_MS) {
       outageLine = { reason, at: now() }
       options.log?.(`durable delivery waits for this session's records — ${reason}`)
     }
-    await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
+    await delay(retryPauseMs(tries, options.storeRetryMs), undefined, { signal })
   }
 
   const silence = createStoreSilence(now)
@@ -467,7 +472,7 @@ export function createClaudeRecordRuntime(
     retrying: AbortSignal = signal,
     isHeld = false,
   ): Promise<DurableEffect | undefined> => {
-    for (;;) {
+    for (let tries = 0; ; tries += 1) {
       const row = await taggedRow(
         () =>
           isHeld
@@ -478,7 +483,7 @@ export function createClaudeRecordRuntime(
       if (row === undefined) return undefined
       const effect = await ask(() => records.confirmRow(binding, row))
       if (effect.kind === "found") return effect.value
-      await untilAborted(outageWait("the found row left the transcript"), retrying)
+      await untilAborted(outageWait("the found row left the transcript", tries), retrying)
     }
   }
 
@@ -941,9 +946,7 @@ export function createClaudeRecordDelivery(
     if (inbox.some(({ held }) => repeats(held, identity, now))) return
     const entry = channelInboxEntry(envelope)
     if (rendered.payloadShownAsText !== undefined) {
-      input.stderr(
-        `envoy-channel: message ${entry.event_id}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
-      )
+      input.stderr(payloadShownAsTextLine(entry.event_id, rendered.payloadShownAsText))
     }
     inbox.unshift({ held: heldAs(identity, now), entry })
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
@@ -1144,7 +1147,7 @@ export function createClaudeRecordDelivery(
       const mayWrite = async (): Promise<void> => {
         await Promise.all(stops)
         check()
-        if (runtime.wasStopped(identity)) throw new Error("a Stop ended this message")
+        if (runtime.wasStopped(identity)) throw new MessageStopped()
       }
 
       const refuse = async (
@@ -1773,14 +1776,14 @@ export function createClaudeRecordDelivery(
       return answer
     },
 
-    async notice(content, addressed, identity) {
+    async notice(content, addressed, identity, session = input.identity.id) {
       if (input.stopping?.() === true) return
       if (addressed !== undefined && addressed !== input.identity.id) {
         throw new Error(
           `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
         )
       }
-      await show({ content, ...(identity === undefined ? {} : { identity }) })
+      await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
     async status(content, line) {

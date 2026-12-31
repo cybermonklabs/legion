@@ -211,7 +211,7 @@ func (d *roleDaemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
 
 func (d *roleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
 
-func (d *roleDaemon) SendReport(ctx context.Context, file json.RawMessage) (int, string, error) {
+func (d *roleDaemon) SendReport(ctx context.Context, _ string, file json.RawMessage) (int, string, error) {
 	return d.runs.SendReport(ctx, d.role, file)
 }
 
@@ -254,7 +254,7 @@ func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
 		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(role.role)}, Run: "g1",
 		Directory: filepath.Join(dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "implementer",
-		Socket: filepath.Join(dir, "agent.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
+		Socket: filepath.Join(dir, "agent.sock"), Clients: filepath.Join(dir, "acp.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
 		Log: quietLogger(),
 	}
 	program, err := claudecode.Prepare(claudecode.Settings{
