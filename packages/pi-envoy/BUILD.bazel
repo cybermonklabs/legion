@@ -506,3 +506,133 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_batch_alone_16",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'is saved with its unfollow'"],
+    env = {"LEGION_CONTROL": "batch-alone"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_batch_alone_17",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'is out of the follows that a fork'"],
+    env = {"LEGION_CONTROL": "batch-alone"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_gate_18",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'before the start has the follows back ends the follow'"],
+    env = {"LEGION_CONTROL": "gate"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_gate_in_chain_19",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'that waits for the follows holds up no other message'"],
+    env = {"LEGION_CONTROL": "gate-in-chain"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_followed_again_20",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'that a kill cut off leaves a follow made since'"],
+    env = {"LEGION_CONTROL": "followed-again"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_taken_first_21",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'names only after the session was left'"],
+    env = {"LEGION_CONTROL": "taken-first"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_not_told_22",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'is told to the task subagent'"],
+    env = {"LEGION_CONTROL": "not-told"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_on_wire_23",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'reaches the listener after a registration'"],
+    env = {"LEGION_CONTROL": "on-wire"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_release_on_wire_24",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'on its way to the listener ends no follow'"],
+    env = {"LEGION_CONTROL": "release-on-wire"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_gap_25",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'after a gap that names no lost message'"],
+    env = {"LEGION_CONTROL": "gap"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
