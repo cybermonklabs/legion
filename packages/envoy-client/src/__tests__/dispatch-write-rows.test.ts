@@ -605,10 +605,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const row of rows) {
       const [answer] = answersOf(row.route);
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
-      const original = instance(answer.schema, "most", 0, answer.held) as Record<
-        string,
-        unknown
-      >;
+      const original = instance(answer.schema, "most", 0, answer.held) as Record<string, unknown>;
       let body: Record<string, unknown>;
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
