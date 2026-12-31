@@ -125,6 +125,11 @@ type roleSend struct {
 	unanswered    bool
 	unsettled     []unsettledForward
 	missUnread    error
+	vouched       *vouchedSend
+	older         *olderKept
+	searched      bus.KeptSearch
+	handingOver   bool
+	warnedUnread  bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -181,7 +186,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
-	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
 		return held, stored, true
 	}
@@ -215,6 +220,10 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outc
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
+	if s.hidesAnotherCopy(s.duplicate) {
+		s.windowEnded()
+		return
+	}
 	s.delivered(outcome, shown, recipient)
 }
 
@@ -257,6 +266,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	case err != nil:
 		s.refused(s.shownHandoffError(err))
 		return
+	case handed != nil && s.hidesAnotherCopy(duplicate):
+		s.windowEnded()
+		return
 	case handed != nil:
 		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
 		s.holder = handed.TargetSession
@@ -289,9 +301,14 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		refuseRole = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, retention))
+		kept, err := s.keepForNextHolder(bus.ForwardKeep(s.item.Topic, retention))
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
+			if s.vouched != nil && !s.settleKeptCopy() {
+				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+				return
+			}
 			s.kept(result, kept)
 			return
 		}
@@ -300,7 +317,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if keepUnanswered(err) || !keepStoredNothing(err) {
+		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
 			s.record.charge.keepFailed(err)
 			s.keepFailed(err)
 			return
@@ -384,6 +401,10 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	}
 	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
 	s.hold(result)
+	if s.hidesAnotherCopy(duplicate) {
+		s.windowEnded()
+		return
+	}
 	s.record.holder = s.holder
 	answer := listenerwire.PublishResponse{
 		Envelope:     s.sender.authorization.envelope(s.item),
@@ -409,10 +430,14 @@ func (s *roleSend) unresolved(err error) {
 }
 
 func (s *roleSend) unreadAfterForward(err error) error {
-	if errors.Is(err, errStoredCopyUnread) && len(s.unsettled) > 0 {
+	if errors.Is(err, errStoredCopyUnread) && (len(s.unsettled) > 0 || s.record.handedOver()) {
 		return mayBeOwnUnread{err}
 	}
 	return err
+}
+
+func (s *roleSend) hidesAnotherCopy(duplicate bool) bool {
+	return s.record.handedOver() && duplicate && s.item.Source == "" && len(s.unsettled) > 0
 }
 
 func (s *roleSend) refused(err error) {
@@ -538,13 +563,15 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	record.writeRoleSend()
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
-		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
-	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession, contracts.SubjectProjects(item.Topic)...)
+		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
+	if vouched == nil {
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession, contracts.SubjectProjects(item.Topic)...)
+	}
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
@@ -568,9 +595,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		return
 	}
 	checked := send.holder
-	forwarded := send.forwarded()
 	resolved := first
 	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
+	if vouched != nil {
+		past.keep.Since = arrived
+	}
 	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, item.Topic)
 	pastLate := false
 	for pass := 0; ; pass++ {
@@ -586,7 +615,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		}
 		switch {
 		case err != nil:
-		case resolved.State == roles.Unclaimed || (send.connectedOnly && resolved.State == roles.Lapsed):
+		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
 			send.noHolder(resolved)
 			return
 		case resolved.State == roles.Live:
@@ -596,20 +625,28 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
+			if send.behindKept(ctx) {
+				break
+			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
 				send.windowEnded()
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID := past.forward(forwarded, send.holder, subject, resolvedAt)
+			attempt, msgID, keep := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
-			keep := past.keep
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
 				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
 				if receiptProject != "" {
 					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
+			}
+			if past.msgID == "" && attempt.Source == "dispatch" {
+				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+					send.refused(err)
+					return
 				}
 			}
 			if err := d.stampedTooLarge(attempt); err != nil {
@@ -689,11 +726,15 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			break
 		}
 	}
+	send.reportOlderKept()
 	send.windowEnded()
 }
 
-func (s *roleSend) forwarded() contracts.Envelope {
+func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
+	if s.vouched != nil {
+		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
+	}
 	return forwarded
 }

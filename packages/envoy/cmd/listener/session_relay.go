@@ -2403,12 +2403,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
 	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
-	verdict, taken := frameDrops(refusal), roleFrameResult{}
-	if refusal != "" {
+	checked, verdict := m.sourceVerdict(msg, checked, refusal)
+	taken := roleFrameResult{}
+	if refusal != "" && verdict.source == nil {
 		refuseStoredFrame(m.cfg, msg.Subject, msg.Data, refusal)
 	}
 	if refusal == "" {
-		verdict, taken = m.judgeCheckedFrame(callCtx, run.sessionID, frame.streamID, msg, checked, framePasses(), func() bool {
+		verdict, taken = m.judgeCheckedFrame(callCtx, run.sessionID, frame.streamID, msg, checked, verdict, func() bool {
 			return m.reserveProbeTakeover(run, frame)
 		})
 	}
@@ -2427,14 +2428,14 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	msg, resolved, err := m.resolveCICopy(callCtx, run, frame.streamID, msg)
 	if err != nil {
 		m.logger.Warn("session relay could not resolve a CI copy reference; it pauses and sends the frame again",
 			slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject),
 			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return relayPaused, relayCancelUnknown
 	}
-	if !found {
+	if resolved.action != framePass {
 		return rewind(relayRewindMismatch)
 	}
 	if ctx.Err() != nil {
@@ -2620,15 +2621,23 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
-		m.takeExpiry(run, streamID, msg, checked, refusal)
+		checked, rules := m.sourceVerdict(msg, checked, refusal)
+		m.takeExpiry(run, streamID, msg, checked, rules.reason)
 		if refusal != "" {
-			m.refuse(run, streamID, msg, "", refusal, m.acknowledgeWithheld(sessionID, streamID, msg, refusal))
+			role := ""
+			if rules.source != nil {
+				role = rules.source.role
+			}
+			m.refuse(run, streamID, msg, role, rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
 			continue
 		}
 		if m.answersRepeat(run, streamID, msg) {
 			continue
 		}
-		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, m.laneVerdict(ctx, sessionID, msg), nil)
+		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
+			rules = lane
+		}
+		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, rules, nil)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2652,7 +2661,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				continue
 			}
 			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
-			m.refuse(run, streamID, msg, checked.Role(), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, checked.Role(), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
@@ -2660,10 +2669,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
 				role = ""
 			}
-			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		}
-		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		msg, resolved, err := m.resolveCICopy(ctx, run, streamID, msg)
 		if err != nil {
 			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
 			if named {
@@ -2673,8 +2682,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
-		if !found {
-			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
+		if resolved.action != framePass {
+			acked := m.acknowledgeWithheld(sessionID, streamID, msg, resolved)
+			if resolved.source != nil {
+				m.refuse(run, streamID, msg, checked.Role(), resolved.reason, acked)
+			} else if acked {
 				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
 			}
 			continue
@@ -2836,7 +2848,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if refusal := checked.Refusal(); refusal != "" {
 		return frameDrops(refusal), roleFrameResult{}
 	}
@@ -2847,8 +2859,8 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
-	if lane.action != framePass {
-		return lane, roleFrameResult{}
+	if rules.action != framePass {
+		return rules, roleFrameResult{}
 	}
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
@@ -2898,12 +2910,15 @@ func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) 
 	return projects, framePasses()
 }
 
-func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
+func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, verdict frameVerdict) bool {
+	reason := verdict.reason
 	who := "edge listener"
 	if m.repositories == nil {
 		who = "listener"
 	}
 	switch {
+	case verdict.source != nil:
+		m.cfg.reportSourceRefusal(originCopyRelay, sessionID, "", msg.Subject, msg.Header.Get(nats.MsgIdHdr), streamID, msg.StreamSeq, *verdict.source)
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:
