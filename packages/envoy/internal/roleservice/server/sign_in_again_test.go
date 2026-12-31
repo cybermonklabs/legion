@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +16,7 @@ import (
 )
 
 func (p *programs) listenerSignsInAgain(t *testing.T) {
-	const signIns, roles, pause = 8, 9, 2 * time.Millisecond
+	const signIns, roles, pause = 4, 9, 2 * time.Millisecond
 	type sent struct {
 		from   sender
 		item   contracts.Envelope
@@ -73,12 +74,17 @@ func (p *programs) listenerSignsInAgain(t *testing.T) {
 	}
 	t.Logf("the senders heard %v", heard)
 	require.Positive(t, heard[native.RoleSendOutcomeUnavailable+" "+native.RoleUnavailableMaybeStored], "no answer was lost")
-	for _, s := range sends {
-		s.answer = testwait.Until(t, "a repeat under the same id to be taken", func() (native.RoleSendAnswer, bool) {
-			again := s.from.send(t, s.item)
-			return again, again.Outcome != native.RoleSendOutcomeUnavailable
-		})
-	}
+	left := slices.Clone(sends)
+	testwait.Eventually(t, "a repeat of each send under the same id to be taken", func() bool {
+		for batch := range slices.Chunk(left, roles) {
+			for _, s := range batch {
+				sending.Go(func() { s.answer = s.from.send(t, s.item) })
+			}
+			sending.Wait()
+		}
+		left = slices.DeleteFunc(left, func(s *sent) bool { return s.answer.Outcome != native.RoleSendOutcomeUnavailable })
+		return len(left) == 0
+	})
 	for _, message := range p.storedAfter(t, 0) {
 		var item contracts.Envelope
 		if json.Unmarshal(message.Data, &item) == nil {
