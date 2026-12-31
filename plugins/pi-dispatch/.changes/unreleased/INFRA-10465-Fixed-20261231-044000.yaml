@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch proxy` refuses a write that a `dispatch` command makes with that command's name, whether
+  the write goes to `/api/v1` or `/api/v2`. For `POST /api/v2/issues/<key>/messages` and other
+  `/api/v2` writes it said that no `dispatch` command sends them.
+time: 2026-12-31T04:40:00Z
+custom:
+  Issue: INFRA-10465
