@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "preview",
+    srcs = ["preview.go"],
+    importpath = "github.com/sjawhar/legion/atefake/internal/fork/preview",
+    visibility = ["//packages/atefake:__subpackages__"],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["*.go"]),
+    visibility = ["//packages/atefake:__pkg__"],
+)
