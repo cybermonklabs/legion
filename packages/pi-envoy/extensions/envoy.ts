@@ -9343,6 +9343,7 @@ function installReconcile(
     heldSessions,
     sessionBack,
     unwritten,
+    sendNotice,
     followed,
     pendingSubagentRemovals,
     childTopicHeld,

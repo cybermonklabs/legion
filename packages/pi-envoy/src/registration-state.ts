@@ -1,6 +1,6 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
-import type { SessionRegistry } from "@legion/envoy-client/host/session-registry";
+import type { RoleClaimAnswer, SessionRegistry } from "@legion/envoy-client/host/session-registry";
 import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
@@ -9,7 +9,6 @@ import {
   type RoleClaimRetryState,
   roleHeldBy,
   type SetRoleInput,
-  type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
   UNNAMED_HOLDER,
@@ -312,7 +311,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const sendClaim = async (
       claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
-    ): Promise<SetRoleResult> => {
+    ): Promise<RoleClaimAnswer> => {
       await claimEnded;
       guard();
       const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
@@ -398,7 +397,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
-      const ask = (): Promise<SetRoleResult> =>
+      const ask = (): Promise<RoleClaimAnswer> =>
         sendClaim({
           sessionID: id,
           role,

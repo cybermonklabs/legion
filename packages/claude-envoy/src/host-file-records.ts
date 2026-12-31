@@ -248,6 +248,7 @@ export function readHostFileRecords({
     readRaw: refuse,
     ensureMetadata: refuse,
     append: refuse,
+    appendIf: refuse,
     recoverLegacyRecords: refuse,
     confirmRows: refuse,
     confirmRow: refuse,

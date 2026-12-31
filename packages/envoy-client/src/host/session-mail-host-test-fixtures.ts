@@ -402,6 +402,7 @@ export class World {
         refused: () => undefined,
         openRefused: () => undefined,
         answered: () => undefined,
+        sessionChanged: () => undefined,
         close: () => undefined,
       },
     });

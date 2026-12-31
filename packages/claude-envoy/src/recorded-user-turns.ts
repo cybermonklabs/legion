@@ -384,16 +384,7 @@ export function createRecordedUserTurns<Effort>(
       for (const address of pictures.shown) shownPictures.add(address)
       work.end({ kind: "conversation", effect })
     },
-    async prepareRecorded({
-      rendered,
-      identity,
-      view,
-      check,
-      start,
-      guard,
-      stopped,
-      frame,
-    }) {
+    async prepareRecorded({ rendered, identity, view, check, start, guard, stopped, frame }) {
       const runtime = options.records
       if (runtime === undefined) throw new Error("Claude recorded turns require HostRecords")
       const acceptingSessionId = options.sessionId()
