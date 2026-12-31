@@ -858,6 +858,10 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 	return records
 }
 
+func (records replayRecords) count() int {
+	return replayRecordCount(records.compared) + replayRecordCount(records.retried) + len(slices.Concat(records.outcomes...))
+}
+
 func replayRecordCount(records map[string][]string) int {
 	count := 0
 	for _, lines := range records {
@@ -866,8 +870,7 @@ func replayRecordCount(records map[string][]string) int {
 	return count
 }
 
-func compareReplayRecords(out io.Writer, pkg string, baseline, migrated replaySuite) error {
-	old, next := baseline.storeRecords(pkg), migrated.storeRecords(pkg)
+func compareReplayRecords(out io.Writer, pkg string, old, next replayRecords) error {
 	fmt.Fprintf(out, "%s store logger records, compared in any order whatever test go test names: %d on the untouched schema, %d on the candidate-migrated schema\n",
 		pkg, replayRecordCount(old.compared), replayRecordCount(next.compared))
 	fmt.Fprintf(out, "%s tree lock retry records, whose number depends on timing, compared by text alone: %d on the untouched schema, %d on the candidate-migrated schema\n",
@@ -1193,6 +1196,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		}
 	}
 	fmt.Fprintf(out, "%d tests passed on both schemas and used a candidate-migrated database. %d passed on both without using that database.\n", withClone, withoutClone)
+	read := 0
 	for _, pkg := range replayPackages {
 		old, next := baseline.packages[pkg], migrated.packages[pkg]
 		if old != nil && next != nil && next.result == "fail" {
@@ -1205,12 +1209,19 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				fmt.Fprintf(out, "%s package not covered: fails on the untouched %s schema\n%s\n", pkg, release, candidate)
 			}
 		}
-		if err := compareReplayRecords(out, pkg, baseline, migrated); err != nil {
+		untouchedRecords, migratedRecords := baseline.storeRecords(pkg), migrated.storeRecords(pkg)
+		read += untouchedRecords.count() + migratedRecords.count()
+		if err := compareReplayRecords(out, pkg, untouchedRecords, migratedRecords); err != nil {
 			problems = append(problems, err)
 		}
 		if !covered[pkg] {
 			problems = append(problems, fmt.Errorf("%s had no passing test against a candidate-migrated database", pkg))
 		}
+	}
+	if read == 0 {
+		const unread = "UNKNOWN: no store logger record was read on either schema in any replay package"
+		fmt.Fprintln(out, unread)
+		problems = append(problems, errors.New(unread))
 	}
 	return errors.Join(problems...)
 }
