@@ -747,6 +747,9 @@ type campaignDump struct {
 	Index        int              `json:"index"`
 	Bucket       string           `json:"bucket"`
 	Prefix       string           `json:"prefix"`
+	Claim        string           `json:"claim,omitempty"`
+	ManifestSHA  string           `json:"manifest_sha256,omitempty"`
+	AcceptReason string           `json:"accept_dump_reason,omitempty"`
 	SeedManifest string           `json:"seed_manifest,omitempty"`
 	SeedIssue    string           `json:"seed_issue,omitempty"`
 	SeedSHA256   string           `json:"seed_dump_sha256,omitempty"`
@@ -2791,7 +2794,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
-	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
+	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-claim", "--dump-prefix", "--accept-dump", "--accept-dump-reason", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
 	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
@@ -2835,6 +2838,17 @@ func diskArgs(disk string, iops, throughput int64) []string {
 	return []string{"--iops", strconv.FormatInt(iops, 10), "--throughput", strconv.FormatInt(throughput, 10)}
 }
 
+func (d *campaignDump) dumpArgs() []string {
+	args := []string{"--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix}
+	if d.Claim != "" {
+		args = []string{"--dump-claim", d.Claim, "--dump-prefix", d.Prefix, "--dump-manifest-sha256", d.ManifestSHA}
+	}
+	if d.AcceptReason != "" {
+		args = append(args, "--accept-dump", d.Snapshot.UTC().Format(time.RFC3339Nano), "--accept-dump-reason", d.AcceptReason)
+	}
+	return args
+}
+
 func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error) {
 	cfg := c.st.Config
 	if cp.Role == campaignRoleDerive {
@@ -2863,7 +2877,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	if d.SeedManifest != "" {
 		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
 	} else {
-		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix, "--public-projects", cfg.PublicProjects)
+		args = append(append(args, d.dumpArgs()...), "--public-projects", cfg.PublicProjects)
 	}
 	args = append(args, "--title-check-accept", d.TitleColumns)
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
@@ -7757,7 +7771,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 	return b, source, nil
 }
 
-var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
+var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
@@ -8218,8 +8232,11 @@ check, or beside a server-code fix, with the version flags of the check their co
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
 	tablePath := fs.String("table", "", "the shape table: each shape, each case's ladder of larger tiers (ladders: {shared: [...], alone: [...]}, each tier run as CASE-VCPUS) and the fleet (required)")
 	dumpBucket := fs.String("dump-bucket", "", "the bucket of the masked dump (required to start but with -seed-manifest; with -resume, a next dump's)")
-	dumpPrefix := fs.String("dump-prefix", "", "the dump's prefix in -dump-bucket, dumps/<snapshot>/ (required with -dump-bucket)")
-	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339 (required with -dump-bucket)")
+	dumpClaim := fs.String("dump-claim", "", "in place of -dump-bucket, the claim of -namespace that holds the dump of a scrubbed copy, which each copy goes on with at its multiple and does not scrub again")
+	dumpManifestSHA256 := fs.String("dump-manifest-sha256", "", "the SHA-256 of that dump's manifest.json, which each copy's restore holds it to (required with -dump-claim, refused without it)")
+	dumpPrefix := fs.String("dump-prefix", "", "the dump's prefix in -dump-bucket, dumps/<snapshot>/, or its folder in -dump-claim (required with either)")
+	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339; of a scrubbed copy's dump, the snapshot of the dump that the copy was made from (required with -dump-bucket and -dump-claim)")
+	acceptDumpReason := fs.String("accept-dump-reason", "", "why each copy's restore takes the dump though it is more than 24 hours old, one line, which the copy's record gives with -dump-snapshot as the one snapshot taken so (default: an older dump is refused)")
 	seedManifest := fs.String("seed-manifest", "", "with -dry-run, in place of -dump-bucket, -dump-prefix and -dump-snapshot, the named day's replay manifest whose seed (seed.dump_sha256) the dry run's copies restore and copy at multiple 1; the end of its replay window is the dump's snapshot, which bounds no copy")
 	seedIssue := fs.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, which the campaign fetches through Dispatch's API (required with -seed-manifest)")
 	logView := fs.String("log-view", "", "the Cloud Logging view that the campaign reads its Jobs' logs through, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
@@ -8286,7 +8303,7 @@ A common defect stays held until -first-passed.`)
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
 		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour for F times the agents, which the runs with headroom steps take")
-	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
+	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket and -dump-claim, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
 	titleColumns := fs.String("title-check-accept", "", "the columns that the title check of this dump's copies may find a session's title or folder in, table.column, comma-separated (required with -dump-bucket and with -seed-manifest); with -resume and no dump, the list that each copy made from then on takes")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
@@ -8423,10 +8440,19 @@ A common defect stays held until -first-passed.`)
 		return errors.New("-state is required: the campaign's state directory")
 	case *poll <= 0:
 		return fmt.Errorf("-poll must be above 0, not %s", *poll)
-	case (given["dump-bucket"] || given["dump-prefix"] || given["dump-snapshot"]) && !(given["dump-bucket"] && given["dump-prefix"] && given["dump-snapshot"]):
-		return errors.New("-dump-bucket, -dump-prefix and -dump-snapshot go together: the dump's bucket, prefix and snapshot")
-	case given["seed-manifest"] && (given["dump-bucket"] || given["dump-prefix"] || given["dump-snapshot"]):
-		return errors.New("-seed-manifest is the dry run's seed in place of a masked dump, so -dump-bucket, -dump-prefix and -dump-snapshot are refused beside it")
+	case given["dump-bucket"] && given["dump-claim"]:
+		return errors.New("-dump-bucket and -dump-claim are two places of one dump: give one")
+	case given["dump-claim"] != given["dump-manifest-sha256"]:
+		return errors.New("-dump-claim and -dump-manifest-sha256 go together: the claim that holds a scrubbed copy's dump, and the SHA-256 of its manifest.json")
+	case given["dump-claim"] && !restoreSHA256Pattern.MatchString(*dumpManifestSHA256):
+		return fmt.Errorf("-dump-manifest-sha256 %q is not 64 lower-case hex digits", *dumpManifestSHA256)
+	case (given["dump-bucket"] || given["dump-claim"] || given["dump-prefix"] || given["dump-snapshot"] || given["accept-dump-reason"]) &&
+		!((given["dump-bucket"] || given["dump-claim"]) && given["dump-prefix"] && given["dump-snapshot"]):
+		return errors.New("-dump-bucket or -dump-claim, -dump-prefix and -dump-snapshot go together: the dump's bucket or claim, prefix and snapshot; -accept-dump-reason goes with them")
+	case given["accept-dump-reason"] && (strings.TrimSpace(*acceptDumpReason) == "" || strings.ContainsAny(*acceptDumpReason, "\r\n")):
+		return errors.New("-accept-dump-reason is one line of text that says why the copies take a dump more than 24 hours old")
+	case given["seed-manifest"] && given["dump-prefix"]:
+		return errors.New("-seed-manifest is the dry run's seed in place of a masked dump, so -dump-bucket, -dump-claim, -dump-prefix and -dump-snapshot are refused beside it")
 	case given["seed-manifest"] != given["seed-issue"]:
 		return errors.New("-seed-manifest and -seed-issue go together: the replay manifest whose seed the dry run restores, and the issue whose file artifacts its parts are")
 	case given["seed-manifest"] && given["public-projects"]:
@@ -8618,7 +8644,8 @@ A common defect stays held until -first-passed.`)
 					return err
 				}
 			}
-			st.Dumps = append(st.Dumps, &campaignDump{Index: last.Index + 1, Bucket: *dumpBucket, Prefix: *dumpPrefix, Snapshot: snapshot, ServerCommit: st.Config.ServerCommit, TitleColumns: *titleColumns})
+			st.Dumps = append(st.Dumps, &campaignDump{Index: last.Index + 1, Bucket: *dumpBucket, Prefix: *dumpPrefix, Claim: *dumpClaim, ManifestSHA: *dumpManifestSHA256,
+				AcceptReason: *acceptDumpReason, Snapshot: snapshot, ServerCommit: st.Config.ServerCommit, TitleColumns: *titleColumns})
 		}
 		for _, name := range secondRun {
 			if !slices.Contains(st.SecondRun, name) {
@@ -8830,7 +8857,7 @@ A common defect stays held until -first-passed.`)
 		}
 	} else {
 		if err := c.start(ctx, c.dir, given, campaignStart{
-			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue, titleColumns: *titleColumns,
+			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, claim: *dumpClaim, manifestSHA: *dumpManifestSHA256, acceptReason: *acceptDumpReason, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue, titleColumns: *titleColumns,
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
@@ -8886,6 +8913,7 @@ A common defect stays held until -first-passed.`)
 
 type campaignStart struct {
 	table, bucket, prefix                 string
+	claim, manifestSHA, acceptReason      string
 	snapshot                              time.Time
 	seedManifest, seedIssue               string
 	titleColumns                          string
@@ -8902,8 +8930,11 @@ type campaignStart struct {
 func (c *campaign) start(ctx context.Context, dir string, given map[string]bool, in campaignStart) error {
 	cfg := in.config
 	source := "dump-bucket"
-	if in.seedManifest != "" {
+	switch {
+	case in.seedManifest != "":
 		source = "seed-manifest"
+	case in.claim != "":
+		source = "dump-claim"
 	}
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
@@ -9241,7 +9272,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err := checkCampaignGraphQLCosts(cfg.UpArgs); err != nil {
 		return err
 	}
-	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit, TitleColumns: in.titleColumns}
+	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Claim: in.claim, ManifestSHA: in.manifestSHA, AcceptReason: in.acceptReason,
+		Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit, TitleColumns: in.titleColumns}
 	if in.seedManifest != "" {
 		m, _, err := readSeedManifest(in.seedManifest)
 		if err != nil {

@@ -206,3 +206,60 @@ func TestTheJudgeWritesAnAcceptedExceptionIntoItsReport(t *testing.T) {
 		t.Errorf("with another copy's id the judge's refusal is %q, want %s failed and named", refusal, measureRunReadyToStart)
 	}
 }
+
+// TestACopyOfAScrubbedDumpIsAsOldAsItsOwnRestore judges a copy restored, ten days after production's
+// snapshot, from the dump of a copy that was itself restored two hours after that snapshot. Its age is
+// the ten days, an accepted exception with the restore's reason. Every copy of that dump holds one copy_id,
+// so -accept-copy-age takes this one by its copy_id and its restore's start, and by neither its copy_id
+// alone nor another restore's start.
+func TestACopyOfAScrubbedDumpIsAsOldAsItsOwnRestore(t *testing.T) {
+	t.Parallel()
+	const dumpReason, copyReason = "the month's one dump", "the copy took two days to prove"
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, "meta.json", metaFile{Step: "tenfold", Start: winStart, WindowStart: winStart, WindowEnd: winStart.Add(30 * time.Minute)})
+	ready := winStart.Add(-30 * time.Hour)
+	built := ready.Add(-36*time.Hour + 475791*time.Microsecond)
+	snapshot := built.Add(-240 * time.Hour)
+	first := snapshot.Add(2 * time.Hour)
+	writeJudgeStepJSON(t, dir, copyRecordFile, copyRecord{Schema: copySchema, CopyID: "copy-1", Multiple: 10, ReadyAt: &ready, Source: copySource{
+		Kind: copySourceDump, SnapshotTime: snapshot, BuildStartedAt: built,
+		AcceptedDump: &acceptedDump{SnapshotTime: snapshot, AgeHours: 240, Reason: dumpReason},
+		ScrubbedDump: &scrubbedDump{DumpPrefix: "scrubbed-1", ManifestSHA256: "aa", DumpedAt: first.Add(6 * time.Hour), FirstBuildStartedAt: first},
+	}})
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	own := "copy-1@" + built.UTC().Format(time.RFC3339Nano)
+	for _, c := range []struct {
+		accept string
+		state  measureState
+	}{
+		{own, measureAcceptedException},
+		{"copy-1", measureFail},
+		{"copy-1@" + first.UTC().Format(time.RFC3339Nano), measureFail},
+	} {
+		out := t.TempDir()
+		err := runJudge([]string{"-step", dir, "-out", out, "-floors", floorsTenfold, "-accept-copy-age", c.accept, "-accept-copy-age-reason", copyReason})
+		if exit := (exitStatusError{}); !errors.As(err, &exit) || exit.status != exitFailed {
+			t.Fatalf("judge answered %v, want exit 1 for the fixture's load below the floors", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(out, reportFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep report
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatal(err)
+		}
+		if m := measureByID(t, rep.Measures, measureCopySnapshotToBuild); m.State != measureAcceptedException || m.Value == nil || *m.Value != 240 || !strings.Contains(m.Reason, dumpReason) {
+			t.Errorf("-accept-copy-age %s: the copy's age at its build is %+v, want an accepted exception at its own restore's 240 h with the restore's reason", c.accept, m)
+		}
+		m := measureByID(t, rep.Measures, measureRunReadyToStart)
+		if m.State != c.state || m.Value == nil || *m.Value != 30 {
+			t.Errorf("-accept-copy-age %s: the copy's age at the run is %+v, want %s at 30 h", c.accept, m, c.state)
+		}
+		if c.state == measureFail && !strings.Contains(m.Reason, own) {
+			t.Errorf("-accept-copy-age %s: the refused exception's reason %q does not name the copy as %s", c.accept, m.Reason, own)
+		}
+	}
+}
