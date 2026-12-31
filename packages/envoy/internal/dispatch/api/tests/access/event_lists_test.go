@@ -732,8 +732,8 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // TestAHiddenChildLeavesItsPlaceInItsParentsList puts a hidden issue under a visible one, changes its status and takes it out again.
 // The parent's list gives an outsider, a limited member and an agent on another project as many events under the same numbers as it
 // gives a member who sees the child, since a reader such as Legion's daemon refuses a gap. In place of the child's three events stands
-// each time the same row, which tells nothing of the child. exclude_types takes such a row by its own type alone, so a reader does not
-// learn which event it stands for. Controls: a member on the hidden project's list gets the three events as they are and no such row, an
+// each time the same row, which tells nothing of the child. exclude_types takes such a row by its own type alone, also from the total, so a
+// reader does not learn which event it stands for. Controls: a member on the hidden project's list gets the three events as they are and no such row, an
 // agent of theirs on it does too, and a visible child's event stays as it is for everyone.
 func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	t.Parallel()
@@ -836,10 +836,20 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 			same(path, reader, read(path, reader), rows)
 			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
 			same(path+ids, reader, read(path+ids, reader), place(rows, func(event row) bool { return event.ID == answer.hidden || event.ID == first }))
-		}
-		for _, kind := range slices.Concat(contracts.DispatchChildEventTypes(), []string{contracts.DispatchWithheldEvent, "issue.created"}) {
-			path := "/api/v1/issues/" + parent + "/events?exclude_types=" + kind
-			same(path, reader, read(path, reader), place(rows, func(event row) bool { return event.Type != kind }))
+			for _, kind := range slices.Concat(contracts.DispatchChildEventTypes(), []string{contracts.DispatchWithheldEvent, "issue.created"}) {
+				path, want := path+"?exclude_types="+kind, place(rows, func(event row) bool { return event.Type != kind })
+				same(path, reader, read(path, reader), want)
+				if base == "/api/v1" {
+					continue
+				}
+				path += "&limit=1"
+				counted := apitest.DecodeBody[struct {
+					Total int `json:"total"`
+				}](t, readEventList(t, f, path, reader))
+				if counted.Total != len(want) {
+					t.Errorf("%s as %s counts %d events, want %d", path, reader.name, counted.Total, len(want))
+				}
+			}
 		}
 		if reader.name == apitest.SightRestricted {
 			continue
