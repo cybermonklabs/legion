@@ -2,10 +2,17 @@ package eventidtest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"runtime"
+	"runtime/pprof"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"unicode"
 
 	pganalyze "github.com/pganalyze/pg_query_go/v6"
@@ -50,11 +57,11 @@ func isFatalParserError(err error) bool {
 }
 
 func parseSQLJSON(sql string) (string, error) {
-	return parseWithRecovery(pgparser.ParseToJSON, sql)
+	return timedStep("parse_sql", true, func() (string, error) { return parseWithRecovery(pgparser.ParseToJSON, sql) })
 }
 
 func parsePLpgSQLJSON(source string) (string, error) {
-	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
+	return timedStep("parse_plpgsql", true, func() (string, error) { return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source) })
 }
 
 func parseWithRecovery(parse func(string) (string, error), input string) (tree string, err error) {
@@ -78,7 +85,7 @@ func parseStatements(sql string) ([]parsedStatement, error) {
 			Length   int             `json:"stmt_len"`
 		} `json:"stmts"`
 	}
-	if err := json.Unmarshal([]byte(tree), &parsed); err != nil {
+	if _, err := timedStep("json_decode", false, func() (struct{}, error) { return struct{}{}, json.Unmarshal([]byte(tree), &parsed) }); err != nil {
 		return nil, fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
 	statements := make([]parsedStatement, len(parsed.Stmts))
@@ -139,7 +146,7 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
-	nodes, err := treeNodes(tree)
+	nodes, err := timedStep("tree_nodes", false, func() ([]treeNode, error) { return treeNodes(tree) })
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -434,7 +441,7 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	var functions []struct {
 		Function plpgsqlFunction `json:"PLpgSQL_function"`
 	}
-	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
+	if _, err := timedStep("json_decode", false, func() (struct{}, error) { return struct{}{}, json.Unmarshal([]byte(tree), &functions) }); err != nil {
 		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
 	}
 	var lines []int
@@ -455,7 +462,8 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	outer, outerTree := w.integerVars, w.plpgsqlTree
 	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
 	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
-	return w.walkPLValue(json.RawMessage(tree))
+	_, err = timedStep("walk_pl", false, func() (struct{}, error) { return struct{}{}, w.walkPLValue(json.RawMessage(tree)) })
+	return err
 }
 
 // plpgsqlFunction is what the walker reads of one routine of a parsed PL/pgSQL tree: its datums,
@@ -633,6 +641,10 @@ func cursorLoopRecords(raw json.RawMessage, records map[int]bool) {
 }
 
 func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
+	return timedStep("scan", true, func() (*pganalyze.ScanResult, error) { return scanWithRecoveryUntimed(input) })
+}
+
+func scanWithRecoveryUntimed(input string) (result *pganalyze.ScanResult, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			err = &parserPanicError{value: value}
@@ -1272,4 +1284,171 @@ func stringValues(raw json.RawMessage) []string {
 		}
 	}
 	return values
+}
+
+// Profile (a PROFILE commit, INFRA-9347; not for merge) sums the wall time of the calls a Walk
+// makes, on the goroutine that runs it, when its Visitor names the Profile: each parse of SQL
+// (parse_sql) and of PL/pgSQL (parse_plpgsql), each scan (scan), each decode of a parse tree's
+// JSON into its statements or functions (json_decode), each split of a statement's tree into its
+// nodes (tree_nodes), each walk of a PL/pgSQL tree (walk_pl), and each Walk as a whole (walk). A
+// step's Total holds the steps it holds (a nested parse in walk_pl); its Self does not. Ctx
+// carries the pprof labels of the caller's phase: each step runs under them with the label step
+// added, and the goroutine is left with Ctx's labels, so a Walk's goroutine must carry them already.
+type Profile struct {
+	Ctx   context.Context
+	mu    sync.Mutex
+	steps map[string]*ProfileStep
+}
+
+// ProfileStep is what a Profile summed of one step.
+type ProfileStep struct {
+	Count                       int64
+	Total, Self, Max, First     time.Duration
+	Over10ms, Over100ms, Over1s int64
+}
+
+func (p *Profile) add(step string, total, self time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.steps == nil {
+		p.steps = map[string]*ProfileStep{}
+	}
+	s := p.steps[step]
+	if s == nil {
+		s = &ProfileStep{First: total}
+		p.steps[step] = s
+	}
+	s.Count++
+	s.Total += total
+	s.Self += self
+	s.Max = max(s.Max, total)
+	if total >= 10*time.Millisecond {
+		s.Over10ms++
+	}
+	if total >= 100*time.Millisecond {
+		s.Over100ms++
+	}
+	if total >= time.Second {
+		s.Over1s++
+	}
+}
+
+// Steps answers a copy of what p summed, by step.
+func (p *Profile) Steps() map[string]ProfileStep {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]ProfileStep, len(p.steps))
+	for name, s := range p.steps {
+		out[name] = *s
+	}
+	return out
+}
+
+type profileFrame struct {
+	ctx   context.Context
+	child time.Duration
+}
+
+type profileBinding struct {
+	profile *Profile
+	frames  []profileFrame
+}
+
+var (
+	boundProfiles sync.Map // goroutine id -> *profileBinding
+	profilesBound atomic.Int64
+)
+
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	field := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
+	if end := bytes.IndexByte(field, ' '); end >= 0 {
+		field = field[:end]
+	}
+	id, _ := strconv.ParseUint(string(field), 10, 64)
+	return id
+}
+
+func bind(profile *Profile) (id uint64, binding *profileBinding) {
+	ctx := profile.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id, binding = goroutineID(), &profileBinding{profile: profile, frames: []profileFrame{{ctx: ctx}}}
+	boundProfiles.Store(id, binding)
+	profilesBound.Add(1)
+	return id, binding
+}
+
+func unbind(id uint64, binding *profileBinding, spent time.Duration) {
+	binding.profile.add("walk", spent, spent-binding.frames[0].child)
+	boundProfiles.Delete(id)
+	profilesBound.Add(-1)
+}
+
+func boundBinding() *profileBinding {
+	if profilesBound.Load() == 0 {
+		return nil
+	}
+	binding, _ := boundProfiles.Load(goroutineID())
+	b, _ := binding.(*profileBinding)
+	return b
+}
+
+// FirstParserCall is the first parser call this process started (parse_sql, parse_plpgsql or
+// scan): go-pgquery compiles and instantiates libpg_query's WebAssembly module inside it (its
+// initWASM, under a sync.Once), so its time holds that work.
+type FirstParserCall struct {
+	Step     string
+	Started  time.Time
+	Spent    time.Duration
+	Profiled bool
+	Done     bool
+}
+
+var firstParserCall struct {
+	started atomic.Bool
+	mu      sync.Mutex
+	call    FirstParserCall
+}
+
+// ProcessFirstParserCall answers the first parser call of this process, Done false while it runs
+// or where none started.
+func ProcessFirstParserCall() FirstParserCall {
+	firstParserCall.mu.Lock()
+	defer firstParserCall.mu.Unlock()
+	return firstParserCall.call
+}
+
+func timedStep[T any](step string, parser bool, call func() (T, error)) (T, error) {
+	first := parser && !firstParserCall.started.Load() && firstParserCall.started.CompareAndSwap(false, true)
+	binding := boundBinding()
+	if binding == nil && !first {
+		return call()
+	}
+	began := time.Now()
+	if first {
+		defer func() {
+			firstParserCall.mu.Lock()
+			firstParserCall.call = FirstParserCall{Step: step, Started: began, Spent: time.Since(began), Profiled: binding != nil, Done: true}
+			firstParserCall.mu.Unlock()
+		}()
+	}
+	if binding == nil {
+		return call()
+	}
+	top := len(binding.frames) - 1
+	ctx := pprof.WithLabels(binding.frames[top].ctx, pprof.Labels("step", step))
+	binding.frames = append(binding.frames, profileFrame{ctx: ctx})
+	pprof.SetGoroutineLabels(ctx)
+	defer func() {
+		spent := time.Since(began)
+		frame := binding.frames[top+1]
+		binding.frames = binding.frames[:top+1]
+		binding.frames[top].child += spent
+		pprof.SetGoroutineLabels(binding.frames[top].ctx)
+		binding.profile.add(step, spent, spent-frame.child)
+	}()
+	return call()
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // DynamicEvent describes SQL that the parser could not unfold, with its enclosing PL/pgSQL tree
@@ -27,6 +28,9 @@ type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
 	DynamicSQL func(event DynamicEvent) error
 	NestedSQL  func(sql string, walk func() error) error
+	// Profile (PROFILE commit, INFRA-9347; not for merge), where it is set, sums the parser calls
+	// this Walk makes on its goroutine, and the Walk as a whole (step walk).
+	Profile *Profile
 }
 
 // Walk parses sql with PostgreSQL's parser and visits each statement's tree, with the routine
@@ -35,6 +39,11 @@ type Visitor struct {
 // and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
 // not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
+	if visitor.Profile != nil {
+		id, binding := bind(visitor.Profile)
+		began := time.Now()
+		defer func() { unbind(id, binding, time.Since(began)) }()
+	}
 	err := walkSQL(sql, &visitor)
 	var callback *visitorError
 	if errors.As(err, &callback) {

@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,13 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
@@ -46,9 +52,16 @@ type sqlProjectionReport struct {
 }
 
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
+	return inspectSQLForProjectionWritesProfiled(sql, nil)
+}
+
+// inspectSQLForProjectionWritesProfiled is inspectSQLForProjectionWrites with its Walk's parser
+// calls summed in profile, where profile is not nil (PROFILE commit, INFRA-9347; not for merge).
+func inspectSQLForProjectionWritesProfiled(sql string, profile *eventidtest.Profile) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
 	err := eventidtest.Walk(sql, eventidtest.Visitor{
+		Profile: profile,
 		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
 			switch kind {
 			case "InsertStmt":
@@ -645,18 +658,43 @@ type sqlInspection struct {
 
 func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectionReport, error) {
 	t.Helper()
+	return inspectEachSQLProfiled(t, texts, nil)
+}
+
+// inspectEachSQLProfiled is inspectEachSQL with each text's time, worker and start recorded in
+// inspection, and the parser calls summed in its Profile, where inspection is not nil (PROFILE
+// commit, INFRA-9347; not for merge).
+func inspectEachSQLProfiled(t *testing.T, texts []string, inspection *projectionInspection) func(sql string) (sqlProjectionReport, error) {
+	t.Helper()
 	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
 	inspections := make([]sqlInspection, len(distinct))
 	var next atomic.Int64
 	var workers sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), apitest.ApiTestParallelism, len(distinct)) {
+	count := min(runtime.GOMAXPROCS(0), apitest.ApiTestParallelism, len(distinct))
+	var walkProfile *eventidtest.Profile
+	began := time.Now()
+	if inspection != nil {
+		walkProfile = inspection.walk
+		inspection.distinct, inspection.workers = distinct, count
+		inspection.spent = make([]time.Duration, len(distinct))
+		inspection.worker = make([]int, len(distinct))
+		inspection.started = make([]time.Duration, len(distinct))
+	}
+	for worker := range count {
 		workers.Go(func() {
 			for i := int(next.Add(1)) - 1; i < len(distinct); i = int(next.Add(1)) - 1 {
-				inspections[i].report, inspections[i].err = inspectSQLForProjectionWrites(distinct[i])
+				start := time.Now()
+				inspections[i].report, inspections[i].err = inspectSQLForProjectionWritesProfiled(distinct[i], walkProfile)
+				if inspection != nil {
+					inspection.spent[i], inspection.worker[i], inspection.started[i] = time.Since(start), worker, start.Sub(began)
+				}
 			}
 		})
 	}
 	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", workers.Wait)
+	if inspection != nil {
+		inspection.wall = time.Since(began)
+	}
 	return func(sql string) (sqlProjectionReport, error) {
 		i, found := slices.BinarySearch(distinct, sql)
 		if !found {
@@ -679,10 +717,16 @@ func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string
 	return report.unresolved
 }
 
-func requireNoMigrationWritesAProjection(t *testing.T) {
+func requireNoMigrationWritesAProjection(t *testing.T, phases *projectionPhases) {
 	t.Helper()
-	migrations := store.Migrations()
-	entries, err := fs.ReadDir(migrations, "migrations")
+	defer phases.report()
+	var migrations fs.FS
+	var entries []fs.DirEntry
+	var err error
+	phases.do("read_files", func() {
+		migrations = store.Migrations()
+		entries, err = fs.ReadDir(migrations, "migrations")
+	})
 	if err != nil {
 		t.Fatalf("read the migrations: %v", err)
 	}
@@ -706,7 +750,9 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			t.Errorf("unexpected non-SQL file in migrations: %s", entry.Name())
 			continue
 		}
-		body, err := fs.ReadFile(migrations, "migrations/"+entry.Name())
+		var body []byte
+		var err error
+		phases.do("read_files", func() { body, err = fs.ReadFile(migrations, "migrations/"+entry.Name()) })
 		if err != nil {
 			t.Fatalf("read migration %s: %v", entry.Name(), err)
 		}
@@ -719,43 +765,56 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
 		}
-		if couldWriteAProjection(string(body)) {
+		var could bool
+		phases.do("screen", func() { could = couldWriteAProjection(string(body)) })
+		if could {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
 			texts = append(texts, string(body))
 		}
 	}
-	inspect := inspectEachSQL(t, texts)
+	inspection := phases.inspection("parse_walk")
 	for _, suspect := range suspects {
-		name := suspect.name
-		report, err := inspect(suspect.sql)
-		if err != nil {
-			t.Errorf("migration %s failed PostgreSQL parse: %v", name, err)
-			continue
-		}
-		for _, write := range report.writes {
-			if !write.held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
+		inspection.name(suspect.sql, suspect.name)
+	}
+	var inspect func(sql string) (sqlProjectionReport, error)
+	phases.do("parse_walk", func() { inspect = inspectEachSQLProfiled(t, texts, inspection) })
+	phases.set("files_read", read)
+	phases.set("up", upCount)
+	phases.set("down", downCount)
+	phases.set("parsed", len(suspects))
+	phases.do("check", func() {
+		for _, suspect := range suspects {
+			name := suspect.name
+			report, err := inspect(suspect.sql)
+			if err != nil {
+				t.Errorf("migration %s failed PostgreSQL parse: %v", name, err)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
+			for _, write := range report.writes {
+				if !write.held {
+					t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
+					continue
+				}
+				t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
+			}
+			for _, dyn := range report.dynamicResolved {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
+				actualDynamic = append(actualDynamic, name+": "+dyn.command)
+			}
+			for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
+				t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
+			}
 		}
-		for _, dyn := range report.dynamicResolved {
-			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
-			actualDynamic = append(actualDynamic, name+": "+dyn.command)
+		if read == 0 || upCount == 0 || downCount == 0 {
+			t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 		}
-		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
-			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
+		slices.Sort(actualDynamic)
+		if !slices.Equal(actualDynamic, expectedDynamic) {
+			t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
 		}
-	}
-	if read == 0 || upCount == 0 || downCount == 0 {
-		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
-	}
-	slices.Sort(actualDynamic)
-	if !slices.Equal(actualDynamic, expectedDynamic) {
-		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
-	}
-	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
-		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
+		t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
+			read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
+	})
 }
 
 type catalogRoutine struct {
@@ -768,9 +827,13 @@ type catalogRoutine struct {
 	defSQL   string
 }
 
-func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
+func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun, phases *projectionPhases) {
 	t.Helper()
-	routines, err := readCatalogRoutines(ctx, run, `
+	defer phases.report()
+	var routines, triggers []catalogRoutine
+	var err error
+	phases.do("db_read", func() {
+		routines, err = readCatalogRoutines(ctx, run, `
 		select
 			p.oid::regprocedure::text,
 			l.lanname,
@@ -788,13 +851,15 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		where n.nspname = current_schema()
 		order by 1
 	`)
+	})
 	if err != nil {
 		t.Fatalf("read stored routines of current_schema(): %v", err)
 	}
 	if len(routines) == 0 {
 		t.Fatal("no stored function was read, so nothing was checked")
 	}
-	triggers, err := readCatalogRoutines(ctx, run, `
+	phases.do("db_read", func() {
+		triggers, err = readCatalogRoutines(ctx, run, `
 		select
 			c.relname || '.' || t.tgname
 				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
@@ -817,6 +882,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		where not t.tgisinternal and n.nspname = current_schema()
 		order by 1
 	`)
+	})
 	if err != nil {
 		t.Fatalf("read non-internal triggers of current_schema(): %v", err)
 	}
@@ -833,7 +899,15 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 			definitions = append(definitions, r.defSQL)
 		}
 	}
-	inspect := inspectEachSQL(t, definitions)
+	inspection := phases.inspection("parse_walk")
+	for _, r := range slices.Concat(routines, triggers) {
+		inspection.name(r.defSQL, r.label)
+	}
+	var inspect func(sql string) (sqlProjectionReport, error)
+	phases.do("parse_walk", func() { inspect = inspectEachSQLProfiled(t, definitions, inspection) })
+	phases.set("routines", len(routines))
+	phases.set("triggers", len(triggers))
+	phases.set("definitions", len(definitions))
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -874,18 +948,21 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 				kind, r.label, r.language, r.prokind, r.extname, r.probin)
 		}
 	}
-	for _, r := range routines {
-		checkRoutine("stored function", r)
-	}
-	routineSQLChecked := sqlChecked
-	if sqlChecked == 0 {
-		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
-	}
-	for _, tr := range triggers {
-		checkRoutine("trigger", tr)
-	}
-	t.Logf("%d total schema routines (%d SQL/PLpgSQL checked, extension C entry points=%v, extension internal aggregates=%v), %d non-internal triggers (%d SQL/PLpgSQL) checked, %d dynamic commands accounted",
-		len(routines), routineSQLChecked, extC, extInternalAgg, len(triggers), sqlChecked-routineSQLChecked, len(dynamicInventory))
+	phases.do("check", func() {
+		for _, r := range routines {
+			checkRoutine("stored function", r)
+		}
+		routineSQLChecked := sqlChecked
+		if sqlChecked == 0 {
+			t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
+		}
+		for _, tr := range triggers {
+			checkRoutine("trigger", tr)
+		}
+		t.Logf("%d total schema routines (%d SQL/PLpgSQL checked, extension C entry points=%v, extension internal aggregates=%v), %d non-internal triggers (%d SQL/PLpgSQL) checked, %d dynamic commands accounted",
+			len(routines), routineSQLChecked, extC, extInternalAgg, len(triggers), sqlChecked-routineSQLChecked, len(dynamicInventory))
+	})
+	phases.set("sql_checked", sqlChecked)
 }
 
 func readCatalogRoutines(ctx context.Context, run *projectionRun, query string) ([]catalogRoutine, error) {
@@ -1362,4 +1439,260 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 			}
 		})
 	}
+}
+
+// The rest of this file is a PROFILE commit's (INFRA-9347; not for merge): the phases of
+// TestAProjectionRowCommitsOnlyWithItsNode, each logged as one `phase-profile {...}` line, and a CPU
+// profile with pprof labels case=A, phase=A.<subtest>[.<phase>] and, inside the parser's walk,
+// step=<parser call> (eventidtest.Profile).
+const projectionPhasePrefix = "phase-profile "
+
+func projectionMS(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func logProjectionPhase(t testing.TB, sub, phase string, fields map[string]any) {
+	line := map[string]any{"case": "A", "sub": sub, "phase": phase}
+	maps.Copy(line, fields)
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Logf("%s{\"case\":\"A\",\"sub\":%q,\"phase\":%q,\"encode_error\":%q}", projectionPhasePrefix, sub, phase, err.Error())
+		return
+	}
+	t.Logf("%s%s", projectionPhasePrefix, encoded)
+}
+
+// startProjectionCPUProfile writes the process's CPU profile to name under
+// $TEST_UNDECLARED_OUTPUTS_DIR until t and its subtests end. It logs why where it cannot.
+func startProjectionCPUProfile(t *testing.T, name string) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		logProjectionPhase(t, "", "cpu_profile", map[string]any{"error": "TEST_UNDECLARED_OUTPUTS_DIR is not set"})
+		return
+	}
+	path := filepath.Join(dir, name)
+	file, err := os.Create(path)
+	if err != nil {
+		logProjectionPhase(t, "", "cpu_profile", map[string]any{"error": err.Error()})
+		return
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		logProjectionPhase(t, "", "cpu_profile", map[string]any{"error": err.Error()})
+		return
+	}
+	began := time.Now()
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		fields := map[string]any{"path": path, "ms": projectionMS(time.Since(began))}
+		if err := file.Close(); err != nil {
+			fields["close_error"] = err.Error()
+		}
+		logProjectionPhase(t, "", "cpu_profile", fields)
+	})
+}
+
+// projectionTimed runs f as the subtest or step sub of the case, under the labels case=A and
+// phase=A.<sub>, and logs its wall time as phase "subtest".
+func projectionTimed(t testing.TB, sub string, f func()) {
+	began := time.Now()
+	defer func() { logProjectionPhase(t, sub, "subtest", map[string]any{"ms": projectionMS(time.Since(began))}) }()
+	pprof.Do(context.Background(), pprof.Labels("case", "A", "phase", "A."+sub), func(context.Context) { f() })
+}
+
+// projectionSubtest is projectionTimed for a subtest whose phases f times on the phases given it.
+func projectionSubtest(t testing.TB, sub string, f func(*projectionPhases)) {
+	began := time.Now()
+	defer func() { logProjectionPhase(t, sub, "subtest", map[string]any{"ms": projectionMS(time.Since(began))}) }()
+	pprof.Do(context.Background(), pprof.Labels("case", "A", "phase", "A."+sub), func(ctx context.Context) {
+		f(&projectionPhases{t: t, sub: sub, ctx: ctx, began: began, totals: map[string]*projectionPhaseTotal{}, fields: map[string]any{}})
+	})
+}
+
+// projectionPhases times the phases of one subtest, runs each under the labels case=A and
+// phase=A.<sub>.<phase>, and logs each (report). Its methods take a nil receiver, which times
+// nothing and runs each phase.
+type projectionPhases struct {
+	t           testing.TB
+	sub         string
+	ctx         context.Context
+	began       time.Time
+	order       []string
+	totals      map[string]*projectionPhaseTotal
+	inspections []*projectionInspection
+	fields      map[string]any
+}
+
+type projectionPhaseTotal struct {
+	calls      int
+	spent, max time.Duration
+}
+
+// projectionInspection is what inspectEachSQLProfiled records of one inspection: each distinct
+// text's time, worker and start after the inspection's start, the workers, the wall time and the
+// parser calls (walk). names names each text, for the slowest list.
+type projectionInspection struct {
+	phase    string
+	walk     *eventidtest.Profile
+	distinct []string
+	spent    []time.Duration
+	worker   []int
+	started  []time.Duration
+	workers  int
+	wall     time.Duration
+	names    map[string][]string
+}
+
+func (p *projectionPhases) label(phase string) string { return "A." + p.sub + "." + phase }
+
+func (p *projectionPhases) do(phase string, f func()) {
+	if p == nil {
+		f()
+		return
+	}
+	began := time.Now()
+	defer func() {
+		spent := time.Since(began)
+		total := p.totals[phase]
+		if total == nil {
+			total = &projectionPhaseTotal{}
+			p.totals[phase] = total
+			p.order = append(p.order, phase)
+		}
+		total.calls++
+		total.spent += spent
+		total.max = max(total.max, spent)
+	}()
+	pprof.Do(p.ctx, pprof.Labels("phase", p.label(phase)), func(context.Context) { f() })
+}
+
+func (p *projectionPhases) set(name string, value any) {
+	if p != nil {
+		p.fields[name] = value
+	}
+}
+
+func (p *projectionPhases) inspection(phase string) *projectionInspection {
+	if p == nil {
+		return nil
+	}
+	inspection := &projectionInspection{phase: phase, names: map[string][]string{},
+		walk: &eventidtest.Profile{Ctx: pprof.WithLabels(p.ctx, pprof.Labels("phase", p.label(phase)))}}
+	p.inspections = append(p.inspections, inspection)
+	return inspection
+}
+
+func (i *projectionInspection) name(text, name string) {
+	if i != nil {
+		i.names[text] = append(i.names[text], name)
+	}
+}
+
+func (i *projectionInspection) nameOf(text string) string {
+	names := i.names[text]
+	switch {
+	case len(names) == 0:
+		return compactSQL(text[:min(len(text), 80)])
+	case len(names) > 3:
+		return fmt.Sprintf("%s (and %d more with the same text)", strings.Join(names[:3], " | "), len(names)-3)
+	}
+	return strings.Join(names, " | ")
+}
+
+func (p *projectionPhases) log(phase string, fields map[string]any) {
+	logProjectionPhase(p.t, p.sub, phase, fields)
+}
+
+func (p *projectionPhases) report() {
+	if p == nil {
+		return
+	}
+	for _, phase := range p.order {
+		total := p.totals[phase]
+		p.log(phase, map[string]any{"calls": total.calls, "ms": projectionMS(total.spent), "max_ms": projectionMS(total.max)})
+	}
+	for _, inspection := range p.inspections {
+		p.reportInspection(inspection)
+	}
+	first := eventidtest.ProcessFirstParserCall()
+	firstFields := map[string]any{"done": first.Done, "step": first.Step, "ms": projectionMS(first.Spent), "profiled": first.Profiled}
+	if first.Done {
+		firstFields["at"] = first.Started.UTC().Format(time.RFC3339Nano)
+		firstFields["ms_before_subtest_start"] = projectionMS(p.began.Sub(first.Started))
+	}
+	p.log("process_first_parser_call", firstFields)
+	fields := maps.Clone(p.fields)
+	fields["ms"] = projectionMS(time.Since(p.began))
+	fields["gomaxprocs"], fields["numcpu"], fields["api_test_parallelism"] = runtime.GOMAXPROCS(0), runtime.NumCPU(), apitest.ApiTestParallelism
+	p.log("total", fields)
+}
+
+func (p *projectionPhases) reportInspection(inspection *projectionInspection) {
+	phase := inspection.phase
+	if inspection.wall == 0 {
+		p.log(phase+".inspect", map[string]any{"unfinished": true, "texts": len(inspection.distinct), "workers": inspection.workers})
+		return
+	}
+	var busy time.Duration
+	workerBusy := make([]float64, inspection.workers)
+	workerTexts := make([]int, inspection.workers)
+	order := make([]int, len(inspection.distinct))
+	bytes := 0
+	for i, spent := range inspection.spent {
+		busy += spent
+		workerBusy[inspection.worker[i]] += projectionMS(spent)
+		workerTexts[inspection.worker[i]]++
+		order[i] = i
+		bytes += len(inspection.distinct[i])
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(inspection.spent[b], inspection.spent[a]) })
+	quantile := func(q float64) float64 {
+		if len(order) == 0 {
+			return 0
+		}
+		return projectionMS(inspection.spent[order[min(len(order)-1, int(float64(len(order))*(1-q)))]])
+	}
+	over := func(bound time.Duration) int {
+		n := 0
+		for _, spent := range inspection.spent {
+			if spent >= bound {
+				n++
+			}
+		}
+		return n
+	}
+	p.log(phase+".inspect", map[string]any{
+		"texts": len(inspection.distinct), "bytes": bytes, "workers": inspection.workers,
+		"wall_ms": projectionMS(inspection.wall), "busy_ms": projectionMS(busy),
+		"worker_busy_ms": workerBusy, "worker_texts": workerTexts,
+		"text_p50_ms": quantile(0.5), "text_p90_ms": quantile(0.9), "text_p99_ms": quantile(0.99), "text_max_ms": quantile(1),
+		"texts_over_100ms": over(100 * time.Millisecond), "texts_over_1s": over(time.Second),
+	})
+	steps := inspection.walk.Steps()
+	for _, name := range slices.Sorted(maps.Keys(steps)) {
+		s := steps[name]
+		p.log(phase+".step", map[string]any{
+			"step": name, "count": s.Count, "total_ms": projectionMS(s.Total), "self_ms": projectionMS(s.Self),
+			"max_ms": projectionMS(s.Max), "first_ms": projectionMS(s.First),
+			"over_10ms": s.Over10ms, "over_100ms": s.Over100ms, "over_1s": s.Over1s,
+		})
+	}
+	var top []map[string]any
+	for _, i := range order[:min(15, len(order))] {
+		top = append(top, map[string]any{
+			"name": inspection.nameOf(inspection.distinct[i]), "bytes": len(inspection.distinct[i]),
+			"ms": projectionMS(inspection.spent[i]), "worker": inspection.worker[i], "start_ms": projectionMS(inspection.started[i]),
+		})
+	}
+	p.log(phase+".slowest", map[string]any{"top": top})
+	var firsts []map[string]any
+	seen := map[int]bool{}
+	byStart := slices.Clone(order)
+	slices.SortFunc(byStart, func(a, b int) int { return cmp.Compare(inspection.started[a], inspection.started[b]) })
+	for _, i := range byStart {
+		if !seen[inspection.worker[i]] {
+			seen[inspection.worker[i]] = true
+			firsts = append(firsts, map[string]any{"worker": inspection.worker[i], "ms": projectionMS(inspection.spent[i]),
+				"bytes": len(inspection.distinct[i]), "start_ms": projectionMS(inspection.started[i])})
+		}
+	}
+	p.log(phase+".first_text_per_worker", map[string]any{"firsts": firsts})
 }

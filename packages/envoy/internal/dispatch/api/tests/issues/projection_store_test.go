@@ -49,46 +49,55 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // newProjectionRun, which skips the test where there is no database.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
+	// PROFILE (INFRA-9347; not for merge): the CPU profile and the phase-profile lines.
+	began := time.Now()
+	startProjectionCPUProfile(t, "projection-phases-cpu.pprof")
+	defer func() {
+		logProjectionPhase(t, "test_body", "subtest", map[string]any{"ms": projectionMS(time.Since(began))})
+	}()
 	ctx := context.Background()
 	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
+		projectionSubtest(t, "migrations", func(phases *projectionPhases) { requireNoMigrationWritesAProjection(t, phases) })
 	})
-	run := newProjectionRun(t)
+	var run *projectionRun
+	projectionTimed(t, "run_setup", func() { run = newProjectionRun(t) })
 	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
-		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
+		projectionTimed(t, "fk_refuses", func() { requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run) })
 	})
 	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
-		requireOneTransactionPerWrite(t, ctx, run)
+		projectionTimed(t, "one_tx_per_write", func() { requireOneTransactionPerWrite(t, ctx, run) })
 	})
 	t.Run("no deferred check on a projected table beyond the allowed cache and watermark marks", func(t *testing.T) {
-		requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run)
+		projectionTimed(t, "no_deferred_check", func() { requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run) })
 	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
-		requireNeitherSideSurvivesAFailure(t, ctx, run)
+		projectionTimed(t, "failure_leaves_neither", func() { requireNeitherSideSurvivesAFailure(t, ctx, run) })
 	})
 	t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
-		requireEveryRowHasItsNodeAndTuples(t, ctx, run)
+		projectionTimed(t, "real_paths_nodes_tuples", func() { requireEveryRowHasItsNodeAndTuples(t, ctx, run) })
 	})
 	t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
-		requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
+		projectionTimed(t, "reparent_tx", func() { requireAReparentCarriesItsTuplesTransaction(t, ctx, run) })
 	})
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
-		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+		projectionTimed(t, "two_writers", func() { requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run) })
 	})
 	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
-		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
+		projectionTimed(t, "moved_kinds", func() { requireOnlyTheMovedKindsReachedTheStore(t, ctx, run) })
 	})
 	t.Run("the kind guard refuses additional catalogue rows and tuple sources", func(t *testing.T) {
-		requireProjectionKindControls(t, ctx, run)
+		projectionTimed(t, "kind_guard", func() { requireProjectionKindControls(t, ctx, run) })
 	})
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-		requireNoStoredFunctionWritesAProjection(t, ctx, run)
+		projectionSubtest(t, "routines", func(phases *projectionPhases) {
+			requireNoStoredFunctionWritesAProjection(t, ctx, run, phases)
+		})
 	})
 	t.Run("the deferred counters mark the comment and its replies only at commit", func(t *testing.T) {
-		requireProjectionCountersMarkAtCommit(t, ctx, run)
+		projectionTimed(t, "counters_at_commit", func() { requireProjectionCountersMarkAtCommit(t, ctx, run) })
 	})
 	t.Run("neither deferred counter checks the projection's node", func(t *testing.T) {
-		requireProjectionCountersIgnoreNodeIntegrity(t, ctx, run)
+		projectionTimed(t, "counters_ignore_node", func() { requireProjectionCountersIgnoreNodeIntegrity(t, ctx, run) })
 	})
 }
 
