@@ -36,8 +36,8 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
   const address = usePageAddress();
   const [words, say] = useEarlyWords();
   const [openedAt, setOpenedAt] = useState<Opening>();
-  if (open !== (openedAt !== undefined)) {
-    setOpenedAt(open ? readOpening(address) : undefined);
+  if (open && openedAt === undefined) {
+    setOpenedAt(readOpening(address));
     say(NOTHING_SAID);
   }
   useKeymap(
@@ -58,7 +58,7 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
   if (parts !== undefined) {
     return <parts.SearchPalette early={words} onClose={onClose} openedAt={openedAt} />;
   }
-  return openedAt === undefined ? null : (
+  return !open || openedAt === undefined ? null : (
     <WaitingSearch onClose={onClose} openedAt={openedAt} say={say} words={words} />
   );
 }

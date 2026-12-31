@@ -13,7 +13,7 @@ export function readOpening(address: PageAddress): Opening {
   return {
     actions: appKeymap.actions(),
     address,
-    block: scopeAtCursor(),
+    block: undefined,
     selectedIssues: readSelectedIssues(),
   };
 }
