@@ -1343,6 +1343,38 @@ const CASES: readonly {
     ],
     what: "an edit emptied back to the saved words whose sends were stopped while somebody else stored the same words is tried again under its own key, and the saved words do not go over theirs",
   },
+  {
+    kind: "check",
+    sent: [
+      setNegative("N2"),
+      {
+        ops: [
+          { node: "dispatch://check/n0", op: "text", revision: "3", text: "T1" },
+          {
+            fields: { negative_control: "Other 2" },
+            node: "dispatch://check/n0",
+            op: "set",
+            revision: "3",
+          },
+        ],
+      },
+    ],
+    steps: [
+      "negative:N2",
+      "leave",
+      "forget",
+      "others",
+      "reopen",
+      "negative:Other 2",
+      "leave",
+      "read",
+      "reopen",
+      "type:T1 ",
+      "leave",
+      "cut",
+    ],
+    what: "a read that shows somebody changed only the row words holds back only those, so a Fails when nobody else changed goes out with the next words and no note says again that somebody changed the row",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {

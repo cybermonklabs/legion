@@ -501,10 +501,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       storedByRead(line.key, edit, row);
       return false;
     }
+    const saved = asSaved(line);
+    const moved = {
+      ...(rowHolds(row, saved, { text: "" }) ? {} : { negative: line.negative }),
+      ...(rowHolds(row, saved, { negative: "" }) ? {} : { text: line.text }),
+    };
     const { revision } = row.node;
     patch(line.key, ({ stored }) => ({
       edit: undefined,
-      clashed: wordsOf(line),
+      clashed: Object.keys(moved).length === 0 ? wordsOf(line) : { ...line.clashed, ...moved },
       failed: TREE_WORDS.notes.textChanged,
       ...(stored === undefined || revision === undefined
         ? {}
