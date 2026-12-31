@@ -309,6 +309,8 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
+var UpstreamRefusalMessagesForTest = upstreamRefusalMessages
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter

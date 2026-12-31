@@ -82,12 +82,12 @@ type drainedBody struct {
 
 func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
-		return 0, b.refusal
+		return 0, core.CallerEnded{Refusal: b.refusal}
 	}
 	n, err := b.receive(p)
 	if n > 0 || err == nil || errors.Is(err, io.EOF) {
 		if b.refusal = b.ask(); b.refusal != nil {
-			return 0, b.refusal
+			return 0, core.CallerEnded{Refusal: b.refusal}
 		}
 	}
 	return n, err
@@ -136,9 +136,6 @@ func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
 func withFixedText(err error) error {
 	if err == nil || err == io.EOF {
 		return err
-	}
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return io.ErrUnexpectedEOF
 	}
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return tooLarge
@@ -189,7 +186,7 @@ func (w *drainingWriter) begin(status int) {
 		w.ResponseWriter.Header().Set("Connection", "close")
 	case unread && err == nil && !bodyBoundKeepsStatus(status):
 		w.replace(func() {
-			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+			apirefusal.Write(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, w.tooLarge.Message)
 		}, false)
 	}
 }

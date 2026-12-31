@@ -95,6 +95,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	plain := api.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, OfINFRA979: true,
 	})[0]
+	testserver.LeaveV2RouteUndocumented(plain.Method, plain.Pattern, testserver.MadeUpReason)
 	for _, control := range []struct {
 		path    string
 		handler http.Handler

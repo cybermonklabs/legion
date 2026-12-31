@@ -405,6 +405,9 @@ func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
+var errMalformedUpload = core.Errorf(apicode.InvalidBody,
+	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+
 func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType != "multipart/form-data" {
@@ -414,7 +417,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err != nil {
@@ -431,7 +434,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {

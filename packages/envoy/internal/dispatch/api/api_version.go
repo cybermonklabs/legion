@@ -14,7 +14,7 @@ func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler ht
 	mounted := withMount(&core.Mount{Version: route.Version, Route: &route, Name: route.Method + " " + route.Pattern, LoneCRs: loneCRs,
 		Policy: policy, PlanWrite: planWritePolicy(route, policy)}, handler)
 	hold := heldV2Answers
-	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if hold == nil || route.Version != core.ApiV2 {
 		return mounted
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

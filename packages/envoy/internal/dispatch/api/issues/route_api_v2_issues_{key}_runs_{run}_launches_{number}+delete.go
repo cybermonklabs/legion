@@ -26,8 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: runLaunchRetirementQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Retirement{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-launch",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			runReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
-		RefusalForm: core.RefusalProblem,
+			core.RunReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+			core.ProjectNotCoveredRefusal},
 	}
 })

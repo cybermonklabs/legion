@@ -29,6 +29,7 @@ func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
 	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
 		IDs: api.V2AskIDsForTest(), Versions: core.OnlyV2ForTest})[0]
+	testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -50,6 +51,7 @@ func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
 	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
 		Refusals: []apicode.Refusal{core.AskMissingRefusal}, Versions: core.OnlyV2ForTest})[0]
+	testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -100,6 +102,7 @@ func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 	} {
 		row.Caller, row.Versions, row.TargetsPathIssue = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, core.OnlyV2ForTest, true
 		route := api.MountRowForTest(row)[0]
+		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		ran := false
 		_, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 		request := httptest.NewRequest(route.Method, "/", nil)

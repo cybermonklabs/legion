@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -67,34 +66,12 @@ func TestAChangeSetReadTwoInstallsOvertakeAnswers503(t *testing.T) {
 		t.Helper()
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
 	}
-	schemas := []pmdoc.BlockSchema{
-		pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),
-	}
-	halt, stopped := make(chan struct{}), make(chan error, 1)
-	stop := sync.OnceFunc(func() { close(halt) })
-	t.Cleanup(stop)
-	go func() {
-		for install := 0; ; install++ {
-			select {
-			case <-halt:
-				stopped <- nil
-				return
-			default:
-			}
-			if err := pmdoc.Install(schemas[install%len(schemas)]); err != nil {
-				stopped <- err
-				return
-			}
-		}
-	}()
-	overtaken := testwait.Until(t, "a change-set read that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
-		response := read()
-		return response, response.Code != http.StatusOK
+	overtaken := apitest.WhileSchemasInstall(t, func() *httptest.ResponseRecorder {
+		return testwait.Until(t, "a change-set read that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
+			response := read()
+			return response, response.Code != http.StatusOK
+		})
 	})
-	stop()
-	if err := testwait.Receive(t, "the installs to stop", stopped); err != nil {
-		t.Fatalf("install beside the change-set read: %v", err)
-	}
 	apitest.RequireSchemaOvertook(t, "the change-set read", overtaken, docs.ErrSchemaChangedDuringRead)
 	apitest.RequireTaken(t, "the same read with no install", read(), http.StatusOK)
 }

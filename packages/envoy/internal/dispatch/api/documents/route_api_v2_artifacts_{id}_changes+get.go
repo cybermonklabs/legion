@@ -30,13 +30,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:   core.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
-			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,
+			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentPointerBrokenRefusal,
 			{Condition: apicode.QueryVersionMissing, Code: apicode.NotFound},
 			{Condition: apicode.QueryVersionStoresFile, Code: apicode.NotDocument},
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

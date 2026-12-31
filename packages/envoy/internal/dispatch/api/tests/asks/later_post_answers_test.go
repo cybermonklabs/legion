@@ -397,6 +397,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		renamed++
 		what := route.Method + " " + route.Pattern + " under another name"
 		route.Pattern = core.VersionPrefixForTest(route.Version) + "/renamed/{id}"
+		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		request := rig.Caller.Presenting(t, route.Method, core.VersionPrefixForTest(route.Version)+"/renamed/"+post, apitest.ScopedToken, nil)
 		request.SetPathValue("id", post)
 		actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)

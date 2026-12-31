@@ -20,6 +20,7 @@ func MountMadeUpRows(served *api.ServerForTest, runs *atomic.Int32, rows ...core
 			core.WriteJSON(w, http.StatusOK, map[string]int32{"run": runs.Add(1)})
 		}
 		for _, route := range api.MountRowForTest(row) {
+			LeaveV2RouteUndocumented(route.Method, route.Pattern, MadeUpReason)
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		}
 	}

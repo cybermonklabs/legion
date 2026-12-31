@@ -257,8 +257,6 @@ var (
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
 var (
-	// PathUnknown is a path under /api/v2 that no route serves.
-	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
 	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than

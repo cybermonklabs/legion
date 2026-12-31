@@ -34,13 +34,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: core.V2DocumentIDs(),
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.ValuePastBoundRefusal, NoSettledVersionRefusal, reviewInvalidRefusal,
 			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
-			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		}...),
-		RefusalForm: core.RefusalProblem,
+			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
+		}...)...),
 	}
 })

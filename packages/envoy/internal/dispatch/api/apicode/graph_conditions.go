@@ -30,6 +30,8 @@ var (
 	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
 	// predicate.
 	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// CommentVisibilityInvalid is a comment whose visibility is a word outside project and author.
+	CommentVisibilityInvalid = Condition{"comment visibility invalid"}
 	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
 	// proves no author: the deployment's shared agent bearer.
 	AuthorProvedByNobody = Condition{"author proved by nobody"}

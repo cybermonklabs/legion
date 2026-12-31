@@ -327,8 +327,8 @@ func TestALinkedReadGitHubFailedNamesNoneOfGitHubsWords(t *testing.T) {
 			if strings.Contains(logs, canary) {
 				t.Errorf("the API's log names GitHub's words: %s", logs)
 			}
-			apitest.HoldConversionLine(t, logs, "dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				apicode.GitHubUnreadable.Name(), "POST /api/"+version+"/issues/{key}/results")
+			apitest.RequireConversionLog(t, logs, "", "dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
+				apicode.GitHubUnreadable.Name(), []string{"POST /api/" + version + "/issues/{key}/results"})
 		})
 	}
 }
