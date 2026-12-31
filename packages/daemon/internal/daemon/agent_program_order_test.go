@@ -104,7 +104,7 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 
 func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart) error {
 	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: "spec-order-test",
-		AgentPrograms: []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}}
+		AgentPrograms: []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramOhMyPi}}
 	var handler interface {
 		ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 	}
@@ -207,6 +207,7 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 		"claude": {program: shimwire.AgentProgramClaudeCode, server: "legion"},
 		"codex": {program: shimwire.AgentProgramCodex, executable: "/opt/legion/codex/bin/codex", model: "gpt-example", effort: "xhigh", server: "envoy",
 			gateway: &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/var/run/operator/token"}},
+		"omp": {program: shimwire.AgentProgramOhMyPi, model: runtime.OhMyPiDefaultModel},
 	} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
@@ -220,7 +221,11 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 				!reflect.DeepEqual(order.ModelGateway, want.gateway) {
 				t.Errorf("the order runs %s with %s %s at %+v, want %+v", order.Executable, order.Model, order.Effort, order.ModelGateway, want)
 			}
-			if len(order.ToolServers) != 1 || order.ToolServers[0].Name != want.server || order.ToolServers[0].Env["ENVOY_INBOUND"] != "off" {
+			if want.server == "" {
+				if len(order.ToolServers) != 0 || shimwire.EnvValue(start.Env, "ENVOY_INBOUND") != "off" {
+					t.Errorf("the order names the tool servers %+v, and the program has ENVOY_INBOUND=%q, want none and off", order.ToolServers, shimwire.EnvValue(start.Env, "ENVOY_INBOUND"))
+				}
+			} else if len(order.ToolServers) != 1 || order.ToolServers[0].Name != want.server || order.ToolServers[0].Env["ENVOY_INBOUND"] != "off" {
 				t.Errorf("the order names the tool servers %+v, want %s without a receiver of its own", order.ToolServers, want.server)
 			}
 			if text := start.Files[runtime.SystemPromptFile]; !strings.Contains(text, "`dispatch start-task`") || strings.Contains(text, "handoff_complete") {

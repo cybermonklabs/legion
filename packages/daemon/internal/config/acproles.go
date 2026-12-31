@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -19,10 +18,6 @@ var acpRolesFirstVersion = []claim.Role{claim.RoleImplementer}
 // program and the agent reads its task from Dispatch.
 func (c Config) ACPRole(role claim.Role) bool {
 	return slices.Contains(c.ACPRoles, role)
-}
-
-func (c Config) launcherRuns(role claim.Role) bool {
-	return runtime.Backends[c.BackendFor(role)].AgentProgram != ""
 }
 
 func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
@@ -53,9 +48,9 @@ func checkACPRoles(cfg Config) error {
 		case !slices.Contains(acpRolesFirstVersion, role):
 			return fmt.Errorf("%s names %s, and the launcher runs only the implementer this way so far: take %s out of %s",
 				acpRolesKey, role, role, acpRolesKey)
-		case !cfg.launcherRuns(role):
-			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s (it is %s)",
-				acpRolesKey, role, role, strings.Join(runtime.AgentBackends(), " or "), cfg.BackendFor(role))
+		case len(cfg.CodexIssues) > 0:
+			return fmt.Errorf("%s names %s, and %s gives some issues a %s of the old way: take one of the two settings out",
+				acpRolesKey, role, codexIssuesKey, role)
 		case cfg.Runtime.Kubernetes == nil:
 			return fmt.Errorf("%s needs runtime.kubernetes: the launcher speaks to the agent's program in a pod, and this deployment runs %s",
 				acpRolesKey, cfg.Runtime.Name)

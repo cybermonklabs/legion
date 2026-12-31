@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const claudeImplementer = "worker_backends: {implementer: claude}\n"
@@ -21,16 +22,20 @@ func TestACPRolesNamesNoRoleByDefault(t *testing.T) {
 	}
 }
 
-func TestACPRolesNamesTheImplementerOfAClaudeKubernetesDeployment(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if !cfg.ACPRole(claim.RoleImplementer) {
-		t.Errorf("ACPRole(implementer) = false, want true")
-	}
-	if cfg.ACPRole(claim.RoleReviewer) {
-		t.Errorf("ACPRole(reviewer) = true, want false: the setting names the implementer alone")
+func TestACPRolesNamesTheImplementerOfAKubernetesDeployment(t *testing.T) {
+	for backend, setting := range map[runtime.Backend]string{runtime.BackendClaude: claudeImplementer, runtime.BackendOmp: ""} {
+		t.Run(string(backend), func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+setting+"acp_roles: [implementer]\n"), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if !cfg.ACPRole(claim.RoleImplementer) || cfg.BackendFor(claim.RoleImplementer) != backend {
+				t.Errorf("the implementer runs %s, acp %t, want %s with the launcher's way", cfg.BackendFor(claim.RoleImplementer), cfg.ACPRole(claim.RoleImplementer), backend)
+			}
+			if cfg.ACPRole(claim.RoleReviewer) {
+				t.Errorf("ACPRole(reviewer) = true, want false: the setting names the implementer alone")
+			}
+		})
 	}
 }
 
@@ -116,9 +121,9 @@ func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 	for name, tc := range map[string]struct{ file, want string }{
-		"a role whose program the launcher does not order": {
-			kubernetesFile + "acp_roles: [implementer]\n",
-			"worker_backends.implementer",
+		"issues that run a Codex of the old way": {
+			kubernetesFile + "acp_roles: [implementer]\ncodex_issues: [LEGSMOKE-123]\n",
+			"codex_issues",
 		},
 		"a role beside the implementer": {
 			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",

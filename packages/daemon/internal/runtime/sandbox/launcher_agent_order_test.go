@@ -332,6 +332,111 @@ func TestTheStartOfACodexRunOfTheNewWayOrdersItsProgramModelAndToolServer(t *tes
 	}
 }
 
+func ohMyPiAgentSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := childSpec(t)
+	spec.Backend, spec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
+	return spec
+}
+
+func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
+	t.Parallel()
+	for _, envoy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a deployment with Envoy", false: "a deployment without Envoy"}[envoy], func(t *testing.T) {
+			t.Parallel()
+			opts := goldenOptions()
+			inbound, beside := "off", [][]string{{envoyProgram}}
+			if !envoy {
+				opts.EnvoyURL, opts.NATSURLs = "", nil
+				inbound, beside = "", nil
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := ohMyPiAgentSpec(t)
+			l := launchOf(t, r, spec)
+			start := launcherCommand(l, r)
+			want := shimwire.LauncherAgentOrder{
+				Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
+				Directory: l.workspace, Executable: r.agent[0], Model: spec.OhMyPiModel(), RoleTextFile: systemPromptPath(spec.Generation),
+				SkillInstaller: skillInstaller, NewTries: agentNewTries, Beside: beside,
+			}
+			if r.mountsProviders() {
+				want.ProviderEnvDir = ProvidersDir
+			}
+			if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
+				t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
+			}
+			argv := append(slices.Clone(r.agent), "acp", "--extension", envoyPlugin, "--extension", legionPlugin)
+			if len(start.Argv) < len(argv) || !slices.Equal(start.Argv[len(start.Argv)-len(argv):], argv) || slices.Contains(start.Argv, "worker-shim") {
+				t.Errorf("the argv is %q, want it to end with %q and to have no shim", start.Argv, argv)
+			}
+			env := startEnv(start)
+			for name, value := range map[string]string{
+				"OMP_SESSION_STORAGE": "sql", "ENVOY_INBOUND": inbound, runtime.SessionExclusiveVariable: "",
+			} {
+				if env[name] != value {
+					t.Errorf("the start has %s=%q, want %q", name, env[name], value)
+				}
+			}
+			if env["OMP_SESSION_SQL_DSN_FILE"] == "" {
+				t.Error("the start names no sessions database, and only there does the launcher read the conversation")
+			}
+			if overlay := generationDir(spec.Generation) + "/" + runtime.OMPWorkerSettingsFile; !strings.Contains(env[settingsOverlays], overlay) ||
+				start.Files[runtime.OMPWorkerSettingsFile] != runtime.OMPWorkerSettingsYAML {
+				t.Errorf("the start reads the settings %q, want them with a worker's own (%s)", env[settingsOverlays], overlay)
+			}
+			if start.ResumeFile != "" || start.ResumeSession != "" || start.ResumeSessionID != "" || start.AgentExecutable != "" {
+				t.Errorf("the start names a session of the old way: %+v", start)
+			}
+			if err := start.Validate(); err != nil {
+				t.Errorf("the order was refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestAnOhMyPiRunOfTheNewWayGoesOnWithTheConversationOfItsClaim(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "01a2c97f-6971-7421-a771-a933065b12fb"
+	file := "/legion/scratch/state/implementer/omp/agent/sessions/work/2026-12-31T00-41-25-000Z_" + session + ".jsonl"
+	for name, tc := range map[string]struct {
+		resume func(*runtime.SpawnSpec)
+		want   string
+	}{
+		"a new conversation":                       {func(*runtime.SpawnSpec) {}, ""},
+		"a conversation of the new way":            {func(s *runtime.SpawnSpec) { s.ResumeSession = session }, session},
+		"a conversation of the old way":            {func(s *runtime.SpawnSpec) { s.ResumeSessionID, s.ResumeSessionFile = session, file }, session},
+		"a file of the old way, without its ID":    {func(s *runtime.SpawnSpec) { s.ResumeSessionFile = file }, session},
+		"control: the old way names a new one too": {func(s *runtime.SpawnSpec) { s.AgentProgram, s.ResumeSessionFile = "", file }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := ohMyPiAgentSpec(t)
+			tc.resume(&spec)
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if spec.AgentProgram == "" {
+				if start.Agent != nil || !slices.Contains(start.Argv, "--resume="+file) {
+					t.Errorf("the start of the old way is %q with the order %+v, want the resume of %s", start.Argv, start.Agent, file)
+				}
+				return
+			}
+			if start.Agent == nil || start.Agent.Conversation != tc.want {
+				t.Errorf("the order is %+v, want the conversation %q", start.Agent, tc.want)
+			}
+		})
+	}
+	spec := ohMyPiAgentSpec(t)
+	spec.ResumeSessionFile = "/legion/scratch/state/implementer/omp/agent/sessions/work/notes.jsonl"
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) {
+		t.Errorf("a start whose conversation has no ID = %v, want a refusal that names %s: a new conversation would lose the old one", err, spec.ResumeSessionFile)
+	}
+}
+
 func withoutModelToken(opts *Options) {
 	opts.Pod.Volumes = slices.DeleteFunc(slices.Clone(opts.Pod.Volumes), func(v corev1.Volume) bool { return v.Name == "model-gateway" })
 	opts.Pod.VolumeMounts = slices.DeleteFunc(slices.Clone(opts.Pod.VolumeMounts), func(m corev1.VolumeMount) bool { return m.Name == "model-gateway" })

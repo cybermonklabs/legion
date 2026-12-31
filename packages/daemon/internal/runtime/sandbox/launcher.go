@@ -406,9 +406,11 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
+// agentProgram is a program that the launcher runs itself. adapter is the command that speaks ACP for it, and
+// is empty for a program that speaks ACP itself.
 type agentProgram struct {
 	adapter []string
-	order   func(l launch, order *shimwire.LauncherAgentOrder)
+	order   func(l launch, r *Runtime, order *shimwire.LauncherAgentOrder)
 }
 
 var agentPrograms = map[string]agentProgram{
@@ -420,6 +422,7 @@ var agentPrograms = map[string]agentProgram{
 		adapter: []string{"/usr/local/bin/node", "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"},
 		order:   orderCodex,
 	},
+	shimwire.AgentProgramOhMyPi: {order: orderOhMyPi},
 }
 
 const (
@@ -438,7 +441,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
 	}
-	agentPrograms[l.spec.AgentProgram].order(l, &order)
+	agentPrograms[l.spec.AgentProgram].order(l, r, &order)
 	if r.mountsProviders() {
 		order.ProviderEnvDir = ProvidersDir
 	}
@@ -454,7 +457,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	return &order
 }
 
-func orderClaudeCode(l launch, order *shimwire.LauncherAgentOrder) {
+func orderClaudeCode(l launch, _ *Runtime, order *shimwire.LauncherAgentOrder) {
 	order.Executable, order.Model = claudeCodeBinary(roleStateHome(l.slot()), l.spec.Generation), l.spec.Model
 	order.PluginDirs = []string{claudePluginDir}
 	if l.claude.resume {
@@ -467,7 +470,7 @@ func orderClaudeCode(l launch, order *shimwire.LauncherAgentOrder) {
 	}
 }
 
-func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
+func orderCodex(l launch, _ *Runtime, order *shimwire.LauncherAgentOrder) {
 	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
 	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, CommandFile: l.codex.commandFile}
 	if l.codex.commandFile == "" {
@@ -477,6 +480,11 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 	order.ConversationFile = l.spec.ResumeSessionFile
 	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
 		Args: runtime.CodexRoleArgs(codexInstall.Plugin+"/dist/envoy-channel.js", "--host", "codex")}}
+}
+
+// orderOhMyPi names no tool server: Oh My Pi gets its extensions as arguments of its start.
+func orderOhMyPi(l launch, r *Runtime, order *shimwire.LauncherAgentOrder) {
+	order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
 }
 
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
@@ -498,7 +506,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
 			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
 	}
-	if r.captureSessionEvidence && l.runsOMP() {
+	if r.captureSessionEvidence && l.runsOMPBridge() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
@@ -532,8 +540,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" {
-		agent = slices.Clone(agentPrograms[l.spec.AgentProgram].adapter)
+	if adapter := agentPrograms[l.spec.AgentProgram].adapter; adapter != nil {
+		agent = slices.Clone(adapter)
 	}
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
@@ -549,6 +557,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		if r.runsEnvoyProgram() {
 			// The launcher makes this directory for the programs beside the agent.
 			command.Env = append(command.Env, "ENVOY_AGENT_SOCKET="+stateHome+"/agent/beside/envoy.sock")
+			if l.runsOMP() {
+				command.Env = append(command.Env, "ENVOY_INBOUND=off") // Its Envoy extension runs in Oh My Pi itself.
+			}
 		}
 		return command
 	}

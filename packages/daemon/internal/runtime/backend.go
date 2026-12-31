@@ -18,7 +18,7 @@ const (
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for
-// it where acp_roles names the role, and is empty for a backend that the launcher does not run.
+// it where acp_roles names the role.
 type BackendInfo struct {
 	Name       string
 	Roles      []claim.Role
@@ -30,7 +30,7 @@ type BackendInfo struct {
 }
 
 var Backends = map[Backend]BackendInfo{
-	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}},
+	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}, AgentProgram: shimwire.AgentProgramOhMyPi},
 	BackendClaude: {
 		Name:  "Claude Code",
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
@@ -72,11 +72,6 @@ func BackendNames() []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-// AgentBackends are the backends whose program the launcher runs, by name.
-func AgentBackends() []string {
-	return slices.DeleteFunc(BackendNames(), func(name string) bool { return Backends[Backend(name)].AgentProgram == "" })
 }
 
 func LookupBackend(backend Backend) (BackendInfo, error) {
