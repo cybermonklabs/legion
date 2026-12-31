@@ -158,13 +158,18 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
-        self.place_with(path, follow).0
+        self.names.at(self.races.now.load(Relaxed));
+        let place = self.place_now(path, follow).0;
+        self.note_strangers();
+        place
     }
 
-    /// The same, with what [`Names::place_with`] found at the path itself.
-    pub fn place_with(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
-        self.names.at(self.races.now.load(Relaxed));
+    /// The same for a question of a unit that began when so many had begun or ended ([`Names::for_unit`]), with what
+    /// [`Names::place_with`] found at the path itself.
+    pub fn place_asked(&mut self, path: &[u8], follow: bool, began: usize) -> (Place, Option<There>) {
+        self.names.at(self.races.now.load(Relaxed)).for_unit(Some(began));
         let place = self.place_now(path, follow);
+        self.names.for_unit(None);
         self.note_strangers();
         place
     }
@@ -201,11 +206,6 @@ impl Owned {
     pub fn lists(&mut self, dir: &[u8]) {
         self.names.at(self.races.now.load(Relaxed)).dir(dir);
         self.note_strangers();
-    }
-
-    /// The unit that asks now began when so many had begun or ended.
-    pub fn asks_since(&mut self, began: usize) {
-        self.names.since = began;
     }
 
     /// Looks once more at these places, where they are directories, and at each directory on the way there.
