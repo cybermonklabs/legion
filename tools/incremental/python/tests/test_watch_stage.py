@@ -349,6 +349,27 @@ def test_what_it_found_in_a_large_file_is_not_kept(
     assert record["found_first"] == {"small.txt": sha256(b"1")}
 
 
+def test_what_comes_from_where_the_host_keeps_its_own_is_not_read_for_the_record(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Most of that are outputs, and to read each takes the longer the larger it is."""
+    (root / ".host").mkdir()
+    (root / ".host/new.txt").write_text("1")
+    (root / "words.txt").write_text("2")
+    read, real = [], _stage._content_of
+    monkeypatch.setattr(_stage, "_content_of", lambda *given: read.append(given[0]) or real(*given))
+
+    def work() -> None:
+        for source, made in ((".host/new.txt", "out.txt"), ("words.txt", "other.txt")):
+            os.rename(source, made)
+            open(made).read()
+
+    record = stage(work, aside=(".host",))
+    assert read == [str(root / "words.txt")]
+    assert record["left"] == ["other.txt", "out.txt"]
+    assert record["found_first"] == {"other.txt": sha256(b"2")}
+
+
 def test_a_file_that_it_put_in_place_by_another_name_is_its_own(
     root: pathlib.Path, stage: Finish
 ) -> None:

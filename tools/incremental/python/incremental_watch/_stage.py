@@ -464,7 +464,9 @@ class Seen:
         the stage read there before, or what it changes in place, or what it took from a file that
         it did not make, is what it ran on, beside what it left. Nobody can tell where somebody else
         changed the file after the stage read it, where it is no regular file or larger than
-        `_FOUND_AT_MOST`, or where C code or a program changed it too (`_hear_change`)."""
+        `_FOUND_AT_MOST`, or where C code or a program changed it too (`_hear_change`). Nor is it
+        said of a file that comes from where the host keeps its own: most are outputs, which nobody
+        asks about, and to read all of each takes long."""
         if path in self.wrote:
             return
         if path in self.removed:  # its first change was the removal
@@ -478,7 +480,8 @@ class Seen:
             if source in self.from_nothing:
                 self.from_nothing.add(path)
             else:
-                self.found_first[path] = _content_of(source)
+                is_known = not _places.is_own(source)
+                self.found_first[path] = _content_of(source) if is_known else None
             return
         at = there(path, follow=False)
         if at is None:
