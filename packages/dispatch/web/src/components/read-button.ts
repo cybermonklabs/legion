@@ -23,7 +23,6 @@ import {
   ACTION_BOUND_MS,
   giveFocusBack,
   handFocusOn,
-  pressLive,
   pressOfWrite,
   pressWriteOut,
   type WritePress,
@@ -211,10 +210,9 @@ export function useReadButton({
         start();
       }),
       onClickCapture: (event) => {
-        if (out && !held && !pressLive(pressed() ?? null)) {
-          armHeldClick(event);
-          follow();
-        }
+        if (!out) return;
+        armHeldClick(event);
+        follow();
       },
       "data-acts-at-once": undefined,
       ref,

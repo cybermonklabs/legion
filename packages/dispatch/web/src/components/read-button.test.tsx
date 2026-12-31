@@ -15,7 +15,7 @@ import { ACTION_BOUND_MS, pressOfWrite, pressSaveOut } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
 import { QueryError } from "./QueryError";
-import { type ButtonRead, useReadButton } from "./read-button";
+import { type ButtonRead, readOut, useReadButton } from "./read-button";
 
 const IDLE: ButtonRead = { fetchStatus: "idle" };
 const OUT: ButtonRead = { fetchStatus: "fetching" };
@@ -45,14 +45,21 @@ async function focusOnPage(
   {
     design = false,
     first = [IDLE],
+    holds = false,
     landing = false,
-  }: { design?: boolean; first?: readonly ButtonRead[]; landing?: boolean } = {}
+  }: {
+    design?: boolean;
+    first?: readonly ButtonRead[];
+    holds?: boolean;
+    landing?: boolean;
+  } = {}
 ): Promise<{ readonly focus: string; readonly sent: number }> {
   let show: (next: Shown) => void = () => undefined;
   let starts = 0;
   function More({ reads }: { readonly reads: readonly ButtonRead[] }): ReactNode {
     const more = useReadButton({
       ...(landing ? { landing: () => document.getElementById("named") } : {}),
+      held: holds && reads.some(readOut),
       reads,
       start: () => {
         starts += 1;
@@ -157,6 +164,7 @@ describe.each([
     readonly acts: (page: ButtonPage) => Promise<void>;
     readonly first?: readonly ButtonRead[];
     readonly focus: string;
+    readonly holds?: boolean;
     readonly landing?: boolean;
     readonly reader: string;
     readonly sent: number;
@@ -269,15 +277,42 @@ describe.each([
       reader: "gets no answer, tabs away and back, and presses it during the next read",
       sent: 1,
     },
+    {
+      acts: async ({ button, user }) => {
+        await user.keyboard("{Enter}");
+        await tick(10);
+        await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
+        await user.click(button);
+      },
+      focus: "Row",
+      holds: true,
+      reader: "starts its read, clicks beside it, and clicks it again while the part holds it too",
+      sent: 1,
+    },
+    {
+      acts: async ({ show, user }) => {
+        await user.keyboard("{Enter}");
+        await tick(10);
+        await show(LOST);
+        await tick(ACTION_BOUND_MS - 5_000, 1_000);
+        await show(READS);
+        await user.keyboard("{Enter}");
+        await tick(10_000, 1_000);
+      },
+      focus: "Row",
+      reader:
+        "gets no answer, and presses it during a later read that ends after the first press's time",
+      sent: 1,
+    },
   ])(
     "once the answer takes the button away, a reader who $reader has the focus on $focus",
-    async ({ acts, first = [IDLE], focus, landing = false, sent }) => {
+    async ({ acts, first = [IDLE], focus, holds = false, landing = false, sent }) => {
       const ends = await focusOnPage(
         async (page) => {
           await acts(page);
           await page.show(ANSWERED);
         },
-        { design, first, landing }
+        { design, first, holds, landing }
       );
       expect(ends).toEqual({ focus, sent });
     }
