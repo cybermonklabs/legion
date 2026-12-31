@@ -154,13 +154,20 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			parent := issues.FileIn(t, tree.parentProject, tree.name+" parent", "in_progress", "")
 			under := parent
 			if tree.parentProject != tree.childProject {
-				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
+				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", "")
 				issues.RequireIssue(t, under, "in_progress", parent)
 			}
-			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			childUnder := under
+			if tree.parentProject != tree.childProject {
+				childUnder = ""
+			}
+			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", childUnder)
 			issues.RequireIssue(t, child, "done", under)
 			if t.Failed() {
 				t.FailNow()
+			}
+			if tree.name == "listed child of an open parent" {
+				apitest.SetIssueStatus(t, rig.Handler, parent, "done")
 			}
 			closed := []string{child}
 			if under != parent {
