@@ -370,6 +370,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   };
 
   const readTree = (current = tree()) => {
+    beforeTheirs = undefined;
     readAt += 1;
     page.current = { ...page.current, readAt, treeNow: { current } };
   };
@@ -453,7 +454,6 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     readLate: () => {
       if (beforeTheirs === undefined) return;
       readTree(beforeTheirs);
-      beforeTheirs = undefined;
       store.treeRead(readAt);
     },
     remount: () => {

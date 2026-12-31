@@ -833,6 +833,53 @@ for (const what of ["post", "question"] as const) {
   });
 }
 
+for (const what of ["post", "requirement"] as const) {
+  // SLOW(>=2s): a seeded issue, a page load, a save without an answer and a sign-out.
+  test(`tree-edit-sign-out: Sign out asks before it discards words of a saved ${what} whose save got no answer, and they stay when the person says no`, async ({
+    browser,
+  }) => {
+    const seeded = await seedTree();
+    const id =
+      what === "post"
+        ? await ownRow(seeded.key, "post", "Who reads the log last?")
+        : rowIdOf(seeded.second.address);
+    const words = "These words wait for an answer.";
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(DESK);
+      await page.route(/\/api\/v1\/comments\/|\/node-operations/u, (route) =>
+        ["PATCH", "POST"].includes(route.request().method())
+          ? route.abort("internetdisconnected")
+          : route.fallback()
+      );
+      await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+      await rowOf(page, id).locator("[data-tree-words]").click();
+      await page.keyboard.press("e");
+      const editor = page.locator(`[data-tree-editor="${id}"]`);
+      await expect(editor).toBeFocused();
+      await editor.fill(words);
+      await page.keyboard.press("Escape");
+      await expect(rowOf(page, id)).toContainText("yours stay here, not saved");
+
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.message());
+        void dialog.dismiss();
+      });
+      await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+      await expect
+        .poll(() => asked)
+        .toEqual([
+          `Sign out and discard 1 unsent change?\n\n• Words in the conversation of ${seeded.key}`,
+        ]);
+      await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(words);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 // SLOW(>=2s): a seeded issue, two pages, a kept draft, a delete through the API and its reads.
 test("tree-edit-closed-deleted: a draft in a saved post that is deleted while the page is closed stands in an open field when the tree opens again; once the field is left the row says why it is not saved, and j and k still move", async ({
   page,

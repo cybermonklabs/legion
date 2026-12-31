@@ -13,7 +13,7 @@ import "../writes/kinds";
 import { plainWrite, writesOf } from "../writes/write-store";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { type ConversationNode, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry, rowLineKey } from "./kept-lines";
+import { keptLinesEntry, rowLineKey, unsentLines } from "./kept-lines";
 import {
   askReadOf,
   conversationPage,
@@ -1113,6 +1113,40 @@ for (const { kind, row: id } of EDITS) {
     expect(textIn(first), "the second tab took the letters away").toEqual(["Ne"]);
     expect(textIn(second)).toEqual(["Ne"]);
   });
+}
+
+for (const { kind, row: id } of EDITS) {
+  test(`signing out asks about words of a saved ${kind} that are not saved: while the field is open, after a save without an answer and after a refusal, and not once they are saved`, () =>
+    withServer(async (server) => {
+      const asked = [{ key: expect.any(String), label: `Words in the conversation of ${KEY}` }];
+      server.reply = () => new Promise(() => undefined);
+      const tree = await openTree();
+      expect(unsentLines(READER.id)).toEqual([]);
+      const field = await editRow(tree, id);
+      expect(unsentLines(READER.id), "an open field with nothing typed").toEqual([]);
+      await tree.user.type(field, " Mine.");
+      expect(unsentLines(READER.id), "typed, not left").toEqual(asked);
+      expect(unsentLines("bob"), "another person").toEqual([]);
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      expect(unsentLines(READER.id), "without an answer").toEqual(asked);
+
+      leavePage(tree);
+      forgetTreeLineStores();
+      server.reply = () =>
+        Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "This row takes no edit." }));
+      const again = await openTree();
+      await waitFor(() =>
+        expect(noteOf(again.row(id))).toBe(TREE_WORDS.notes.textUnsaved("This row takes no edit."))
+      );
+      expect(unsentLines(READER.id), "refused").toEqual(asked);
+
+      server.reply = stores;
+      await again.user.type(await editRow(again, id), " Again.");
+      await again.user.keyboard("{Escape}");
+      await waitFor(() => expect(textOf(server, id)).toContain("Mine. Again."));
+      await waitFor(() => expect(unsentLines(READER.id)).toEqual([]));
+    }));
 }
 
 const EARLIER_KEY = "0b5a8c1e-6f2d-4a37-9c84-1d7e3f5b2a60";

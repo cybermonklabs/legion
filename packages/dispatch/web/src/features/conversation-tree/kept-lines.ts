@@ -1,4 +1,5 @@
-import { entryNames, removeEntry } from "../writes/tab-storage";
+import type { UnsentChange } from "../shell/sign-in-channel";
+import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
 import type { Line } from "./tree-lines";
 
 const KEPT_PREFIX = "dispatch.tree-lines.v2:";
@@ -30,6 +31,31 @@ export function keepEarlierEdit(login: string, issueKey: string, line: Line): bo
     return true;
   } catch {
     return false;
+  }
+}
+
+const trimmed = (words: string | undefined) => (words ?? "").trim();
+
+function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
+  if (trimmed(text) === "" && trimmed(negative) === "") return false;
+  return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
+}
+
+export function unsentLines(login: string): UnsentChange[] {
+  try {
+    const storage = window.localStorage;
+    const prefix = prefixOf(login);
+    return entryNames(storage, prefix).flatMap((entry) => {
+      const held = readEntry(storage, entry);
+      return (Array.isArray(held) ? (held as readonly Line[]) : [])
+        .filter(holdsUnsaved)
+        .map(({ key }) => ({
+          key: `${entry}:${key}`,
+          label: `Words in the conversation of ${entry.slice(prefix.length)}`,
+        }));
+    });
+  } catch {
+    return [];
   }
 }
 
