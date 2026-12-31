@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -43,6 +44,29 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
 		"legion-go-ACME1-wake-project", "legion-go-acme1-answers",
 	}, names)
+}
+
+func TestTheStreamCarriesWhatEachOfADaemonsIntakeConsumersFilters(t *testing.T) {
+	t.Parallel()
+	rows, err := natsgrant.DaemonConsumers("ACME1")
+	require.NoError(t, err)
+	var private []string
+	for _, row := range rows {
+		if !row.Intake {
+			continue
+		}
+		require.True(t, slices.ContainsFunc(bus.StreamCarriedSubjects(), func(carried string) bool {
+			return bus.SubjectContains(carried, row.Filter)
+		}), "the stream carries nothing that holds %q, the filter of %s, so that consumer takes no message", row.Filter, row.Name)
+		if strings.HasPrefix(row.Filter, contracts.PrivatePrefix) {
+			private = append(private, row.Filter)
+		}
+	}
+	require.ElementsMatch(t, []string{
+		"private.ACME1.notifications.dispatch.issue.>",
+		"private.ACME1.notifications.dispatch.project.ACME1.project.*",
+		"private.ACME1.notifications.legion.wake",
+	}, private)
 }
 
 func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
@@ -262,8 +286,8 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				publish(conn, subject, "")
 				refused(subject)
 			}
-			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME-1.issue.updated"
-			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated"
+			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME.ACME-1.issue.updated"
+			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER.PEER-1.issue.updated"
 			_, err = js.Publish(ctx, foreignIssue, []byte("foreign issue"))
 			require.NoError(t, err)
 			_, err = js.Publish(ctx, privateIssue, []byte("own issue"))
@@ -292,6 +316,44 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, privateIssue, m.Subject())
 			require.NoError(t, m.DoubleAck(ctx))
+			const privateProject = "legion-go-ACME-private-project"
+			const ownProjectFilter = "private.ACME.notifications.dispatch.project.ACME.project.*"
+			for _, peerEvent := range []struct{ filter, subject string }{
+				{"private.PEER.notifications.dispatch.project.PEER.project.*", "private.PEER.notifications.dispatch.project.PEER.project.updated"},
+				{"private.PEER.notifications.dispatch.document.>", "private.PEER.notifications.dispatch.document.PEER.design.artifact.version"},
+				{"notifications.agent.PEER.>", "notifications.agent.PEER.ses_peer"},
+				{"notifications.role.PEER.>", "notifications.role.PEER.reviewer"},
+			} {
+				_, err = js.Publish(ctx, peerEvent.subject, []byte("peer event"))
+				require.NoError(t, err)
+				for _, durable := range []string{privateDispatch, privateProject} {
+					body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"` + durable +
+						`","ack_policy":"explicit","filter_subject":"` + peerEvent.filter + `"}}`
+					publish(conn, create+durable+"."+peerEvent.filter, body)
+					refused(create + durable + "." + peerEvent.filter)
+				}
+				publish(conn, direct+peerEvent.subject, "")
+				refused(direct + peerEvent.subject)
+				_, err = conn.SubscribeSync(peerEvent.subject)
+				require.NoError(t, err)
+				require.NoError(t, conn.FlushWithContext(ctx))
+				refused(peerEvent.subject)
+			}
+			projectEvents := []string{"private.ACME.notifications.dispatch.project.ACME.project.updated", "private.ACME.notifications.dispatch.project.ACME.project.access_changed"}
+			for _, subject := range projectEvents {
+				_, err = js.Publish(ctx, subject, []byte("own project event"))
+				require.NoError(t, err)
+			}
+			projectConsumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: privateProject, FilterSubject: ownProjectFilter, AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			require.NoError(t, err)
+			for _, subject := range projectEvents {
+				m, err = projectConsumer.Next(jetstream.FetchMaxWait(10 * time.Second))
+				require.NoError(t, err)
+				require.Equal(t, subject, m.Subject())
+				require.NoError(t, m.DoubleAck(ctx))
+			}
 			publish(conn, direct+own, "")
 			refused(direct + own)
 			const privateRoleExceptions = "private.ACME.notifications.envoy.exceptions.notifications.role.ACME.fixture"

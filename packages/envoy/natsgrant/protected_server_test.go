@@ -118,7 +118,7 @@ func protectedServerAck(t *testing.T, conn *nats.Conn, msg *nats.Msg) {
 func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
-	listener, daemon := natsgrant.Listener("hub-a"), natsgrant.Daemon()
+	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
 	require.NoError(t, err)
 	listenerSeed, listenerPublic := testnats.User(t)
@@ -322,7 +322,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	grant := natsgrant.Host("host-a")
 	control := grant
 	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || subject == "private.*.notifications.legion.*.wake"
+		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
 	})
 	seed, public := testnats.User(t)
 	controlSeed, controlPublic := testnats.User(t)

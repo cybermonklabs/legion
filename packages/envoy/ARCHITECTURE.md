@@ -47,6 +47,7 @@ The three share one module, which pins their dependency versions, and one image;
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   Git fetches no object from one object format into another, so a run reads its origin's format before it fetches: it replaces a kept clone of another format and refuses an origin that names no ref.
   After a repository's first run, it reads pull request facts from the event store alone.
+  `event-jobs merge-proofs-job` replaces a kept clone of another object format in the same way, and takes the format from the commit that its walk starts after.
 
 - `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
   It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.
@@ -908,6 +909,18 @@ The three share one module, which pins their dependency versions, and one image;
   `natslayout` and the grant packages may not link nats-server, so the comparison stands apart from them.
   Its caller gives it a reader of the servers, a reader of the file and the access to the ConfigMap of the proof, so it finds no cluster by itself.
 
+- A private project's Dispatch events and Legion records have subjects of their own, the public ones after `private.<PROJECT>.`, and the stream captures each family by name, never `private.>`.
+  A filter or a follow of a public subject takes no message under `private.`: a session's consumer gets a private filter beside each public one, and the relay shows a private message only to a session that the private-project rule lets read its project.
+  Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart gives the consumer the public subjects of the follows alone.
+  The refusals go on, so such a session is removed an hour after its last accepted registration.
+  The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
+  The listener's own durable acknowledges each private message and reports nothing of it on a public subject.
+  So a stopped session gets no wake for a private event: these wakes are missing until the listener reports on the private wake subject, `private.<PROJECT>.notifications.legion.wake`, which the stream and the daemon's intake already take and on which no program publishes.
+  `envoy_listener_private_wakes_unsent_total` counts them.
+
+- ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
+  A shared listener logs the durable's filters at its start as the server holds them, and warns where one takes a private subject.
+
 - `natscensus.FindStoredReaders` finds the consumers that deliver to a subject that a stream of their own account takes, now or after a deploy.
   It asks no server: its caller gives it one JetStream answer for each server that must answer, so a caller on the monitoring port and a caller on the system account use one rule.
   Its error counts the readers of each store and names no reader and no subject, since both can hold the name of a project or a session.
@@ -1046,7 +1059,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, one on the merge-state form, whose repository the edge rule reads from the payload, or a private one, whatever the copy names, since it holds the copy to the rule of a private record.
+  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, one on the merge-state form, whose repository the edge rule reads from the payload, or a private one, whatever the copy names, since it holds the copy to the rule of a private event or record.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
@@ -1211,12 +1224,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 
-- Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.
+- Three gates decide who gets a private project's event or record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.
   While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
   The two differ after another replica's refusal, which narrows the entry alone, and after a registration or a role claim that this listener admitted and could not store.
   The wait ends once a registration or a role claim makes them the same again.
-  One function answers all three for a record on a private subject.
-  A private record that passes is then cut for its reader as its public form is, and in the list of expired messages it is judged by the same two rules.
+  One function reads the owner of a message on a private subject for all three (`privateRecordFrame`).
+  Where a private event names a second issue, its reader must see that issue's project too, as for its public form.
+  A private event or record that passes is then cut for its reader as its public form is, and in the list of expired messages it is judged by the same two rules.
   For a public one there are two rules: an edge's relay and its socket share one, since an edge passes only its sessions' own projects and holds no list of private ones, and an ordinary listener keeps its own.
   A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof allows the registration.
   The entry then holds those of its projects that the token names, those that Dispatch refused among them, and the time of that check, written as one value, and the admission holds the same projects without the refused ones.
@@ -1327,7 +1341,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The shared listener-id rule refuses a reserved durable on the broker, hub and listener-start paths, even without an inventory.
 
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
-  Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake` and `bus.PrivateLegionWakeSubjects`, and `listenerGrant` both stream barriers.
+  Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake`, `bus.PrivateLegionWakeSubjects` and the unused `private.*.notifications.legion.*.wake`, which login level 1 denies, and `listenerGrant` both stream barriers.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
@@ -1375,13 +1389,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
-  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
-  That filter names the private form whether or not a subject of the stream takes it, so once the stream does, a session gets those records with no new registration.
-  A record on a private subject needs no listing: its validated lane names the project, whether or not the private-project listing does, and the three gates above judge it by the session's projects.
-  A session registered without a broker token names no project, so an ordinary listener drops each private record for it, and a service that needs those records registers with a token.
-  Where nothing recorded a session's access, or its project check no longer counts, the record waits.
-  A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.
-  The relay names no private origin to an edge listener's socket, which judges such a copy by the project that the record carries.
+  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical interests in Dispatch's events and Legion's records statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner subject and carried project, issue and type before enforcing the per-message private-project gate.
+  That filter names the private form whether or not a subject of the stream takes it, so once the stream does, a session gets those messages with no new registration.
+  An event or a record on a private subject needs no listing: its validated lane names the project, whether or not the private-project listing does, and the three gates above judge it by the session's projects.
+  A session registered without a broker token names no project, so an ordinary listener drops each private event and record for it, and a service that needs them registers with a token.
+  Where nothing recorded a session's access, or its project check no longer counts, the message waits.
+  A copy that was first published on a private subject is judged as that message, whatever subject it arrives on.
+  The relay names no private origin to an edge listener's socket, which judges such a copy by the project that its event carries.
   The listener's durable, whose filter is every subject, acknowledges a copy stored on a private subject with no fan-out.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
@@ -1560,6 +1574,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
   `topology`'s table adds only the stores that have no row of their own.
+
+- The grants of a listener, a webhook listener and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
+  The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
+  `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
 
 - No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
@@ -1746,7 +1764,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reservation holds no database connection across the secret-store read or the upstream mint.
   The committed grant-use record and Google's token expiry are written in the same transaction before the broker releases the token.
 
-- An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`blockBoundError`, `internal/dispatch/api/server.go`).
+- An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`BlockBoundError`, `internal/dispatch/api/core/server.go`).
   An ask already reaches a person, so a block in its words is ugly and not silent, and refusing a person's answer would stop them from answering.
   A review's reason can answer an open approval request, so it is taken as an answer's text is.
 

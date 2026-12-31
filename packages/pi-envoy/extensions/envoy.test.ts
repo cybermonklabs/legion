@@ -24917,6 +24917,89 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a private project's events and records reach each conversation that follows their public topics beside a subagent", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess("private-lanes", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const subscribe = async (target: typeof child, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
+        if (action === undefined) throw new Error("envoy_subscribe was not registered");
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.isError).toBeFalsy();
+      };
+      const store = async (seq: number, topic: string, issue: string, type: string) => {
+        const id = `dispatch-${seq}`;
+        const subject = `private.BB.notifications.dispatch.${topic}.BB.${issue}.${type}`;
+        const ack = `_INBOX.private-lanes.${seq}`;
+        natsState.controls.get("notifications.envoy.deliver.ses_parent")?.push(
+          JSON.stringify({
+            event_id: id,
+            source: "dispatch",
+            source_event_id: String(seq),
+            topic: subject,
+            dedupe_key: id,
+            issued_at: 1,
+            trace_id: id,
+            payload: JSON.stringify({
+              id: seq,
+              issue_key: issue,
+              project: "BB",
+              seq,
+              type,
+              actor: { kind: "user", id: "alice" },
+              notify: true,
+              created_at: "2026-12-30T00:00:00Z",
+              payload: { id: `payload-${seq}` },
+            }),
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        const { options: _options, ...record } = await until(`${id} handed to the parent`, () =>
+          host.parent.deliveries.find(({ content }) => content.includes(id))
+        );
+        await host.parent.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          host.parent.context
+        );
+        await until(`${id} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await subscribe(host.parent, [
+        "notifications.dispatch.issue.BB.>",
+        "notifications.dispatch.record.BB.BB-1.>",
+      ]);
+      await subscribe(child, ["notifications.dispatch.issue.BB.BB-2.>"]);
+      await store(701, "issue", "BB-1", "comment.created");
+      await store(702, "record", "BB-1", "step.recorded");
+      await store(703, "issue", "BB-2", "comment.created");
+      const shown = ["dispatch-701", "dispatch-702", "dispatch-703"].filter((id) =>
+        child.messages.join("\n").includes(id)
+      );
+      expect(shown).toEqual(["dispatch-703"]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a child's wildcard topic takes neither the body copy nor the readiness invalidation its parent names", async () => {
     const fixture = transcriptFixture();
     globalThis.fetch = standInFetch(async (input, init) =>

@@ -154,6 +154,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-gap.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
+    "src/__tests__/private-issue-delivery.test.ts",
 ]
 
 _DEVICE_LOGIN = ["src/__tests__/device-login.test.ts"]
@@ -581,7 +582,10 @@ envoy_bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = [test],
-        bun_args = [test],
+        bun_args = ([
+            "--timeout",
+            "60000",
+        ] if lane == "conversation_nodes" else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
@@ -603,6 +607,7 @@ envoy_bun_test(
         ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts"),
         ("result_role", "src/__tests__/result-role.live.test.ts"),
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
+        ("conversation_nodes", "src/__tests__/conversation-nodes.live.test.ts"),
         ("dispatch_stack_ready", "test/dispatch-stack-ready.test.ts"),
     ]
 ]

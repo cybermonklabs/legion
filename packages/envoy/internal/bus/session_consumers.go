@@ -351,6 +351,9 @@ type SessionConsumerStart struct {
 	PriorCreated   time.Time
 	PriorSent      uint64
 	Position       SessionPosition
+	// FilterRefused is why a restart gave the consumer the public filters of the session alone: a
+	// request with its private ones too is past the server's max payload (ErrTooLarge).
+	FilterRefused error
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -457,7 +460,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // the consumer and creates it at the sequence after its ack floor where the consumer has delivered
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
-// or while the filter changes.
+// or while the filter changes. Where a request with the session's whole filter does not fit the
+// server's max payload, the consumer gets its public subjects alone, and the answer says why
+// (SessionConsumerStart.FilterRefused).
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -492,6 +497,54 @@ const (
 	recreatePastStreamEnd  recreateCause = "past_stream_end"
 	recreateConsumerGone   recreateCause = "consumer_gone"
 )
+
+type consumerUpsert struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
+}
+
+func upsertBytes(config jetstream.ConsumerConfig, action string) (int64, error) {
+	data, err := json.Marshal(consumerUpsert{Stream: Stream, Config: &config, Action: action})
+	return int64(len(data)), err
+}
+
+// consumerUpdateRoom is what an update of a consumer can have beside its create and its name, which
+// an update sends twice: the defaults and the metadata the server adds to a config it answers, and
+// the mark of an update that follows an unanswered one.
+const consumerUpdateRoom = 320
+
+// fittingFilters answers the filters a restart gives its consumer, from create, the config that
+// would create it on the filters wanted, at the longest start sequence: those filters, or their
+// public ones and the refusal where a request with all of them is past the server's max payload.
+// Where the public ones are past it too, err says so. A restart asks this first: a create refused
+// after the consumer's delete leaves the session no consumer, and one refused after its name was
+// reserved comes again at each later restart.
+func (s *SessionConsumers) fittingFilters(create jetstream.ConsumerConfig) (fitting []string, refused, err error) {
+	wanted := create.FilterSubjects
+	if refused = s.createTooLarge(create, int64(len(create.Durable))+consumerUpdateRoom); refused == nil {
+		return wanted, nil, nil
+	}
+	create.FilterSubjects = slices.DeleteFunc(slices.Clone(wanted), func(filter string) bool {
+		return strings.HasPrefix(filter, contracts.PrivatePrefix)
+	})
+	if err = s.createTooLarge(create, 0); err != nil {
+		return nil, nil, err
+	}
+	if len(create.FilterSubjects) == len(wanted) {
+		return wanted, nil, nil
+	}
+	return create.FilterSubjects, refused, nil
+}
+
+func (s *SessionConsumers) createTooLarge(create jetstream.ConsumerConfig, room int64) error {
+	size, err := upsertBytes(create, "create")
+	if err != nil {
+		return err
+	}
+	limit, _ := s.client.serverPayloadLimit(s.client.Connection())
+	return payloadTooLarge(size+room, limit)
+}
 
 func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops) recreateCause {
 	if info.NumWaiting > 0 && (drops >= dropRequests || info.NumAckPending > 0) {
@@ -635,6 +688,10 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	filters, refused, err := s.fittingFilters(s.fixedConfig(name, math.MaxUint64, filters))
+	if err != nil {
+		return SessionConsumerStart{}, err
+	}
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
@@ -648,6 +705,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
+				start.FilterRefused = refused
 				return start, err
 			}
 		}
@@ -700,7 +758,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
-	start.Redeliver = redeliver
+	start.Redeliver, start.FilterRefused = redeliver, refused
 	if prior != nil {
 		start = start.withPrior(prior)
 	}
@@ -1187,18 +1245,35 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
 // own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms), and the private form of each that takes records
-// (contracts.PrivateRecordFilter) are reduced to filters that do not overlap
-// (ReduceFilterSubjects), and the per-session forms join them as they are, less any filter that
-// another contains. A follow may overlap a form in part, which the server takes: it refuses only a
-// filter that another contains, and delivers a message two filters match once.
+// each in every form (contracts.TopicForms) and each form with its private issue, project, document
+// and record filters (contracts.PrivateDispatchFilters), are reduced (ReduceFilterSubjects): a filter
+// that another contains goes, and two public filters that overlap in part merge into filters that
+// cover both. Two private filters that overlap in part both stay, since a merged one would take
+// private events that no follow takes. The per-session forms join them as they are, less any filter
+// that another contains. The server takes filters that overlap in part: it refuses only a filter
+// that another contains, and delivers a message two filters match once.
 func SessionConsumerFilters(own, follows []string) []string {
-	joined := joinedSessionFilters(own, follows, false)
-	filters := make([]string, len(joined))
-	for index, filter := range joined {
-		filters[index] = filter.subject
+	return copiedSubjects(joinedSessionFilters(own, follows, false))
+}
+
+func copiedSubjects(filters []filterSubject) []string {
+	size := 0
+	for _, filter := range filters {
+		size += len(filter.subject)
 	}
-	return filters
+	var text strings.Builder
+	text.Grow(size)
+	for _, filter := range filters {
+		text.WriteString(filter.subject)
+	}
+	joined, start := text.String(), 0
+	subjects := make([]string, len(filters))
+	for index, filter := range filters {
+		end := start + len(filter.subject)
+		subjects[index] = joined[start:end]
+		start = end
+	}
+	return subjects
 }
 
 func joinedSessionFilters(own, follows []string, track bool) []filterSubject {
@@ -1236,25 +1311,31 @@ func SessionConsumerReduction(own, follows []string) []ReducedSessionFilter {
 	if len(joined) == 0 {
 		return nil
 	}
+	size := 0
+	for _, filter := range joined {
+		size += len(filter.fed)
+	}
+	names := make([]string, 0, size)
+	subjects := copiedSubjects(joined)
 	filters := make([]ReducedSessionFilter, len(joined))
 	for index, filter := range joined {
 		slices.Sort(filter.fed)
-		names := make([]string, 0, len(filter.fed))
+		start := len(names)
 		for _, subject := range slices.Compact(filter.fed) {
 			if subject < len(follows) {
 				names = append(names, follows[subject])
 			}
 		}
-		filters[index] = ReducedSessionFilter{Subject: filter.subject, Fed: names}
+		filters[index] = ReducedSessionFilter{Subject: subjects[index], Fed: names[start:len(names):len(names)]}
 	}
 	return filters
 }
 
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
-	forms := make([]string, 0, 2*len(subjects))
+	forms := make([]string, 0, 4*len(subjects))
 	var fedBy []int
 	if track {
-		fedBy = make([]int, 0, 2*len(subjects))
+		fedBy = make([]int, 0, 4*len(subjects))
 	}
 	for index, subject := range subjects {
 		if IsTaskSubagentAgentTopic(subject) {
@@ -1267,24 +1348,49 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 			if legacy, ok := contracts.LegacyTwin(subject); ok {
 				subject = legacy
 			}
-			forms = append(forms, subject)
-			if track {
-				fedBy = append(fedBy, index)
-			}
-			continue
 		}
-		for _, form := range contracts.TopicForms(subject) {
-			forms = append(forms, form)
-			if track {
-				fedBy = append(fedBy, index)
-			}
+		forms = append(forms, subject)
+		if track {
+			fedBy = append(fedBy, index)
 		}
-		if private, ok := contracts.PrivateRecordFilter(subject); ok {
-			forms = append(forms, private)
-			if track {
-				fedBy = append(fedBy, index)
-			}
+	}
+	forms, fedBy = withDerivedForms(forms, fedBy, appendSessionTopicTwin)
+	return withDerivedForms(forms, fedBy, contracts.AppendPrivateDispatchFilters)
+}
+
+func appendSessionTopicTwin(dst []byte, ends []int, topic string) ([]byte, []int) {
+	if IsTaskSubagentAgentTopic(topic) {
+		return dst, ends
+	}
+	dst, found := contracts.AppendTopicTwin(dst, topic)
+	if found {
+		ends = append(ends, len(dst))
+	}
+	return dst, ends
+}
+
+const derivedFormExtra = 24
+
+func withDerivedForms(forms []string, fedBy []int, derive func(dst []byte, ends []int, form string) ([]byte, []int)) ([]string, []int) {
+	size := 0
+	for _, form := range forms {
+		size += len(form) + derivedFormExtra
+	}
+	text := make([]byte, 0, size)
+	ends, from := make([]int, 0, len(forms)), make([]int, 0, len(forms))
+	for index, form := range forms {
+		text, ends = derive(text, ends, form)
+		for len(from) < len(ends) {
+			from = append(from, index)
 		}
+	}
+	derived, start := string(text), 0
+	for index, end := range ends {
+		forms = append(forms, derived[start:end])
+		if fedBy != nil {
+			fedBy = append(fedBy, fedBy[from[index]])
+		}
+		start = end
 	}
 	return forms, fedBy
 }
@@ -1531,6 +1637,16 @@ type SessionConsumerCreate struct {
 	bound        sessionStreamState
 }
 
+func (s *SessionConsumers) fixedConfig(name string, startSeq uint64, filters []string) jetstream.ConsumerConfig {
+	config := jetstream.ConsumerConfig{
+		Durable:       name,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:   startSeq,
+	}
+	s.applySettings(&config, filters)
+	return config
+}
+
 func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
 	var state sessionStreamState
 	var err error
@@ -1572,14 +1688,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	if clamped {
 		startSeq = bound.firstStart()
 	}
-	config := jetstream.ConsumerConfig{
-		Durable:       name,
-		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq:   startSeq,
-	}
-	s.applySettings(&config, filters)
 	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
-	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: s.fixedConfig(name, startSeq, filters)}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
@@ -1719,11 +1829,7 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 }
 
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerUpsert{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err

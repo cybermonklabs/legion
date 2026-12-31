@@ -23,6 +23,17 @@ func endFenced(c Claim, request RequestEnd) bool {
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
 }
 
+func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
+	owed, err := m.readBootRelaunch(ctx)
+	if err != nil {
+		return err
+	}
+	if !owed {
+		return nothingToDo(m, ctx, ev)
+	}
+	return endSession(m, ctx, ev)
+}
+
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	if endFenced(m.claim, request) {
@@ -121,7 +132,7 @@ func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, c
 
 func (m *Machine) pauseEndOwesLaunch() bool {
 	p := m.claim.Pending
-	return m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged ||
+	return m.claim.BootRelaunchOwed || m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged ||
 		m.deadTurn() && p != nil || p != nil && p.ConfirmedAt.IsZero()
 }
 
@@ -173,7 +184,8 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if m.claim.State != StateQueued {
 		m.claim.MessageMarkAt = time.Time{}
 	}
-	m.claim.State = StateQueued
+	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, false
+	m.claim.BootRelaunchCancelled = true
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {

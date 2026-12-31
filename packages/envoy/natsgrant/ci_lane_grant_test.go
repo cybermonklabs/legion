@@ -32,13 +32,13 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		seed, public string
 	}
 	users := []*user{
-		{role: "listener", grant: natsgrant.Listener("box-a")},
-		{role: "listener host", grant: natsgrant.ListenerHost("box-b")},
+		{role: "listener", grant: natsgrant.Listener("box-a", storeWords)},
+		{role: "listener host", grant: natsgrant.ListenerHost("box-b", storeWords)},
 		{role: "edge listener", grant: edge},
 		{role: "host", grant: natsgrant.Host("box-c")},
-		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a"), stored: true},
-		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b"), stored: true},
-		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch"), stored: true},
+		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a", storeWords), stored: true},
+		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b", storeWords), stored: true},
+		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords), stored: true},
 	}
 	var granted []testnats.GrantedUser
 	for _, u := range users {
@@ -159,11 +159,11 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	}{
 		{"session", session, false},
 		{"host", natsgrant.Host("copy-test-host"), false},
-		{"listener", natsgrant.Listener("copy-test-listener"), false},
+		{"listener", natsgrant.Listener("copy-test-listener", storeWords), false},
 		{"edge", edge, false},
-		{"dispatch", natsgrant.Dispatch("copy-test-dispatch"), false},
-		{"webhook", natsgrant.WebhookListener("copy-test-webhook"), true},
-		{"static webhook", natsgrant.WebhookListenerHost("copy-test-static"), true},
+		{"dispatch", natsgrant.Dispatch("copy-test-dispatch", storeWords), false},
+		{"webhook", natsgrant.WebhookListener("copy-test-webhook", storeWords), true},
+		{"static webhook", natsgrant.WebhookListenerHost("copy-test-static", storeWords), true},
 		{"provisioner", natsgrant.Topology(), false},
 	}
 	seeds := make([]string, len(users))
@@ -238,7 +238,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, dispatch := natsgrant.Host("copy-get-host"), natsgrant.Dispatch("copy-get-dispatch")
+	host, dispatch := natsgrant.Host("copy-get-host"), natsgrant.Dispatch("copy-get-dispatch", storeWords)
 	withBaseGrantFault := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		grant.Publish = append(slices.Clone(grant.Publish), get)
 		return grant
@@ -248,8 +248,8 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		grant natsgrant.Permissions
 		gets  bool
 	}{
-		{"listener", natsgrant.Listener("copy-get-listener"), true},
-		{"static listener", natsgrant.ListenerHost("copy-get-static"), true},
+		{"listener", natsgrant.Listener("copy-get-listener", storeWords), true},
+		{"static listener", natsgrant.ListenerHost("copy-get-static", storeWords), true},
 		{"edge", edge, true},
 		{"host", host, false},
 		{"dispatch", dispatch, false},
@@ -335,9 +335,9 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 		seed, public string
 	}
 	users := []*user{
-		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a")},
-		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b")},
-		{role: "listener", grant: natsgrant.Listener("box-a")},
+		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a", storeWords)},
+		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b", storeWords)},
+		{role: "listener", grant: natsgrant.Listener("box-a", storeWords)},
 	}
 	var granted []testnats.GrantedUser
 	for _, u := range users {

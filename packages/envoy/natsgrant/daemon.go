@@ -64,16 +64,16 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	dispatch := name(consumernames.DaemonDispatch)
 	privatePrefix := "private." + project + "."
 	issues := contracts.DispatchIssueTopicPrefix + ">"
-	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
+	projectEvents := bus.DispatchTopicPrefix + "project."
 	return []DaemonConsumer{
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
-		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
-		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
+		{Name: name(consumernames.DaemonProject), Filter: projectEvents + "*.project.updated", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
+		{Name: name(consumernames.DaemonProjectAccess), Filter: projectEvents + "*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
+		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + projectEvents + project + ".project.*", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, FixedName: true},
 		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Intake: true, Probe: true, FixedName: true, NoGenerations: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},

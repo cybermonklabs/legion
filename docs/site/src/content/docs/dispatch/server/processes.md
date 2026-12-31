@@ -417,6 +417,10 @@ The stamp is a commit that no release has, so every row still tells this tree fr
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
+Generation 11 of the stream's configuration also captures the issue, project, document and record subjects under `private.<PROJECT>.notifications.dispatch.` and the wake subject `private.<PROJECT>.notifications.legion.wake`.
+An owning listener creates `keep-to-max-age-g11`, which keeps those subjects too, before it raises the stream, and retires `keep-to-max-age-g10` after that.
+An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
+
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
