@@ -255,6 +255,9 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"pool outside the roles", `roles[0] "dispatch": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) is not open for roles api,rooms`, func(a *gcp.DispatchArgs) {
 			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(3)}
 		}},
+		{"lease pool with no caller", `roles[0] "dispatch": pool lease (DISPATCH_POOL_SIZE_LEASES) has no caller for roles api,rooms`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(3)}
+		}},
 		{"cluster-only", "roles configures Dispatch, which clusterOnly does not build", func(a *gcp.DispatchArgs) {
 			*a = *dispatchClusterOnlyArgs()
 			a.Roles = []gcp.DispatchRoleArgs{}

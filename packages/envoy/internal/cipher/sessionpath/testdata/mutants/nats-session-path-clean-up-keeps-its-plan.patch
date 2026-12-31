@@ -1,0 +1,14 @@
+# nats-session-path-clean-up-keeps-its-plan: a connection keeps the plan of a clean-up of the login's tables.
+# package: ./internal/cipher/logindb/
+# must fail: TestACleanUpOfALoginsTablesKeepsNoPlan
+--- a/packages/envoy/internal/cipher/logindb/rows.go
++++ b/packages/envoy/internal/cipher/logindb/rows.go
+@@ -29,7 +29,7 @@
+ // round once the table is full.
+ func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string) error {
+ 	for range 10 {
+-		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeExec, deleteBatch)
++		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeCacheStatement, deleteBatch)
+ 		if err != nil || tag.RowsAffected() < deleteBatch {
+ 			return err
+ 		}
