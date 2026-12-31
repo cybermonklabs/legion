@@ -29,14 +29,14 @@ type heardError struct {
 }
 
 type errorWatch struct {
-	errors     *heardErrors
-	conn       *nats.Conn
-	before     error
-	reconnects uint64
-	behind     bool
-	from       time.Time
-	heard      []heardError
-	more       chan struct{}
+	errors *heardErrors
+	conn   *nats.Conn
+	before error
+	wants  uint64
+	behind bool
+	from   time.Time
+	heard  []heardError
+	more   chan struct{}
 }
 
 func (h *heardErrors) nextLocked() time.Time {
@@ -84,7 +84,7 @@ func (h *heardErrors) reconnected(conn *nats.Conn) {
 	defer h.mu.Unlock()
 	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = reconnects })
 	for watch := range h.watches {
-		if watch.conn == conn && watch.behind && watch.before == nil {
+		if watch.conn == conn && watch.behind && watch.before == nil && reconnects >= watch.wants {
 			watch.caughtUpLocked()
 		}
 	}
@@ -101,11 +101,19 @@ func (h *heardErrors) watch(conn *nats.Conn) *errorWatch {
 		h.mu.Lock()
 		seen := h.handled[conn].events
 		h.mu.Unlock()
-		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), reconnects: reconnectsOf(conn), more: make(chan struct{})}
+		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), wants: reconnectsToHandle(conn), more: make(chan struct{})}
 		if h.open(watch, seen) {
 			return watch
 		}
 	}
+}
+
+func reconnectsToHandle(conn *nats.Conn) uint64 {
+	next := reconnectsOf(conn) + 1
+	if conn != nil && !conn.IsConnected() {
+		return next
+	}
+	return reconnectsOf(conn)
 }
 
 func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
@@ -118,7 +126,7 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 	watch.from = h.nextLocked()
 	switch {
 	case watch.before == nil:
-		watch.behind = handled.reconnects != watch.reconnects
+		watch.behind = handled.reconnects < watch.wants
 	case errors.Is(watch.before, nats.ErrPermissionViolation):
 		watch.behind = !SameError(handled.refusal, watch.before)
 	}
@@ -169,6 +177,13 @@ func (w *errorWatch) await(ctx context.Context, conn *nats.Conn, err error) erro
 	}
 }
 
+func refusesSubscription(own func(subscriptionRefusalText) bool) func(error) bool {
+	return func(err error) bool {
+		refused, ok := readSubscriptionRefusal(err)
+		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
+	}
+}
+
 func (w *errorWatch) subscriptionRefusal(ctx context.Context, conn *nats.Conn, reconnects uint64, own func(subscriptionRefusalText) bool) error {
 	after := observe(conn)
 	if !after.connected || after.reconnects != reconnects {
@@ -179,11 +194,8 @@ func (w *errorWatch) subscriptionRefusal(ctx context.Context, conn *nats.Conn, r
 		before = nil
 	}
 	changed := !SameError(last, before)
-	shared := errors.Is(last, nats.ErrSlowConsumer) || errors.Is(last, nats.ErrMaxSubscriptionsExceeded)
-	refuses := func(err error) bool {
-		refused, ok := readSubscriptionRefusal(err)
-		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
-	}
+	shared := errors.Is(last, nats.ErrSlowConsumer) || errors.Is(last, nats.ErrMaxSubscriptionsExceeded) || errors.Is(last, nats.ErrBadHeaderMsg)
+	refuses := refusesSubscription(own)
 	switch {
 	case !changed && !shared:
 		return nil

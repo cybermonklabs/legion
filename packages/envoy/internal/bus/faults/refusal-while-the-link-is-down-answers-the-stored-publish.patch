@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -111,7 +111,7 @@
+ func reconnectsToHandle(conn *nats.Conn) uint64 {
+ 	next := reconnectsOf(conn) + 1
+ 	if conn != nil && !conn.IsConnected() {
+-		return next
++		return next - 1
+ 	}
+ 	return reconnectsOf(conn)
+ }
