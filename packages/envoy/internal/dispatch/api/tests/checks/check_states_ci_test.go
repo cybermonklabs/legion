@@ -2865,9 +2865,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
 		rig.awaitSettlement(t, 70, 1)
-		rig.awaitDueMarks(t, rig.Issue, 2)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
-			t.Fatalf("the reconcile's write of #70's run at H5, its suite's completion and its settlement left %d marks of %s, want 2", marks, rig.Issue)
+		rig.awaitDueMarks(t, rig.Issue, 1)
+		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+			t.Fatalf("the reconcile's one write of #70's run at H5 with its suite's completion, and its settlement, left %d marks of %s, want 1", marks, rig.Issue)
 		}
 		wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH5), settledH5)
 	})
@@ -3220,7 +3220,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: apitest.CiRunCompletedAt})
 		}
 		head := contracts.CIHead{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName, Number: "70", SHA: settledH6}
-		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, runs); !errors.Is(err, envoybustest.ErrTooLarge) {
+		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, cirecord.HeadListing{Runs: runs}); !errors.Is(err, envoybustest.ErrTooLarge) {
 			t.Fatalf("write an oversized batch into the settled record: %v, want ErrTooLarge", err)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6); !st.Overflowed || !st.SettledEmitted {
@@ -3514,9 +3514,9 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	reconciler.Pass(t.Context())
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
-	rig.awaitDueMarks(t, rig.Issue, 3)
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 3 {
-		t.Fatalf("the reconcile's write of #70's run at H6, the suite it added, the suite's completion and the settlement left %d marks of %s, want 3", marks, rig.Issue)
+	rig.awaitDueMarks(t, rig.Issue, 2)
+	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
+		t.Fatalf("the reconcile's write of the suite's workflow run, its one write of #70's run at H6 with the suite's completion, and the settlement left %d marks of %s, want 2", marks, rig.Issue)
 	}
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
@@ -4171,22 +4171,31 @@ type markedWriter struct {
 	rig *ciSettlementRig
 }
 
-func (w *markedWriter) marked(write func() (bool, error)) (bool, error) {
+func (w *markedWriter) marked(head contracts.CIHead, write func() (bool, error)) (bool, error) {
 	w.t.Helper()
 	before := dueMarksHeld(w.t, w.rig.Database, w.rig.Issue)
 	changed, err := write()
-	if changed {
+	if changed && !cirecordtest.SettlementReady(w.written(head)) {
 		w.rig.awaitDueMarks(w.t, w.rig.Issue, before+1)
 	}
 	return changed, err
 }
 
-func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
-	return w.marked(func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
+func (w *markedWriter) written(head contracts.CIHead) cirecord.State {
+	w.t.Helper()
+	number, err := strconv.Atoi(head.Number)
+	if err != nil {
+		w.t.Fatalf("read the number of the head %+v: %v", head, err)
+	}
+	return w.rig.Listener.State(head.Owner, head.Repo, number, head.SHA)
 }
 
-func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
-	return w.marked(func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, observations) })
+func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
+}
+
+func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, listing) })
 }
 
 type gatedWriter struct {
@@ -4216,9 +4225,9 @@ func (w *gatedRecordWriter) RecordWorkflowRuns(ctx context.Context, head contrac
 	return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites)
 }
 
-func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
 	w.Hold()
-	return w.Writer.RecordHeadRuns(ctx, head, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
 func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha string) {

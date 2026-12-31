@@ -3,7 +3,7 @@ title: Legacy CI reconcile
 ---
 
 Past the webhook redelivery window, GitHub never sends a missed webhook again: without the reconcile pass and the verify reads, a head whose completion was missed would wait, or settle without it, and a head that received no webhook would never settle.
-With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered.
+With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered, unless its record shows the gap.
 
 - **A stopped head that is current again.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.
@@ -29,14 +29,17 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The row can be the older one, as when the `synchronize` delivery of the requested head was lost.
   So a different head in the row is no reason by itself to drop the request.
 
+- **A head held for what a suite of it lacks.**
+  A `check_suite` completion names no attempt, so the listener holds a rerun until the end of its own workflow run is on record, from the `workflow_run` webhook or from GitHub's list of workflow runs.
+  GitHub can also leave a workflow queued with no job and no end, and its head then stays held while no run or commit status of it has failed and no run was cancelled.
+
 - **A re-run of only the failed jobs.**
   GitHub gives each job that such a re-run keeps a new id in the new attempt and sends no webhook of it.
   So the record stays short of the runs that GitHub counts in the suite, and the head stays held until Dispatch reads it.
   A check run does not say which attempt it belongs to, so that read also lists the jobs of the workflow run's latest attempt.
 
   Where that list keeps failing, Dispatch logs a WARNING `ci reconcile did not read the jobs of a head's re-run`, and the head stays held until a later read finds the jobs.
-  The listener asks for no such read later than 6 hours after the record's last event (`rerunAskFor`), so that its restart does not ask for every old re-run.
-  A head that is still held then needs a new event of its commit: re-run all jobs of the workflow.
+  From 6 hours after the record's last event (`rerunAskFor`), the listener asks for such a head as for any other that lacks a run of a suite, on waits that double up to 6 hours, until the head settles.
 
 - **A workflow run waiting for approval.**
   GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.
@@ -59,7 +62,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - Dispatch can store a pull request's row in lower case, while the listener keys a webhook's record by GitHub's own case, so the pass keys a record by the name that GitHub's check suites give the repository that it reads, once it has read one.
 
 - Dispatch writes back a suite's `no_pull_request` that an older listener dropped.
-  That write must move neither the settlement nor the quiet period (`recordSuite`), or it would void that listener's claim and start a read loop.
+  That write must move neither the settlement nor the quiet period (`applySuite`), or it would void that listener's claim and start a read loop.
 
 - Dispatch stops a verify episode with the hash that the listener's claim holds and does not hash the record again, because another listener build can hash the same record differently.
 
@@ -89,6 +92,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Where GitHub refused the list of workflow runs, the pass keeps the request.
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
+
+- A read of a head whose record is marked `overflowed` asks GitHub for neither its workflow runs nor the jobs of its re-runs.
+  Such a record takes no further result, so each read would pay for these lists again and lose what they bring.
 
 - The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
   So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
@@ -133,7 +139,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
+- Deploy Dispatch before the listener and roll the listener back first.
+  With `ENVOY_CI_VERIFY=on`, beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
+  Beside a Dispatch that writes a finished suite without GitHub's run count, a head whose record has no other count settles up to 6 hours late, once a newer Dispatch answers the listener's next request for a read.
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 
