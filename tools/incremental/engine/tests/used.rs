@@ -870,6 +870,64 @@ fn a_damaged_file_of_lists_keys_or_notes_lets_nothing_be_kept_wrongly() {
     assert!(kept > 0 && ran > 0, "{kept} kept and {ran} ran: a damage has to be seen, and must not end all reuse");
 }
 
+/// What a store has of lists grows with each change, and a record is compared with two of them at most: that of its run, and the
+/// one at which it was found to hold last. Only these are taken in, with those that they name.
+#[test]
+fn only_the_lists_that_a_compared_record_names_are_taken_in() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    let run = |plugin: &mut Closures, y: usize| {
+        scratch.write("a.in", &format!("x 1\ny {y}\n"));
+        let mut engine = scratch.engine(plugin);
+        let ends = drive(&mut engine, &[], 1).unwrap();
+        assert_eq!(ends["u"], KEPT, "change {y}");
+        engine.lists_taken_in()
+    };
+    let first = run(&mut plugin, 2);
+    let taken: Vec<usize> = (3..20).map(|y| run(&mut plugin, y)).collect();
+    assert!(names(&scratch.store_dir().join("views")).len() > 15, "the store has a file of lists for each change");
+    // The lists of `u`, `b`, `a` and `c`, as its run saw them and as they were at the last change.
+    assert!((1..=4).contains(&first) && taken.iter().all(|count| (1..=8).contains(count)), "{first}, then {taken:?}");
+}
+
+/// A file of lists that is damaged is named, whether or not a list in it is asked for.
+#[test]
+fn a_damaged_file_of_lists_is_named_where_none_of_its_lists_is_needed() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    let views = scratch.store_dir().join("views");
+    let mut change = |y: usize| {
+        scratch.write("a.in", &format!("x 1\ny {y}\n"));
+        let mut engine = scratch.engine(&mut plugin);
+        assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], KEPT, "change {y}");
+        engine.store().refused.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let before = names(&views);
+    assert_eq!(change(2), [""; 0]);
+    let new: Vec<String> = names(&views).into_iter().filter(|name| !before.contains(name)).collect();
+    // The next change lets no record be compared with the lists of this one any more.
+    assert_eq!(change(3), [""; 0]);
+    assert!(!new.is_empty());
+    let whole: Vec<Vec<u8>> = new.iter().map(|name| fs::read(views.join(name)).unwrap()).collect();
+    let words = ["its content is not what its name says", "its first line is not \"incremental views 3\" and a digest"];
+    for (y, (words, at)) in (4..).zip(words.into_iter().zip([usize::MAX, 0])) {
+        for (name, whole) in new.iter().zip(&whole) {
+            let mut bytes = whole.clone();
+            let at = at.min(bytes.len() - 1);
+            bytes[at] ^= 1;
+            fs::write(views.join(name), bytes).unwrap();
+        }
+        let mut wanted: Vec<String> =
+            new.iter().map(|name| format!("{}: {words}", views.join(name).display())).collect();
+        let mut said = change(y);
+        wanted.sort_unstable();
+        said.sort_unstable();
+        assert_eq!(said, wanted);
+    }
+}
+
 /// Without the lists nobody can say what is another one now, so whoever sees anything else than its run did runs.
 #[test]
 fn a_unit_whose_lists_the_store_lost_runs_once_what_it_sees_changes() {

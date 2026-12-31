@@ -2,7 +2,7 @@
 //! and checked when it is read.
 
 use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
-use crate::file::{self, Unread};
+use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
@@ -1062,16 +1062,48 @@ impl Store {
         self.replace(&self.dir.join("views").join(name), &bytes)
     }
 
-    /// Reads all lists that were kept, here and in the stores whose results serve here too. Gives the digests of those that
+    /// Lets all lists be found that were kept, here and in the stores whose results serve here too. Gives the digests of those that
     /// this store has.
-    pub fn views(&mut self, views: &mut Views) -> Result<Vec<Digest>> {
-        let mut written: Vec<views::Written> = self.written_views(&self.dir.clone())?.into_values().flatten().collect();
-        let digests = written.iter().map(|one| one.digest).collect();
+    pub fn views(&mut self, views: &mut Views) -> Result<HashSet<Digest>> {
+        let here = self.unread_views(&self.dir.clone())?;
+        let digests = here.iter().flat_map(UnreadViews::digests).copied().collect();
+        views.add_files(here);
         for other in self.others.clone() {
-            written.extend(self.written_views(&other)?.into_values().flatten());
+            views.add_files(self.unread_views(&other)?);
         }
-        views.take(&self.facts, written);
         Ok(digests)
+    }
+
+    /// The files of lists in this directory of a store, by their names. Each is checked, and one that is refused is noted.
+    fn unread_views(&mut self, store: &Path) -> Result<Vec<UnreadViews>> {
+        let dir = store.join("views");
+        let mut names = match fs::read_dir(&dir) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => {
+                let names = entries
+                    .on(dir.display())?
+                    .map(|entry| Ok(entry.on(dir.display())?.file_name().to_string_lossy().into_owned()));
+                names.collect::<Result<Vec<String>>>()?
+            }
+        };
+        names.sort_unstable();
+        let read = on_threads(&names, |name| match fs::read(dir.join(name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            bytes => {
+                let bytes = bytes.on(dir.join(name).display())?;
+                profile::bytes(Class::Records, bytes.len());
+                Ok(Some(UnreadViews::new(name, bytes).on(dir.join(name).display())))
+            }
+        });
+        let mut all = Vec::with_capacity(names.len());
+        for file in read {
+            match file? {
+                Some(Ok(file)) => all.push(file),
+                Some(Err(error)) => self.refused.push(error),
+                None => {}
+            }
+        }
+        Ok(all)
     }
 
     /// The names of the records of runs that a decision can use.
@@ -2835,6 +2867,28 @@ fn written_or_named(there: &fs::Metadata) -> io::Result<SystemTime> {
     let seconds = u64::try_from(there.ctime()).unwrap_or(0);
     let changed = SystemTime::UNIX_EPOCH + Duration::new(seconds, u32::try_from(there.ctime_nsec()).unwrap_or(0));
     Ok(written.max(changed))
+}
+
+/// A thread is not started for fewer files than these: that costs about as much as to read two.
+const FILES_FOR_A_THREAD: usize = 32;
+
+/// What `read` gives of each of these files, in their order, on several threads where there are many.
+fn on_threads<T: Send>(names: &[String], read: impl Fn(&String) -> T + Sync) -> Vec<T> {
+    let read = |names: &[String]| names.iter().map(&read).collect::<Vec<T>>();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+    let mut parts = names.chunks(names.len().div_ceil(threads).max(FILES_FOR_A_THREAD));
+    let first = parts.next().unwrap_or_default();
+    std::thread::scope(|scope| {
+        let read = &read;
+        let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || read(part)));
+        let others: Vec<_> = parts.map(begin).collect();
+        let mut files = read(first);
+        for (part, thread) in others {
+            // Where the system gives no more threads, this one reads them itself.
+            files.extend(thread.map_or_else(|_| read(part), |one| one.join().unwrap_or_else(|_| read(part))));
+        }
+        files
+    })
 }
 
 /// The name of the file that has a record.

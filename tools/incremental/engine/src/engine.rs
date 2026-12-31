@@ -873,6 +873,11 @@ impl<'a> Engine<'a> {
         self.lists.results_compared
     }
 
+    /// How many lists of what a run saw in part were taken in from the store ([`crate::views`]).
+    pub fn lists_taken_in(&self) -> usize {
+        self.lists.taken_in()
+    }
+
     /// What the layers did.
     pub fn counts(&self) -> Counts {
         self.today.counts

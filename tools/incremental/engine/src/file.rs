@@ -404,6 +404,17 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The number of the question that comes next.
+    fn question_no(&mut self, facts: &mut Facts, form: Form) -> Option<QuestionNo> {
+        self.question(form).map(|one| facts.questions.number(one))
+    }
+
+    /// The number of the note with this question whose answers come next.
+    fn note_no(&mut self, facts: &mut Facts, question: QuestionNo) -> Option<NoteNo> {
+        let note = Note { question, answer: self.answer()?, for_all: self.maybe(Reader::answer)? };
+        Some(facts.notes.number(note))
+    }
+
     fn question(&mut self, form: Form) -> Option<Question> {
         let kind = match (form, self.byte()?) {
             // It had no `Question::View`, and those after it had a number less.
@@ -523,12 +534,11 @@ impl<'a> Table<'a> {
 
     fn read(from: &mut Reader, facts: &mut Facts, form: Form) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
         facts.questions.reserve(from.ahead()?);
-        let questions = from.all(|from| from.question(form).map(|one| facts.questions.number(one)))?;
+        let questions = from.all(|from| from.question_no(facts, form))?;
         facts.notes.reserve(from.ahead()?);
         let notes = from.all(|from| {
             let question = from.one_of(&questions)?;
-            let note = Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? };
-            Some(facts.notes.number(note))
+            from.note_no(facts, question)
         })?;
         Some((questions, notes))
     }
@@ -880,6 +890,91 @@ pub fn read_views(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Wri
         from.0.is_empty().then_some(all)
     };
     read().ok_or_else(|| Error::new("it is not written as this version says"))
+}
+
+/// A file of lists that is what was written under its name, and written as this version says ([`read_views`]). What it has is only
+/// bytes until a list of it is asked for: a store has the lists of all results, and a run needs few of them.
+pub struct UnreadViews {
+    bytes: Vec<u8>,
+    /// Where each question begins in the bytes, and the number of each that was read.
+    questions: Vec<(usize, Option<QuestionNo>)>,
+    /// The same of each note.
+    notes: Vec<(usize, Option<NoteNo>)>,
+    /// Each list, and where its entries begin.
+    lists: Vec<(Digest, usize)>,
+}
+
+/// What [`UnreadViews::items`] reads was read once by [`UnreadViews::new`].
+const CHECKED: &str = "the file was checked";
+
+impl UnreadViews {
+    /// Checks a file of lists with this name, all of it: it is refused for the same reasons as by [`read_views`].
+    pub fn new(name: &str, bytes: Vec<u8>) -> Result<Self> {
+        let mut from = Reader::open(VIEWS, Some(name), &bytes)?;
+        let at = |from: &Reader| bytes.len() - from.0.len();
+        let mut read = || {
+            let questions = from.all(|from| {
+                let at = at(from);
+                from.question(Form::This).map(|_| (at, None))
+            })?;
+            let notes = from.all(|from| {
+                let at = at(from);
+                from.one_of(&questions)?;
+                from.answer()?;
+                from.maybe(Reader::answer)?;
+                Some((at, None))
+            })?;
+            let mut before = 0;
+            let lists = from.all(|from| {
+                let list = (from.digest()?, at(from));
+                from.pass(|from| match from.byte()? {
+                    0 => from.one_of(&notes).map(|_| ()),
+                    1 => (from.number()? < before).then_some(()),
+                    2 => from.digest().map(|_| ()),
+                    _ => None,
+                })?;
+                before += 1;
+                Some(list)
+            })?;
+            from.0.is_empty().then_some((questions, notes, lists))
+        };
+        let (questions, notes, lists) = read().ok_or_else(|| Error::new("it is not written as this version says"))?;
+        Ok(Self { bytes, questions, notes, lists })
+    }
+
+    /// The digest of each list in it.
+    pub fn digests(&self) -> impl Iterator<Item = &Digest> {
+        self.lists.iter().map(|(digest, _)| digest)
+    }
+
+    /// What is in the list at this place among [`UnreadViews::digests`]. Of the questions and notes of the file only those of this
+    /// list are taken in.
+    pub fn items(&mut self, facts: &mut Facts, list: usize) -> Vec<WrittenItem> {
+        let Self { bytes, questions, notes, lists } = self;
+        let mut from = Reader(&bytes[lists[list].1..]);
+        let place = |from: &mut Reader| from.number().and_then(|place| usize::try_from(place).ok()).expect(CHECKED);
+        let mut note = |at: usize| {
+            let (begins, known) = notes[at];
+            if let Some(known) = known {
+                return known;
+            }
+            let mut from = Reader(&bytes[begins..]);
+            let (begins, question) = &mut questions[place(&mut from)];
+            let read = || Reader(&bytes[*begins..]).question_no(facts, Form::This).expect(CHECKED);
+            let question = *question.get_or_insert_with(read);
+            let read = from.note_no(facts, question).expect(CHECKED);
+            notes[at].1 = Some(read);
+            read
+        };
+        let items = from.all(|from| {
+            Some(match from.byte()? {
+                0 => WrittenItem::Note(note(place(from))),
+                1 => WrittenItem::View(lists[place(from)].0),
+                _ => WrittenItem::View(from.digest()?),
+            })
+        });
+        items.expect(CHECKED)
+    }
 }
 
 /// The start of a file that counts for one version of a plug-in and of the engine alone.

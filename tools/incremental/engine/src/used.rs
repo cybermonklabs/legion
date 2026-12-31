@@ -21,7 +21,7 @@ use crate::store::{Record, Sees};
 use crate::today::highest;
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -78,8 +78,8 @@ pub(super) struct Lists {
     answers: Map<QuestionNo, Answer>,
     /// The first question without an answer in the list that was looked for last.
     unanswered: Option<QuestionNo>,
-    /// The lists that the store has, once it was read.
-    stored: Option<Set<ViewNo>>,
+    /// The digests of the lists that the store has, once it was read.
+    stored: Option<HashSet<views::Digest>>,
     keeps: Option<Keeps>,
     has_new_keeps: bool,
     /// What the plug-in said of each two answers. `None` is that it does not know.
@@ -163,6 +163,11 @@ impl Lists {
                 Entry::Note(_) | Entry::Loose(_) => None,
             }));
         })
+    }
+
+    /// How many lists were taken in from the store.
+    pub fn taken_in(&self) -> usize {
+        self.views.taken_in
     }
 
     /// Whether the list with this name has an output of which this holds, also in a list in it.
@@ -492,10 +497,10 @@ impl Engine<'_> {
                     } else {
                         self.read_lists()?;
                         let run = match sees {
-                            Some(sees) => self.lists.views.find(&sees.view),
+                            Some(sees) => self.lists.views.find(&mut self.store.facts, &sees.view),
                             None => Some(nothing),
                         };
-                        let kept = kept.and_then(|digest| self.lists.views.find(&digest));
+                        let kept = kept.and_then(|digest| self.lists.views.find(&mut self.store.facts, &digest));
                         let from: Vec<ViewNo> = run.into_iter().chain(kept).collect();
                         if !from.is_empty() {
                             let sees = sight.flatten();
@@ -653,8 +658,7 @@ impl Engine<'_> {
     fn read_lists(&mut self) -> Result<()> {
         if self.lists.stored.is_none() {
             let _span = Span::new(Class::Records);
-            let read = self.store.views(&mut self.lists.views)?;
-            self.lists.stored = Some(read.iter().filter_map(|digest| self.lists.views.find(digest)).collect());
+            self.lists.stored = Some(self.store.views(&mut self.lists.views)?);
         }
         Ok(())
     }
@@ -782,10 +786,10 @@ impl Engine<'_> {
         self.read_lists()?;
         let mut new = self.lists.views.below(views);
         let stored = self.lists.stored.as_mut().expect("it was read");
-        new.retain(|view| !stored.contains(view));
+        new.retain(|view| !stored.contains(&self.lists.views.digest(*view)));
         if !new.is_empty() {
             self.store.keep_views(&self.lists.views, &new)?;
-            stored.extend(new);
+            stored.extend(new.into_iter().map(|view| self.lists.views.digest(view)));
         }
         Ok(())
     }
@@ -797,7 +801,16 @@ impl Engine<'_> {
         {
             let known = self.store.names();
             keeps.retain(|record, _| known.contains(record.as_str()));
-            let views = keeps.values().filter_map(|digest| self.lists.views.find(digest)).collect();
+            self.read_lists()?;
+            let Lists { views, stored, .. } = &mut self.lists;
+            let stored = stored.as_ref().expect("it was read");
+            // One that this run did not meet and that the store has is kept already, with all that it names.
+            let find = |digest: &views::Digest| match views.met(digest) {
+                None if stored.contains(digest) => None,
+                None => views.find(&mut self.store.facts, digest),
+                met => met,
+            };
+            let views = keeps.values().filter_map(find).collect();
             self.keep_lists(views)?;
             self.store.keep_keeps(&self.maker, &keeps)?;
             self.lists.keeps = Some(keeps);

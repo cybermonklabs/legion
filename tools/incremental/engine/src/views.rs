@@ -5,7 +5,7 @@
 //! in them is looked at. The numbers are given by content and the digest has 256 bits, so no two lists get one by chance.
 
 use crate::facts::{Facts, Map, NoteNo, Numbers, QuestionNo, Set};
-use crate::file;
+use crate::file::{self, UnreadViews};
 use crate::message::{Answer, Group};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
@@ -87,6 +87,12 @@ pub struct Views {
     passed: Numbers<Vec<NoteNo>>,
     compared: Map<(ViewNo, ViewNo), SetNo>,
     walk: Walk,
+    /// The files in which more lists are.
+    files: Vec<UnreadViews>,
+    /// The file and the place in it of each list that is only there.
+    unread: HashMap<Digest, (usize, usize)>,
+    /// How many lists were taken in from files.
+    pub taken_in: usize,
 }
 
 /// What a walk through a list has met, by the number of the walk, so that nothing is cleared between two.
@@ -149,41 +155,53 @@ impl Views {
         &self.all[view as usize].items
     }
 
-    /// The list with this digest, where it was met or read.
-    pub fn find(&self, digest: &Digest) -> Option<ViewNo> {
+    /// The list with this digest, where it was met or taken in.
+    pub fn met(&self, digest: &Digest) -> Option<ViewNo> {
         self.by_digest.get(digest).copied()
     }
 
-    /// Takes lists from files. One that names a list that no file has is left out, with all that name it.
-    pub fn take(&mut self, facts: &Facts, written: Vec<Written>) {
-        let mut open: HashMap<Digest, Vec<WrittenItem>> = HashMap::with_capacity(written.len());
-        open.extend(written.into_iter().map(|one| (one.digest, one.items)));
-        // Each list waits for one that it names and that is not there yet.
-        let mut waiting: HashMap<Digest, Vec<Digest>> = HashMap::new();
-        let mut ready: Vec<Digest> = open.keys().copied().collect();
-        while let Some(digest) = ready.pop() {
-            if self.by_digest.contains_key(&digest) {
-                continue;
+    /// Lets the lists of these files be found. Of two with one digest that of the later file counts.
+    pub fn add_files(&mut self, files: Vec<UnreadViews>) {
+        for file in files {
+            let place = self.files.len();
+            self.unread.extend(file.digests().enumerate().map(|(list, digest)| (*digest, (place, list))));
+            self.files.push(file);
+        }
+    }
+
+    /// The list with this digest, where it was met or a file has it ([`Views::add_files`]). Only then it is taken in, after those
+    /// that it names. One that names a list that nobody has is not found, and neither is any that names it.
+    pub fn find(&mut self, facts: &mut Facts, digest: &Digest) -> Option<ViewNo> {
+        let mut next = Some(*digest);
+        // Each names the one after it, which has to be there first.
+        let mut open: Vec<(Digest, Vec<WrittenItem>, usize)> = Vec::new();
+        while self.met(digest).is_none() {
+            if let Some(one) = next.take() {
+                // It goes from the list here, so one that would name itself is not found either.
+                let (file, list) = self.unread.remove(&one)?;
+                let items = self.files[file].items(facts, list);
+                self.taken_in += 1;
+                open.push((one, items, 0));
             }
-            let Some(items) = open.get(&digest) else { continue };
-            let missing = items.iter().find_map(|item| match item {
-                WrittenItem::View(view) if !self.by_digest.contains_key(view) => Some(*view),
-                _ => None,
+            let (one, items, place) = open.last_mut()?;
+            next = items[*place..].iter().find_map(|item| {
+                *place += 1;
+                match item {
+                    WrittenItem::View(view) if !self.by_digest.contains_key(view) => Some(*view),
+                    _ => None,
+                }
             });
-            if let Some(missing) = missing {
-                waiting.entry(missing).or_default().push(digest);
-                continue;
-            }
-            let items: Vec<Item> = items
-                .iter()
-                .map(|item| match item {
+            if next.is_none() {
+                let item = |item: &WrittenItem| match item {
                     WrittenItem::Note(note) => Item::Note(*note),
                     WrittenItem::View(view) => Item::View(self.by_digest[view]),
-                })
-                .collect();
-            self.add(facts, items.into(), digest);
-            ready.extend(waiting.remove(&digest).unwrap_or_default());
+                };
+                let (one, items) = (*one, items.iter().map(item).collect());
+                self.add(facts, items, one);
+                open.pop();
+            }
         }
+        self.met(digest)
     }
 
     /// Every list below these, themselves included, each after those that it names.
@@ -631,19 +649,23 @@ mod tests {
             assert!(!digests[..place].contains(digest) && *digest != views.digest(one));
         }
         // Read into another process, it is the same list, and one whose part is missing is none.
-        let mut read = Views::default();
-        let items = |view: ViewNo| {
-            let item = |item: &Item| match item {
-                Item::Note(note) => WrittenItem::Note(*note),
-                Item::View(view) => WrittenItem::View(views.digest(*view)),
-            };
-            Written { digest: views.digest(view), items: views.items(view).iter().map(item).collect() }
+        let (mut read, mut facts_there) = (Views::default(), Facts::default());
+        let file = |view: ViewNo| {
+            let (name, bytes) = file::write_views(&facts, &views, &[view]);
+            UnreadViews::new(&name, bytes).unwrap()
         };
-        read.take(&facts, vec![items(one)]);
-        assert_eq!(read.find(&views.digest(one)), None);
-        read.take(&facts, vec![items(one), items(inner)]);
-        let back = read.find(&views.digest(one)).unwrap();
-        assert_eq!(read.flat(&facts, back), views.flat(&facts, one));
+        read.add_files(vec![file(one)]);
+        assert_eq!(read.find(&mut facts_there, &views.digest(one)), None);
+        read.add_files(vec![file(one), file(inner)]);
+        let back = read.find(&mut facts_there, &views.digest(one)).unwrap();
+        let text = |facts: &Facts, notes: Vec<NoteNo>| {
+            notes
+                .iter()
+                .map(|note| format!("{:?} {:?}", facts.question(*note), facts.notes.get(*note).answer))
+                .collect::<Vec<_>>()
+        };
+        let there = read.flat(&facts_there, back);
+        assert_eq!(text(&facts_there, there), text(&facts, views.flat(&facts, one)));
     }
 
     #[test]
