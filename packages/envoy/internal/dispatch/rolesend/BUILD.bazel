@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

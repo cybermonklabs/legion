@@ -854,8 +854,34 @@ func TestACloseCanLearnBranchMembershipAndFinish(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+type secondClosePreparationDocs struct {
+	docs.API
+	second   func()
+	prepared int
+}
+
+func (d *secondClosePreparationDocs) PrepareIssueClose(ctx context.Context, issueKey string, deferred []docs.CloseSnapshot) error {
+	err := d.API.PrepareIssueClose(ctx, issueKey, deferred)
+	if d.prepared++; d.prepared == 2 && d.second != nil {
+		d.second()
+	}
+	return err
+}
+
 func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 	t.Parallel()
+	t.Run("the status of an issue edit", func(t *testing.T) {
+		t.Parallel()
+		closeAcrossAChangedStoredBranchAnswer(t, false)
+	})
+	t.Run("the issue's state", func(t *testing.T) {
+		t.Parallel()
+		closeAcrossAChangedStoredBranchAnswer(t, true)
+	})
+}
+
+func closeAcrossAChangedStoredBranchAnswer(t *testing.T, throughState bool) {
+	t.Helper()
 	const merge = "1111111111111111111111111111111111111111"
 	const descendant = "2222222222222222222222222222222222222222"
 	const later = "3333333333333333333333333333333333333333"
@@ -867,12 +893,12 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 			}
 			return http.StatusOK, "diverged"
 		})
-	settlement := &afterCloseSettlementDocs{}
+	settlement, preparation := &afterCloseSettlementDocs{}, &secondClosePreparationDocs{}
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, documents)
-		settlement.API = documents
-		return settlement
+		settlement.API, preparation.API = documents, settlement
+		return preparation
 	}, func(input *api.DepsInput) {
 		input.App, input.GitHubAPIBase = github.App, github.GithubAPIBase
 	})
@@ -885,7 +911,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 		t.Fatalf("before changing branch membership the check stands %s, want yes", got)
 	}
 
-	settlement.after = func() {
+	changeMembership := func() {
 		tag, err := database.Pool.Exec(context.Background(), `
 			update branch_commits set on_branch = true, checked_at = now()
 			where repo = $1 and branch = 'main' and sha = $2 and not on_branch
@@ -894,7 +920,15 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 			t.Fatalf("change branch membership: updated %d rows, error %v", tag.RowsAffected(), err)
 		}
 	}
-	apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k9")
+	var response *httptest.ResponseRecorder
+	if throughState {
+		preparation.second = changeMembership
+		response = apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue), map[string]any{"state": "done"}, "alice")
+	} else {
+		settlement.after = changeMembership
+		response = closeCheckPatch(t, handler, issue, "done")
+	}
+	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "k9")
 	if got := apitest.ReadAfterMerge(t, handler, issue)["k9"].PassStands.Answer; got != "no" {
 		t.Fatalf("after main advanced the check stands %s, want no", got)
 	}
