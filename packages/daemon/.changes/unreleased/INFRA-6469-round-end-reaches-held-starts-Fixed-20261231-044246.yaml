@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The end of an update round now reaches every task start that was held for the round's pod, also when
+  the claim was not in the round. The claim forgets the replaced pod and its issue is read again.
+  Before, a held start that never joined the round was not read again, and a claim whose task was
+  cancelled kept the replaced pod, so its issue counted two pods and no later round opened over it.
+time: 2026-12-31T04:42:46Z
+custom:
+    Issue: INFRA-6469

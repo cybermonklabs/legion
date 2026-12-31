@@ -1939,11 +1939,21 @@ func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []su
 func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
+	posted := map[claim.Token]bool{}
 	for _, c := range group {
 		if !memberOf(c, round) {
 			continue
 		}
+		posted[c.Token] = true
 		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+	}
+	// A claim whose start was held for this round's pod after the round's last post is no member of it; the
+	// end is the only news its start gets.
+	for _, m := range s.supervisor.supervised() {
+		c := m.View().Claim
+		if c.Issue == issue && !posted[c.Token] && !memberOf(c, round) && awaitsRoundPod(c, round) {
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		}
 	}
 }
 
