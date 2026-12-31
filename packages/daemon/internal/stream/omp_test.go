@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -37,6 +38,7 @@ type standInProvider struct {
 	url     string
 	held    chan struct{}
 	release chan struct{}
+	others  atomic.Int32
 }
 
 func startStandInProvider(t *testing.T) *standInProvider {
@@ -62,6 +64,8 @@ func startStandInProvider(t *testing.T) *standInProvider {
 		case "overtaken":
 			refuse(http.StatusBadRequest, "unsupported parameter")
 			return
+		case "other":
+			p.others.Add(1)
 		case "held":
 			p.held <- struct{}{}
 			select {
@@ -183,6 +187,9 @@ func TestTheStreamReadsWhatTheRealOMPAnswersAPrompt(t *testing.T) {
 		got := accepted(t, "overtaken")
 		if !got.AgentInvoked || got.Status == shimwire.PromptStatusCompleted || got.HTTPStatus != http.StatusBadRequest {
 			t.Errorf("the overtaken prompt's result = %+v, want its own run's 400, not the other run's completion", got)
+		}
+		if provider.others.Load() == 0 {
+			t.Error("the provider took no request of the other run, so nothing overtook the prompt")
 		}
 	})
 }
