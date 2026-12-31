@@ -248,12 +248,17 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
           Date.parse(`${line.match(/\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d\.\d{3}/)?.[0]}Z`)
         );
         expect(again - first).toBeGreaterThanOrEqual(1_000);
-        const refused = hub
-          .refusals()
-          .map((line) => line.match(/(Publish|Subscription).*"([^"]+)"/)?.[0]);
-        expect(
-          hub.logged.filter((line) => line.includes("the server refused a permission"))
-        ).toHaveLength(new Set(refused).size);
+        const [said, refused] = await until("a word for each refused subject", () => {
+          const subjects = hub
+            .refusals()
+            .map((line) => line.match(/(Publish|Subscription).*"([^"]+)"/)?.[0]);
+          const words = hub.logged.filter((line) =>
+            line.includes("the server refused a permission")
+          );
+          const counts = [words.length, new Set(subjects).size] as const;
+          return counts[0] >= counts[1] ? counts : undefined;
+        });
+        expect(said).toBe(refused);
         expect(hub.given).toEqual([]);
         expect(hub.service.service.asked).toEqual([]);
         expect(hub.sessions).toHaveLength(1);
