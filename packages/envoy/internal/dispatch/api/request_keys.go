@@ -132,6 +132,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	run := s.slowed(handler)
 	base := mounted.Keyed()
+	base.SeesKept = s.seesKept(mounted)
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
 			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
@@ -153,6 +154,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
+				route.SeesKept = base.SeesKept
 			}
 		}
 		if prepared == nil {
@@ -695,6 +697,29 @@ func takeOwnRefusal(headers http.Header) bool {
 	return marked
 }
 
+const storedWriter = core.StoredSuccessorValue + "writer"
+
+func keyWriter(credential *model.Credential) string {
+	switch {
+	case credential == nil:
+		return ""
+	case credential.Session != "":
+		return "session " + credential.Session
+	case credential.TokenID != "":
+		return "token " + credential.TokenID
+	}
+	return ""
+}
+
+func takeStoredWriter(headers http.Header) string {
+	values := headers[storedWriter]
+	delete(headers, storedWriter)
+	if len(values) != 1 {
+		return ""
+	}
+	return values[0]
+}
+
 const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
 
 func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
@@ -897,6 +922,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
+	held.Writer = takeStoredWriter(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
 	filterKeyedHeaders(held.Headers)
@@ -932,6 +958,11 @@ func (s *server) answerHeldKey(
 	}
 	tellsOfRow := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && !held.AnsweredBeforeReadCheck
 	if tellsOfRow && route.ReadsRow != nil && !route.ReadsRow(w, r) {
+		held.NoteChargedSession(r.Context())
+		return true
+	}
+	wrote := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && held.Succeeded()
+	if wrote && route.SeesKept != nil && !route.SeesKept(w, r, route, held) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}
@@ -1342,6 +1373,11 @@ func (s *server) settleRequestKey(
 		}
 		if route, mounted := core.MountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
 			headers[storedOwnRefusal] = []string{}
+		}
+		if caller, _, admitted := core.AdmittedCallerOf(r); admitted {
+			if writer := keyWriter(caller.Credential); writer != "" {
+				headers[storedWriter] = []string{writer}
+			}
 		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `

@@ -710,6 +710,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", undecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", misplacedIssueTargets(routes))
+	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
 	return refused
 }
 

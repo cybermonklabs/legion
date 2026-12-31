@@ -56,6 +56,7 @@ type KeyedRoute struct {
 	Refuse                 func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
+	SeesKept               func(http.ResponseWriter, *http.Request, KeyedRoute, HeldRequestKey) bool `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
@@ -300,6 +301,7 @@ type HeldRequestKey struct {
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
+	Writer           string                            `json:"-" dispatch:"private"`
 
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
@@ -441,11 +443,17 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		return
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
+	s.RefuseAnswerNotKept(w, r, route, held, cause)
+}
+
+// RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request
+// wrote.
+func (s *Server) RefuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, cause string) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.Committed {
 		message := fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: read what the request wrote to see it", *held.Status, cause)
 		s.refuseAnswerNotKept(w, r, route, held, message)

@@ -103,6 +103,26 @@ func (s *server) seenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (hi
 	return nil, nil
 }
 
+func (s *server) missingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
+	switch {
+	case !s.heldByTheHiddenTargetCheck(route):
+		return nil
+	case holdsSegments(route.Pattern, "/me/threads/{id}"):
+		return noContentAnswer
+	case route.IDs != nil && route.IDs.Kind == "ask":
+		return missingAskAnswer(*route.IDs)
+	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+		return missingMarkAnswer
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := error(pgx.ErrNoRows)
+		if route.Version == core.ApiV2 {
+			err = core.IssueNotFoundV2(r.PathValue("key"))
+		}
+		s.WriteHandlerError(w, r, err)
+	}
+}
+
 func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, viewer model.Viewer) (context.Context, error) {
 	hides, _ := s.seenTargetOf(*route, nil)
 	if hides == nil || access.SeesEveryRow(viewer) {
