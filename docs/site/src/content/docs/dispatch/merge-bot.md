@@ -748,19 +748,28 @@ squash commit, and the merge journal keeps its outside-merge refusal.
 
 ### Before the cutover, and stagings another mode started
 
-Land mode posts no `merge-bot` check and merges nothing, in its landing or in its start sweep,
-while the rules GitHub applies to the default branch do not require `merge-bot` from App 5341240
-alone, still hold a `merge_queue` rule, name allowed merge methods without squash, or were not read.
-The start sweep, the hold of a stack merge in doubt and the choice to land a passed staging take
-the rules of the merge window's last judgment. The bot reads `/rules/branches/{branch}` again, once
-per step, only where it is about to write: just before it starts a staging, after it checks the
-members' access, and in the landing's guard, after the merge call's grant is taken and before each
-`merge-bot` post and each merge. It starts only a group of the judgment it holds, so the rules it
-compares are the rules that group was judged under. Where that read fails, or its rules are not
-the ones the window judged under (their version differs), the bot starts and lands nothing and
-waits for the window's next judgment. A step that starts and lands nothing reads no rules.
-The passed staging stays in flight, and the group the bot records says `ruleset_not_cut_over`
-(`waits` in `GET /api/v2/merge-bot/groups`).
+Land mode posts no `merge-bot` success and merges nothing while the rules GitHub applies to the
+default branch do not require `merge-bot` from App 5341240 alone, still hold a `merge_queue` rule,
+name allowed merge methods without squash, or were not read. The start sweep and the settling of
+merges the bot recorded do not wait for those rules: they run before the cutover too, and they take
+back with a failure each success that no merge holds, also a success the landing in flight posted
+before the rules changed. The hold of a stack merge in doubt and the choice to merge a landing's
+next unit take the rules of the merge window's last judgment. The bot reads
+`/rules/branches/{branch}` again only where it is about to write: just before it starts a staging,
+after it checks the members' access, and at each guard of a landing, after the merge call's grant
+is taken and before each `merge-bot` post and each merge. Each guard reads again, so a change
+after the landing's first post stops its next post and its merge. It starts only a group of the
+judgment it holds, so the rules it compares are the rules that group was judged under. Where that
+read fails, or its rules are not the ones the window judged under (their version differs), the bot
+starts and lands nothing and waits for the window's next judgment. After a read fails, the bot
+asks again only at the time it stored for that failure: 5 seconds after the first failure, twice
+as long after each further failure in a row up to 1 minute, or the wait GitHub's rate limit
+answers. Until then each step and each guard takes the failure and sends no request. Each read
+counts as the merge bot's GitHub call (caller `merge_bot`). The version does not change with the
+order in which GitHub lists the required status checks or the allowed merge methods. A bot started
+with no reader of the rules starts and lands nothing. A step that starts and lands nothing reads no
+rules. The passed staging stays in flight, and the group the bot records says
+`ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
 A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
 does not meet this landing guard. Drain is not held, so it still clears standing successes.
 
