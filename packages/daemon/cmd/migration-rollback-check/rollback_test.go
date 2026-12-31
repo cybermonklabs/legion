@@ -1998,10 +1998,15 @@ func TestUnrecordedRefusalsPrintTheirFindings(t *testing.T) {
 
 // TestNoRecordAcceptsAStatementThatChangesTheSearchPath runs check on one statement at a time under
 // a record of its exact file that lists the statement's finding: its kind and the SHA-256 of its
-// text. A statement that sets the search path, for its session or for later ones, refuses with no
-// finding, and the record accepts nothing. A statement that sets another setting, and a function's
-// own SET search_path clause, which applies only while the function runs, are accepted as before.
+// text. A statement that sets the search path, for its session or for later ones, or writes a system
+// catalog, which holds the settings sessions start with and the operators a CHECK uses, refuses
+// with no finding, and the record accepts nothing. So does a DO block or function body that names
+// search_path, whose effect the check cannot read. A statement that sets another setting, a write to
+// a store table, a read of a catalog, and a function's own SET search_path clause, which applies
+// only while the function runs, are accepted as before.
 func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
+	const body = "has a body that names search_path, whose effect the rollback check cannot read"
+	const roleSetting = "writes the system catalog pg_catalog.pg_db_role_setting"
 	for _, tc := range []struct{ name, sql, kind, reason string }{
 		{"SET", "set search_path = public, pg_catalog;", "SET", "sets or resets search_path"},
 		{"SET LOCAL", "set local search_path = public, pg_catalog;", "SET", "sets or resets search_path"},
@@ -2016,14 +2021,25 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 		{"ALTER ROLE IN DATABASE RESET", "alter role legion in database legion reset search_path;", "ALTER ROLE SET", "sets or resets the search_path that later sessions start with"},
 		{"ALTER DATABASE", "alter database legion set search_path = public, pg_catalog;", "ALTER DATABASE SET", "sets or resets the search_path that later sessions start with"},
 		{"ALTER SYSTEM", "alter system set search_path = public, pg_catalog;", "ALTER SYSTEM", "sets or resets the search_path that later sessions start with"},
-		{"an UPDATE of pg_settings", "update pg_settings set setting = 'public, pg_catalog' where name = 'search_path';", "UPDATE", "updates pg_settings"},
-		{"a DO block", "do $$ begin perform set_config('search_path', 'public', false); end $$;", "DO", "has a body that names search_path"},
-		{"a function body", "create function probe_path() returns void language plpgsql as $$ begin set local search_path = public; end $$;", "CREATE FUNCTION", "has a body that names search_path"},
+		{"an UPDATE of pg_settings", "update pg_settings set setting = 'public, pg_catalog' where name = 'search_path';", "UPDATE", "writes the system catalog pg_catalog.pg_settings"},
+		{"an UPDATE of pg_db_role_setting", "update pg_catalog.pg_db_role_setting set setconfig = array['search_path=public, pg_catalog'] where setdatabase = 0;", "UPDATE", roleSetting},
+		{"an INSERT into pg_db_role_setting", "insert into pg_db_role_setting (setdatabase, setrole, setconfig) values (0, 10, array['search_path=public']);", "INSERT", roleSetting},
+		{"a DELETE from pg_db_role_setting", "delete from pg_catalog.pg_db_role_setting;", "DELETE", roleSetting},
+		{"a MERGE into pg_db_role_setting", "merge into pg_catalog.pg_db_role_setting s using (values (0::oid)) as v (d) on s.setdatabase = v.d when matched then delete;", "MERGE", roleSetting},
+		{"a TRUNCATE of pg_db_role_setting", "truncate pg_catalog.pg_db_role_setting;", "TRUNCATE", roleSetting},
+		{"a COPY into pg_db_role_setting", "copy pg_catalog.pg_db_role_setting from '/dev/null';", "COPY", roleSetting},
+		{"an UPDATE of pg_operator in a WITH clause", "with changed as (update pg_catalog.pg_operator set oprcode = 'int8lt'::regproc where oprname = '>=' returning 1) select count(*) from changed;", "SELECT", "writes the system catalog pg_catalog.pg_operator"},
+		{"a DO block", "do $$ begin perform set_config('search_path', 'public', false); end $$;", "DO", body},
+		{"a DO block that only reads search_path", "do $$ begin raise notice '%', current_setting('search_path'); end $$;", "DO", body},
+		{"a function body", "create function probe_path() returns void language plpgsql as $$ begin set local search_path = public; end $$;", "CREATE FUNCTION", body},
 		{"control: SET of another setting", "set local lock_timeout = '1s';", "SET", ""},
 		{"control: set_config of another setting", "select set_config('lock_timeout', '1s', true);", "SELECT", ""},
 		{"control: ALTER ROLE of another setting", "alter role legion set lock_timeout = '1s';", "ALTER ROLE SET", ""},
 		{"control: a DO block that sets another setting", "do $$ begin perform set_config('lock_timeout', '1s', true); end $$;", "DO", ""},
 		{"control: a function's SET search_path clause", "create function probe_path() returns void language plpgsql set search_path = pg_catalog, public as $$ begin end $$;", "CREATE FUNCTION", ""},
+		{"control: an UPDATE of a store table", "update project_pauses set ended_at = null where false;", "UPDATE", ""},
+		{"control: a read of pg_settings", "select setting from pg_settings where name = 'lock_timeout';", "SELECT", ""},
+		{"control: a COPY out of pg_db_role_setting", "copy pg_catalog.pg_db_role_setting to stdout;", "COPY", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -2037,7 +2053,7 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 				}
 				return
 			}
-			if want := tc.reason + ", and no record can accept a change of the search path: " + tc.sql; err == nil || !strings.Contains(err.Error(), want) {
+			if want := tc.reason + ", which can change how PostgreSQL reads a CHECK, so no record can accept it: " + tc.sql; err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("check = %v, want the refusal %q", err, want)
 			}
 			if err != nil && strings.Contains(err.Error(), "record finding:") {
