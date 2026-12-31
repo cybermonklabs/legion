@@ -65,10 +65,9 @@ type taskIssueQueue struct {
 	retryReads        map[string]int64
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
-	bootPass        int64
-	pass            *rosterPass
-	retryReplays    []listedReplay
-	retryAdmissions map[string]bool
+	bootPass     int64
+	pass         *rosterPass
+	retryReplays []listedReplay
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -1873,13 +1872,13 @@ func (q *taskIssueQueue) countInPass() func(error) {
 func (q *taskIssueQueue) owesRetry() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.retryRoster || len(q.retryReads) != 0 || len(q.retryReplays) != 0 || len(q.retryAdmissions) != 0
+	return q.retryRoster || len(q.retryReads) != 0 || len(q.retryReplays) != 0
 }
 
 func (q *taskIssueQueue) retry(ctx context.Context) {
 	q.mu.Lock()
-	roster, reads, replays, admissions := q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions
-	q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions = false, nil, nil, nil
+	roster, reads, replays := q.retryRoster, q.retryReads, q.retryReplays
+	q.retryRoster, q.retryReads, q.retryReplays = false, nil, nil
 	q.mu.Unlock()
 	if roster {
 		q.requestRoster()
@@ -1892,9 +1891,6 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	}
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
-	}
-	for issue := range admissions {
-		q.work.wakeIssueReconcile(issue)
 	}
 }
 
@@ -1937,16 +1933,6 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 			replay.listed = listed
 		}
 	}
-	q.mu.Unlock()
-	wake(q.work.issueReconcileWake)
-}
-
-func (q *taskIssueQueue) deferAdmissionRead(issue string) {
-	q.mu.Lock()
-	if q.retryAdmissions == nil {
-		q.retryAdmissions = make(map[string]bool)
-	}
-	q.retryAdmissions[issue] = true
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }

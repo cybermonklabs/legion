@@ -100,7 +100,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
 			if err != nil {
 				w.log.Warn("could not read whether the stopped root's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
-				w.taskIssues.deferAdmissionRead(fact.Key)
+				w.oweIssueReconcile(fact.Key)
 				continue
 			}
 			if len(events) > 0 {

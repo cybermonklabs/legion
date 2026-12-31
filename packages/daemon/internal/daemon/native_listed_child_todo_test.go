@@ -236,13 +236,14 @@ func (h slowWarningHandler) Handle(ctx context.Context, r slog.Record) error {
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
 // (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
-// after it. This root was stopped before it ever had a slot, so a snapshot reload does not hand over
-// that todo: recoverTaskRootReopen reads no history for it. So when the listing cannot read the
-// root's event log, the issue reconcile must decide the root again, and when the issue worker cannot
-// read the stored todo back, the same event must be offered again: each once the paced retry is due
-// (runIssueReconciliation), with no other listing. The queue forgets the issue before the failed
-// replay is kept, so the test waits until the retry is owed. The root resumes once, and the late
-// notifications change nothing. The control has no failed read.
+// after it. A root stopped before it ever had a handout gets no todo from a snapshot reload
+// (recoverTaskRootReopen reads no history for it). So when the listing cannot read the root's event
+// log, it owes the issue reconcile of the root and does not wake it, so that runIssueReconciliation
+// decides the root again once its paced retry is due; and when the issue worker cannot read the
+// stored todo back, the same event is offered again at that retry, with no other listing. The queue
+// forgets the issue before the failed replay is kept, so the test waits until that retry is owed. A
+// root that had a handout takes the same way. The root resumes once, and the late notifications
+// change nothing. The controls have no failed read.
 func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -282,9 +283,18 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			if tc.slowWarning {
 				rig.w.log = slog.New(slowWarningHandler{Handler: rig.w.log.Handler(), message: "could not replay an event a listing left to the issue worker"})
 			}
-			rig.pass(t)
+			select {
+			case <-rig.w.issueReconcileWake:
+			default:
+			}
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			if owed, woken := rig.w.owesIssueReconcile(), len(rig.w.issueReconcileWake) != 0; tc.history > 0 && (!owed || woken) {
+				t.Fatalf("the listing that could not read the event log of %s leaves its issue reconcile owed %t and the loop woken %t; "+
+					"want it owed with no wake, so that runIssueReconciliation reads it again only once the paced retry is due", backlogStopRoot, owed, woken)
+			}
+			rig.settle(t)
 			queue := rig.w.taskIssues
-			if tc.history+tc.read > 0 {
+			if tc.read > 0 {
 				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry", func() bool {
 					return queue.owesRetry() || rig.w.owesIssueReconcile()
 				})
