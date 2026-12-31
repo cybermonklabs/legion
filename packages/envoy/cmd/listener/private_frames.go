@@ -59,6 +59,14 @@ func privateAnswerVerdict(answer visible.Answer, err error) frameVerdict {
 	return frameDrops(withheldPrivateProject)
 }
 
+func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+	private := visible.PrivateList{State: visible.ListUnread}
+	if p != nil {
+		private = p.visibilityList()
+	}
+	return privateAnswerVerdict(visible.JudgeHandOff(scope.reader, private, scope.copied))
+}
+
 func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	if m.sessions == nil {
 		return mailAccess{}

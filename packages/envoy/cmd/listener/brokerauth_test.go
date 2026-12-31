@@ -62,6 +62,13 @@ func listenerBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker) *bro
 	return listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{})
 }
 
+func listenerFixtureHTTP(t testing.TB) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
 func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage, adjust ...func(*ciphertoken.Options)) *brokerTokens {
 	t.Helper()
 	tokens := newBrokerTokens(listenerBrokerConfig{

@@ -534,6 +534,48 @@ func TestAWakeHasTheAnswerOfItsCopy(t *testing.T) {
 	}
 }
 
+func TestALegionDaemonGetsAMessageWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	listed, allPublic := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListWhole}
+	const mention = `{"blocked_by":["PRIV-2"]}`
+	checked := func(of string) Copy {
+		return issueCopy(t, "INFRA", "check.state_changed", `{"roles":["tester"],"results":["r-1"]`+of+`}`)
+	}
+	for _, row := range []struct {
+		name   string
+		list   PrivateList
+		copied Copy
+		want   Answer
+		err    error
+	}{
+		{"public-project", listed, issueCopy(t, "PUB", "issue.updated", `{}`), Whole, nil},
+		{"public-project-list-unread", PrivateList{}, issueCopy(t, "PUB", "issue.updated", `{}`), NotNow, nil},
+		{"private-project", listed, issueCopy(t, "PRIV", "issue.updated", `{}`), Withheld, nil},
+		{"mention-of-a-private-project", listed, issueCopy(t, "INFRA", "issue.updated", mention), Withheld, nil},
+		{"mention-no-project-private", allPublic, issueCopy(t, "INFRA", "issue.updated", mention), Whole, nil},
+		{"mention-list-unread", PrivateList{}, issueCopy(t, "INFRA", "issue.updated", mention), NotNow, nil},
+		{"another-session", listed, issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`), Whole, nil},
+		{"for-the-servers-alone", listed, issueCopy(t, "INFRA", "issue.updated", `{"references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}]}`), Whole, nil},
+		{"result-of-a-public-project", listed, checked(`,"result_sources":[{"project":"PUB","role":"tester"}]`), Whole, nil},
+		{"result-of-a-private-project", listed, checked(`,"result_sources":[{"project":"PRIV","role":"tester"}]`), Withheld, nil},
+		{"result-that-names-no-project", listed, checked(""), Whole, nil},
+		{"slack", listed, plain(t, slackLane, "slack"), Whole, nil},
+		{"slack-list-absent", PrivateList{State: ListAbsent}, plain(t, slackLane, "slack"), NotNow, nil},
+		{"private-name", allPublic, recordCopy(t, planOfPriv, `{}`), Withheld, nil},
+		{"text-that-cannot-be-cut", listed, issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`), Withheld, roleframe.ErrAmbiguousKey},
+		{"a-refused-frame", allPublic, Copy{}, Withheld, Refusal(copyrules.ForgedTopic)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			copied := row.copied
+			copied.ProjectsKnown = true
+			if got, err := JudgeHandOff(reads, row.list, copied); got != row.want || !errors.Is(err, row.err) {
+				t.Errorf("answer %d, error %v, want %d, %v", got, err, row.want, row.err)
+			}
+		})
+	}
+}
+
 func TestRecordedVisibility(t *testing.T) {
 	t.Parallel()
 	listed := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
