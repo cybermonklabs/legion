@@ -449,14 +449,17 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	}
 	became := func(what, message, to string, may ...string) {
 		t.Helper()
-		apitest.SeedExec(t, rig.Database, "write what became of "+what, `
+		stored, err := rig.Database.Pool.Exec(t.Context(), `
 			insert into events (seq, type, actor, payload, notify)
 			select seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw', 'state', 'sent',
 				'session_id', $2::text, 'target', 'session:' || $2::text, 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
 			from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
-			where events.type = 'message.created' and events.payload->>'id' = $1`, message, to)
+			where events.type in ('message.created', 'message.answered') and events.payload->>'id' = $1`, message, to)
+		if err != nil || stored.RowsAffected() != 3 {
+			t.Fatalf("write what became of %s: %s, %v, want three events", what, stored, err)
+		}
 		for event, kind := range rig.messageEvents(t, message) {
-			if kind != model.MessageCreated.Type() {
+			if kind != model.MessageCreated.Type() && kind != model.MessageAnswered.Type() {
 				names[event], readers[event] = "the "+kind+" of "+what, may
 			}
 		}
