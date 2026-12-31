@@ -30,7 +30,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "ASOA"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Name the cut",
