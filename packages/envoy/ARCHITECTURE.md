@@ -803,9 +803,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
 
 - A `/api/v2` row answers a past time only where its own read class says so (`core.AnswersAtACut`), since a handler that reads the present for one part would show present data as past data.
-  Its handler reads every part at the cut that the request's context carries (`asof.CutFrom`), through readers that answer at a cut whether or not the `/api/v1` route calls them there.
+  Its handler reads every part at the cut that the request's context carries (`asof.CutFrom`), except a part that the route's own text gives as a present value, through readers that answer at a cut whether or not the `/api/v1` route calls them there.
   The two issue lists send a statement of their own (`internal/dispatch/api/core/issue_list_v2_as_of.go`), because the statement of the present list reads tables that keep no past form.
-  The list of an issue's events, the list of all events and the list of an issue's comments have readers of their own.
+  The list of an issue's events and the list of all events have readers that `/api/v1` does not call, and the comment lists of an issue and of a document share one (`core.CommentPageV2`).
   Each handler names each member that the records of that time do not give by its place in the `/api/v2` answer.
   The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
   The document states one requirement for each schema, so where two rows answer the same schema, each of them marks the member.
