@@ -11,9 +11,10 @@
 --
 -- The release before this one neither reads nor writes the table, so it serves beside this one while
 -- the release rolls (internal/dispatch/store/README.md, "Rolling releases"): a row this release
--- stores is published by the next pass of a process of this release. An image rollback alone leaves
--- each row's answer unpublished and its receipts claimed, and the release before never reads a claimed
--- object again: run the down file once no process of this release serves. The read role
+-- stores is published by the next pass of a process of this release. The release before never reads a
+-- claimed object again, nor a range of the copies that is finished. So an image rollback alone loses
+-- each object whose answer waits here, and each whose claim still has its lease because its read
+-- stored no answer: run the down file once no process of this release serves. The read role
 -- (dispatch_reader) reads every column, none of which holds a credential.
 create table ci_repair_outbox (
     message_id text primary key,

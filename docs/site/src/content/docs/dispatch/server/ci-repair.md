@@ -343,8 +343,11 @@ A rollback of Dispatch to a release without `ci_repair_outbox` runs the down fil
 - `20261230123000_ci_repair_gap_reads`: the view `ci_repair_needs` stops reading the columns that the next file drops.
 
 - `20261230050800_ci_status_gap_proof`: without it, a commit status that the older release stores is held once a gap is recorded.
+  With it, the older release judges a status by the time of its last message again, so it can take as passed a status that the newer release held after a gap.
 
-- `20261230040354_ci_repair_outbox`: it releases the claim of each answer the outbox still holds, so the older release, which neither publishes that answer nor reads a claimed object again, reads the object.
+- `20261230040354_ci_repair_outbox`: it frees each claim that no published answer settles: one whose answer the outbox still holds, and one that still has its lease because its read stored no answer or got a server error.
+  It also opens each finished range again that holds such a claim.
+  The older release never reads a claimed object again and reads only open ranges, so without this file it would read none of these objects.
 
 What `20261230052500_ci_repair_passes` and `20261230040353_ci_receipt_claim_lease` add can stay, because the older release does not use it.
 To take these two back as well, run the down file of `20261230052500` right after that of `20261230123000`, and that of `20261230040353` last.

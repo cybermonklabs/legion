@@ -1,6 +1,7 @@
--- Run it once no process of this release serves, since that release writes the columns. It deletes
--- when each status was proved: after a later upgrade, a gap recorded before holds each status stored
--- until then.
+-- Run it once no process of this release serves, since that release writes the columns. The release
+-- before then judges each status by its last_message_at, in the window's evidence too, so it can take
+-- as passed a status that this release held after a gap. The file deletes when each status was
+-- proved: after a later upgrade, a gap recorded before holds each status stored until then.
 create or replace function ci_window_evidence_current(p_repo text, p_head text, p_view jsonb)
 returns boolean language sql stable as $$
     select coalesce(

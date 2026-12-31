@@ -38,7 +38,9 @@ func init() { Register(StatusHandler()) }
 //     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
 //     answer with no status of the context, leaves it.
 //   - Every message of the context writes its facts: first_stored_at on insert, last_message_at,
-//     a delivery's last delivery time, and an answer's read time, status and phase.
+//     a delivery's last delivery time, and an answer's read time, status and phase. An answer that
+//     holds no status of the context leaves last_message_at: the release before takes that time as
+//     proof of the status against a gap.
 //   - Two times say what proves the held status against a gap of the lane (ci_status_proved_at), and
 //     neither moves back. newer_at moves only with a status newer than the held one, or with the
 //     first (a marker's row holds none): to the delivery's publish time, or to the time the
@@ -319,6 +321,9 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		next.RepositoryID = in.repoID
 	}
 	in.note(&next.rowFacts)
+	if in.read != nil && !carries {
+		next.LastMessageAt = held.LastMessageAt
+	}
 	if carries && in.read != nil {
 		next.StatusReadAt = latestOf(next.StatusReadAt, in.readAt)
 	}

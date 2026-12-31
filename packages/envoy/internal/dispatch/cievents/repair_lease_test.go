@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -151,9 +152,12 @@ func (rig *budgetRig) readAsThePreviousRelease() {
 	t, ctx := rig.t, rig.t.Context()
 	t.Helper()
 	var o lanerepair.Object
-	if err := rig.pool.QueryRow(ctx, `select repo, head_sha, kind, object_id, context, attempt from ci_receipt_debts`).
+	if err := rig.pool.QueryRow(ctx, `select r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt from ci_receipt_debts r
+		where r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked and exists (
+			select 1 from ci_loss_recovery l where l.phase in ('waiting', 'ready') and l.stream_epoch = r.stream_epoch
+				and r.raw_seq between l.first_seq and l.last_seq)`).
 		Scan(&o.Repo, &o.HeadSHA, &o.Kind, &o.ID, &o.Name, &o.Attempt); err != nil {
-		t.Fatal(err)
+		t.Fatalf("find a receipt that the previous release reads: %v", err)
 	}
 	read, sent, err := rig.step.Publisher.ReadInEpoch(ctx, o, RepairCaller, rig.epoch, func(boundary uint64) (bool, error) {
 		tag, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = $1
@@ -472,41 +476,65 @@ func TestAStoredAnswerEndsTheLeaseOfAReceiptAnOlderReleaseAddedDuringTheRead(t *
 	}
 }
 
-// A rollback loses no object whose answer was stored and never published. acme's one object is read
-// and the process stops before the publish, so only ci_repair_outbox holds the answer; then the down
-// file of its migration runs. It leaves the receipt unclaimed, so the release before reads the
-// object, and its answer settles the receipt. The control: a down file that drops the table and
-// keeps the claim leaves nothing for that release to read.
+// A rollback loses no object that this release claimed and that no published answer settles: the
+// release before never ends a claim, and it reads no range that is finished. acme's one object is
+// read and its claim kept, then the down file of the outbox's migration runs. The release before
+// then reads the object, and its answer settles the receipt. The range finishes 72 hours after the
+// loss, while the answer waits for its publish. Mutants: the down file keeps each claim; it frees
+// only the claim of a stored answer; it leaves the range finished.
 func TestTheOutboxsDownFileLeavesAnUnpublishedAnswersObjectToTheOlderRelease(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	rig, acme := newLeaseRig(t, 1)
-	rig.step.stopBeforePublish = func() bool { return true }
-	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
-	if reads, stored := rig.github.reads()["70000"], rig.storedAnswers(acme.name); reads != 1 || stored != 0 || rig.claimOf("budget-1") == 0 {
-		t.Fatalf("the pass read the object %d times, the broker holds %d answers and the claim is %s, want one read, none and the claim kept",
-			reads, stored, claimState(rig.claimOf("budget-1")))
-	}
-	set, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return strings.HasSuffix(m.DownName, "_ci_repair_outbox.down.sql") })
-	if at < 0 {
-		t.Fatal("no embedded migration has a down file named for ci_repair_outbox")
-	}
-	if _, err := rig.pool.Exec(ctx, set[at].Down); err != nil {
-		t.Fatalf("run %s: %v", set[at].DownName, err)
-	}
-	if claim := rig.claimOf("budget-1"); claim != 0 {
-		t.Fatalf("after %s the claim is %s, want it released", set[at].DownName, claimState(claim))
-	}
-	rig.readAsThePreviousRelease()
-	if reads := rig.github.reads()["70000"]; reads != 2 {
-		t.Errorf("the object was read %d times in all, want the older release's second read", reads)
-	}
-	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
-		t.Errorf("the older release's answer, applied, settled %d receipts, want acme's one", settled)
+	for _, c := range []struct {
+		name                   string
+		serverError, finishing bool
+	}{
+		{name: "its answer is stored"},
+		{name: "its answer is stored and its range is finished", finishing: true},
+		{name: "GitHub answered with a server error, which ends no claim", serverError: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig, acme := newLeaseRig(t, 1)
+			if !c.serverError {
+				rig.step.publishRefused = func() error { return errors.New("the broker refuses the publish") }
+			}
+			rig.serverErr("70000", c.serverError)
+			rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+			if c.finishing {
+				if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set observed_at = observed_at - interval '73 hours'`); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "a pass to finish the range", func() bool {
+					rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+					return rig.count(`select count(*) from ci_loss_recovery where phase <> 'finished'`) == 0
+				})
+			}
+			reads := rig.github.reads()["70000"]
+			if kept := rig.count(`select count(*) from ci_repair_outbox`); (kept == 1) == c.serverError || rig.claimOf("budget-1") == 0 {
+				t.Fatalf("before the down file %d answers wait for their publish and the claim is %s, want an answer only where"+
+					" GitHub gave no server error, and the claim kept", kept, claimState(rig.claimOf("budget-1")))
+			}
+			set, err := store.EmbeddedMigrations()
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return strings.HasSuffix(m.DownName, "_ci_repair_outbox.down.sql") })
+			if at < 0 {
+				t.Fatal("no embedded migration has a down file named for ci_repair_outbox")
+			}
+			if _, err := rig.pool.Exec(ctx, set[at].Down); err != nil {
+				t.Fatalf("run %s: %v", set[at].DownName, err)
+			}
+			rig.serverErr("70000", false)
+			rig.readAsThePreviousRelease()
+			if after := rig.github.reads()["70000"]; after != reads+1 {
+				t.Errorf("the object was read %d times in all, want one more than the %d before the down file", after, reads)
+			}
+			if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+				t.Errorf("the older release's answer, applied, settled %d receipts, want acme's one", settled)
+			}
+		})
 	}
 }
 

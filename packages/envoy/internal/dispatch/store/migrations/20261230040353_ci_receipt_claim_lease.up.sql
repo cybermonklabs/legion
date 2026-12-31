@@ -19,7 +19,9 @@
 -- one while the release rolls (internal/dispatch/store/README.md, "Rolling releases"); a claim it
 -- takes or a receipt it adds carries claimed_through alone, so its claim holds no lease of its own,
 -- and the next pass of this release gives it one, so it lapses like any other, whatever time the row
--- held before. Rolling back past it is an image rollback alone. The read role (dispatch_reader)
+-- held before. That release ends no claim, so after an image rollback alone it never reads an object
+-- whose claim of this release has no answer. The down file of 20261230040354_ci_repair_outbox frees
+-- those claims by claimed_at, so it runs before this file's. The read role (dispatch_reader)
 -- reads the three columns, none of which holds a credential; dropping them in the down file drops
 -- the grant with them.
 alter table ci_receipt_debts add column claimed_at timestamptz;

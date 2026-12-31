@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -457,6 +459,10 @@ func TestEventWindowRefusesSuccessAfterSourceNewerAnswer(t *testing.T) {
 	w.requireDecision("replacement stream projection", true, false)
 }
 
+// GitHub's failed answer after a gap is no proof of the status, neither for this release nor for the
+// one before, which decides by the row's last_message_at and can store a view that shows the status
+// as passed. Mutants: such an answer moves last_message_at; only a status with no proved time makes
+// the older release's view not current.
 func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w := newEventWindowTest(t)
 	w.status(w.sha, 100, "success", w.at.Add(-time.Minute))
@@ -475,6 +481,19 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w.project(w.view())
 	w.requireDecision("current projection of the gapped status", false, false)
 	w.repair(w.sha, 100, 101, w.at.Add(161*time.Second), w.at.Add(162*time.Second), 502)
+	var lastMessage time.Time
+	if err := w.pool.QueryRow(w.ctx, `select last_message_at from ci_commit_statuses where head_sha = $1`, w.sha).Scan(&lastMessage); err != nil {
+		t.Fatal(err)
+	}
+	if gapEnd := w.at.Add(161 * time.Second); !lastMessage.Before(gapEnd) {
+		t.Errorf("after the failed answer the status's last message is at %s, want it before the gap's end %s", lastMessage, gapEnd)
+	}
+	older := w.view()
+	delete(older.NotPassed, windowStatusName)
+	older.Passed = map[string]string{windowStatusName: "success"}
+	if w.current(w.sha, older) {
+		t.Error("the view of a release that counts the failed answer as proof is current, want it refused")
+	}
 	w.project(w.view())
 	w.requireDecision("failed answer after the gap", false, false)
 	w.status(w.sha, 102, "success", w.at.Add(time.Minute))
@@ -489,7 +508,7 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 // view knew an earlier gap. The gap's end is before each case's last message, as when the intake's
 // watch finds a gap late. A row with no proved time is one that the release before stored, with a
 // view of its own. Mutants: a status's last message of any kind proves it; a status with no proved
-// time counts as older than each gap (fails after an earlier gap); it is left out (fails at both).
+// time is left out.
 func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 	for _, earlierGap := range []bool{false, true} {
 		w := newEventWindowTest(t)
@@ -574,6 +593,70 @@ func TestEventWindowTakesAViewThatHoldsAStatusWithNoProvedTime(t *testing.T) {
 	w.requireDecision("a view that holds the status", false, false)
 	w.gap(102, w.at.Add(2*time.Second))
 	w.requireDecision("the same view after a later gap", false, false)
+}
+
+// The migration that adds the proved times runs while the release before serves, whose reads take
+// the recorded gaps and the statuses in one transaction: the window's read the gaps first, a read of
+// the record alone the statuses first. In neither order does the migration wait for a read that waits
+// for it: it applies, or it is refused a lock, which the runner tries again. Mutant: the migration
+// alters ci_commit_statuses and then waits for ci_event_gaps, with no lock_timeout.
+func TestTheStatusProofMigrationEndsInNoDeadlockWithAReadOfBothTables(t *testing.T) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range [][2]string{{"ci_event_gaps", "ci_commit_statuses"}, {"ci_commit_statuses", "ci_event_gaps"}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			w := newEventWindowTest(t)
+			up := ""
+			for _, m := range slices.Backward(set) {
+				switch {
+				case strings.HasSuffix(m.Name, "_ci_repair_gap_reads.up.sql"):
+					w.exec(m.Down)
+				case strings.HasSuffix(m.Name, "_ci_status_gap_proof.up.sql"):
+					w.exec(m.Down)
+					up = m.SQL
+				}
+			}
+			if up == "" {
+				t.Fatal("no embedded migration is named ci_status_gap_proof")
+			}
+			read, err := w.pool.Begin(w.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(w.ctx, read)
+			if _, err := read.Exec(w.ctx, "select from "+order[0]); err != nil {
+				t.Fatal(err)
+			}
+			migrating, err := w.pool.Acquire(w.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer migrating.Release()
+			migrated := make(chan error, 1)
+			go func() {
+				_, err := migrating.Exec(w.ctx, up)
+				migrated <- err
+			}()
+			refused, answered := storetest.WaitForQueuedBehind(t, read, migrating.Conn().PgConn().PID(), migrated)
+			if _, err := read.Exec(w.ctx, "select from "+order[1]); err != nil {
+				t.Errorf("the read of %s after %s, beside the migration: %v", order[1], order[0], err)
+			}
+			if err := read.Rollback(w.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !answered {
+				refused = testwait.Receive(t, "the migration to end after the read", migrated)
+			}
+			if refused != nil {
+				if !store.ReadSQLState(refused).Is(pgerrcode.LockNotAvailable) {
+					t.Fatalf("the migration beside the read of %s and then %s: %v, want it applied or refused a lock", order[0], order[1], refused)
+				}
+				w.exec(up)
+			}
+		})
+	}
 }
 
 func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
