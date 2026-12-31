@@ -120,6 +120,7 @@
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
         "bin/envoy-send.ts",
+        "tests/channel-turn-stop-types.ts",
         "tests/delivery-rank-clients.ts"
       ]
     },
