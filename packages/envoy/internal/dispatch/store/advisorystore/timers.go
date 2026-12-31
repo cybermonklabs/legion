@@ -249,6 +249,19 @@ func (a *attempt) hasGrant(key string) bool {
 	return ok
 }
 
+// Granted notes takes that a statement of the caller's own took on conn, in its transaction, and that
+// the caller first asked for at asked. Each is timed, held and recorded as a take that the registry
+// sends. The queue of the store's turns takes several kinds of locks through statements of its own.
+func Granted(ctx context.Context, conn *pgx.Conn, asked time.Time, takes ...Take) {
+	state, _ := conn.PgConn().CustomData()[stateKey].(*connection)
+	at := time.Now()
+	for _, take := range takes {
+		a := newAttempt(take)
+		a.started = asked
+		a.finish(ctx, conn, state, at, nil, true)
+	}
+}
+
 type lockID struct {
 	row  *Row
 	key  string

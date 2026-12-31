@@ -21,6 +21,7 @@ func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifac
 	if err != nil {
 		t.Fatalf("%s: read the document's room head: %v", what, err)
 	}
+	t.Logf("%s: the stored room head reads %+v", what, head)
 	return head
 }
 

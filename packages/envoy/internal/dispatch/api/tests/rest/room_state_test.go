@@ -126,12 +126,14 @@ func readRoomState(t *testing.T, database *store.Store, artifactID string) roomS
 		where artifact_id = $1
 	`, artifactID).Scan(&row.generation, &row.head, &row.removed, &row.removedAt, &row.owner, &row.ownerFence)
 	if errors.Is(err, pgx.ErrNoRows) {
+		t.Log("doc_room_state holds no row of the document")
 		return roomStateRow{}
 	}
 	if err != nil {
 		t.Fatalf("read doc_room_state for %s: %v", artifactID, err)
 	}
 	row.exists = true
+	t.Logf("doc_room_state reads (generation=%d, head=%d, removed=%t)", row.generation, row.head, row.removed)
 	return row
 }
 
@@ -411,6 +413,7 @@ func assertStoredStateUnchangedAfterRollback(t *testing.T, what string, database
 	if rowAfter := readRoomState(t, database, artID); !rowAfter.same(rowBefore) {
 		t.Fatalf("%s rollback: doc_room_state changed from %+v to %+v", what, rowBefore, rowAfter)
 	}
+	t.Logf("%s rollback: doc_room_state still reads as before the write", what)
 	if headAfter := readHeadVersion(t, ctx, database, artID); headAfter != headBefore {
 		t.Fatalf("%s rollback: headVersion changed from %d to %d", what, headBefore, headAfter)
 	}
