@@ -56,6 +56,7 @@ export function useRoomToOpen(
   useLayoutEffect(() => {
     if (popup === null) return;
     let scrolled = false;
+    let stoodAt = anchorRef.current?.getBoundingClientRect().top;
     const makeRoom = () => {
       const anchor = anchorRef.current;
       if (anchor === null || scrolled) return;
@@ -67,10 +68,12 @@ export function useRoomToOpen(
       const short = Math.min(leastHeight(popup), height) - Math.max(below, above, 0);
       if (short <= 0) return;
       moveAnchor(anchor, below >= above ? short : -short);
+      stoodAt = anchor.getBoundingClientRect().top;
       if (putAt?.current) putAt.current = anchor.getBoundingClientRect();
     };
     const leaveItThere = ({ target }: Event) => {
-      if (!(target instanceof Node && popup.contains(target))) scrolled = true;
+      if (target instanceof Node && popup.contains(target)) return;
+      if (anchorRef.current?.getBoundingClientRect().top !== stoodAt) scrolled = true;
     };
     room.current = makeRoom;
     const contents = new ResizeObserver(makeRoom);

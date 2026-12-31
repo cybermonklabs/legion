@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"authelia.com/provider/oauth2"
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
+	"authelia.com/provider/oauth2/x/errorsx"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
@@ -41,11 +44,31 @@ func NormalizeUserCode(s string) string {
 
 type codeStrategy struct {
 	*hoauth2.HMACCoreStrategy
-	// store reserves each new user code across every key of the ring (ReserveUserCode).
-	store *oauthstore.Store
-	// testNewUserCode, where a test sets it (export_test.go), draws user codes in place of
-	// NewUserCode, so the test can draw one already held.
+	store           *oauthstore.Store
+	accessTokenNow  func() time.Time
 	testNewUserCode func() (string, error)
+}
+
+func (s *codeStrategy) ValidateAccessToken(ctx context.Context, request oauth2.Requester, token string) error {
+	if s.accessTokenNow == nil {
+		return s.HMACCoreStrategy.ValidateAccessToken(ctx, request, token)
+	}
+	var expiry time.Time
+	switch session := request.GetSession().(type) {
+	case *oauth2.DefaultSession:
+		expiry = session.ExpiresAt[oauth2.AccessToken]
+	case *oauthstore.ExchangeSession:
+		expiry = session.ExpiresAt[oauth2.AccessToken]
+	default:
+		expiry = session.GetExpiresAt(oauth2.AccessToken)
+	}
+	if expiry.IsZero() {
+		expiry = request.GetRequestedAt().Add(s.Config.GetAccessTokenLifespan(ctx))
+	}
+	if expiry.Before(s.accessTokenNow().UTC()) {
+		return errorsx.WithStack(oauth2.ErrTokenExpired.WithHintf("Access Token expired at '%s'.", expiry))
+	}
+	return s.Enigma.Validate(ctx, token)
 }
 
 var errNoJWT = errors.New("oauth: the broker's OAuth provider issues no JSON Web Tokens")

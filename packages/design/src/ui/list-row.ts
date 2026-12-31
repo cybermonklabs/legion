@@ -15,4 +15,4 @@ export const SCROLL_LIST =
 
 export const MENU_POPUP = `${POPUP_SURFACE} ${SCROLL_LIST} flex max-h-(--available-height) min-w-0 flex-col`;
 
-export const MENU_ROW = `${LIST_ROW} cursor-pointer`;
+export const MENU_ROW = `${LIST_ROW} cursor-pointer select-none`;

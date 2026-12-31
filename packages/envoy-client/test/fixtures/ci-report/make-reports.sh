@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes again the go test -json reports beside it, which ci-report.live.test.ts hands ci-report:
-# real runs of Go 1.27.3, the Go that packages/envoy/go.mod names, of the package in cases/, in a
+# real runs of Go 1.27.5, the Go that packages/envoy/go.mod names, of the package in cases/, in a
 # scratch module example.com/acme/probe. A test of it fails when PROBE_FAILS names it.
 #   - go-test-all-pass.jsonl: TestProbe and TestSecondProbe, both passing;
 #   - go-test-first-fails.jsonl: the same two, TestProbe failing;
@@ -16,7 +16,7 @@
 # so no path of the machine that ran it reaches a report; the script refuses, and writes nothing,
 # when a report names the scratch module, GOROOT or HOME all the same.
 set -euo pipefail
-version=go1.27.3
+version=go1.27.5
 here=$(cd "$(dirname "$0")" && pwd)
 module=$(mktemp -d)
 scratch=$(mktemp -d)

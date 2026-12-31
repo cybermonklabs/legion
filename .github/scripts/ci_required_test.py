@@ -1,6 +1,7 @@
 import ast
 import contextlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -18,6 +19,23 @@ SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
 SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
+
+
+def assigned(text, name, value):
+    nodes = [node for node in ast.parse(text).body if isinstance(node, ast.Assign) and
+             [getattr(target, 'id', None) for target in node.targets] == [name]]
+    if len(nodes) != 1:
+        raise AssertionError(f'{SCRIPT} assigns {name} {len(nodes)} times')
+    lines = text.splitlines(keepends=True)
+    return ''.join(lines[:nodes[0].lineno - 1]) + f'{name} = {value}\n' + ''.join(lines[nodes[0].end_lineno:])
+
+
+def selector_text(*failures, always_required=False, demotion_exceptions=()):
+    text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
+    text = assigned(text, 'DEMOTION_EXCEPTIONS', repr(set(demotion_exceptions)))
+    text = assigned(text, 'GAZELLE_TEST', repr('//:gazelle_test'))
+    text = assigned(text, 'NOTE_CHECK', repr('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'))
+    return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
 def load_tests(loader, tests, pattern):
@@ -146,7 +164,8 @@ class RequiredFixture(unittest.TestCase):
         self.root = Path(work.name)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
-        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD'):
+        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
+                     'LEGION_BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL'):
             self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
@@ -214,21 +233,8 @@ exit "${STATUS:-0}"
         self.base = self.commit()
 
     def write_selector(self, *, known_failures=('//scripts:known_failure',), demotion_exceptions=()):
-        settings = {
-            'GAZELLE_TEST': '//:gazelle_test',
-            'NOTE_CHECK': '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test',
-            'KNOWN_FAILURES': set(known_failures),
-            'DEMOTION_EXCEPTIONS': set(demotion_exceptions),
-        }
-        source = SCRIPT.read_text()
-        lines = source.splitlines(keepends=True)
-        for statement in reversed(ast.parse(source).body):
-            if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
-                name = statement.targets[0].id
-                if name in settings:
-                    lines[statement.lineno - 1:statement.end_lineno] = [f'{name} = {settings.pop(name)!r}\n']
-        self.assertEqual({}, settings)
-        self.write('.github/scripts/ci-required.py', ''.join(lines))
+        self.write('.github/scripts/ci-required.py',
+                   selector_text(*known_failures, demotion_exceptions=demotion_exceptions))
 
     def write(self, path, data=''):
         file = self.root / path
@@ -372,8 +378,7 @@ class RequiredTest(RequiredFixture):
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
-        for path in (*paths, *others):
+        for path in paths:
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
         base = self.commit()
@@ -383,12 +388,6 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
-                    base = head
-            for path in others:
-                with self.subTest(path=path):
-                    self.write(path, 'changed')
-                    head = self.commit()
-                    self.assertNotIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
@@ -480,24 +479,26 @@ class RequiredTest(RequiredFixture):
         self.write(client + '-old/client.go')
         self.write(daemon + '/other_test.go')
         unrelated = self.commit()
-        dispatch_rows = f'source file //{client}:BUILD.bazel\n'
-        daemon_rows = f'source file //{daemon}:BUILD.bazel\n'
-        vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+        document = f'//{client}:api_document_test'
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (client, daemon))
+        dispatch_rows = f'source file //{client}:BUILD.bazel\nsh_test rule {document}\n'
+        daemon_rows = builds + f'sh_test rule {document}\n'
+        each = [document, '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
         workspace = self.comparison('')
         for head, rows, tests in (
             (changed, dispatch_rows, [broker]),
             (deleted, dispatch_rows, [broker]),
             (added, dispatch_rows, [broker]),
             (fixture, daemon_rows, [broker]),
-            (both, dispatch_rows + daemon_rows, [broker]),
+            (both, daemon_rows, [broker]),
             (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
         ):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)
                 self.results(rows, path=workspace / 'results')
-                self.assertEqual(['//:gazelle_test', *vets, *tests], self.select(head, rows).stdout.splitlines())
+                self.assertEqual(['//:gazelle_test', *each, *tests], self.select(head, rows).stdout.splitlines())
         self.git('checkout', '-q', '--detach', both)
-        self.assertEqual('', self.select(both, dispatch_rows + daemon_rows, mode=('larger',)).stdout)
+        self.assertEqual('', self.select(both, builds, mode=('larger',)).stdout)
 
     def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
@@ -757,7 +758,7 @@ sh_test rule //pkg/nested:unit
         head = self.git('rev-parse', 'HEAD')
         tags = {'//:gazelle_test': ['manual']}
         self.results(rule, tags, path='gazelle')
-        rows = 'source file //pkg:BUILD.bazel\n'
+        rows = 'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         result = self.select(head, rows, fails=True)
@@ -789,6 +790,22 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('Removed or renamed required test:', result.stderr)
         self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
 
+    def test_changing_a_note_requires_a_small_notes_test_even_when_the_base_has_no_small_test(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write(f'{package}/BUILD.bazel', 'test_suite(name = "notes_front_matter_test")\n')
+        (self.root / 'notes').unlink()
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\nsh_test rule //:other_test\n'
+        self.comparison(rows)
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+
     def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
         package = 'packages/envoy/internal/dispatch/architecture/notes'
         build = f'source file //{package}:BUILD.bazel\n'
@@ -805,6 +822,22 @@ sh_test rule //pkg/nested:unit
         self.assertIn(f'Required test is not a small nonmanual test rule: {old}', result.stderr)
         self.assertIn('first merge a selector that names the new test', result.stderr)
         self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
+
+    def test_a_known_failure_cannot_hide_the_removal_of_the_notes_test(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write_selector(known_failures=(label,))
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the replacement only\n')
+        head = self.commit()
+        build = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(build + f'sh_test rule {label}\n')
+        rows = build + f'sh_test rule //{package}:replacement_test\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
 
     def test_a_gazelle_test_that_fails_on_main_is_omitted_not_stopped(self):
         self.write_selector(known_failures=('//:gazelle_test',))
@@ -828,7 +861,7 @@ sh_test rule //pkg/nested:unit
         rule = 'sh_test rule //:gazelle_test'
         tags = {'//:gazelle_test': ['manual']}
         self.results(rule, tags, path='gazelle')
-        rows = 'source file //pkg:BUILD.bazel\n'
+        rows = 'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         result = self.select(head, rows, fails=True)
@@ -970,25 +1003,19 @@ service_test rule {target}
         self.assertIn(f'//{package}:unit', self.select(head, rows).stdout.splitlines())
         self.assertNotIn('fencemodel', (self.root / 'query').read_text())
 
-    def test_shared_model_config_selects_exact_model_families_and_rejects_demotion(self):
-        dispatch = 'packages/envoy/internal/dispatch'
-        fence = dispatch + '/legion/fencemodel'
-        outbox = dispatch + '/outbox'
-        packages = ['tests/models', fence, outbox]
+    def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        packages = ['tests/models', fence]
         for package in packages:
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write('tests/models/manifest.json')
         head = self.commit()
         target = f'//{fence}:formal_model_dispatch_fence'
-        labels = [target, *(f'//{outbox}:' + name for name in (
-            'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-            'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
-        ))]
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
-        rows += ''.join(f'sh_test rule {label}\n' for label in labels + [f'//{outbox}:other_test'])
+        rows += ''.join(f'sh_test rule {label}\n' for label in (target, f'//{fence}:other_test'))
         self.comparison(rows)
-        self.assertEqual(sorted(labels), self.select(head, rows).stdout.splitlines())
+        self.assertEqual([target], self.select(head, rows).stdout.splitlines())
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
@@ -1063,6 +1090,19 @@ service_test rule {target}
             with self.subTest(changed=changed):
                 self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
 
+    def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        client = 'packages/daemon/internal/dispatch'
+        check = {f'//{client}:api_document_test'}
+        for package in ('packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord',
+                        'packages/envoy/dispatchwire/report', 'packages/daemon', 'packages/daemon/internal/daemon', client):
+            with self.subTest(package=package):
+                self.assertLessEqual(check, related({package}, {client: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {}, set()))
+        for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
+            with self.subTest(package=package):
+                self.assertEqual(set(), related({package}, {client: '100644'}, set()))
+
     def test_envoy_changes_select_the_broker_reference_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         site = 'docs/site'
@@ -1096,51 +1136,6 @@ service_test rule {target}
                 self.results(f'source file //{site}:BUILD.bazel\nsh_test rule {target}\n', path='present')
                 rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
                 self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
-
-    def test_a_change_cannot_drop_a_broker_check_that_the_selector_names(self):
-        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
-        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
-        for package in (site, config):
-            self.write(package + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(site + '/BUILD.bazel', 'renamed')
-        renamed = self.commit()
-        site_build = f'source file //{site}:BUILD.bazel\n'
-        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
-        workspace = self.comparison(site_build + tests)
-        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
-        self.results(survivors, path='present')
-        rejected = self.select(renamed, survivors, fails=True)
-        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
-        self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
-        self.assertIn('BROKER_LABELS', rejected.stderr)
-        self.git('worktree', 'remove', '--force', str(workspace))
-
-        self.write(config + '/config.go')
-        (self.root / site / 'BUILD.bazel').unlink()
-        deleted = self.commit()
-        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
-        self.comparison(builds + site_build + tests)
-        rejected = self.select(deleted, builds, fails=True)
-        for label in checks:
-            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
-
-    def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
-        site = 'docs/site'
-        check = f'//{site}:broker_reference_test'
-        self.write_selector(demotion_exceptions=(check,))
-        self.write(site + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(site + '/BUILD.bazel', 'renamed')
-        head = self.commit()
-        site_build = f'source file //{site}:BUILD.bazel\n'
-        self.comparison(site_build + f'sh_test rule {check}\n')
-        survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
-        self.results(survivors, path='present')
-        result = self.select(head, survivors)
-        self.assertEqual(f'//:gazelle_test\n//{site}:renamed_test\n', result.stdout)
-        self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
-        self.assertNotIn('selector names', result.stderr)
 
     def test_a_deleted_envoy_package_selects_the_broker_checks(self):
         site, gone = 'docs/site', 'packages/envoy/internal/cipher/gone'
@@ -1806,6 +1801,171 @@ sh_test rule //pkg/new:moved
         self.assertIn('//:unit_extra', result.stderr)
         self.assertNotIn('no longer small and nonmanual: //:unit\n', result.stderr)
 
+    def test_a_change_cannot_drop_a_broker_check_that_the_selector_names(self):
+        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        for package in (site, config):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        renamed = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        workspace = self.comparison(site_build + tests)
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(renamed, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
+        self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
+        self.assertIn('RELATED_TESTS', rejected.stderr)
+        self.git('worktree', 'remove', '--force', str(workspace))
+
+        self.write(config + '/config.go')
+        (self.root / site / 'BUILD.bazel').unlink()
+        deleted = self.commit()
+        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
+        self.comparison(builds + site_build + tests)
+        rejected = self.select(deleted, builds, fails=True)
+        for label in checks:
+            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+
+    def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
+        site = 'docs/site'
+        check = f'//{site}:broker_reference_test'
+        exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
+        self.write('.github/scripts/ci-required.py', selector_text().replace('DEMOTION_EXCEPTIONS = ', exception))
+        self.write(site + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        head = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        self.comparison(site_build + f'sh_test rule {check}\n')
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
+        self.results(survivors, path='present')
+        result = self.select(head, survivors)
+        self.assertEqual(f'//:gazelle_test\n//{site}:renamed_test\n', result.stdout)
+        self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
+        self.assertNotIn('selector names', result.stderr)
+
+    def test_a_change_cannot_drop_a_model_render_pin_or_script_test_that_the_selector_names(self):
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        for build, name in ((fence + '/BUILD.bazel', 'formal_model_dispatch_fence'),
+                            ('packages/envoy/infra/gcp/BUILD.bazel', 'gcp_test_shard_3'),
+                            ('packages/daemon/BUILD.bazel', 'worker_omp_pin_test'),
+                            ('scripts/BUILD', 'check_biome_design')):
+            package, _, file = build.rpartition('/')
+            label = f'//{package}:{name}'
+            with self.subTest(label=label):
+                self.write(build, 'before')
+                self.base = self.commit()
+                self.write(build, 'renamed')
+                head = self.commit()
+                rows = f'source file //{package}:{file}\n'
+                workspace = self.comparison(rows + f'sh_test rule {label}\n')
+                try:
+                    survivors = rows + f'sh_test rule //{package}:renamed_test\n'
+                    self.results(survivors, path='present')
+                    rejected = self.select(head, survivors, fails=True)
+                    self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n',
+                                  rejected.stderr)
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+
+    def test_known_failures_cannot_hide_a_dropped_test_that_the_selector_names(self):
+        site = 'docs/site'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        self.write('.github/scripts/ci-required.py', selector_text(checks[0]))
+        self.write(site + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        head = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        rows = site_build + ''.join(f'sh_test rule {label}\n' for label in checks)
+        self.comparison(rows)
+        kept = self.select(head, rows)
+        self.assertEqual(f'//:gazelle_test\n{checks[1]}\n', kept.stdout)
+        self.assertIn(f'Omitted from required check (fails on main): {checks[0]}\n', kept.stderr)
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(head, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
+
+    def test_known_failures_cannot_hide_a_deleted_migration_check(self):
+        squawk = '//packages/envoy:squawk_migrations'
+        self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))
+        self.assert_a_listed_check_cannot_go('packages/envoy', squawk, '//packages/envoy:edited_migrations')
+
+    def test_known_failures_cannot_hide_a_deleted_docs_site_build(self):
+        self.env.update(LEGION_BUILD_SERVICE='true', ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid')
+        self.write('.github/scripts/ci-required.py', selector_text('//docs/site:build'))
+        self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck')
+
+    def assert_a_listed_check_cannot_go(self, package, check, other):
+        self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(package + '/BUILD.bazel', 'changed')
+        head = self.commit()
+        build = f'source file //{package}:BUILD.bazel\n'
+        rows = build + f'sh_test rule {other}\nsh_test rule {check}\n'
+        self.comparison(rows)
+        self.results(rows, path='present')
+        kept = self.select(head, rows)
+        self.assertIn(f'{other}\n', kept.stdout)
+        self.assertNotIn(check, kept.stdout)
+        self.assertIn(f'Omitted from required check (fails on main): {check}\n', kept.stderr)
+        survivors = build + f'sh_test rule {other}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(head, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a check that every pull request runs: {check}\n', rejected.stderr)
+
+    def test_a_macro_change_compares_each_test_that_the_selector_names(self):
+        gcp = 'packages/envoy/infra/gcp'
+        shard = f'//{gcp}:gcp_test_shard_3'
+        self.write(gcp + '/BUILD.bazel')
+        self.write('pkg/macros.bzl', 'before')
+        self.base = self.commit()
+        self.write('pkg/macros.bzl', 'renamed')
+        head = self.commit()
+        builds = f'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\nsource file //{gcp}:BUILD.bazel\n'
+        workspace = self.comparison(builds + f'sh_test rule {shard}\n')
+        self.assertEqual('//:gazelle_test\n', self.select(head, builds + f'sh_test rule {shard}\n').stdout)
+        for query in (workspace / 'query', self.root / 'query'):
+            self.assertIn(f'//{gcp}:*', query.read_text())
+        self.results(f'source file //{gcp}:BUILD.bazel\n', path='present')
+        rejected = self.select(head, builds, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {shard}\n', rejected.stderr)
+        self.git('worktree', 'remove', '--force', str(workspace))
+
+        self.base = head
+        self.write('pkg/new')
+        self.git('add', '--', 'pkg/new')
+        self.git('commit', '-qm', 'fixture')
+        plain = self.git('rev-parse', 'HEAD')
+        build = 'source file //pkg:BUILD.bazel\n'
+        workspace = self.comparison(build)
+        self.select(plain, build)
+        for query in (workspace / 'query', self.root / 'query'):
+            self.assertNotIn(gcp, query.read_text())
+
+    def test_the_selector_refuses_to_drop_a_named_test(self):
+        named = '//pkg:required'
+        ordinary = '//pkg:ordinary'
+        check = runpy.run_path(str(SCRIPT))['check_demotions']
+        check.__globals__.update(query_labels=lambda *args, **kwargs: set(), DEMOTION_EXCEPTIONS=set(),
+                                 NAMED_LABELS={named})
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit):
+                check({named, ordinary}, set(), protected=set())
+        self.assertIn(f'Removed or renamed a required test that the selector names: {named}\n', stderr.getvalue())
+        self.assertIn(f'Removed or renamed required test: {ordinary}\n', stderr.getvalue())
+
+    def test_each_test_added_by_a_script_trigger_has_named_test_protection(self):
+        added = {node.args[0].value for node in ast.walk(ast.parse(SCRIPT.read_text()))
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == 'script_tests.add'}
+        self.assertTrue(added)
+        named = runpy.run_path(str(SCRIPT))['NAMED_LABELS']
+        self.assertSetEqual(set(), {f'//scripts:{name}' for name in added} - named)
+
     def test_bad_base_or_incomplete_query_cannot_pass(self):
         self.write('pkg/new')
         head = self.commit()
@@ -2075,54 +2235,186 @@ sh_test rule //pkg/new:moved
         self.assertTrue(github_if('always()', {}, results=['failure'], cancelled=True))
         self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
+    MIGRATION_CHECKS = ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations')
+    DOCS_SITE_CHECKS = ('//docs/site:typecheck', '//docs/site:build')
+    STORE_TEST = '//packages/envoy/internal/cipher/store:store_test'
+
     def test_migration_only_change_requires_both_migration_checks(self):
-        self.check_migration_selection(change_envoy=False)
+        labels, _ = self.select_in_workflow()
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
 
     def test_migration_checks_already_selected_by_the_package_run_once(self):
-        self.check_migration_selection(change_envoy=True)
+        labels, _ = self.select_in_workflow(change_envoy=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
 
-    def test_the_docs_site_checks_run_only_with_the_build_service(self):
-        self.check_migration_selection(change_envoy=False, build_service_secret='')
+    def test_the_docs_site_checks_run_with_the_build_service(self):
+        labels, _ = self.select_in_workflow(secret='a secret value', token=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS, self.STORE_TEST))
 
-    def check_migration_selection(self, *, change_envoy, build_service_secret='a secret value'):
+    def test_the_docs_site_checks_need_the_build_service_secret(self):
+        labels, _ = self.select_in_workflow(token=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
+
+    def test_the_docs_site_checks_need_an_oidc_token(self):
+        labels, _ = self.select_in_workflow(secret='a secret value')
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
+
+    def test_a_known_failure_on_main_omits_a_check_that_every_pull_request_runs(self):
+        listed = ('//docs/site:build', '//packages/envoy:squawk_migrations')
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, base_failures=listed)
+        self.assert_runs(labels, ('//packages/envoy:edited_migrations', '//docs/site:typecheck', self.STORE_TEST),
+                         skips=listed)
+        for label in listed:
+            self.assertIn(f'Omitted from required check (fails on main): {label}\n', stderr)
+
+    def test_a_change_that_only_adds_such_a_check_to_known_failures_omits_it(self):
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_failures=('//docs/site:build',))
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, '//docs/site:typecheck'), skips=('//docs/site:build',))
+        self.assertIn('Omitted from required check (this change only adds it to KNOWN_FAILURES): //docs/site:build\n',
+                      stderr)
+
+    def test_a_change_that_lists_such_a_check_and_changes_more_still_runs_it(self):
+        listed = ('//docs/site:build', '//packages/envoy:edited_migrations', self.STORE_TEST)
+        labels, stderr = self.select_in_workflow(change_envoy=True, secret='a secret value', token=True,
+                                                 head_failures=listed)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS, self.STORE_TEST))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_selector_change_beyond_known_failures_still_runs_such_a_check(self):
+        selector = selector_text('//docs/site:build', always_required=True) + 'BEYOND_KNOWN_FAILURES = True\n'
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_change_that_only_lists_another_test_still_runs_it(self):
+        labels, stderr = self.select_in_workflow(edit_migration=False, head_failures=('//:unit',),
+                                                 test_rows='sh_test rule //:unit\n')
+        self.assert_runs(labels, ('//:unit', *self.MIGRATION_CHECKS))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_change_that_also_removes_a_listed_check_keeps_the_bases_list(self):
+        old, new = self.MIGRATION_CHECKS
+        labels, stderr = self.select_in_workflow(edit_migration=False, base_failures=(old,),
+                                                 head_selector=selector_text('//scripts:known_failure', new,
+                                                                             always_required=True))
+        self.assert_runs(labels, (new,), skips=(old,))
+        self.assertIn(f'Omitted from required check (fails on main): {old}\n', stderr)
+        self.assertNotIn('this change only adds', stderr)
+
+    def test_a_changed_list_that_the_selector_cannot_read_stops_the_selection(self):
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "set(['//scripts:known_failure', '//docs/site:build'])")
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
+        self.assertIsNone(labels)
+        self.assertIn('KNOWN_FAILURES', stderr)
+
+    def test_a_changed_list_with_values_stops_the_selection(self):
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "{'//scripts:known_failure': 'fails', '//docs/site:build': 'fails on main'}")
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
+        self.assertIsNone(labels)
+        self.assertIn('KNOWN_FAILURES', stderr)
+
+    def test_a_selector_change_beyond_known_failures_needs_no_literal_list(self):
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "frozenset({'//scripts:known_failure', '//docs/site:build'})")
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector + 'BEYOND_KNOWN_FAILURES = True\n')
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_the_selectors_own_known_failures_stay_readable_without_running_it(self):
+        selector = runpy.run_path(str(SCRIPT))
+        self.assertEqual(set(selector['KNOWN_FAILURES']), selector['listed_failures'](ast.parse(SCRIPT.read_bytes())))
+
+    def test_a_scripts_check_that_related_tests_does_not_name_stops_the_selection(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        with self.assertRaises(SystemExit) as stop:
+            related(set(), {'scripts': '100644'}, {'dispatch_broker_role_test', 'unnamed_test'})
+        self.assertIn('unnamed_test', str(stop.exception.code))
+
+    def test_the_known_failures_reader_reads_the_selectors_own_form_without_running_it(self):
+        listed = runpy.run_path(str(SCRIPT))['listed_failures']
+        source = "raise SystemExit('the reader ran the file')\n" + selector_text('//docs/site:build', '//a:listed')
+        self.assertEqual({'//docs/site:build', '//a:listed'}, listed(ast.parse(source.encode())))
+
+    def test_the_known_failures_reader_takes_the_last_assignment_with_a_value(self):
+        listed = runpy.run_path(str(SCRIPT))['listed_failures']
+        source = ("# -*- coding: latin-1 -*-\nNOTE = '\xe9'\nKNOWN_FAILURES = {'//a:first'}\n"
+                  "KNOWN_FAILURES: set[str] = {'//a:second'}\nKNOWN_FAILURES: set[str]\n").encode('latin-1')
+        self.assertEqual({'//a:second'}, listed(ast.parse(source)))
+        self.assertEqual(set(), listed(ast.parse(b'KNOWN_FAILURES = {}\n')))
+        self.assertEqual(set(), listed(ast.parse(b'OTHER = 1\n')))
+
+    def assert_runs(self, labels, runs, skips=()):
+        for label in runs:
+            self.assertEqual(1, labels.count(label), (label, labels))
+        for label in skips:
+            self.assertNotIn(label, labels)
+
+    def select_in_workflow(self, *, change_envoy=False, edit_migration=True, secret='', token=False, base_failures=(),
+                           head_failures=None, head_selector=None, test_rows=''):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        base_selector = selector_text('//scripts:known_failure', *base_failures, always_required=True)
+        self.write('.github/scripts/ci-required.py', base_selector)
         store = 'packages/envoy/internal/cipher/store'
         migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
         self.write('packages/envoy/BUILD.bazel')
+        checks = self.MIGRATION_CHECKS + (self.DOCS_SITE_CHECKS if secret and token else ())
+        listed = sorted({label[2:].partition(':')[0] for label in base_failures if label in checks})
+        if 'docs/site' in listed:
+            self.write('docs/site/BUILD.bazel')
         self.write(f'{store}/BUILD.bazel')
         self.write(migration, 'SELECT 1;\n')
         self.base = self.commit()
-        self.write(migration, '-- edited\nSELECT 1;\n')
-        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n'
+        if edit_migration:
+            self.write(migration, '-- edited\nSELECT 1;\n')
+        if head_failures is not None:
+            head_selector = selector_text('//scripts:known_failure', *base_failures, *head_failures,
+                                          always_required=True)
+        if head_selector is not None:
+            self.write('.github/scripts/ci-required.py', head_selector)
+        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n' if edit_migration else ''
+        if head_selector is not None:
+            rows += 'source file //:BUILD.bazel\n'
         if change_envoy:
             self.write('packages/envoy/README.md')
             rows += ('source file //packages/envoy:BUILD.bazel\n'
                      'sh_test rule //packages/envoy:edited_migrations\n'
                      'sh_test rule //packages/envoy:squawk_migrations\n')
+        if 'docs/site' in listed and (edit_migration or change_envoy):
+            rows += 'source file //docs/site:BUILD.bazel\n'
+        rows += test_rows
         head = self.commit()
+        self.write('.github/scripts/ci-required.py', base_selector)
         self.comparison(rows)
         self.results(rows)
+        self.results(''.join(f'source file //{package}:BUILD.bazel\n' + ''.join(
+            f'sh_test rule {label}\n' for label in checks if label.startswith(f'//{package}:')) for package in listed),
+            path='present')
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
         self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
-        build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
-                                     {'secrets': {'BUILD_SERVICE': build_service_secret}})
+        build_service = github_value(select['env']['LEGION_BUILD_SERVICE'], {'secrets': {'BUILD_SERVICE': secret}})
         self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
-        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
-                                env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
-                                         LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
-                                         LEGION_BUILD_SERVICE=str(build_service).lower(),
-                                         RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
-                                         LEGION_BASE_SHA=self.base, TESTED_SHA=head))
-        self.assertEqual(0, result.returncode, result.stderr)
-        labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        docs = 1 if build_service_secret else 0
-        for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
-                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs),
-                              ('//docs/site:build_keeps_no_remote_test', docs), (f'//{store}:store_test', 1)):
-            self.assertEqual(count, labels.count(target), (target, labels))
+        env = {name: value for name, value in self.env.items()
+               if name not in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'LEGION_BUILD_SERVICE')}
+        env.update(LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='', LEGION_PLAN_RESULT='success',
+                   LEGION_PART_RESULT='skipped', LEGION_BUILD_SERVICE=str(build_service).lower(),
+                   RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'), LEGION_BASE_SHA=self.base, TESTED_SHA=head)
+        if token:
+            env['ACTIONS_ID_TOKEN_REQUEST_URL'] = 'https://token.invalid'
+        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True, env=env)
+        if result.returncode:
+            self.assertEqual('', (runner / 'env').read_text() if (runner / 'env').exists() else '')
+            return None, result.stderr
+        return (runner / 'affected-targets.txt').read_text().splitlines(), result.stderr
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())

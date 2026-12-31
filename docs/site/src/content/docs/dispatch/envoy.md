@@ -66,7 +66,7 @@ notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
-notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
+notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its whole github_body
 ```
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
@@ -87,8 +87,11 @@ itself, `….stream.*.merge_conflict` and
 decoding it, so a copy changes no merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
-`github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
-It keeps push commit entries intact because Dispatch reads them as raw JSON.
+`github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
+the body keeps only the fields their readers take: those Dispatch's merge window decodes, the
+action, and the fields used to check the delivery's identity. Of a push's commits it keeps each
+commit's `added`, `removed` and `modified` lists. It leaves out a pull request's and a review's
+`html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
 envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
@@ -96,18 +99,28 @@ fields. The capped `payload` is unchanged.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
-when GitHub sent the delivery again, and the same `github_body` or `github_body_omitted`. A ruleset's
-readiness envelope gets no copy. A reader that needs the whole body reads that subject. Where the
-delivery's envelope did not fit within the hub's max payload less 8 KiB and went as the
-`github_body_omitted` marker, its copy is that marker, and the listener logs `github body copy
-omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes` and the reason
-when it stores the copy. A copy write that fails for any other cause than its size fails the
-delivery (HTTP 503), so a redelivery can store the copy. A retry's copy that no longer fits the
-hub (its limit fell since the attempt that stored the delivery) is left out, and the delivery
-still goes. After the delivery's required work, the merge-state record included, and only with
-the time that work left, the listener then logs `github body copy omitted` (`copy=left_out`)
-once, unless the stream already holds the copy from the attempt that stored the delivery, in
-which case it sends nothing.
+when GitHub sent the delivery again, and the whole projection as `github_body`. The whole
+projection keeps every field the event's decoder reads, push commit entries intact, and the fields
+ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`, `url`,
+author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A ruleset's
+readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
+is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
+hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
+as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
+marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
+review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
+it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
+delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
+write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
+can store the copy. An attempt whose copy the hub refuses
+even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
+the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
+work, the merge-state record included, and only with the time that work left, the listener then
+logs `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the
+stream already holds. That lookup reads the body subject only over the time of the attempt that
+stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
+copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
+the line is logged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
@@ -712,8 +725,7 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
-`notifications.envoy.github_rate.`, `notifications.envoy.list.`, `notifications.envoy.refused_message_end.`
-or `notifications.team.program.`, and a daemon's agent input
+`notifications.envoy.` or `notifications.team.program.`, and a daemon's agent input
 (`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
 `legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
@@ -761,19 +773,16 @@ It names the role, the message's event id, its first line, why Envoy dropped it,
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
-receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when what Envoy
-adds to send the message to that holder takes it past the server's payload limit. That addition includes
-the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message.
-`envoy_role_dead_letters_total` counts each of these. A message that is too large in the same way when a
-listener takes over or hands over its session's messages also sends one, as does one that a
-listener cannot keep, forward or relay with that header; each quotes nothing of the message;
-`envoy_origin_copies_too_large_total` counts those. A dead letter gives the id of no session but
-its reader and the session that a direct message was sent to. Where another session may have
-received the message, the letter says so, and asks you to say in a repeat that it may repeat an
-earlier one. For a role it points to `envoy_role_get`, which names only the session that holds the
-role now. A kept message is dropped one hour after it was first
-kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+receipt, is named by its event id alone.
+The listener also sends one when it drops a kept message inside its hour because the live holder does not take the message's delivery mode, or because what Envoy adds to send the message to that holder takes it past the server's payload limit or header-block limit.
+That addition includes the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message, and a keyed kept copy's identity, which distinguishes a message from its withdrawal mark.
+`envoy_role_dead_letters_total` counts each of these.
+A message that is too large in the same way when a listener takes over or hands over its session's messages also sends one, as does one that a listener cannot keep, forward or relay with either of those headers.
+Each quotes nothing of the message, and `envoy_origin_copies_too_large_total` counts those.
+A dead letter gives the id of no session but its reader and the session that a direct message was sent to.
+Where another session may have received the message, the letter says so, and asks you to say in a repeat that it may repeat an earlier one.
+For a role it points to `envoy_role_get`, which names only the session that holds the role now.
+A kept message is dropped one hour after it was first kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A session's message to a project's controller is kept for 3 hours, where the session proves itself with a secrets-broker token and names itself as the source.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
@@ -932,9 +941,12 @@ that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish th
 Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
 end with no session taking it: its hour or its keep time ends, or the role's live holder does not
 take its delivery mode. The listener then stores an expiry notice for
-Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
-notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
-listener hands nothing off: its grant
+Dispatch.
+When the listener had begun to forward the copy and never confirmed that forward, the notice says so (`forward_unconfirmed`), because the holder may already have the message.
+Dispatch keeps its existing expiry accounting: during mixed clear and keyed writes, each stored copy's expiry can use one of the three tries, including both forms of the same keep.
+An unclaimed role message can therefore end after two hours rather than three, with the existing sender notice when the tries are used up.
+A copy with no sender produces no sender notice.
+An edge listener hands nothing off: its grant
 (`natsgrant.Edge`) publishes the agent topics and its own projects' role topics
 (`notifications.agent.>`, `notifications.role.<project>.>`) but neither the hand-off subject
 `notifications.legion.<project>.agents.<session>` nor the kept lane `notifications.envoy.kept.>`, so
@@ -1226,7 +1238,30 @@ selector, so without it an `unresponsive` session is a `404` that still names th
 `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
 same selector, and leaves out an id that names no session it would list. It takes at most 200
 distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
-`ids`, and a request that sends `ids` more than once with `400` naming `ids`.
+`ids`, and a request that sends `ids` more than once with `400` naming `ids`. An `ids` whose escape
+does not decode is dropped as if it were not sent, so it does not count as a second `ids`.
+`dir` and `title` keep a session whose directory or title holds the value, and `machine` one whose
+`host` or `machine_id` is the value. `subagents=false` leaves out a session whose title ends
+`(@<name> subagent)`, `untitled=false` one with no title, and `exclude_ids=<id>,<id>` the sessions
+it names, such as the caller's own; `subagents` and `untitled` take only `true` or `false`, and
+`exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
+`exclude_ids` or `limit` more than once, or one of them with an escape that does not decode or that
+a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400` naming `limit`),
+is `400` naming the key, and a query of more than 10,000 parameters is `400`. `machine`, `subagents`,
+`untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
+what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
+`title` apply before that hold.
+`listenerwire.SessionsQuery` holds these keys for a Go client.
+
+Without `limit`, the answer is one array of every session the selectors keep, in the order of the
+session's id, cut from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+(`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
+selector, the caller's own view and the hold on private projects have applied, in the same array,
+and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the
+selectors keep when it has no `limit`, or when its `Envoy-Total` equals its row count. No answer
+continues another: there is no next link and no token. An empty, malformed or out-of-range `limit`
+is `400` naming `limit`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -1382,9 +1417,7 @@ of the original message, and `reason` says why that message ended:
 What the daemon does depends on the original message:
 
 - **A notice of its outbox to an architect.** The daemon queues no copy and ends that notice with one
-  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue. It
-  keeps the key it published each such notice under for 7 days, so it still matches a notice that
-  comes after 72 hours.
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue.
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
   the daemon owes the architect that decision again, unless a later message has told it since. After
   `expired` it queues one new catch-up that names it. After `recipient_refused`, and for a tree
@@ -1399,7 +1432,9 @@ What the daemon does depends on the original message:
   not registered at the admission comes back, since the admission did not decide on it.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
-  architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
+  architect's notice that the daemon no longer knows. It knows the key of such a notice for 7 days
+  where the key names a creation time, and without an end where it names none. For each of these,
+  the daemon ends nothing and writes one warning,
   `stored notice of this daemon's own send that it does not settle: nothing is queued again and
   nothing ends`, with the key, the reason and the lane, and the issue and kind where the summary
   names them.
@@ -1451,8 +1486,9 @@ The listener stores each wake of a known project a second time, on that project'
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's stream message id is the report's key, and the project copy's is that key, a
-colon and the project's subject.
+The shared copy's logical publication id is the report's key, and the project copy's is that key, a
+colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+opaque storage id from its operation kind and logical id.
 A report counts as stored only when both copies are stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
@@ -1484,18 +1520,11 @@ The listener's publish route refuses every wake subject, the shared one and each
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps these consumer names and the
-hand-off consumer's `legion-go-<token>-answers` as logical names, but for the two readers of its
-project's own wakes, `-wake-project` and `-private-wake`, which keep these names in both modes.
-Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
-carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
-own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
-connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
-` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
-covers the fixed ones. The daemon deletes none of those names: a name it retired is the
-operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
-(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
-daemon at its start.
+The daemon uses these fixed consumer names and the hand-off consumer's `legion-go-<token>-answers`.
+In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
+The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+Write `consumer_names: fixed`, or remove the key.
+An empty string or any other value is refused.
 
 For those consumers, the NATS user the daemon connects as needs the permissions of the table below.
 
@@ -1548,6 +1577,9 @@ The table holds no consumer delete, since the delete names the project and
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
 admits by its service token under a `daemon/-/*` entry, which the service answers with the same set.
 A `daemon/-/-` entry grants the `-dispatch-server` delete for the account's own projects.
+It grants no delete of `legion-go-<project>-github`, and a daemon with scoped intake asks for none, so
+a consumer of that name from an earlier release stays on the stream. It holds back no message, and
+nothing under that entry can read it.
 A user of either hub that should delete the retired consumers sets `permissions` in place of
 `daemon` and includes the table's entries, the applicable delete subjects for its project and a
 copy of the publish denies that the hub renders for `daemon: true`, as above.
@@ -1608,6 +1640,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_INSTANCE_ID` | Names this process among the listeners that run for one machine id. Every JSON line the listener writes carries it as `instance`, beside `machine_id`, and the listener's main NATS client is named `envoy-listener <instance>`. Unset or empty, the listener takes the host name, which in Kubernetes is the pod's name, and refuses to start when the host name is empty or cannot be read. |
 | `NATS_URLS` | Required. Comma-separated NATS addresses, such as `nats://<nats-host>:4222`. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. |
 | `NATS_NKEY_SEED_FILE` | The NATS user to connect as, as a file holding its seed. |
+| `ENVOY_MESSAGE_ID_KEY_FILE` | The path of a file with the deployment's shared message id key: exactly 64 lowercase hexadecimal characters (32 random bytes), with no whitespace or trailing newline. The listener and Dispatch use it for derived storage ids; protocol ids stay clear. Give the writers the same key, and give no key to sessions or programs that run beside them. An empty path or a malformed key ends the start before anything is sent, even when NATS is unavailable. While the file cannot be read, the listener does not connect to NATS and publishes nothing: it logs `NATS connect failed; retrying` with this setting's name every 2 s, and starts once it can read the file. Dispatch refuses to start in each of these cases. Each NATS client's startup line `envoy message ID key` reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the key or its path. Unset, derived storage ids keep their existing form. Before mounting it, upgrade every reader, including machine listeners until their logins end, to a release that reads both forms without a key. Keep that compatible release floor after removing the key. The deployment owns the file and its mount; see [Keyed message ids](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#keyed-message-ids). |
 | `ENVOY_ALLOW_REMOTE_NATS` | Set to `1` when NATS runs on another machine; otherwise the listener refuses it. |
 | `ENVOY_NATS_SOCKS5_PROXY` | A SOCKS5 proxy, as `host:port` (for example `127.0.0.1:1055`), that every NATS connection goes through, each server's host name handed to the proxy unresolved. Needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy decides which server a connection reaches. |
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,11 +23,11 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	known := func(t *testing.T, handler http.Handler, session string) []core.KnownSessionForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/agents/known?"+url.Values{"id": {session}}.Encode(), nil, "alice")
+			"/api/v2/known-sessions?"+url.Values{"id": {session}}.Encode(), nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("known sessions for %s: %d %s", session, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
+		return apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, response).Items
 	}
 	for _, tc := range []struct {
 		name     string
