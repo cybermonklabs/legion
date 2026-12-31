@@ -365,6 +365,14 @@ func newPlacementAdviceService(t *testing.T) *Service {
 			return err
 		},
 	})
+	if strings.HasSuffix(t.Name(), "/unguarded/insert/missing_pointer/after") {
+		if _, err := database.Pool.Exec(t.Context(), `
+			update artifact_versions set authors = '[{"kind":"user","id":"mallory"}]'
+			where number = 1 and artifact_id in (select id from artifacts where issue_key = 'DOC-1')
+		`); err != nil {
+			t.Fatalf("plant the changed companion author: %v", err)
+		}
+	}
 	if state, err := placementAdviceCompanionState(t.Context(), database); err != nil || state == "" || state != placementAdviceCompanion {
 		t.Fatalf("the cloned companion document differs from its template: %v", err)
 	}
