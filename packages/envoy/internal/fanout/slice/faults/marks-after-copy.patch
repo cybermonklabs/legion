@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -162,11 +162,15 @@
- 			applyList(&s.row, c.accepted(list))
+@@ -170,11 +170,15 @@
+ 			c.changed = append(c.changed, changedRow{s: s, revision: row.Revision})
  		}
  	}
 -	for name, mark := range start.Behind {

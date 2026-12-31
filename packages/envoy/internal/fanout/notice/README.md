@@ -36,4 +36,4 @@ It logs nothing: `Slice.Failed` gets each failure.
 
 - All looks and tries stand in one heap behind one timer, and at most 16 sessions are looked at or sent for at once.
 - The looks that fall due together share one read of the writer's record, which comes before their presences.
-- Every read goes to the leader of the presences' stream.
+- Every read goes to the leader of the presences' stream, and the writer's record is read as `look.StreamLeader` reads single messages.

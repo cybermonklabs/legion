@@ -75,6 +75,9 @@ type core struct {
 	began          *native.FanoutBegan
 	taken, clockAt time.Time
 	quiet, reading readLane
+	changed        []changedRow
+	storing        int
+	storesChanged  bool
 
 	mailRoom chan struct{}
 	endMail  context.CancelFunc
@@ -160,6 +163,11 @@ func (c *core) load(start Start) {
 		s.passed = &list
 		if named := s.row.List; named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq {
 			applyList(&s.row, c.accepted(list))
+		}
+	}
+	for name, row := range start.Rows {
+		if s := c.sessions[name]; row.Row.LogID != "" && compareRow(&row.Row, s.row, c.mailboxID) != standingOwn {
+			c.changed = append(c.changed, changedRow{s: s, revision: row.Revision})
 		}
 	}
 	for name, mark := range start.Behind {
@@ -324,16 +332,10 @@ func (c *core) message(m route.Message) error {
 	var list StoredList
 	onList := named && c.owns(listed)
 	if onList {
-		entry, err := c.d.Lists.DecodeList(m.Subject, m.Header, m.Data)
-		if err != nil {
+		var err error
+		if list, err = decodeList(c.d.Lists, m); err != nil {
 			return err
 		}
-		entry.Seq, entry.StoredAt = m.Seq, m.StoredAt
-		origin, err := c.d.Lists.ListOrigin(m.Subject, m.Header, m.Data)
-		if err != nil {
-			return err
-		}
-		list = StoredList{Entry: entry, Raw: m.Data, Origin: origin}
 	}
 	verdict, err := c.route.Apply(m)
 	if err != nil {

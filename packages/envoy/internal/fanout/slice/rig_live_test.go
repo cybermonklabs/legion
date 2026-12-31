@@ -59,6 +59,7 @@ func newRig(t *testing.T) *rig {
 	if err := fanouttest.MakeStores(r.ctx, r.cluster.URLs(), 4<<20); err != nil {
 		t.Fatal(err)
 	}
+	r.cluster.AwaitBucket(t, native.FanoutBucket)
 	r.conn = testnats.Connect(t, r.cluster.URL())
 	t.Cleanup(r.conn.Close)
 	r.js, r.raw = streams(t, r.conn)
@@ -374,7 +375,7 @@ func (r *rig) takeover(process string) Takeover {
 	r.t.Helper()
 	return Takeover{
 		Claim: r.claim(process), Kept: r.states, Look: r.look,
-		AnyEntry: look.NewStreamLeader(r.js, bus.Stream), Entries: r, Log: r.js, Mailboxes: r.js,
+		AnyEntry: look.NewStreamLeader(r.js, bus.Stream), Entries: r, Lists: rigLists{}, Log: r.js, Mailboxes: r.js,
 	}
 }
 
@@ -384,6 +385,16 @@ func (r *rig) take(process string) Start {
 	if err != nil {
 		r.t.Fatalf("%s takes the slice: %v", process, err)
 	}
+	return start
+}
+
+func (r *rig) taken(process string) Start {
+	r.t.Helper()
+	start, err := Take(r.ctx, Config{Slice: r.slice, RetryEvery: 20 * time.Millisecond, LossMargin: time.Nanosecond}, r.takeover(process))
+	if err != nil {
+		r.t.Fatalf("%s takes the slice: %v", process, err)
+	}
+	r.goOnUnder(start)
 	return start
 }
 
@@ -619,6 +630,18 @@ func (r *rig) storedKind(kind, session string, before, logSeq uint64, id string)
 		MailboxID: r.mailboxID, MailboxBefore: before, LogSeq: logSeq, LogID: r.logID, ListSeq: 1, MessageID: id,
 		Kind: kind, LogTime: time.Now().UnixNano(), Change: 1,
 	})
+}
+
+func (r *rig) storedGap(session string, before uint64, gap native.FanoutGap) uint64 {
+	r.t.Helper()
+	lines, headerErr := native.CopyHeader{
+		MailboxID: r.mailboxID, MailboxBefore: before, LogID: r.logID, MessageID: fmt.Sprintf("%064x", before), Kind: native.SessionLiveGap, Change: 1,
+	}.Encode()
+	body, err := gap.Encode()
+	if err = errors.Join(headerErr, err); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.send(&nats.Msg{Subject: r.mailbox(session), Header: nats.Header(lines), Data: body})
 }
 
 func (r *rig) storedAs(session string, header native.CopyHeader) uint64 {

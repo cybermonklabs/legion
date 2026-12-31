@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (r *rig) taken(process string) Start {
-	r.t.Helper()
-	start, err := Take(r.ctx, Config{Slice: r.slice, RetryEvery: 20 * time.Millisecond, LossMargin: time.Nanosecond}, r.takeover(process))
-	if err != nil {
-		r.t.Fatalf("%s takes the slice: %v", process, err)
-	}
-	r.goOnUnder(start)
-	return start
-}
-
 func (r *rig) firstSince(at time.Time) uint64 {
 	r.t.Helper()
 	for seq := uint64(1); ; seq++ {

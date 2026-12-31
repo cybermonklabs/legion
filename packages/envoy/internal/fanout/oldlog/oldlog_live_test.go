@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,6 +46,7 @@ func newLiveRig(t *testing.T) *liveRig {
 	if err := fanouttest.MakeStores(r.ctx, cluster.URLs(), 4<<20); err != nil {
 		t.Fatal(err)
 	}
+	cluster.AwaitBucket(t, native.FanoutBucket)
 	r.conn = testnats.Connect(t, cluster.URL())
 	t.Cleanup(r.conn.Close)
 	legacy := r.legacy()
@@ -217,4 +219,85 @@ func TestLivePassesShareTheHubBudget(t *testing.T) {
 		owned[slice] = start(slice)
 	}
 	runFor(2, phase)
+}
+
+func TestLiveAPassThatIsSetBackAgainAndAgainEnds(t *testing.T) {
+	const (
+		n       = 4
+		between = 150
+		apart   = 90 * time.Second
+		most    = 6
+	)
+	r := newLiveRig(t)
+	clock := clocktest.New(time.Now().Add(time.Hour))
+	w := newWatchedRun(r, n, 1)
+	close(w.rows)
+	name := sessionOf(n, 0)
+	mark := r.list(name, native.FanoutBehindMailWaited)
+	mail := func(text string) { w.owes(name, r.mail(name, text)) }
+	mail("the first of the start")
+	mail("the last of the start")
+	filler := &nats.Msg{Subject: "notifications.slack.filler", Data: []byte(strings.Repeat("x", 400))}
+	for range between {
+		r.send(filler)
+	}
+	mail("the first of the end")
+	mail("the last of the end")
+	owed := w.want(name)
+	mark.LogSeq = owed[0]
+	w.markStands(r, name, mark)
+	oneBlock := storedBytes(route.Message{Subject: filler.Subject, Data: filler.Data})
+	pass := w.passes(r, Config{Slice: n, BlockBytes: oneBlock, RetryEvery: 2 * time.Second, Clock: clock}, 8)
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	sliceEnded := make(chan error, 1)
+	go func() { sliceEnded <- w.Run(ctx, w.start) }()
+	testwait.Eventually(t, "the slice to have read the log", func() bool {
+		return w.Counts().Read == int64(owed[len(owed)-1]) && pass.Values().Behind == 1
+	})
+
+	ended := make(chan error, 1)
+	live := func() bool { return w.noted("live " + name) }
+	setBacks := 0
+	for ; ; setBacks++ {
+		go func() { ended <- pass.Run(ctx) }()
+		until := clock.Now().Add(apart)
+		drive(t, clock, "a run to read until its reader is set back", func() bool { return live() || !clock.Now().Before(until) })
+		if live() {
+			break
+		}
+		if setBacks == most {
+			t.Fatalf("set back again and again, the pass never ended: after %d runs of %s the mailbox holds the messages %v, want %v", most+1, apart, r.copiesOf(name), owed)
+		}
+		other, err := r.open(n, 8, new(atomic.Int64))(ctx, mark.LogSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := driveToEnd(t, clock, ended, live)
+		if err := other.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if live() {
+			break
+		}
+		if !errors.Is(end, logread.ErrSetBack) {
+			t.Fatalf("another reading of the slice's reader ended the run with %v, want %v", end, logread.ErrSetBack)
+		}
+	}
+	if setBacks < 2 {
+		t.Fatalf("no pass longer than two set-backs: it ended after %d", setBacks)
+	}
+	got := testwait.Until(t, "the session to have its owed mail", func() ([]uint64, bool) {
+		got := r.copiesOf(name)
+		return got, len(got) >= len(owed)
+	})
+	if !slices.Equal(got, owed) {
+		t.Fatalf("over %d set-backs the session has copies of %v, want each of %v once and in order", setBacks, got, owed)
+	}
+	cancel()
+	for what, ended := range map[string]chan error{"slice": sliceEnded, "passes": ended} {
+		if err := testwait.Receive(t, "the "+what+" to end", ended); !errors.Is(err, context.Canceled) {
+			t.Errorf("the %s ended with %v", what, err)
+		}
+	}
 }

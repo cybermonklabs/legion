@@ -65,7 +65,7 @@ func sameStay(row *native.FanoutRow, r copywrite.Result) bool {
 
 func raiseSource(row *native.FanoutRow, r copywrite.Result) bool {
 	source := sourceNamed(r)
-	if !sameStay(row, r) || source.logSeq <= row.LogSeq {
+	if !sameStay(row, r) || source.logSeq <= row.LogSeq || source.gapAt != 0 && row.LogTime > source.gapAt {
 		return false
 	}
 	row.Gap = row.Gap || r.Header.Kind == native.SessionLiveGap
@@ -86,6 +86,9 @@ func covered(row *native.FanoutRow, source string, c route.Copy, m route.Message
 	}
 	if row.Change > c.Change || row.MessageID == c.MessageID {
 		return true
+	}
+	if row.GapAt != 0 && m.StoredAt > row.GapAt {
+		return false
 	}
 	if row.LogSeq != m.Seq || source == "" {
 		return row.LogSeq > m.Seq || row.LogSeq == m.Seq && len(earlier) == 0

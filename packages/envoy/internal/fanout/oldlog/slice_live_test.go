@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type originLists struct{ fanouttest.FixtureLists }
@@ -44,8 +45,10 @@ type endedMark struct {
 type watchedRun struct {
 	*state.State
 	*slice.Runner
-	rows  chan struct{}
-	ended chan endedMark
+	stores slice.Stores
+	start  slice.Start
+	rows   chan struct{}
+	ended  chan endedMark
 
 	mu       sync.Mutex
 	owed     map[string][]uint64
@@ -53,6 +56,76 @@ type watchedRun struct {
 	events   []string
 	underWay map[string]int
 	most     int
+}
+
+func newWatchedRun(r *liveRig, n, marks int) *watchedRun {
+	r.t.Helper()
+	kv, err := bus.OpenKeyValue(r.ctx, r.conn, r.legacy(), native.FanoutBucket)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	states := state.New(kv)
+	w := &watchedRun{
+		State: states, rows: make(chan struct{}), ended: make(chan endedMark, marks),
+		stores: slice.Stores{
+			Log:       r.drawn(states, native.FanoutLossStoreLog, bus.Stream, r.loss),
+			Mailboxes: r.drawn(states, native.FanoutLossStoreMailboxes, native.MailboxStream, id.New()),
+		},
+		owed: map[string][]uint64{}, through: map[string]uint64{}, underWay: map[string]int{},
+	}
+	owner, answer, err := w.TakeOwner(r.ctx, n, "process", 0)
+	if err != nil || answer.Outcome != state.Stored {
+		r.t.Fatalf("claim: %+v %v", answer, err)
+	}
+	w.start = slice.Start{
+		Owner: owner, Stores: w.stores, Place: native.FanoutPlace{LogID: r.logID, MailboxID: w.stores.Mailboxes.ID(), Began: &native.FanoutBegan{LogID: r.logID}},
+		Behind: map[string]native.FanoutBehind{},
+	}
+	return w
+}
+
+func (w *watchedRun) markStands(r *liveRig, session string, mark native.FanoutBehind) {
+	r.t.Helper()
+	w.start.Behind[session] = mark
+	if answer, err := w.WriteBehind(r.ctx, topology.FanoutSliceOf(session), session, mark, w.start.Owner); err != nil || answer.Outcome != state.Stored {
+		r.t.Fatalf("mark of %s: %+v %v", session, answer, err)
+	}
+}
+
+func (w *watchedRun) passes(r *liveRig, cfg Config, window int) *Pass {
+	r.t.Helper()
+	cfg.LogID = r.logID
+	open := r.open(cfg.Slice, window, new(atomic.Int64))
+	pass := New(cfg, Dependencies{
+		Open: func(ctx context.Context, from uint64) (Reader, error) {
+			w.note(fmt.Sprintf("pass from %d", from))
+			return open(ctx, from)
+		},
+		StoredAt: r.storedAt, Lists: fanouttest.FixtureLists{}, Visible: fanouttest.FixtureVisibility{}, History: fixtureHistory{},
+		Slice: w, RightsReadable: func() bool { return true },
+		Lost: func(session string, _ uint64, hole *logread.Hole) { r.t.Errorf("%s lost %v", session, hole) },
+	})
+	writer := copywrite.New(r.js, copywrite.Config{MailboxID: w.stores.Mailboxes.ID(), QuietOpen: 4})
+	r.t.Cleanup(func() {
+		ended, cancel := context.WithCancel(context.Background())
+		cancel()
+		_ = writer.Close(ended)
+	})
+	leader, copies := look.NewStreamLeader(r.js, bus.Stream), look.NewStreamLeader(r.js, native.MailboxStream)
+	w.Runner = slice.New(slice.Config{Slice: cfg.Slice, RecordsID: fanouttest.FixtureRecordsID}, slice.Dependencies{
+		Log: r.js, Mailboxes: r.js, State: w, Writer: watchedWriter{writer, w}, Lists: originLists{}, Visible: fanouttest.FixtureVisibility{},
+		OwnCopies: look.NewMailboxes(copies, copies, look.Config{Loss: w.stores.Mailboxes.Now.Loss}),
+		Look:      look.NewLog(leader, leader, look.Config{Loss: w.stores.Log.Now.Loss}),
+		Renew: func(context.Context, int) (state.Owner, error) {
+			return state.Owner{}, errors.New("not renewed in this test")
+		},
+		Marked: func(session string, mark native.FanoutBehind, turn uint64) {
+			if err := pass.Join(session, mark, turn); err != nil {
+				r.t.Error(err)
+			}
+		},
+	})
+	return pass
 }
 
 func (w *watchedRun) note(event string) {
@@ -181,35 +254,8 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 	clock := clocktest.New(time.Now().Add(time.Hour))
 	first, near, far := sessionOf(n, 0), sessionOf(n, 1), sessionOf(n, 2)
 	names := []string{first, near, far}
-	kv, err := bus.OpenKeyValue(r.ctx, r.conn, r.legacy(), native.FanoutBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	states := state.New(kv)
-	stores := slice.Stores{
-		Log:       r.drawn(states, native.FanoutLossStoreLog, bus.Stream, r.loss),
-		Mailboxes: r.drawn(states, native.FanoutLossStoreMailboxes, native.MailboxStream, id.New()),
-	}
-	mailboxID := stores.Mailboxes.ID()
-	w := &watchedRun{
-		State: states, rows: make(chan struct{}), ended: make(chan endedMark, len(names)),
-		owed: map[string][]uint64{}, through: map[string]uint64{}, underWay: map[string]int{},
-	}
-	writer := copywrite.New(r.js, copywrite.Config{MailboxID: mailboxID, QuietOpen: 4})
-	t.Cleanup(func() {
-		ended, cancel := context.WithCancel(context.Background())
-		cancel()
-		_ = writer.Close(ended)
-	})
-	leader, copies := look.NewStreamLeader(r.js, bus.Stream), look.NewStreamLeader(r.js, native.MailboxStream)
-	owner, answer, err := w.TakeOwner(r.ctx, n, "process", 0)
-	if err != nil || answer.Outcome != state.Stored {
-		t.Fatalf("claim: %+v %v", answer, err)
-	}
-	start := slice.Start{
-		Owner: owner, Stores: stores, Place: native.FanoutPlace{LogID: r.logID, MailboxID: mailboxID, Began: &native.FanoutBegan{LogID: r.logID}},
-		Behind: map[string]native.FanoutBehind{},
-	}
+	w := newWatchedRun(r, n, len(names))
+	start := w.start
 	for name, reason := range map[string]string{
 		first: native.FanoutBehindMailWaited, near: native.FanoutBehindCopiesInLine, far: native.FanoutBehindMailWaited,
 	} {
@@ -227,35 +273,10 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 	}
 	for name, mark := range start.Behind {
 		mark.LogSeq = w.want(name)[0]
-		start.Behind[name] = mark
-		if answer, err := w.WriteBehind(r.ctx, n, name, mark, owner); err != nil || answer.Outcome != state.Stored {
-			t.Fatalf("mark of %s: %+v %v", name, answer, err)
-		}
+		w.markStands(r, name, mark)
 	}
 	stored := int64(r.stream(bus.Stream).State.LastSeq)
-	open := r.open(n, 100, new(atomic.Int64))
-	pass := New(Config{Slice: n, LogID: r.logID, JoinDistance: 10, Clock: clock}, Dependencies{
-		Open: func(ctx context.Context, from uint64) (Reader, error) {
-			w.note(fmt.Sprintf("pass from %d", from))
-			return open(ctx, from)
-		},
-		StoredAt: r.storedAt, Lists: fanouttest.FixtureLists{}, Visible: fanouttest.FixtureVisibility{}, History: fixtureHistory{},
-		Slice: w, RightsReadable: func() bool { return true },
-		Lost: func(session string, _ uint64, hole *logread.Hole) { t.Errorf("%s lost %v", session, hole) },
-	})
-	w.Runner = slice.New(slice.Config{Slice: n, RecordsID: fanouttest.FixtureRecordsID}, slice.Dependencies{
-		Log: r.js, Mailboxes: r.js, State: w, Writer: watchedWriter{writer, w}, Lists: originLists{}, Visible: fanouttest.FixtureVisibility{},
-		OwnCopies: look.NewMailboxes(copies, copies, look.Config{Loss: stores.Mailboxes.Now.Loss}),
-		Look:      look.NewLog(leader, leader, look.Config{Loss: stores.Log.Now.Loss}),
-		Renew: func(context.Context, int) (state.Owner, error) {
-			return state.Owner{}, errors.New("not renewed in this test")
-		},
-		Marked: func(session string, mark native.FanoutBehind, turn uint64) {
-			if err := pass.Join(session, mark, turn); err != nil {
-				t.Error(err)
-			}
-		},
-	})
+	pass := w.passes(r, Config{Slice: n, JoinDistance: 10, Clock: clock}, 100)
 	ctx, cancel := context.WithCancel(t.Context())
 	var running sync.WaitGroup
 	t.Cleanup(running.Wait)

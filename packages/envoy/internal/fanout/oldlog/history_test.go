@@ -154,13 +154,20 @@ func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {
 			}))
 			stores.rows[s] = native.FanoutRow{FromChange: 2}
 			return stores
-		}, 25, []string{"session-a: [U] from 20, first 57"}, 0},
+		}, 25, []string{"session-a: [U] from 21, first 57"}, 0},
+		{"the message at the capped start is the older list's", func() *listStores {
+			stores := newListStores(listed(s, 10, 0, "T"), listed(s, 57, 10, "U").with(func(e *Listed) {
+				e.Entry.Change, e.From = 2, look.Known{LogID: former, Seq: 50}
+			}))
+			stores.rows[s] = native.FanoutRow{FromChange: 2}
+			return stores
+		}, 20, []string{"session-a: [T] from 10, first 10"}, 0},
 		{"a moved session's later list counts from its own number", func() *listStores {
 			from := func(e *Listed) { e.Entry.Change, e.From = 2, look.Known{LogID: present, Seq: 50} }
 			stores := newListStores(listed(s, 57, 0, "T").with(from), listed(s, 60, 57, "T", "U").with(from))
 			stores.rows[s] = native.FanoutRow{FromChange: 2}
 			return stores
-		}, 55, []string{"session-a: [T] from 50, first 57"}, 0},
+		}, 55, []string{"session-a: [T] from 51, first 57"}, 0},
 		{"a session that never had a list", func() *listStores { return newListStores() }, 25, nil, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {

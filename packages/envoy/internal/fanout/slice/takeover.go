@@ -54,7 +54,8 @@ type Entries interface {
 
 // Takeover is what Take reads from. Claim gives the slice's claim once its write has been answered. Look
 // gives the look at the log under the identity that Take found. History is asked for a session whose row
-// names only lists above the place; its error can name unread sessions as that of Entries does.
+// names only lists above the place; its error can name unread sessions as that of Entries does. Lists reads the
+// entry that a row names and Entries lacks.
 type Takeover struct {
 	Claim          func(ctx context.Context, slice int) (state.Owner, error)
 	Kept           Kept
@@ -62,6 +63,7 @@ type Takeover struct {
 	History        History
 	AnyEntry       look.Entries
 	Entries        Entries
+	Lists          ListDecoder
 	Log, Mailboxes jetstream.JetStream
 }
 

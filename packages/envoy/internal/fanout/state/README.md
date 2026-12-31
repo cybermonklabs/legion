@@ -46,6 +46,8 @@ Only an answered `TakeOwner` gives a claim that can write again.
 
 Writes under one handle take turns on their own key, and those under the owner condition also on the owner key.
 Where a place and marks wait for the owner key, the place goes first.
+So the marks of one slice are written one after another.
+The replicated bucket refuses each write whose condition names a key while another write with that condition, or one of the key itself, is being replicated.
 
 ## Reads
 

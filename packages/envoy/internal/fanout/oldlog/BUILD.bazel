@@ -79,6 +79,7 @@ _CONTROLS = [
         _LIST_AT + "a_renewal_counts_from_its_first_writing",
         "no list at message 15:",
     ),
+    ("set-back-starts-pass-over", "TestLiveAPassThatIsSetBackAgainAndAgainEnds", "set back again and again, the pass never ended:"),
     (
         "trusts-only-the-two-high-row-entries",
         _LIST_AT + "two_below_the_newest_of_the_record",
