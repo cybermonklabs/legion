@@ -195,18 +195,18 @@ Run it in this order, from the image that the servers run:
 
 5. Reconcile its last counts with those of step 2.
    They may differ by rows that a server wrote between the two commands.
-   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start`.
+   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start` or `another_row_of_the_block_stays`.
 
 The first start waits for each transaction that has written to `graph_tuples` and is still open.
 It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.
 A stopped run goes on from its last batch when you start it again.
 After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
 It leaves out each of these documents that a write has changed meanwhile, and says how many.
-Where it must leave out all of them, it has compared the counts alone: it says so and exits 1.
+Where it must leave out all of them, or deleted rows and had found no document to read, it has compared the counts alone: it says so and exits 1.
 A later start reads the same documents, so compare some documents with the backup yourself before step 5.
 
-It exits 0 when it is done, 1 when it found a difference, when it could compare no document or when the key fill stops it, and 2 when it could not run.
-A batch that would delete another set of rows than it had judged is rolled back.
+It exits 0 when it is done, 1 when it found a difference, when it compared the counts alone as said above or when the key fill stops it, and 2 when it could not run.
+A batch that would delete another set of rows than it had judged, or a row that changed after it was judged, is rolled back.
 The counts that it prints are those of its committed batches, also where its last comparison cannot begin.
 If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
 Where it cannot read what an earlier start had deleted, it prints no counts.

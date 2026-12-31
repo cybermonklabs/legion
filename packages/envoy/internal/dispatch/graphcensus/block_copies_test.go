@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -148,6 +149,21 @@ func connectCopies(t *testing.T, database *store.Store) *pgx.Conn {
 	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
 	if err != nil {
 		t.Fatalf("connect a run over the copies: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func connectTraced(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *pgx.Conn {
+	t.Helper()
+	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Tracer = tracer
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("connect the run: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
@@ -377,6 +393,35 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 	}
 }
 
+type changeBeforeDelete func()
+
+func (change changeBeforeDelete) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "delete from graph_tuples") {
+		change()
+	}
+	return ctx
+}
+
+func (changeBeforeDelete) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestACopyThatChangesAfterItWasJudgedStays(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	planted := plantCopies(t, database)
+	seq, _ := firstCopyOf(t, database, planted)
+	run := NewCopiesRun(connectTraced(t, database, changeBeforeDelete(sync.OnceFunc(func() {
+		unwatched(t, database, `update graph_tuples set at = at + interval '1 minute' where seq = $1`, seq)
+	}))), clock.Real(), nil)
+	report, err := run.Delete(t.Context())
+	if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) || report.Batches != 0 {
+		t.Errorf("the batch whose row changed after it was judged ends with %v after %d batches, want an error that names row %d", err, report.Batches, seq)
+	}
+	var left int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where seq = any($1)`, planted.goes).Scan(&left); err != nil || left != len(planted.goes) {
+		t.Errorf("%d of the %d rows of that batch are left (%v), want all", left, len(planted.goes), err)
+	}
+}
+
 func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 	t.Parallel()
 	const olderCopy = `(select min(seq) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'project')`
@@ -474,6 +519,15 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 				unwatched(t, database, `delete from graph_nodes where kind = 'block' and id = $1`, block)
 			},
 			want:  "and its blocks, and graph_nodes holds",
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name: "every node of a document and its blocks lost",
+			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
+				_, block := firstCopyOf(t, database, planted)
+				unwatched(t, database, `delete from graph_nodes where split_part(id, '#', 1) = split_part($1, '#', 1)`, block)
+			},
+			want:  "and its blocks, and graph_nodes holds 0",
 			cause: ErrCopiesDiffer,
 		},
 		{
@@ -619,17 +673,7 @@ func TestARunThatCannotCompareReportsItsCommittedBatches(t *testing.T) {
 					t.Fatalf("the first start: %v", err)
 				}
 			}
-			config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
-			config.Tracer = c.refuses()
-			conn, err := pgx.ConnectConfig(t.Context(), config)
-			if err != nil {
-				t.Fatalf("connect the run: %v", err)
-			}
-			t.Cleanup(func() { _ = conn.Close(context.Background()) })
-			run := NewCopiesRun(conn, clock.Real(), nil)
+			run := NewCopiesRun(connectTraced(t, database, c.refuses()), clock.Real(), nil)
 			run.rows = 3
 			report, err := run.Delete(t.Context())
 			if !errors.Is(err, context.Canceled) {

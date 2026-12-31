@@ -205,29 +205,19 @@ func takeCopySample(ctx context.Context, q store.Queryer, top int64) ([]sampledD
 		for _, group := range groups {
 			for _, row := range group.rows {
 				document.Past = append(document.Past, copyPoint{Seq: row.seq, Block: group.id, Kind: group.kind,
-					At: row.at, Event: row.event, Value: row.value, Holds: row.asserted})
+					At: row.at, Event: row.event, Value: row.value, Holds: row.asserted, Whole: row.whole})
 			}
-		}
-		whole, err := document.wholeRows(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		for index := range document.Past {
-			point := &document.Past[index]
-			point.Whole = whole[point.Seq]
 		}
 	}
 	return sample, nil
 }
-
-const tupleText = `row(seq, from_kind, from_id, kind, to_kind, md5(to_id), extract(epoch from at), who, source_event, legacy_source_seq, asserted)::text`
 
 func (d *sampledDocument) wholeRows(ctx context.Context, q store.Queryer) (map[int64]string, error) {
 	seqs := make([]int64, len(d.Past))
 	for index, point := range d.Past {
 		seqs[index] = point.Seq
 	}
-	rows, err := q.Query(ctx, `select seq, md5(`+tupleText+`) from graph_tuples where seq = any($1::bigint[])`, seqs)
+	rows, err := q.Query(ctx, `select seq, `+wholeRow+` from graph_tuples where seq = any($1::bigint[])`, seqs)
 	if err != nil {
 		return nil, fmt.Errorf("read the copies of document %s of the sample: %w", d.Document, err)
 	}
@@ -265,10 +255,10 @@ var sampledDocumentRead = `
 	)
 	select md5(concat_ws(E'\n',
 	           (select string_agg(row(kind, id, supertag, visibility, state, attributes, extract(epoch from made_at), made_by, project_key, parties)::text, E'\n' order by kind, id) from node),
-	           (select string_agg(` + tupleText + `, E'\n' order by seq)
+	           (select string_agg(` + wholeRow + `, E'\n' order by seq)
 	            from said where seq <= $3 and not (` + copiedRow + `)),
 	           (select string_agg(row(kind, id, attribute, value)::text, E'\n' order by kind, id, attribute) from stated))),
-	       (select md5(string_agg(row(kind, id, source_event)::text, E'\n' order by kind, id)) from node),
+	       (select coalesce(md5(string_agg(row(kind, id, source_event)::text, E'\n' order by kind, id)), '') from node),
 	       (select md5(concat_ws(E'\n', string_agg(row(p.key, p.owner, p.visibility)::text, E'\n' order by p.key),
 	                   string_agg((select string_agg(row(a.principal_kind, a.principal)::text, E'\n' order by a.principal_kind, a.principal)
 	                               from project_access a where a.project_key = p.key), E'\n' order by p.key)))
@@ -306,20 +296,21 @@ func (r *CopiesRun) compare(ctx context.Context, report CopiesReport) (CopiesRep
 	if err := tx.QueryRow(ctx, `select sample from graph_copies_run`).Scan(&sample); err != nil {
 		return report, fmt.Errorf("read the sample of the run over the copies: %w", err)
 	}
+	leftOut := 0
 	for _, document := range sample {
-		report.Sampled++
-		found, leftOut, err := document.compare(ctx, tx, run.top)
+		found, changed, err := document.compare(ctx, tx, run.top)
 		if err != nil {
 			return report, err
 		}
-		if leftOut {
-			report.LeftOut++
+		if changed {
+			leftOut++
 		}
 		differences = append(differences, found...)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return report, fmt.Errorf("end the comparison of the copies: %w", err)
 	}
+	report.Compared, report.Sampled, report.LeftOut = true, len(sample), leftOut
 	var differ, uncompared error
 	if len(differences) > 0 {
 		differ = fmt.Errorf("%w after its last batch: %s", ErrCopiesDiffer, strings.Join(differences, "; "))

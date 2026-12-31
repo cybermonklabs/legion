@@ -15,6 +15,7 @@ type valueRow struct {
 	event    int64
 	value    string
 	asserted bool
+	whole    string
 }
 
 type documentRows struct {

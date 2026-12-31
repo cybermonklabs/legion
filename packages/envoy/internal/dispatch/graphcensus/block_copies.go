@@ -53,6 +53,7 @@ type CopiesReport struct {
 	Batches  int64
 	Goes     CopyCounts
 	Stays    map[string]KeptCopies
+	Compared bool
 	Sampled  int
 	LeftOut  int
 }
@@ -207,7 +208,13 @@ func (r *CopiesRun) deleteBatchIn(ctx context.Context, tx pgx.Tx) (report Copies
 	}
 	report.Batches++
 	if len(goes) > 0 {
-		rows, err := tx.Query(ctx, `delete from graph_tuples where seq = any($1::bigint[]) returning seq`, goes)
+		var judged []string
+		for _, group := range groups {
+			for _, row := range group.rows {
+				judged = append(judged, row.whole)
+			}
+		}
+		rows, err := tx.Query(ctx, `delete from graph_tuples where seq = any($1::bigint[]) and `+wholeRow+` = any($2::text[]) returning seq`, goes, judged)
 		if err != nil {
 			return report, false, fmt.Errorf("delete the copies of batch %d: %w", report.Batches, err)
 		}
@@ -280,15 +287,17 @@ func copiesWhere(ctx context.Context, q store.Queryer, where string, args ...any
 	return groups, read, nil
 }
 
+const wholeRow = `md5(row(seq, from_kind, from_id, kind, to_kind, md5(to_id), extract(epoch from at), who, source_event, legacy_source_seq, asserted)::text)`
+
 func valueRowsWhere(ctx context.Context, q store.Queryer, where string, args ...any) (groups []copyGroup, read int, err error) {
 	rows, err := q.Query(ctx, `
-		select from_id, kind, seq, at, source_event, to_id, asserted from graph_tuples where `+where, args...)
+		select from_id, kind, seq, at, source_event, to_id, asserted, `+wholeRow+` from graph_tuples where `+where, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	var place copyPlace
 	var row valueRow
-	tag, err := pgx.ForEachRow(rows, []any{&place.id, &place.kind, &row.seq, &row.at, &row.event, &row.value, &row.asserted}, func() error {
+	tag, err := pgx.ForEachRow(rows, []any{&place.id, &place.kind, &row.seq, &row.at, &row.event, &row.value, &row.asserted, &row.whole}, func() error {
 		if len(groups) == 0 || groups[len(groups)-1].copyPlace != place {
 			groups = append(groups, copyGroup{copyPlace: place})
 		}

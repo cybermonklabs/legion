@@ -56,6 +56,9 @@ func graphCopies(ctx context.Context, args []string, databaseURL string, out, er
 	if report.Goes != nil {
 		writeGraphCopies(out, report, outcome)
 	}
+	if report.Compared {
+		_, _ = fmt.Fprintf(out, "graph-copies: %d documents read again, %d of them left out because they had changed\n", report.Sampled, report.LeftOut)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "graph-copies: %v\n", err)
 		if errors.Is(err, graphcensus.ErrCopiesDiffer) || errors.Is(err, graphcensus.ErrNoCopiesCompared) || errors.Is(err, graphcensus.ErrKeyFillHoldsCopies) {
@@ -64,8 +67,7 @@ func graphCopies(ctx context.Context, args []string, databaseURL string, out, er
 		return 2
 	}
 	if *remove {
-		_, _ = fmt.Fprintf(out, "graph-copies: the store is as the first start kept it, but for the deleted rows; %d documents read again, %d of them left out because they had changed\n",
-			report.Sampled, report.LeftOut)
+		_, _ = fmt.Fprintln(out, "graph-copies: the store is as the first start kept it, but for the deleted rows")
 	}
 	return 0
 }
