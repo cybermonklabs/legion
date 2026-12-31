@@ -1382,8 +1382,7 @@ mod tests {
         let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
         let (is_over, is_made) = (AtomicBool::new(false), AtomicBool::new(false));
         let (say, said) = std::sync::mpsc::channel();
-        // What fails while a thread still runs or waits here would leave it so for good.
-        let (mut met, mut wrong) = (0, 0);
+        let mut met = 0;
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 pin();
@@ -1410,14 +1409,14 @@ mod tests {
                 let way = Way::of(&call);
                 std::thread::sleep(Duration::from_millis(5));
                 let seen = Instant::now();
-                wrong += usize::from(way.is_over());
+                assert!(!way.is_over(), "it waits in the call");
                 let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
                 let is_over = way.is_over();
                 // Only a thread that waits for the processor all the while says something, and only right after the call was seen.
                 let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
                 if waits && seen.elapsed() < Duration::from_millis(2) {
                     met += 1;
-                    wrong += usize::from(is_over);
+                    assert!(!is_over, "the call is not made yet");
                 }
                 late.join().unwrap();
                 drop(other);
@@ -1428,7 +1427,6 @@ mod tests {
             is_over.store(true, SeqCst);
         });
         std::fs::remove_file(pipe).unwrap();
-        assert_eq!(wrong, 0, "a call counted for made that was not made yet, {met} times seen");
         assert!(met > 0, "UNKNOWN: no thread was seen while it waited for the processor");
     }
 

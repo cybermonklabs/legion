@@ -11,10 +11,8 @@
 //!
 //! What two units do to each other is no question of the order ([`crate::races`]).
 
-use crate::answer;
 use crate::mem::{self, Way};
 use crate::name::Place;
-use crate::notify;
 use crate::own::below;
 use crate::world::Call;
 use libc::*;
@@ -76,39 +74,10 @@ pub struct Heard {
     /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
     /// where the work itself serves the file system.
     places: OnceLock<Vec<Arc<Place>>>,
-    /// What there is to see once the kernel made it, where that is one thing.
-    done: OnceLock<Done>,
     /// Since somebody first asked whether it is over.
     way: OnceLock<Way>,
     /// Its thread has made another call since, or somebody saw that this one is over.
     is_over: AtomicBool,
-}
-
-/// What a call does at a name.
-#[derive(Clone)]
-pub enum Done {
-    /// Something is there, where nothing was.
-    Comes(Vec<u8>),
-    /// Nothing is there any more.
-    Goes(Vec<u8>),
-    /// What was at the first name, by its device and its number, is at the second one.
-    Moves(Vec<u8>, Vec<u8>, (u64, u64)),
-}
-
-impl Done {
-    /// The name changes last, after all else that the kernel does for it in the directory. A call that finds this done by somebody else
-    /// changes no name any more.
-    fn is_seen(&self) -> bool {
-        let at = |name: &[u8]| answer::stat(name, false);
-        let is_gone = |name: &[u8]| at(name).is_err_and(|error| error == ENOENT);
-        match self {
-            Self::Comes(name) => at(name).is_ok(),
-            Self::Goes(name) => is_gone(name),
-            Self::Moves(from, to, number) => {
-                is_gone(from) && at(to).is_ok_and(|there| (there.st_dev, there.st_ino) == *number)
-            }
-        }
-    }
 }
 
 /// The call that this thread of the recorder reads.
@@ -137,7 +106,6 @@ impl Order {
             changes,
             span: OnceLock::new(),
             places: OnceLock::new(),
-            done: OnceLock::new(),
             way: OnceLock::new(),
             is_over: AtomicBool::new(false),
         });
@@ -195,19 +163,6 @@ pub fn comes_to(place: &Arc<Place>) {
     });
 }
 
-/// The call that this thread of the recorder reads does this, and nothing else to a name. Where that is so already, as at a link to nowhere
-/// through which a file is made, it says nothing about the call.
-pub fn does(done: Done) {
-    if done.is_seen() {
-        return;
-    }
-    READS.with_borrow(|reads| {
-        if let Some(reads) = reads {
-            let _ = reads.heard.done.set(done);
-        }
-    });
-}
-
 /// The calls for which the one that this thread of the recorder reads can have to wait, and whether it changes a name itself.
 pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     READS.with_borrow_mut(|reads| {
@@ -240,8 +195,7 @@ impl Heard {
 
     /// Whether the kernel can still be at it.
     pub fn is_on_its_way(&self) -> bool {
-        let is_seen = || self.done.get().is_some_and(Done::is_seen);
-        if !self.is_over() && (is_seen() || self.way.get_or_init(|| Way::of(&self.call)).is_over()) {
+        if !self.is_over() && self.way.get_or_init(|| Way::of(&self.call)).is_over() {
             self.is_over.store(true, SeqCst);
         }
         !self.is_over()
@@ -252,22 +206,14 @@ impl Heard {
         self.until(|| !self.is_on_its_way())
     }
 
-    /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
-    /// longer than that. Where it does not, another thread serves meanwhile.
+    /// Waits until something is so of it, or it is over. Says whether that came in time.
     fn until(&self, is_so: impl Fn() -> bool) -> bool {
-        const SOON: Duration = Duration::from_micros(200);
-        let (began, mut aside) = (Instant::now(), None);
+        let began = Instant::now();
         while !self.is_over() && !is_so() {
-            let waited = began.elapsed();
-            if waited >= mem::MADE_WITHIN {
+            if began.elapsed() >= mem::MADE_WITHIN {
                 return false;
             }
-            if waited < SOON {
-                std::thread::yield_now();
-            } else {
-                aside.get_or_insert_with(notify::stands_aside);
-                std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
-            }
+            std::thread::sleep(Duration::from_micros(50));
         }
         true
     }
@@ -317,8 +263,6 @@ mod tests {
         assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
         let (say, said) = std::sync::mpsc::channel();
         let args = [AT_FDCWD as u64, name.as_ptr() as u64, (O_WRONLY | O_CREAT) as u64, 0o600, 0, 0];
-        // What fails before the pipe is open would leave the thread there for good.
-        let (mut many, mut is_left) = ([0; 2], false);
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 say.send(unsafe { gettid() }).unwrap();
@@ -337,68 +281,18 @@ mod tests {
                 is_read();
             }
             let left = order.all();
-            many = [left.of.len(), left.changing.len()];
-            is_left = left.of.contains_key(&waits.tid) && left.changing.iter().any(|one| one.call.tid == waits.tid);
+            assert!(
+                left.of.len() <= 2 * FEW && left.changing.len() <= 2 * FEW,
+                "{} {}",
+                left.of.len(),
+                left.changing.len()
+            );
+            assert!(left.changing.iter().any(|one| one.call.tid == waits.tid), "the kernel is still at this one");
+            assert!(left.of.contains_key(&waits.tid));
             drop(left);
             std::fs::File::open(&pipe).unwrap();
         });
         std::fs::remove_file(pipe).unwrap();
-        assert!(many.iter().all(|many| *many <= 2 * FEW), "{many:?}");
-        assert!(is_left, "the kernel is still at this one");
-    }
-
-    /// The thread works on for long and makes no other call that would say so.
-    #[test]
-    fn a_call_is_over_once_what_it_does_is_there() {
-        let dir = std::env::temp_dir().join(format!("observer-done-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let at = |name: &str| dir.join(name).into_os_string().into_encoded_bytes();
-        let number = || answer::stat(&at("one"), false).map(|there| (there.st_dev, there.st_ino)).unwrap();
-        let makes = |name: &str| std::fs::create_dir(dir.join(name)).unwrap();
-        type Does<'a> = (c_long, &'a (dyn Fn() + Sync), &'a dyn Fn() -> Done);
-        let all: [Does; 3] = [
-            (SYS_mkdir, &|| makes("one"), &|| Done::Comes(at("one"))),
-            (SYS_rename, &|| std::fs::rename(dir.join("one"), dir.join("two")).unwrap(), &|| {
-                Done::Moves(at("one"), at("two"), number())
-            }),
-            (SYS_rmdir, &|| std::fs::remove_dir(dir.join("two")).unwrap(), &|| Done::Goes(at("two"))),
-        ];
-        for (nr, does_it, done) in all {
-            let (goes_on, is_made, is_over) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
-            let waits_for = |is_so: &AtomicBool| {
-                while !is_so.load(SeqCst) {
-                    std::hint::spin_loop();
-                }
-            };
-            let (say, said) = std::sync::mpsc::channel();
-            let is_on_its_way = std::thread::scope(|threads| {
-                threads.spawn(|| {
-                    say.send(unsafe { gettid() }).unwrap();
-                    waits_for(&goes_on);
-                    does_it();
-                    is_made.store(true, SeqCst);
-                    waits_for(&is_over);
-                });
-                let order = Order::default();
-                order.comes(&Call { tid: said.recv().unwrap(), nr: nr as i32, arch: 0, args: [0; 6] });
-                does(done());
-                is_read();
-                goes_on.store(true, SeqCst);
-                waits_for(&is_made);
-                let is_on_its_way = order.all().changing[0].is_on_its_way();
-                is_over.store(true, SeqCst);
-                is_on_its_way
-            });
-            assert!(!is_on_its_way, "{nr}: what it does is there");
-        }
-        for done in [Done::Comes(at("")), Done::Goes(at("none"))] {
-            let order = Order::default();
-            order.comes(&Call { tid: 5_000_000, nr: SYS_mkdir as i32, arch: 0, args: [0; 6] });
-            does(done);
-            is_read();
-            assert!(order.all().changing[0].done.get().is_none(), "that was so before the call");
-        }
-        std::fs::remove_dir(dir).unwrap();
     }
 
     /// Two calls meet where one changes a name at which the other is, or through which it goes.

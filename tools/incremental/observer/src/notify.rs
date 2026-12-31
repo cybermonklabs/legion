@@ -6,11 +6,10 @@ use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
-use std::cell::RefCell;
 use std::io::Error;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -67,125 +66,12 @@ pub fn works() -> bool {
         && child::can_listen()
 }
 
-/// What the threads that serve wait for. None in it where the work did not start.
-type Begin = Arc<OnceLock<Option<Shared>>>;
-
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
     pub keeper: Keeper,
-    shared: Begin,
-    threads: Arc<Threads>,
-}
-
-/// As many of them serve as [`Watching::new`] was told. One that has to wait for another call of the work ([`crate::order`]) stands aside,
-/// and another one serves in its place: else two such calls would hold up all other work, and also the very call for which they wait.
-#[derive(Default)]
-struct Threads {
-    /// Each with its number, once it runs.
-    all: Mutex<Vec<(Arc<AtomicI32>, JoinHandle<()>)>>,
-    now: Mutex<Now>,
-    comes: Condvar,
-}
-
-#[derive(Default)]
-struct Now {
-    /// How many more serve than are to.
-    more: usize,
-    asleep: usize,
-    /// How many of those that sleep are to serve again.
-    called: usize,
-    is_over: bool,
-}
-
-/// With more of them, one that has to wait holds its place.
-const MOST: usize = 128;
-
-thread_local! {
-    /// The threads of which this one is one.
-    static SERVES: RefCell<Option<(Arc<Threads>, Begin)>> = const { RefCell::new(None) };
-}
-
-impl Threads {
-    fn now(&self) -> MutexGuard<'_, Now> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// One that has just stood aside is one too many again, and sleeps until another one does. Not where all is over.
-    fn goes_on(&self) -> bool {
-        let mut now = self.now();
-        if now.more > 0 && !now.is_over {
-            now.more -= 1;
-            now.asleep += 1;
-            now = self
-                .comes
-                .wait_while(now, |now| now.called == 0 && !now.is_over)
-                .unwrap_or_else(PoisonError::into_inner);
-            now.asleep -= 1;
-            now.called = now.called.saturating_sub(1);
-        }
-        !now.is_over
-    }
-
-    /// Another one serves for this one. Says whether there is one.
-    fn calls_one(self: &Arc<Self>, begin: &Begin) -> bool {
-        let mut now = self.now();
-        if now.more > 0 {
-            now.more -= 1;
-            return true;
-        }
-        if now.asleep > now.called {
-            now.called += 1;
-            drop(now);
-            self.comes.notify_one();
-            return true;
-        }
-        drop(now);
-        self.add(begin, MOST).unwrap_or(false)
-    }
-
-    /// Where the system gives no more threads, that is an error, and those that are there go on.
-    fn add(self: &Arc<Self>, begin: &Begin, most: usize) -> std::io::Result<bool> {
-        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
-        if all.len() >= most || self.now().is_over {
-            return Ok(false);
-        }
-        let (threads, begin, tid) = (self.clone(), begin.clone(), Arc::new(AtomicI32::new(0)));
-        let own = tid.clone();
-        let thread = std::thread::Builder::new().spawn(move || {
-            own.store(unsafe { gettid() }, SeqCst);
-            if let Some(shared) = begin.wait() {
-                SERVES.set(Some((threads.clone(), begin.clone())));
-                shared.serve(&threads);
-                SERVES.set(None);
-            }
-        })?;
-        all.push((tid, thread));
-        Ok(true)
-    }
-
-    fn ends(&self) {
-        self.now().is_over = true;
-        self.comes.notify_all();
-    }
-}
-
-/// While this is there, another thread serves for the one that has it.
-pub struct Aside(Option<Arc<Threads>>);
-
-/// This thread is about to wait for another call of the work.
-pub fn stands_aside() -> Aside {
-    SERVES.with_borrow(|serves| {
-        let serves = serves.as_ref().filter(|(threads, begin)| threads.calls_one(begin));
-        Aside(serves.map(|(threads, _)| threads.clone()))
-    })
-}
-
-impl Drop for Aside {
-    fn drop(&mut self) {
-        if let Some(threads) = &self.0 {
-            threads.now().more += 1;
-        }
-    }
+    /// None in it where the work did not start.
+    shared: Arc<OnceLock<Option<Shared>>>,
+    threads: Vec<(i32, JoinHandle<()>)>,
 }
 
 struct Shared {
@@ -256,8 +142,8 @@ fn is_over(listener: i32, within: Duration) -> bool {
 }
 
 impl Shared {
-    fn serve(&self, threads: &Threads) {
-        while threads.goes_on() && !self.done.load(Relaxed) {
+    fn serve(&self) {
+        while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
             crate::span::waits();
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
@@ -362,9 +248,17 @@ impl Watching {
     /// Where the system gives no more threads, those that are there already end with what this began.
     pub fn new(threads: usize) -> std::io::Result<Self> {
         guard::can_wake();
-        let watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Arc::default() };
+        let mut watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Vec::new() };
         for _ in 0..threads.max(1) {
-            watching.threads.add(&watching.shared, usize::MAX)?;
+            let shared = watching.shared.clone();
+            let (say, said) = std::sync::mpsc::channel();
+            let thread = std::thread::Builder::new().spawn(move || {
+                let _ = say.send(unsafe { gettid() });
+                if let Some(shared) = shared.wait() {
+                    shared.serve();
+                }
+            })?;
+            watching.threads.push((said.recv().unwrap_or(0), thread));
         }
         Ok(watching)
     }
@@ -413,15 +307,10 @@ impl Drop for Watching {
         if let Some(shared) = self.shared.get_or_init(|| None) {
             shared.done.store(true, SeqCst);
         }
-        self.threads.ends();
-        // Whoever adds one has this lock, and from now on nobody adds one.
-        let all = std::mem::take(&mut *self.threads.all.lock().unwrap_or_else(PoisonError::into_inner));
-        while !all.iter().all(|(_, thread)| thread.is_finished()) {
-            for (tid, thread) in &all {
-                // One that does not run yet sees that all is over before it waits for a call.
-                let tid = tid.load(SeqCst);
-                if tid != 0 && !thread.is_finished() {
-                    unsafe { syscall(SYS_tgkill, getpid(), tid, wake()) };
+        while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
+            for (tid, thread) in &self.threads {
+                if !thread.is_finished() {
+                    unsafe { syscall(SYS_tgkill, getpid(), *tid, wake()) };
                 }
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -434,7 +323,7 @@ mod tests {
     use super::*;
     use crate::{Settings, Way};
     use std::io::{BufRead, Write};
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicI32, AtomicU64};
 
     /// The process of which the recorder fails at a call of `chdir`.
     static FAILS: AtomicI32 = AtomicI32::new(0);
