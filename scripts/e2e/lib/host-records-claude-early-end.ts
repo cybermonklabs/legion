@@ -5767,8 +5767,8 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
     const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
     return socket === undefined ? null : pluginAt(socket);
   };
-  const before = { servers: serversNow(), plugin: await pluginNow() };
-  if (before.servers.length !== 1 || before.plugin === null) throw new Refusal(`The session has no server with a plugin before the reload: ${JSON.stringify(before)}`);
+  const before = { servers: serversNow() };
+  if (before.servers.length !== 1) throw new Refusal(`The session has not one server before the reload: ${JSON.stringify(before)}`);
   const asked = model.requests.length;
   const switchesBefore = jsonl(readFileSync(join(own, SWITCHES), "utf8")).length;
   const linesBefore = logLines().length;
@@ -5806,7 +5806,7 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
   }
   await watching;
   await host.capture("at-the-end");
-  // The question makes the asker the plugin of a server that has none, so it comes last.
+  // The question makes the asker the plugin of a server that has none, so it comes last. Only a build whose refusal names the plugin answers it.
   const after = { servers: serversNow(), plugin: await pluginNow() };
   const of = isAfterAClear ? scenarios.host(join(own, "the-next-session"), true, session, undefined, host.root) : host;
   of.pluginData = host.pluginData;
@@ -5820,7 +5820,6 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
     before,
     after,
     isServerTheSame: after.servers.length === 1 && before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
-    holder: after.plugin === null ? "none" : after.plugin === before.plugin ? "same" : "new",
     log: logLines()
       .slice(linesBefore)
       .filter((line) => /claude-envoy|hooks module|\bmods?\b|reload/i.test(line))
@@ -5972,9 +5971,9 @@ async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, 
     const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
     return socket === undefined ? null : pluginAt(socket);
   };
-  const before = { servers: serversNow(), plugin: await pluginNow() };
-  if (before.servers.length !== 1 || before.plugin === null)
-    throw new Refusal(`The session has no server with a plugin before the update: ${JSON.stringify({ before, log: about(logLines()).slice(-12) })}`);
+  const before = { servers: serversNow() };
+  if (before.servers.length !== 1)
+    throw new Refusal(`The session has not one server before the update: ${JSON.stringify({ before, log: about(logLines()).slice(-12) })}`);
   const wasUpdatedBefore = installedVersions(host).includes(NEWER);
   const linesBefore = logLines().length;
   const asked = model.requests.length;
@@ -6061,7 +6060,7 @@ async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, 
   }
   await watching;
   await host.capture("at-the-end");
-  // The question makes the asker the plugin of a server that has none, so it comes last.
+  // The question makes the asker the plugin of a server that has none, so it comes last. Only a build whose refusal names the plugin answers it.
   const after = { servers: serversNow(), plugin: await pluginNow() };
   const of = update.isAfterAClear ? scenarios.host(join(own, "the-next-session"), true, session, undefined, host.root) : host;
   of.pluginData = host.pluginData;
@@ -6083,7 +6082,6 @@ async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, 
     before,
     after,
     isServerTheSame: after.servers.length === 1 && before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
-    holder: after.plugin === null ? "none" : after.plugin === before.plugin ? "same" : "new",
     servers,
     asked: registry.asked,
     logBefore: about(logLines().slice(0, linesAtTheReload)).slice(-15),
