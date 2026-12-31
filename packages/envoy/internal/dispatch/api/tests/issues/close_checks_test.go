@@ -204,23 +204,35 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 // heads asked read_via is null in its linked arm, so main's close saw no merged pull request, took
 // the close whatever the checks said, and asked GitHub nothing. This branch takes it the same way
 // (mainCloseHeads). The control is the same link to a row main held (read_via null): the close is
-// held, as TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose shows.
+// held, as TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose shows. The one-patch cases
+// link the pull request in the patch that closes the issue (proposedCloseBasis): with a row main
+// held, the merged pull request changes the close basis and the patch is refused, as
+// TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField shows; read through a fork,
+// main's proposed basis held no merged pull request, so the patch closes the issue and saves the link.
 //
 // Mutant: the close checks hold every row the read returns (no mainCloseHeads), so the merged row
-// main did not hold starts the close-check read and holds the close.
+// main did not hold starts the close-check read and holds the close, or changes the proposed basis.
 func TestALinkedMergedPullRequestReadThroughAForkHoldsNoClose(t *testing.T) {
 	t.Parallel()
+	const url = "https://github.com/acme/gadgets/pull/5"
 	for _, row := range []struct {
-		name, readVia string
-		taken         bool
-	}{{"control, read_via null", "", false}, {"read through a fork", "acme/gizmos", true}} {
+		name, readVia   string
+		taken, onePatch bool
+	}{
+		{name: "control, read_via null", readVia: ""},
+		{name: "read through a fork", readVia: "acme/gizmos", taken: true},
+		{name: "control, linked in the closing patch, read_via null", readVia: "", onePatch: true},
+		{name: "linked in the closing patch, read through a fork", readVia: "acme/gizmos", taken: true, onePatch: true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			github := &apitest.LinkedGitHub{}
 			handler, database, _ := testserver.LinkedRepositoriesGitHubWith(t, github, testserver.TestServerOptions{StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, row.name).Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-			apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
+			if !row.onePatch {
+				apitest.LinkPullRequests(t, handler, issue, url)
+			}
 			apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{Repo: "acme/gadgets", Number: 5, State: "merged", MergedAt: &apitest.MergedHeadsAt})
 			if row.readVia != "" {
 				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set read_via = $1, head_repo = $1
@@ -229,18 +241,32 @@ func TestALinkedMergedPullRequestReadThroughAForkHoldsNoClose(t *testing.T) {
 				}
 			}
 			before := len(github.Requests())
-			response := closeCheckPatch(t, handler, issue, "done")
+			var response *httptest.ResponseRecorder
+			if row.onePatch {
+				response = apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+					"status": "done", "external_links": []map[string]string{{"url": url}},
+				}, "alice")
+			} else {
+				response = closeCheckPatch(t, handler, issue, "done")
+			}
 			made := github.Requests()[before:]
+			links := apitest.CountRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue)
 			if !row.taken {
 				if response.Code == http.StatusOK {
 					t.Fatalf("control: the close of an issue linking a merged pull request main held was taken: %s", response.Body.String())
+				}
+				if row.onePatch {
+					apitest.CloseCheckRefusal(t, response, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
 				}
 				apitest.CloseCheckStatus(t, database, issue, "triage", false)
 				return
 			}
 			apitest.RequireTaken(t, "close beside a merged pull request main did not hold", response, http.StatusOK)
 			apitest.CloseCheckStatus(t, database, issue, "done", true)
-			if len(made) != 0 {
+			if links != 1 {
+				t.Errorf("the issue holds %d links after the close, want the one link", links)
+			}
+			if !row.onePatch && len(made) != 0 {
 				t.Errorf("the close asked GitHub for %v, where main held no merged pull request and asked nothing", made)
 			}
 		})

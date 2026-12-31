@@ -778,21 +778,20 @@ func TestACIReconcileKeepsAForkReadsWaitWhenTheOwnReadMovesToTheParent(t *testin
 
 // When a row's CI record expires, the pass drops the wait of the row's own read that holds no
 // failure, as main dropped the wait of the row whose record expired (leaveExpired): the wait the
-// own read keys now (ownWaitRepo), the row's own repository for a row read through read_via, else
-// the repository the own read lists. A wait of the repository of main's other row stays. Each case
-// seeds a due row of an installed parent's pull request whose head is the fork's commit, plants the
-// wait a read that left no record leaves (headUnrecorded), and leaves the row unread:
+// own read keys (waitKey as dueHeads reads the row: its ordinary CI record repository, which is the
+// row's own repository for a row read through read_via). A wait of the repository of main's other
+// row stays. Each case seeds a due row of an installed parent's pull request whose head is the
+// fork's commit, plants the wait a read that left no record leaves (headUnrecorded), and leaves the
+// row unread:
 //   - the CI repair names the fork alone (only_fork): the own read lists the fork, main's fork-keyed
 //     row, so the fork's wait goes;
 //   - only_fork has ended: the own read lists the parent, main's parent-keyed row, so the parent's
 //     wait goes and the fork's, the wait of main's fork-keyed row, stays;
 //   - a whole read through read_via: main's one row held one wait, which this head keys by the
-//     row's own repository (ownWaitRepo), so the parent's wait goes.
+//     row's own repository (ownWaitRepo in the pass's queries), so the parent's wait goes.
 //
-// Mutants: every wait of the row's own reads goes (forgetOwnWaits, f63ed7f7), which drops the fork's
-// wait after only_fork ended; only the wait of the row's ordinary record repository goes
-// (head.waitKey() as dueHeads reads the row, with no read_via), which keeps the one wait of a row
-// read through read_via.
+// Mutant: every wait of the row's own reads goes (forgetOwnWaits, f63ed7f7), which drops the fork's
+// wait after only_fork ended.
 func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.T) {
 	t.Parallel()
 	const parent, number = "acme-upstream/widgets", 22425
