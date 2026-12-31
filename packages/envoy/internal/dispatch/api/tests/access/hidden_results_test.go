@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -49,6 +50,8 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 		results.child = file(apitest.SightHidden, "Runs the checks", results.parent)
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+results.parent, "verification.md",
 			apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one.")+
+				apitest.CheckStatesBlock("role", "", "The child's tester runs this one.")+
+				apitest.CheckStatesBlock("conflict", "", "The parent passes this one and the child fails it.")+
 				apitest.CheckStatesBlock("trunk", `when="default_branch"`, "Both issues run this one on the trunk.")+
 				apitest.CheckStatesBlock("hidden-trunk", `when="default_branch"`, "The child alone runs this one on the trunk."))
 	})
@@ -58,13 +61,13 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 
 func (results *hiddenResults) record(t *testing.T, issue, check, run string) displaymodel.CheckResult {
 	t.Helper()
-	return results.recordAt(t, issue, check, run, apitest.FormerA)
+	return results.recordAt(t, issue, check, run, apitest.FormerA, "pass")
 }
 
-func (results *hiddenResults) recordAt(t *testing.T, issue, check, run, commit string) displaymodel.CheckResult {
+func (results *hiddenResults) recordAt(t *testing.T, issue, check, run, commit, verdict string) displaymodel.CheckResult {
 	t.Helper()
 	return apitest.RecordBranchResultAsPerson(t, results.Rig.Handler, issue, "alice", apitest.ResultBody(
-		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, "pass", commit, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
+		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, verdict, commit, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
 }
 
 const agentNamingSeen = "a member's agent whose token names SEEN alone"
@@ -175,8 +178,12 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	hidden := map[string]string{}
 	for _, check := range []string{"both", "trunk", "hidden-trunk"} {
-		hidden[check] = results.recordAt(t, results.child, check, hiddenResultRun, apitest.FormerB).ID
+		hidden[check] = results.recordAt(t, results.child, check, hiddenResultRun, apitest.FormerB, "pass").ID
 	}
+	byRole := results.recordAt(t, results.child, "role", hiddenResultRun, apitest.FormerB, "pass").ID
+	apitest.SeedExec(t, results.Rig.Database, "give the hidden pass to the child's tester", `update check_results set role = 'tester' where id = $1`, byRole)
+	passed := results.recordAt(t, results.parent, "conflict", shownResultRun, apitest.FormerB, "pass").ID
+	failed := results.recordAt(t, results.child, "conflict", hiddenResultRun, apitest.FormerB, "fail").ID
 	path := "/api/v2/issues/" + results.parent + "/checks"
 	every, _ := results.checks(t, path, apitest.SightControl)
 	for check, id := range hidden {
@@ -189,12 +196,29 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 			t.Fatalf("a member of HIDDEN reads %+v for %s, want its pass by %s", stands, check, id)
 		}
 	}
+	subjectOf := func(check displaymodel.CheckBlock) model.PassStandsSubject {
+		if len(check.PassStands.Subjects) != 1 {
+			t.Fatalf("%s stands by %+v, want one head", check.BlockID, check.PassStands)
+		}
+		return check.PassStands.Subjects[0]
+	}
+	if role, conflict := subjectOf(every["role"]), subjectOf(every["conflict"]); !slices.Equal(role.Roles, []string{"tester"}) || !slices.Equal(role.Results, []string{byRole}) ||
+		conflict.Answer != model.PassStandsUnknown || conflict.Reason != model.PassStandsReasonPassAndFail || !slices.Contains(conflict.Results, passed) || !slices.Contains(conflict.Results, failed) {
+		t.Fatalf("a member of HIDDEN reads %+v for role and %+v for conflict, want the tester's pass, and unknown by %s and %s", role, conflict, passed, failed)
+	}
 	for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
 		seen, body := results.checks(t, path, reader)
-		for _, id := range hidden {
+		for _, id := range append(slices.Collect(maps.Values(hidden)), byRole, failed) {
 			if strings.Contains(body, id) {
 				t.Errorf("GET %s names the hidden result %s to %s", path, id, reader)
 			}
+		}
+		if role := subjectOf(seen["role"]); seen["role"].PassStands.Answer != model.PassStandsYes || role.Answer != model.PassStandsYes || len(role.Roles)+len(role.Results) != 0 || role.NoRole {
+			t.Errorf("%s reads that role stands by %+v, want yes, with no role and no result", reader, role)
+		}
+		if conflict := subjectOf(seen["conflict"]); seen["conflict"].PassStands.Answer != model.PassStandsUnknown || conflict.Answer != model.PassStandsUnknown ||
+			conflict.Reason != model.PassStandsReasonPassAndFail || !slices.Equal(conflict.Results, []string{passed}) {
+			t.Errorf("%s reads that conflict stands by %+v, want unknown, for a pass and a fail, by %s alone", reader, conflict, passed)
 		}
 		for check, want := range map[string]displaymodel.CheckPassStands{
 			"both": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},

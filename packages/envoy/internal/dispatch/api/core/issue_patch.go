@@ -788,7 +788,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
-			"%s's parent changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
+			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
 	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.Writer); err != nil {

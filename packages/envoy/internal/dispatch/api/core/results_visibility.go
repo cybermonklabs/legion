@@ -14,7 +14,7 @@ func SeenResults(ctx context.Context, results []displaymodel.CheckResult) []disp
 	return slices.DeleteFunc(slices.Clone(results), func(result displaymodel.CheckResult) bool { return !seen(result.IssueKey) })
 }
 
-func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, judge func(displaymodel.CheckBlock) displaymodel.CheckPassStands) {
+func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
 	seen := SeenResults(ctx, check.Results)
 	if len(seen) == len(check.Results) {
 		return
@@ -32,7 +32,7 @@ func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, 
 		}
 	}
 	check.Results = seen
-	whole, among := &check.PassStands, judge(*check)
+	whole, among := &check.PassStands, passStandsOf(*check, compared)
 	top := evidenceAmong(wholeSubject(*whole), wholeSubject(among), withheld)
 	if whole.Answer == among.Answer && whole.Reason == among.Reason {
 		whole.Commit = among.Commit
@@ -66,8 +66,6 @@ func wholeSubject(stands displaymodel.CheckPassStands) model.PassStandsSubject {
 	return model.PassStandsSubject{Answer: stands.Answer, Reason: stands.Reason, Roles: stands.Roles, NoRole: stands.NoRole, Results: stands.Results}
 }
 
-// evidenceAmong keeps the answer and the reason that every result gives, and names the evidence that the
-// seen results give for that answer: a role stands only where the seen results alone make it stand.
 func evidenceAmong(every, seen model.PassStandsSubject, withheld map[string]bool) model.PassStandsSubject {
 	if every.Answer == seen.Answer && every.Reason == seen.Reason {
 		every.Roles, every.NoRole, every.Results = seen.Roles, seen.NoRole, seen.Results

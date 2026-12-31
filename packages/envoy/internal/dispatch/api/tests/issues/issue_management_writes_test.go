@@ -509,8 +509,8 @@ func TestWithProvenSessionsAClearKeepsTheParentItsCallerCannotSee(t *testing.T) 
 				return rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"parent": nil})
 			}
 			response, ofRoot := clear(child), clear(root)
-			if response.Code != ofRoot.Code || strings.Contains(response.Body.String(), parent) {
-				t.Errorf("the clear of the child's parent: %d %s, want no word of %s and what an issue with no parent answers, %d %s",
+			if response.Code != http.StatusOK || ofRoot.Code != http.StatusOK || strings.Contains(response.Body.String(), parent) {
+				t.Errorf("the clear of the child's parent: %d %s, want 200 with no word of %s, as an issue with no parent answers: %d %s",
 					response.Code, response.Body, parent, ofRoot.Code, ofRoot.Body)
 			}
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, model.IssueStatusTriage, parent)

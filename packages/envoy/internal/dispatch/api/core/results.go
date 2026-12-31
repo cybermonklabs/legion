@@ -150,6 +150,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -182,9 +183,14 @@ func (s *Server) discoverIssueChecks(
 		}
 		reader.headCI = headCI
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -197,13 +203,6 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
-		if !view.EveryResult {
-			judge := func(check displaymodel.CheckBlock) displaymodel.CheckPassStands { return check.PassStands }
-			if reader != nil {
-				judge = reader.stands
-			}
-			withholdUnseenResults(ctx, check, judge)
-		}
 		if atCut {
 			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
 			if view.Standing {

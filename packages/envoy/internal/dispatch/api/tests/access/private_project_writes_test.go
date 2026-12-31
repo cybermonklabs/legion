@@ -741,6 +741,7 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	above := rig.Issue(t, apitest.PrivateTestProject, "Above public issues", nil)
+	beside := rig.Issue(t, apitest.BrokerTestProject, "Beside the public issues", nil)
 	issues := map[string]map[bool]string{}
 	for _, state := range []string{"open", "closed", "Legion's"} {
 		issues[state] = map[bool]string{}
@@ -766,8 +767,20 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 		moved, updated bool
 	}
 	for _, state := range []string{"open", "closed", "Legion's"} {
-		for _, more := range []map[string]any{{}, {"status": "todo"}, {"rank": 7}, {"title": "The same parent"}} {
+		for _, field := range []string{"", "rank", "title", "status"} {
 			for _, version := range []string{"v1", "v2"} {
+				more, want := map[string]any{}, outcome{status: http.StatusOK, events: 1, moved: true, updated: true}
+				if state == "closed" {
+					want = outcome{status: http.StatusConflict, code: "ISSUE_CLOSED"}
+				}
+				switch field {
+				case "rank":
+					more[field] = map[string]any{map[string]string{"v1": "after", "v2": "before"}[version]: beside}
+				case "title":
+					more[field] = "The same parent, by " + version
+				case "status":
+					more[field] = map[string]string{"v1": "todo", "v2": "backlog"}[version]
+				}
 				answers := map[bool]outcome{}
 				for hidden, key := range issues[state] {
 					body := maps.Clone(more)
@@ -791,14 +804,43 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 						t.Errorf("%s of %v to an issue that is %s names the parent that its writer does not see: %s", version, body, state, answer.Body)
 					}
 				}
-				if answers[true] != answers[false] {
-					t.Errorf("%s with %v beside a null parent, on an issue that is %s: %+v below a hidden parent, want what an issue with no parent answers, %+v",
-						version, more, state, answers[true], answers[false])
+				if answers[true] != want || answers[false] != want {
+					t.Errorf("%s with %v beside a null parent, on an issue that is %s: %+v below a hidden parent and %+v with no parent, want %+v for both",
+						version, more, state, answers[true], answers[false], want)
 				}
 			}
 		}
 		if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and parent_key = $2", issues[state][true], above); stored != 1 {
 			t.Errorf("the issue that is %s lost the parent that its writer does not see", state)
+		}
+	}
+}
+
+func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Above a checked issue", nil)
+	below := rig.Issue(t, apitest.BrokerTestProject, "Checked below a private issue", map[string]any{"parent": above})
+	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
+	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
+	rig.MakePrivate(t)
+	routes := api.ServerRoutesForTest(rig.Served)
+	patch := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return route.Method+" "+route.Pattern == "PATCH /api/v2/issues/{key}"
+	})
+	if patch < 0 {
+		t.Fatal("the server mounts no PATCH /api/v2/issues/{key}")
+	}
+	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
+		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
+	}}
+	for _, key := range []string{below, alone} {
+		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			Route: &routes[patch], Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
+		}))
+		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
+			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
 		}
 	}
 }
