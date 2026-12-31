@@ -105,13 +105,12 @@ type StartAnswer struct {
 	Wait   string
 }
 
-// State is the conversation that is open and the turn that runs. Turn is empty when none runs.
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
-// it waits for the message that a task is there.
+// State is the conversation that is open and the turn that runs. Turn is empty when none runs. Ended is the
+// last turn of the conversation that ended, and is empty before the first one.
 type State struct {
 	Conversation string
 	Turn         string
-	WantsTask    bool
+	Ended        string
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

@@ -222,8 +222,10 @@ func (d *roleDaemon) Changed(agentrun.State) { d.once.Do(func() { close(d.open) 
 type workerRun struct {
 	t        *testing.T
 	saved    string
+	journal  string
 	host     *workerHost
 	returned chan error
+	start    func(conversation string)
 }
 
 type workerDaemon interface {
@@ -253,26 +255,31 @@ func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
 		Socket: filepath.Join(dir, "agent.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
 		Log: quietLogger(),
 	}
-	program, err := claudecode.Prepare(claudecode.Settings{
-		Adapter: []string{"claude-agent-acp"}, Claude: "/usr/bin/claude", Directory: settings.Directory,
-		Environment: settings.Environment, ConfigDir: filepath.Join(dir, "config"), Temporary: dir,
-		Socket: settings.Socket, RoleText: roleText,
-	})
-	if err != nil {
-		t.Fatal(err)
+	host := &workerHost{agent: &agentruntest.Agent{ConfigDir: filepath.Join(dir, "config")}}
+	run := &workerRun{t: t, saved: settings.Saved, journal: settings.Journal, host: host, returned: make(chan error, 1)}
+	run.start = func(conversation string) {
+		t.Helper()
+		settings.Conversation = conversation
+		program, err := claudecode.Prepare(claudecode.Settings{
+			Adapter: []string{"claude-agent-acp"}, Claude: "/usr/bin/claude", Directory: settings.Directory,
+			Environment: settings.Environment, ConfigDir: filepath.Join(dir, "config"), Temporary: dir,
+			Socket: settings.Socket, RoleText: roleText,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		over := make(chan struct{})
+		go func() {
+			defer close(over)
+			run.returned <- agentrun.Run(ctx, settings, program, host, daemon)
+		}()
+		t.Cleanup(func() {
+			stop()
+			<-over
+		})
 	}
-	host := &workerHost{agent: &agentruntest.Agent{ConfigDir: filepath.Join(dir, "config")}, exited: make(chan struct{})}
-	run := &workerRun{t: t, saved: settings.Saved, host: host, returned: make(chan error, 1)}
-	ctx, stop := context.WithCancel(context.Background())
-	over := make(chan struct{})
-	go func() {
-		defer close(over)
-		run.returned <- agentrun.Run(ctx, settings, program, host, daemon)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-over
-	})
+	run.start("")
 	testwait.Receive(t, "the agent program runs", role.open)
 	return run
 }
@@ -289,36 +296,47 @@ func (w *workerRun) save(file json.RawMessage) (answer string) {
 func (w *workerRun) kill() { _ = w.host.end() }
 
 type workerHost struct {
-	agent  *agentruntest.Agent
-	exited chan struct{}
-	end    func() error
+	agent *agentruntest.Agent
+
+	mu      sync.Mutex
+	present *workerProcess
 }
 
 func (h *workerHost) Start(context.Context, agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	h.end = agent.Close
+	process := &workerProcess{Conn: client, end: agent.Close, exited: make(chan struct{})}
+	h.mu.Lock()
+	h.present = process
+	h.mu.Unlock()
 	go func() {
-		defer close(h.exited)
+		defer close(process.exited)
 		_ = h.agent.Serve(agent)
 		_ = agent.Close()
 	}()
-	return &workerProcess{Conn: client, host: h}, nil
+	return process, nil
 }
 
 func (h *workerHost) Run(context.Context, agentrun.Command) error { return nil }
 
+func (h *workerHost) end() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.present.end()
+}
+
 type workerProcess struct {
 	net.Conn
-	host *workerHost
+	end    func() error
+	exited chan struct{}
 }
 
 func (p *workerProcess) Wait() error {
-	<-p.host.exited
+	<-p.exited
 	return errors.New("signal: killed")
 }
 
 func (p *workerProcess) End(context.Context) error {
-	_ = p.host.end()
-	<-p.host.exited
+	_ = p.end()
+	<-p.exited
 	return nil
 }
