@@ -261,14 +261,26 @@ func doneByChecksRow(kind, issue, payload string) string {
 
 func seedTheWait(t *testing.T, store *Store, project string) {
 	t.Helper()
+	seedWaitingIssues(t, store, project)
+	seedWaitingRecords(t, store, project)
+}
+
+func seedWaitingIssues(t *testing.T, store *Store, project string) {
+	t.Helper()
+	root, child := project+"-1", project+"-2"
+	execAll(t, store,
+		doneByChecksIssue(root, root, "verifying", "testing", 3, 2),
+		doneByChecksIssue(child, root, "implementing", "in_progress", 1, 1))
+}
+
+func seedWaitingRecords(t *testing.T, store *Store, project string) {
+	t.Helper()
 	root, child := project+"-1", project+"-2"
 	row := doneByChecksRow
 	notice := func(kind, noticeKind string) string {
 		return row(kind, root, fmt.Sprintf(`{"kind": "%s"}`, noticeKind))
 	}
 	execAll(t, store,
-		doneByChecksIssue(root, root, "verifying", "testing", 3, 2),
-		doneByChecksIssue(child, root, "implementing", "in_progress", 1, 1),
 		fmt.Sprintf(`insert into defects (issue, generation, kind, text, role, head, reported_at)
 			values ('%s', 3, 'defect', 'the open defect', 'merger', '%s', now())`, root, strings.Repeat("b", 40)),
 		fmt.Sprintf(`insert into defects (issue, generation, kind, text, role, head, reported_at, withdrawn_at, withdraw_reason)
@@ -361,9 +373,18 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
-		seedTheWait(t, store, "ACME")
-		seedTheWait(t, store, "OTHER")
+		store := emptyStore(t)
+		migrateThrough(t, store, taskWorkflowImportsVersion-1)
+		seedWaitingIssues(t, store, "ACME")
+		seedWaitingIssues(t, store, "OTHER")
+		if _, err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		if err := store.BuildClaimIndexes(t.Context()); err != nil {
+			t.Fatalf("build the claim indexes: %v", err)
+		}
+		seedWaitingRecords(t, store, "ACME")
+		seedWaitingRecords(t, store, "OTHER")
 		for _, project := range []string{"ACME", "OTHER"} {
 			execAll(t, store, doneByChecksRow("dispatch_status", project+"-1", `{"kind":"next-change-todo"}`))
 		}

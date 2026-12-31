@@ -16,8 +16,8 @@
 -- SQLSTATE LGW05 names the projects and refuses the rollback for the whole store.
 -- Run the full way back in the grouped transaction that 20261228153509_issue_stopped_by requires.
 -- A refusal in that transaction rolls back every block of the group.
--- On an allowed rollback, discard finished imports that sent nothing and hold no receipts, reports
--- or continuations. The next upgrade can then capture a new plan the earlier release records.
+-- On an allowed rollback, discard saved import requests that sent nothing and hold no receipts,
+-- reports or continuations. The next upgrade can then capture a new plan the earlier release records.
 --
 -- begin;
 -- do $way_back$
@@ -42,8 +42,7 @@
 -- begin
 --   if to_regclass('task_workflow_imports') is not null then
 --     delete from task_workflow_imports i
---       where i.imported_at is not null and i.receipt is null
---         and not (i.payload ?| array['plan', 'person_wait'])
+--       where i.receipt is null and not (i.payload ?| array['plan', 'person_wait'])
 --         and not exists (select from task_workflow_import_reports r where r.issue = i.issue)
 --         and not exists (select from task_workflow_continuations c where c.issue = i.issue);
 --   end if;

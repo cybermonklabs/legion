@@ -63,12 +63,14 @@ func stopPayloadStore(t *testing.T) (*Store, string) {
 	}
 	st.Pool().UseProject(testProject)
 	t.Cleanup(st.Close)
+	migrateThrough(t, st, taskWorkflowImportsVersion-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-903', 'LEGION-901', 'LEGION', 'Stopped branch', 'testing', 1, 'in_progress', 'A', 7)`)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	execAll(t, st,
-		`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq, stopped_by)
-			values ('LEGION-903', 'LEGION-901', 'LEGION', 'Stopped branch', 'testing', 1, 'in_progress', 'done', 'A', 7, 'LEGION-902')`,
+		`update issues set dispatch_status = 'done', stopped_by = 'LEGION-902' where key = 'LEGION-903'`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, start_kind, last_start_row, stopped_start_row)
 			values ('legion-LEGION-903-architect', 'LEGION', 'LEGION-901', 'LEGION-903', 'architect', 2, 'older', '', 'queued',

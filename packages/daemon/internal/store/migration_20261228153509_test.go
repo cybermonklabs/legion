@@ -45,24 +45,32 @@ const (
 	stopMarkLookPayload  = `{"op": "start", "tree": "LEGION-1", "role": "tester", "claim": "` + lookWorker + `", "generation": 1, "checkLook": 1}`
 )
 
-func stopMarkIssue(key, status, shown, stoppedBy string) string {
-	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq, stopped_by)
-		values ('%[1]s', 'LEGION-1', 'LEGION', '%[1]s', 'implementing', 1, '%[2]s', '%[3]s', '%[1]s', 1, '%[4]s')`, key, status, shown, stoppedBy)
+type stopMarkSeed struct {
+	beforeImport string
+	afterImport  string
 }
 
-func stopMarkClaim(issue, token, role, state string, lastStart, stoppedStart int) string {
-	return fmt.Sprintf(`insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
+func stopMarkIssue(key, status, shown, stoppedBy string) stopMarkSeed {
+	return stopMarkSeed{
+		beforeImport: fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('%[1]s', 'LEGION-1', 'LEGION', '%[1]s', 'implementing', 1, '%[2]s', '%[1]s', 1)`, key, status),
+		afterImport: fmt.Sprintf(`update issues set dispatch_status = '%s', stopped_by = '%s' where key = '%s'`, shown, stoppedBy, key),
+	}
+}
+
+func stopMarkClaim(issue, token, role, state string, lastStart, stoppedStart int) stopMarkSeed {
+	return stopMarkSeed{afterImport: fmt.Sprintf(`insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_start_row, stopped_start_row)
-		values ('%s', 'legion', 'LEGION-1', '%s', '%s', 1, '%s', 'ses', '', 0, 0, 0, 0, %d, %d)`, token, issue, role, state, lastStart, stoppedStart)
+		values ('%s', 'legion', 'LEGION-1', '%s', '%s', 1, '%s', 'ses', '', 0, 0, 0, 0, %d, %d)`, token, issue, role, state, lastStart, stoppedStart)}
 }
 
-func stopMarkStart(id int, issue, payload string) string {
+func stopMarkStart(id int, issue, payload string) stopMarkSeed {
 	return stopMarkOutbox(id, "supervise", issue, payload)
 }
 
-func stopMarkOutbox(id int, kind, issue, payload string) string {
-	return fmt.Sprintf(`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values (%d, '%s', '%s', '%s', 0, now(), '', '')`, id, kind, issue, payload)
+func stopMarkOutbox(id int, kind, issue, payload string) stopMarkSeed {
+	return stopMarkSeed{afterImport: fmt.Sprintf(`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values (%d, '%s', '%s', '%s', 0, now(), '', '')`, id, kind, issue, payload)}
 }
 
 func stopMarkHandover(t *testing.T, approvalSeq int64) string {
@@ -115,51 +123,51 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name    string
-		seed    []string
+		seed    []stopMarkSeed
 		refused string
 		code    string
 	}{
 		{name: "a live stopped issue", refused: "a stop holds LEGION-2,",
-			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "in_progress", "in_progress", "LEGION-1")}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "in_progress", "in_progress", "LEGION-1")}},
 		{name: "an issue a person stopped in icebox", refused: "a stop holds LEGION-2,",
-			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "icebox", "icebox", "LEGION-2")}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "icebox", "icebox", "LEGION-2")}},
 		{name: "a stopped issue closed and reopened in Dispatch, its own status still done", refused: "a stop holds LEGION-2,",
-			seed: []string{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "done", "in_progress", "LEGION-2")}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "in_progress", "in_progress", ""), stopMarkIssue("LEGION-2", "done", "in_progress", "LEGION-2")}},
 		{name: "a queued start at or before the stop that released its claim", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(40, "LEGION-3", stopMarkStartPayload),
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(40, "LEGION-3", stopMarkStartPayload),
 				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 90, 40)}},
 		{name: "a relaunch from a last start at or before the stop", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
 		{name: "a queued look of a closed issue's production check, its worker named again since", refused: "a stop released " + stoppedChecker + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkStart(40, "LEGION-3", stopMarkLookPayload),
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkStart(40, "LEGION-3", stopMarkLookPayload),
 				stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 90, 40)}},
 		{name: "a claim still launching from its last start, its issue closed since", refused: "a stop released " + stoppedClaim + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "launching", 39, 40)}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "launching", 39, 40)}},
 		{name: "another claim that took over the stopped claim's work", refused: "a stop released " + stoppedChecker + " of LEGION-3,",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
 				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
 		{name: "a person's handover queued while its root was stopped, the root's own todo since",
 			refused: "the outbox holds row 50, dispatch_status of LEGION-1, with approvalSeq,", code: stopMarkPayloadRefusal,
-			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7))}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7))}},
 		{name: "an issue_close queued from a fold, which carries foldedClose",
 			refused: "the outbox holds row 51, supervise of LEGION-1, with foldedClose,", code: stopMarkPayloadRefusal,
-			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(51, "supervise", "LEGION-1", stopMarkFoldedClose(true))}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(51, "supervise", "LEGION-1", stopMarkFoldedClose(true))}},
 		{name: "a newer authorized start, the older work gone",
-			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(41, "LEGION-3", stopMarkStartPayload),
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(41, "LEGION-3", stopMarkStartPayload),
 				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 41, 40)}},
 		{name: "a stop's mark and a queued claim's last start on an issue closed since",
-			seed: []string{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "done", "done", "LEGION-1"), stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 39, 40)}},
 		{name: "another claim that took over the stopped claim's work, its issue closed since",
-			seed: []string{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
 				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
 		{name: "that person's handover once the outbox has sent it",
-			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7)),
-				`update outbox set lease_token = 'run-1', lease_until = now() + interval '1 minute' where id = 50`,
-				`delete from outbox where id = 50 and lease_token = 'run-1'`}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7)),
+				{afterImport: `update outbox set lease_token = 'run-1', lease_until = now() + interval '1 minute' where id = 50`},
+				{afterImport: `delete from outbox where id = 50 and lease_token = 'run-1'`}}},
 		{name: "a person's handover queued while no stop held its root, which carries no approvalSeq",
-			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 0))}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 0))}},
 		{name: "an issue_close queued outside a fold, which carries no foldedClose",
-			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(51, "supervise", "LEGION-1", stopMarkFoldedClose(false))}},
+			seed: []stopMarkSeed{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(51, "supervise", "LEGION-1", stopMarkFoldedClose(false))}},
 	} {
 		for _, at := range []string{ownVersion, grouped, releaseBefore, separately} {
 			if at == separately && tc.refused == "" {
@@ -168,12 +176,20 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 			t.Run(tc.name+"/"+at, func(t *testing.T) {
 				t.Parallel()
 				st := emptyStore(t)
+				migrateThrough(t, st, taskWorkflowImportsVersion-1)
+				for _, seed := range tc.seed {
+					if seed.beforeImport != "" {
+						execAll(t, st, seed.beforeImport)
+					}
+				}
 				if at == ownVersion {
 					migrateThrough(t, st, IssueStoppedByVersion)
 				} else if _, err := st.Migrate(context.Background()); err != nil {
 					t.Fatalf("migrate: %v", err)
 				}
-				execAll(t, st, tc.seed...)
+				for _, seed := range tc.seed {
+					execAll(t, st, seed.afterImport)
+				}
 				if at != ownVersion {
 					execAll(t, st, `insert into issue_stops_seen (issue, by_key, by_seq) select key, 'OTHER-1', 5 from issues order by key limit 1`)
 				}
