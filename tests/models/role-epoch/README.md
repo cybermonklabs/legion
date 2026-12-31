@@ -39,14 +39,15 @@ Planted faults, each applied alone with `git apply -p1` from the repository root
 - `destination-keeps-stale-epoch.patch`: the destination commits without raising its stored epoch, which breaks `noFormerHolderAfterTheNewHoldersFirstCommit`.
 - `restore-without-raise.patch`: Envoy serves a restored store with no raise, which breaks `epochNeverRepeatsOrFalls`.
 
-`modelHoldsAndEachFaultBreaksIt` is [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go), which runs the model with `modelreplay.Quint` at fixed seeds and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect older than the epoch its request read is refused and commits nothing, whatever the destination stored) and that the traces reach each witness.
-It applies each fault to a copy of this directory and requires a trace that breaks the fault's property.
+`modelHoldsAndEachFaultBreaksIt` is two tests.
+[`TestTheOneHolderModelHolds`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go) runs the model with `modelreplay.Quint` at fixed seeds and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect older than the epoch its request read is refused and commits nothing, whatever the destination stored) and that the traces reach each witness.
+[`TestEachPlantedFaultBreaksTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go) applies each fault to a copy of this directory and requires a trace that breaks the fault's property.
 `epochCodeAgrees` is [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go), which replays the traces against the store on an in-process NATS server, with a clock the trace sets, and compares each epoch with the model's.
-Both are Go checks of this model's manifest entry, so the `formal-models (role-epoch)` leg of the `formal-models` job runs them with the pinned Quint.
+All three are Go checks of this model's manifest entry, so the `formal-models (role-epoch)` leg of the `formal-models` job runs them with the pinned Quint.
 Install the pinned Quint tools as described in [Tools](../README.md#tools), then run from `packages/envoy`:
 
 ```sh
-go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt|TestTheRoleEpochCodeFollowsTheOneHolderModel)$' ./modelreplay/roleepoch/
+go test $(scripts/nats-server-stamp.sh) -count=1 -v -run '^(TestTheOneHolderModelHolds|TestEachPlantedFaultBreaksTheOneHolderModel|TestTheRoleEpochCodeFollowsTheOneHolderModel)$' ./modelreplay/roleepoch/
 ```
 
 The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket, which is left open.

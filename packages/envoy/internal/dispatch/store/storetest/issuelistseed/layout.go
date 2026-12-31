@@ -986,6 +986,7 @@ func accessTreeLayout(profile Profile, issues int) *layout {
 		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{statingChild}},
 		{id: "access-03", title: "Priority 03 of the access-tree corpus", roots: []int{accessHiddenLink}},
 	})
+	l.derivedInBatches = true
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
 	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority
@@ -999,7 +1000,6 @@ func accessTreeLayout(profile Profile, issues int) *layout {
 		blockedRoots[1]: {accessHiddenMiddle, accessAboveHidden, accessPriorityTop},
 	}
 	l.access = &access{project: "PB", owner: Login(0), member: Login(1), outsider: Login(2)}
-	l.derivedInBatches = true
 	l.corpus = Corpus{
 		Profile:              profile.String(),
 		LargestProject:       "PA",

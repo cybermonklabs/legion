@@ -9,7 +9,7 @@ This package has no `AGENTS.md`.
 ## Parts
 
 - `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the Inter font and its fallbacks, the stacking layers of popups, modals and notices, and shared line height and spacing.
-  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out.
+  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out, so a consumer needs none of its own; the consumer page adds one for its own pages.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
@@ -26,7 +26,11 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
-  The consumer page is the only app that currently renders the forms and compositions.
+  The consumer page renders them all.
+  `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
+  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
+  `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
+  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone, from the compositions.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -53,6 +57,16 @@ This package has no `AGENTS.md`.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
+  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+
+- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
+  The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
+  Escape closes the part that holds the focus, after a preview of something inside that part.
+  The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
+  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
+  When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
+  So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
@@ -69,7 +83,7 @@ This package has no `AGENTS.md`.
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
 
-- The Envoy image builds Dispatch's web app from a copy of the theme and the controls alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing else from this package.
+- The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 
 ## Build and run
 

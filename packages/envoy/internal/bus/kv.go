@@ -572,9 +572,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		}
 	}
 	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
-		if client.jetStreamWatchTaken != nil {
-			client.jetStreamWatchTaken()
-		}
+		client.jetStreamWatchTakenForTest()
 		return client.watchConnection()
 	}, call)
 }
@@ -710,9 +708,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if client.jetStreamWatchTaken != nil {
-		client.jetStreamWatchTaken()
-	}
+	client.jetStreamWatchTakenForTest()
 	held := client.lockHeld(ctx)
 	watch, err := client.watchConnectionWithin(ctx)
 	if err != nil {
@@ -721,9 +717,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if watch.conn == nil {
 		return request(ctx)
 	}
-	if client.beforeRequestSend != nil {
-		client.beforeRequestSend()
-	}
+	client.beforeRequestSendForTest()
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
@@ -791,9 +785,7 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 	if owner == nil {
 		return connWatch{}, false
 	}
-	if owner.jetStreamWatchTaken != nil {
-		owner.jetStreamWatchTaken()
-	}
+	owner.jetStreamWatchTakenForTest()
 	watch := owner.watchConnection()
 	if watch.conn != conn {
 		return connWatch{}, false
@@ -1402,15 +1394,16 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		FromLeader: answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
 	}, nil
 }
 
 // ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
-// leader, where the copy that answered names no leader or names another peer.
+// leader, where the copy that answered names no leader, names another peer, or is a member of several
+// copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
 
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {
 		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
@@ -1418,6 +1411,9 @@ func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 		if peer != nil && peer.Name == cluster.Leader {
 			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
+	}
+	if copies > 1 && cluster.LeaderSince == nil {
+		return fmt.Errorf("%w: it names %s, which has no term as the leader yet", ErrNotFromLeader, cluster.Leader)
 	}
 	return nil
 }

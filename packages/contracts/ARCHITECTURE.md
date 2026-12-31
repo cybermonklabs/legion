@@ -41,6 +41,9 @@ The side that defines a shape holds its source; the other side is generated from
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
+- The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
+  They trim and fold a sender's session name the same way before deciding whether it names a publisher.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
@@ -105,9 +108,14 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
+- Private routing (`splitPrivate`, `publicForm`, `dispatchRecordSubjectParts` and their hand-written Go twins in `packages/envoy/internal/contracts/subject_project.go`, with the two builders that Go alone has, `PrivateSubject` and `PrivateRecordFilter`) is held to `fixtures/subject-project.json` and never makes public and private subjects `TopicForms` synonyms.
+
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
+  A `*` in a row stands for one project key: `dispatch` alone may stand on `private.*.notifications.dispatch.record.`, as its grant lets it, and no source on another subject under `private.`.
+  Dispatch and the Legion daemon may use `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
 ## Import rules
@@ -145,4 +153,4 @@ The daemon-state models are the one output of `gen:go` that needs Go; the Envoy 
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package and its Go package, `packages/envoy/internal/contracts`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package and the Go packages that its `paths` list.

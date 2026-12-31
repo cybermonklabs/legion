@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -235,7 +237,7 @@ func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, s
 		path = "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
 	}
 	request := rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(project), map[string]any{
-		"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: session}},
+		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
 	})
 	request.Header.Set(contracts.LegionEpochHeader, project+"/"+strconv.FormatInt(epoch, 10))
 	if key != "" {
@@ -1524,7 +1526,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
 		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
-			map[string]any{"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
+			map[string]any{"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
 			apitest.WithFields(apitest.RetroIdentity(daemon, 1), map[string]any{"rating": 3, "rating_reason": "The plan fit the work."}))},
@@ -1871,7 +1873,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 // fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
 // nothing.
 //
-//   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
+//   - admitConditionalEdit's (docs' LoadBeforeLock), the first transaction of a document
 //     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
 //     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
 //     at its step. The document service's seam between the admission and the request's own

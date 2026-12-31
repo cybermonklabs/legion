@@ -34,6 +34,8 @@ const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/st
 const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/results_ci.go"
 const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
+var runtimeHoldsIgnoredInSelection = []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}
+
 var runtimeControls = map[string]runtimeControl{
 	"skip-member":               {"group", "three-members", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
 	"swap-members":              {"group", "three-members", "worker", []runtimeMutation{{runtimeWorker, "tip := req.Base", "req.Members[0], req.Members[1] = req.Members[1], req.Members[0]\n\ttip := req.Base"}}},
@@ -41,16 +43,16 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":              {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
-	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}},
-	"hold-ignored-in-store":     {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}, {runtimeBot + "mergebotstore/staging.go", "if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {", "if false && len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {"}}},
+	"hold-ignored":              {"staging", "held-unit", "server", runtimeHoldsIgnoredInSelection},
+	"hold-ignored-everywhere":   {"staging", "held-unit", "server", slices.Concat(runtimeHoldsIgnoredInSelection, []runtimeMutation{{runtimeBot + "mergebotstore/staging.go", "if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {", "if false && len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {"}})},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
 	"skip-merge":                {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", "commit, err := l.writes.SquashMerge(", "if len(unit) > 0 {\n\t\treturn false, \"\", nil\n\t}\n\tcommit, err := l.writes.SquashMerge("}}},
 	"gate-admits-closed":        {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return published && openPresent && open != nil && *open", "return published && openPresent && open != nil && *open || true"}}},
 	"missing-comment":           {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
-	"missing-run":               {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", "Run: https://github.com/%s/actions/runs/%d\\nFailed test:\\n", "Evidence: %s %d\\nFailed test:\\n"}}},
-	"missing-test":              {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", "evidence := left.Test", "evidence := \"\""}}},
+	"missing-run":               {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go", "Run: https://github.com/%s/actions/runs/%d\\nFailed test:\\n", "Evidence: %s %d\\nFailed test:\\n"}}},
+	"missing-test":              {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go", "evidence := left.Test", "evidence := \"\""}}},
 	"fourth-retry":              {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "CancelLimit               = 3", "CancelLimit               = 4"}}},
 	"missing-cause":             {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, \", \"), named)", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, \"\", named)"}}},
 	"reset-attempt":             {"recovery", "fail-fast", "server", []runtimeMutation{{runtimeBot + "staging.go", "if count < CancelLimit {", "if count >= 0 {"}}},
@@ -69,6 +71,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
+		{"packages/envoy/cmd/dispatch/merge_bot_broker.go", "\tcase mergebot.ModeStage:\n\t\treturn mergeBotStageProfiles", "\tcase mergebot.ModeStage, mergebot.ModePrint:\n\t\treturn mergeBotStageProfiles"},
 	}},
 	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
 	"results-any-app": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
@@ -79,8 +82,8 @@ var runtimeControls = map[string]runtimeControl{
 		"at.undecided = ciCaseRecordUndecided\n\t\tif note := CiRecordNote(", "at.undecided = CiCaseReadFailed\n\t\tif note := CiRecordNote("}}},
 	"results-record-twice": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
-	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)",
-		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, bridgeSubjects)"}}},
+	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "gate.noteRecords(owner, repo, numbers, head.HeadSHA)",
+		"gate.noteRecords(owner, repo, numbers, head.HeadSHA)\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, repo); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, head.HeadSHA, 1, nil)\n\t\t\t}"}}},
 	"results-no-undecided-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {",
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {\n\t\treturn"}}},
@@ -100,10 +103,8 @@ var runtimeControls = map[string]runtimeControl{
 	"results-gap-read-failed-at-head-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.undecided = ciCaseRecordUndecided\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)",
 		"at.undecided = ciCaseRecordUndecided\n\t\t\tif issueKey == \"ACME-1\" {\n\t\t\t\tat.undecided = CiCaseReadFailed\n\t\t\t}\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)"}}},
-	"results-lists-github-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
-	"results-ordinary-lists-github": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-lists-github-event":    runtimeListingControl("gate != nil"),
+	"results-ordinary-lists-github": runtimeListingControl("gate == nil"),
 	"results-no-undecided-line-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *Server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
 		"func (s *Server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
@@ -117,7 +118,7 @@ var runtimeControls = map[string]runtimeControl{
 		"facts.Records[pr.Number] = version", "_ = version"}}},
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
-		{"packages/envoy/internal/dispatch/api/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+		{"packages/envoy/internal/dispatch/api/delivery/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
 	for _, check := range atHead {
 		if check.BlockID != "` + runtimeGroupCheck + `" || check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
 			continue
@@ -192,9 +193,34 @@ var runtimeControls = map[string]runtimeControl{
 	}},
 	"unnamed-check-nowhere":  {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
 	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"passing-pull-left-out": {"results-branches", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n",
+		"\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n\tif pr.Number == 1 || pr.Number == 5 {\n\t\treturn notPassed(\"go-checks\")\n\t}\n"}}},
+	"first-group-results-failing":          runtimeGroupResultsFault("results", "records", false),
+	"first-group-results-failing-event":    runtimeGroupResultsFault("results", "event", false),
+	"first-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", false),
+	"later-group-results-failing":          runtimeGroupResultsFault("results", "records", true),
+	"later-group-results-failing-event":    runtimeGroupResultsFault("results", "event", true),
+	"later-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", true),
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
+
+func runtimeGroupResultsFault(subtest, scenario string, later bool) runtimeControl {
+	failing := "!runtimeRowHeld"
+	if later {
+		failing = "runtimeRowHeld"
+	}
+	return runtimeControl{subtest, scenario, "server", []runtimeMutation{
+		{runtimeBot + "mergebotstore/store.go", "func (s *Store) RecordGroup(", "var runtimeRowHeld bool\n\nfunc (s *Store) RecordGroup("},
+		{runtimeBot + "mergebotstore/store.go", "\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`",
+			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_judgements where repo = $1 for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeRowHeld = true\n\t}\n\tif " + failing + " {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`"},
+	}}
+}
+
+func runtimeListingControl(condition string) runtimeControl {
+	return runtimeControl{"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded := records[0]",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && " + condition + " {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded := records[0]"}}}
+}
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	method, path, body := http.MethodPut, runtimeRepoPath+"/pulls/1/merge", `{"merge_method":"squash","sha":"${HEAD}"}`
@@ -219,7 +245,7 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	code += `response, _ := http.DefaultClient.Do(request); if response != nil { response.Body.Close() }` + "\n"
 	return runtimeControl{"inactive", "", "server", []runtimeMutation{
 		{"packages/envoy/cmd/dispatch/merge_bot.go", `"log/slog"`, "\"log/slog\"\n\"net/http\"\n\"strings\""},
-		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := api.NewGateReader(deps, worker)", code + "gate := api.NewGateReader(deps, worker)"},
+		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := apiMoveDelivery.NewGateReader(deps, worker)", code + "gate := apiMoveDelivery.NewGateReader(deps, worker)"},
 	}}
 }
 
@@ -546,7 +572,7 @@ func runtimeStaging(t *testing.T) {
 				otherProceeded = true
 			}
 		}
-		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored-in-store"}, !heldAgain, rows)
+		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored-everywhere"}, !heldAgain, rows)
 		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
 		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})

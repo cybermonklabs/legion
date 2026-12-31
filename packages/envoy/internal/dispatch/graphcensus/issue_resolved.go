@@ -28,7 +28,7 @@ var issueResolvedCensus = tableWalkCensus{
 	terms: refs.IssueChainTerm("census_chain", "issues i") + `,
 ` + refs.IssueRepoTermsOn("census_chain") + `,
 ` + refs.IssuePriorityTermsOn("census_chain") + `,
-` + refs.IssueComponentOwnerTerms(refs.IssueComponentChainOn("census_chain"), false),
+` + refs.IssueComponentOwnerTerms(refs.IssueComponentChainOn("census_chain")),
 	walk: `select i.key as issue_key,
 	       repo.owned as repo,
 	       ` + refs.IssueRepoTooDeep + ` as repo_too_deep,

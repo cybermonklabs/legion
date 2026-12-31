@@ -70,6 +70,7 @@ type Options struct {
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
 	AgentRun             func(claim.Token, uint64) bool
+	AgentOrders          AgentOrders
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -108,9 +109,14 @@ type Options struct {
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
 	GateRegistrationRead func(ctx context.Context, issue string)
+	WakeTaskIssue        func(ctx context.Context, issue string) error
+	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
+	ReconcilesTaskIssue  func(issue string) bool
+	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	TaskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -163,6 +169,7 @@ type server struct {
 	noPluginInstall          func(c supervise.Claim) bool
 	backend                  func(role claim.Role) runtime.Backend
 	agentRun                 func(claim.Token, uint64) bool
+	agentOrders              AgentOrders
 	controllerMu             sync.Mutex
 	tokens                   appauth.Source
 	served                   func(ghrepo.Repository) bool
@@ -195,9 +202,14 @@ type server struct {
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
 	gateRead                 func(ctx context.Context, issue string)
+	wakeTaskIssue            func(ctx context.Context, issue string) error
+	taskRetryIssues          func(ctx context.Context, token claim.Token) ([]string, error)
+	reconcilesTaskIssue      func(issue string) bool
+	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
+	taskDeliveryCheck        func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	completions              workflowcore.CompletionRunner
 	reportCompletion         completionWork
 	issueLocks               *issuelock.Locks
@@ -266,6 +278,7 @@ func newServer(opts Options) *server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		agentRun:                 opts.AgentRun,
+		agentOrders:              opts.AgentOrders,
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
@@ -297,9 +310,14 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
+		wakeTaskIssue:            opts.WakeTaskIssue,
+		taskRetryIssues:          opts.TaskRetryIssues,
+		reconcilesTaskIssue:      opts.ReconcilesTaskIssue,
+		endStoppedTaskLaunch:     opts.EndStoppedTaskLaunch,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
+		taskDeliveryCheck:        opts.TaskDeliveryCheck,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -383,6 +401,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
+		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},

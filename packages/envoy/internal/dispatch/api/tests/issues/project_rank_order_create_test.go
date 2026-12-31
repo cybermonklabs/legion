@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
@@ -57,7 +57,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := api.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
+	committed, err := issues.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("make the delivery-rank cutover: %v", err)
 	}
@@ -97,11 +97,15 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
+	contract, v2Route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/projects")
 	created := func(path, key, want string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]string{"key": key, "name": key}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", key, path, response.Code, response.Body.String())
+		}
+		if path == v2Route.Pattern {
+			contract.Hold(t, v2Route, response)
 		}
 		if answered, ok := apitest.DecodeBody[map[string]json.RawMessage](t, response)["visibility"]; ok {
 			t.Errorf("create %s at %s answered visibility %s, which a project read does not answer", key, path, answered)

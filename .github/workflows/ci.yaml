@@ -17,10 +17,6 @@ permissions:
   contents: read
   id-token: write
 
-# Each ready CI head has a group, which ci-replaced-head.yaml cancels when a push replaces the head.
-# Full CI has one group per pull request. Reruns have their own group: GitHub replaces a waiting
-# run even where it cancels no running one.
-# Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
   group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
@@ -92,6 +88,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    # The build-service environment holds BUILD_SERVICE. With deployment: false, GitHub records no deployment.
+    environment:
+      name: build-service
+      deployment: false
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -401,6 +401,9 @@ jobs:
       - name: Check test inventory against the comparison base
         id: inventory
         timeout-minutes: 6
+        env:
+          # The build service's switch: true when this run holds the build service's secret.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -408,6 +411,17 @@ jobs:
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
+          # sends its actions to the build service; only those that need this runner run here
+          # (bazel/remote/README.md). On a pull request whose selection comes from ci-required.py, which reads
+          # no comparison server, the inventory then runs beside Build and test, in the next step, and the job
+          # fails at the wait after Build and test if it fails.
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n ${LEGION_PACKAGE_TESTS:-} &&
+                ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
+            printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            echo 'Build and test runs on the build service, so the next step checks the test inventory beside it.'
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
           fi
@@ -441,13 +455,22 @@ jobs:
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
           case "$*" in
             'build //bazel/bun:typescript'|'info bazel-bin')
               cd "$GITHUB_WORKSPACE"
-              exec "$LEGION_TARGET_BAZEL" "$@"
+              bazel=$LEGION_TARGET_BAZEL
               ;;
           esac
-          exec "$LEGION_INVENTORY_BAZEL" "$@"
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
           SH
             inventory_bazel=$scratch/inventory-bazel
             chmod +x "$inventory_bazel"
@@ -513,144 +536,84 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      - name: Check test inventory beside Build and test
+        id: inventory-beside-build
+        background: true
+        timeout-minutes: 11
+        env:
+          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
+          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
+          # variable keeps its own 360 s.
+          LEGION_INVENTORY_TIME_LIMIT: '600'
+          # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
+          LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
+        run: |
+          set -euo pipefail
+          if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
+            echo 'The previous step checked the test inventory.'
+            exit 0
+          fi
+          # The previous step's pull request inventory without the comparison server: check-inventory.sh
+          # then queries the base's rules itself, as it does there when the comparison does not match. The
+          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
+          checker_paths() {
+            git ls-tree -rz --name-only "$1" -- bazel/ |
+              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+          }
+          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
+          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
+          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
+          tree=$scratch/source
+          git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+          trap 'git worktree remove --force "$tree"' EXIT
+          while IFS= read -r -d '' path; do
+            parent="$tree/${path%/*}"
+            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+              exit 1
+            fi
+            rm -f -- "$tree/$path"
+          done < "$scratch/checkers"
+          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          # Both the current and historical Bun checker load this compiler as executable JavaScript.
+          cat > "$scratch/inventory-bazel" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
+          case "$*" in
+            'build //bazel/bun:typescript'|'info bazel-bin')
+              cd "$GITHUB_WORKSPACE"
+              bazel=$LEGION_TARGET_BAZEL
+              ;;
+          esac
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
+          SH
+          inventory_bazel=$scratch/inventory-bazel
+          chmod +x "$inventory_bazel"
+          (
+            cd "$tree"
+            export LEGION_INVENTORY_BAZEL="$BAZEL"
+            export BAZEL="$scratch/inventory-bazel"
+            exec bash bazel/check-inventory.sh
+          )
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
-        run: |
-          set -euo pipefail
-          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
-              if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
-                echo '::error::Expected a successful plan and no package workers.'
-                exit 1
-              fi
-              expected=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" plan "$LEGION_BASE_SHA" "$TESTED_SHA")
-              if [[ -n $expected ]]; then
-                echo "::error::The package plan lost its workers: $expected"
-                exit 1
-              fi
-            fi
-            selected="$RUNNER_TEMP/affected-targets.txt"
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
-            if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
-              LC_ALL=C sort -u -o "$selected" "$selected"
-            fi
-            if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
-              # One GitHub runner cannot finish the runner-bound shards. Main cache tests them after the merge.
-              python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
-            fi
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-            source "$RUNNER_TEMP/main-comparison.sh"
-            pinned_bazel=${BAZELISK_HOME:-}/downloads/sha256/${BAZELISK_VERIFY_SHA256:-}/bin/bazel
-            export BAZEL=${BAZEL:-$pinned_bazel} LEGION_TARGET_BAZEL=${LEGION_TARGET_BAZEL:-$pinned_bazel}
-          elif [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
-          fi
-          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
-            ci_comparison_traps
-          fi
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-            ci_comparison_verify_bazel
-          fi
-          scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
-          selected="$RUNNER_TEMP/affected-targets.txt"
-          # Bazel's graph does not see these, and a change to one changes how every target builds or
-          # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
-          # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
-          if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
-            printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
-            printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
-             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
-            echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
-            printf '//...\n' > "$selected"
-          elif [[ "$shared" == '//...' ]]; then
-            echo 'Cannot follow the shared Bazel configuration; select all targets.'
-            printf '//...\n' > "$selected"
-          elif [[ -n "$shared" ]]; then
-            printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
-            printf '//...\n' > "$selected"
-          else
-            bazel_bin=${BAZEL:-$(command -v bazel)}
-            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
-            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
-            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
-            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
-              fine_grained_repos+=,@legion_release_modules
-            fi
-            base_hashes() {
-              local tree=$1
-              shift
-              if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-                ci_comparison_verify_bazel
-              fi
-              "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
-                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-                "--fineGrainedHashExternalRepos=$fine_grained_repos" \
-                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
-            }
-            if [[ -n ${LEGION_CI_COMPARISON:-} ]] && ci_comparison_matches &&
-               ci_comparison_paths && ci_comparison_clean && [[ -s "$LEGION_CI_COMPARISON/rules" ]]; then
-              base_hashes "$comparison_tree" ci_comparison_hash
-            fi
-            if [[ ! -s "$scratch/base.json" ]]; then
-              if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
-              (
-                base_tree=$scratch/base
-                remove_base_tree() {
-                  local status=$? cleanup=0
-                  git worktree remove --force "$base_tree" || cleanup=$?
-                  exit "$(( status != 0 ? status : cleanup ))"
-                }
-                git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
-                trap remove_base_tree EXIT
-                trap 'exit 130' INT
-                trap 'exit 143' TERM
-                base_hashes "$base_tree" bazel-diff
-              )
-            fi
-            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-              ci_comparison_verify_bazel
-            fi
-            bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
-              --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
-              --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
-            bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
-              --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-            # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
-            # it: when the selection holds that program's rule, every test is affected.
-            run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
-            runner_match=1
-            if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
-              sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
-              runner_match=0
-              grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
-              if (( runner_match > 1 )); then exit "$runner_match"; fi
-            fi
-            if [[ "$run_under" == '//...' ]]; then
-              echo 'Cannot resolve the --run_under program; select all targets.'
-              printf '//...\n' > "$selected"
-            elif (( runner_match == 0 )); then
-              printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
-              printf '//...\n' > "$selected"
-            fi
-          fi
-          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
-          selected_count=$(wc -l < "$selected")
-          printf 'Selected %s affected target patterns.\n' "$selected_count"
-          # The build step requires a completed selection. Main cache comparisons mark it after release.
-          if [[ -z ${LEGION_CI_COMPARISON:-} || ${LEGION_MAIN_COMPARISON:-} != true ]]; then
-            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-          fi
+        env:
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+        run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
@@ -720,6 +683,26 @@ jobs:
           pattern: bazel-bep-part-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/package-results
 
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
@@ -728,11 +711,15 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          # The step clears the sign-in's inputs itself: on a pull request, ci-build-and-test.sh comes from the
+          # comparison base, which can be older than this workflow, and Bazel writes its environment into public files.
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             bazel() { ci_bazel_run "$@"; }
           else
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             mkdir -p "$BEP_DIR"
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
             bazel() { command "${BAZEL:-bazel}" "$@"; }
@@ -810,12 +797,11 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
-          # Main cache's runner-bound parts set LEGION_TEST_SIZES to test their shards of every size.
           test_sizes=${LEGION_TEST_SIZES:-small}
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
@@ -844,7 +830,7 @@ jobs:
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above. A runner-bound part holds only tests, so for it no test is a failure.
+              # the complete selection above.
               if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
@@ -875,7 +861,9 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
+
+      - wait: inventory-beside-build
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'
@@ -1015,13 +1003,28 @@ jobs:
             echo 'No test phase ran, so this step times no case.'
             exit 0
           fi
-          # The base's script judges, so a change cannot edit the script that judges it.
           script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
           if [[ -z "$script" ]]; then
             echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
             exit 0
           fi
-          git show "$LEGION_BASE_SHA:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          reader=$LEGION_BASE_SHA
+          if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
+                ${LEGION_BASE_KIND:-} == merged-range && $reader == 2121ea9672b281b644972373e0ce0eab79e9347c ]]; then
+            reviewed=dac2230d587fde04e6ae4fd37dabafde6b841f73
+            if git merge-base --is-ancestor "$reviewed" "$TESTED_SHA"; then
+              reader=$reviewed
+            elif (( $? != 1 )); then
+              echo '::error::Could not check the ancestry of the added-shard reader.'
+              exit 1
+            fi
+          fi
+          git show "$reader:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          if [[ $reader != "$LEGION_BASE_SHA" &&
+                $(git hash-object "$RUNNER_TEMP/slow_tests.py") != c3d7f4e6760d78cb624de4b614f1db050414f6e7 ]]; then
+            echo '::error::The added-shard reader differs from the reviewed file.'
+            exit 1
+          fi
           python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
@@ -1070,6 +1073,9 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    environment:
+      name: build-service
+      deployment: false
     env:
       LEGION_PACKAGE_TESTS: required
       LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}

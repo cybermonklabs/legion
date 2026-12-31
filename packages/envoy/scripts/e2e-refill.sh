@@ -293,8 +293,8 @@ else
   say "building refillrig and fixturebuckets, and the listener and natsd unless given"
   (
     cd "$envoy_dir"
-    go build -o "$rig" ./internal/testnats/cmd/refillrig
-    go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    go build $(scripts/nats-server-stamp.sh) -o "$rig" ./internal/testnats/cmd/refillrig
+    go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
     if [[ -z "$listener_bin" ]]; then
       go build -ldflags "-X main.selfHealthIntervalBuild=1h" -o "${bin_dir}/listener" ./cmd/listener
       go build -ldflags "-X main.selfHealthIntervalBuild=1h -X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms" \
@@ -303,7 +303,7 @@ else
         -o "${bin_dir}/listener-short-stale" ./cmd/listener
     fi
     if [[ -z "$natsd_bin" ]]; then
-      go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
+      go build $(scripts/nats-server-stamp.sh) -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
     fi
   )
 fi
@@ -317,7 +317,7 @@ say "listener of interrupt (stop): ${interrupt_stop_listener_binary}"
 say "natsd: ${natsd_binary}"
 
 provision() {
-  if ! "$fixturebuckets" -url "$nats_url" >>"${run_dir}/fixturebuckets.log" 2>&1; then
+  if ! "$fixturebuckets" -url "$nats_url" -private-projects-synced >>"${run_dir}/fixturebuckets.log" 2>&1; then
     say "ERR: fixturebuckets could not provision ${nats_url}; see ${run_dir}/fixturebuckets.log"
     return 1
   fi

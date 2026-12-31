@@ -288,7 +288,12 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), data, 0o600); err != nil {
+	path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
+	err = os.WriteFile(path+".tmp", data, 0o600)
+	if r.watch != nil {
+		r.watch()
+	}
+	if err := errors.Join(err, os.Rename(path+".tmp", path)); err != nil {
 		r.t.Fatal(err)
 	}
 	return key
@@ -549,14 +554,20 @@ type daemon struct {
 	noReport bool
 	untaken  bool
 	receipt  string
+	refusal  string
 	answer   agentrun.StartAnswer
+	unsent   string
 	onEnd    func()
+	onReport func()
 	onChange func(agentrun.State)
+	takes    agentrun.Orders
 
 	sendTakes, askTakes time.Duration
 }
 
 var errDown = errors.New("the daemon is down")
+
+const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
 
 const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
@@ -577,6 +588,22 @@ func (d *daemon) last() agentrun.State {
 		return agentrun.State{}
 	}
 	return d.states[len(d.states)-1]
+}
+
+func (d *daemon) all() []agentrun.State {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.states)
+}
+
+func (d *daemon) orders() agentrun.Orders {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.takes
+}
+
+func (d *daemon) Opened(orders agentrun.Orders) {
+	d.set(func(d *daemon) { d.takes = orders })
 }
 
 func (d *daemon) ends() []journal.End {
@@ -633,8 +660,17 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.down || d.noReport {
+	if d.onReport != nil {
+		d.onReport()
+	}
+	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
 		return 0, "", errDown
+	}
+	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
+		return 400, notReadable, nil
+	}
+	if d.refusal != "" {
+		return 409, d.refusal, nil
 	}
 	return 200, cmp.Or(d.receipt, receipt), nil
 }

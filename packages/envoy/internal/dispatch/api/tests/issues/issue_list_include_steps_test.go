@@ -404,9 +404,13 @@ type returnedRows struct {
 }
 
 type returnedStatement struct {
-	sql  string
-	args []any
-	rows int64
+	sql     string
+	args    []any
+	rows    int64
+	backend uint32
+	before  byte
+	after   byte
+	err     error
 }
 
 type returnedRowsSQL struct{}
@@ -419,14 +423,16 @@ func (r *returnedRows) take() []returnedStatement {
 	return sent
 }
 
-func (r *returnedRows) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *returnedRows) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if ctx.Value(apitest.CountedRead{}) == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
+	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{
+		sql: data.SQL, args: slices.Clone(data.Args), backend: conn.PgConn().PID(), before: conn.PgConn().TxStatus(),
+	})
 }
 
-func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *returnedRows) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	statement, counted := ctx.Value(returnedRowsSQL{}).(returnedStatement)
 	if !counted {
 		return
@@ -434,12 +440,26 @@ func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	statement.rows = data.CommandTag.RowsAffected()
+	statement.after, statement.err = conn.PgConn().TxStatus(), data.Err
 	r.sent = append(r.sent, statement)
 }
 
-func readsRunNodes(sql string) bool {
-	return strings.Contains(sql, "workflow_nodes") &&
-		(strings.Contains(sql, "from_kind = '"+workflowstore.KindStep+"'") || strings.Contains(sql, "workflow_step_order"))
+func (*returnedRows) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *returnedRows) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	ctx = r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	r.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (*returnedRows) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func readsRunNodes(statement returnedStatement) bool {
+	return strings.Contains(statement.sql, "workflow_nodes") &&
+		(strings.Contains(statement.sql, "kind = '"+workflowstore.KindStep+"'") ||
+			strings.Contains(statement.sql, "workflow_step_order") ||
+			slices.ContainsFunc(statement.args, func(arg any) bool { return arg == workflowstore.KindStep }))
 }
 
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
@@ -472,7 +492,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 			t.Fatalf("%s, without include=steps, recorded no database statement", list)
 		}
 		for _, statement := range plainReads {
-			if readsRunNodes(statement.sql) {
+			if readsRunNodes(statement) {
 				t.Fatalf("%s, without include=steps, read the nodes of runs: %s", list, statement.sql)
 			}
 		}
@@ -499,7 +519,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 
 		var reads []returnedStatement
 		for _, statement := range counter.take() {
-			if readsRunNodes(statement.sql) {
+			if readsRunNodes(statement) {
 				reads = append(reads, statement)
 			}
 		}
@@ -1021,7 +1041,7 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 			resp := apitest.CountedGet(t, handler, target)
 			var took []int64
 			for _, statement := range counter.take() {
-				if readsRunNodes(statement.sql) {
+				if readsRunNodes(statement) {
 					took = append(took, statement.rows)
 				}
 			}
