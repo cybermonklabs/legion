@@ -898,9 +898,7 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Search failed."
-                onRetry={() => {
-                  void search.refetch();
-                }}
+                onRetry={() => search.refetch()}
                 retrying={search.isFetching}
               />
             </div>
@@ -918,9 +916,7 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Could not load projects."
-                onRetry={() => {
-                  void projects.refetch();
-                }}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             </div>

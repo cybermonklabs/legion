@@ -44,6 +44,11 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
+func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
+	return slices.Clone(v.confirmed)
+}
+
 // JournalVerdicts is the verdict the decision journal records for each pull request of e
 // (decisionsOf), by pull request number, for those tests.
 func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {

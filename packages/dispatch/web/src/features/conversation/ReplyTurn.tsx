@@ -13,13 +13,13 @@ import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
 import { resendable } from "./delivery";
+import type { TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
 import {
   DeliveryRetry,
   DeliveryStatus,
   type RetryCapabilities,
-  type TargetedMessageAttempt,
   takenAsUserTurn,
 } from "./TargetedMessageCard";
 
