@@ -273,10 +273,10 @@ A document stores a new picture without the link around it for now, and keeps th
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
-  Dispatch refuses to accept a suggestion that would remove a picture, a footnote reference or HTML
-  between its words. If an earlier accept removed one, choose the version from before that accept
-  under **Version**, select what is missing and copy it, then paste it into the current document. If
-  no version holds it, insert it again.
+  Dispatch refuses to accept a suggestion that would remove a picture, a footnote reference, HTML, a
+  divider or a block without text between its words. If an earlier accept removed one, choose the
+  version from before that accept under **Version**, select what is missing and copy it, then paste
+  it into the current document. If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
