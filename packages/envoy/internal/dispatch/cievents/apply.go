@@ -131,8 +131,6 @@ func subjectKind(raw Raw) string {
 	return ""
 }
 
-// The parked record has no transport column. Only the dedicated lanes use
-// these subject prefixes; the remaining parked messages came from notifications.
 func parkedStream(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, cievidence.CopiesSubjectPrefix):
@@ -215,7 +213,6 @@ func Decode(raw Raw) (Message, error) {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt has no CI copy stream incarnation")}
 			}
 		case bus.Stream:
-			// A legacy fixture stores both messages in the notification stream.
 			if r.RawStream != "" || r.RawEpoch != 0 || r.RawSequence >= msg.StreamSeq {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("legacy receipt does not follow its raw copy")}
 			}

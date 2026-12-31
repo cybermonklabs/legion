@@ -19,9 +19,6 @@ type jobsOnlyHeads struct {
 	Why           string `json:"why"`
 }
 
-// countJobsOnlyHeads counts, from what was sent, the heads that got a job and nothing else. The
-// record does not know such a head, so the merge window writes no view for it and still ends its
-// wait. One in the window would therefore make the ended waits more than the views.
 func countJobsOnlyHeads(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("heads", flag.ContinueOnError)
 	windowPath := flags.String("window", "", "the merge window's repositories, one on a line")

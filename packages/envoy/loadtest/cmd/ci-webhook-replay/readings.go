@@ -99,8 +99,6 @@ func readReceipts(ctx context.Context, url string, sentPaths []string) receiptRe
 	return compareReceipts(sent, stored)
 }
 
-// copiedToReceipts is the listener's own rule for the deliveries that it stores with a receipt
-// (contracts.GithubCICopy): the CI kinds of the intake, and what moves in a merge queue.
 func copiedToReceipts(event, action string) bool {
 	_, ci := ciKinds[event]
 	return ci || event == "merge_group" || event == "pull_request" && (action == "enqueued" || action == "dequeued")

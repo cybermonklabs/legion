@@ -18,8 +18,7 @@ const (
 	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
-	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
-	ciReplayRetryPause = 30 * time.Second
+	ciReplayRetryPause   = 30 * time.Second
 )
 
 type ciIntakeTuning struct {
