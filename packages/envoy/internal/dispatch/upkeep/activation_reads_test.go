@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,36 +71,50 @@ func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	}
 }
 
-// The age fill's cursor stops before a window whose owner another transaction holds. A cursor that passed it would leave
-// its age out until the next daily recount.
+// The age fill's cursor stops before a window that another transaction holds, and the fill waits with no lock of its own.
+// A cursor that passed the window would leave its age out until the next daily recount.
 func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	f := openFixture(t, false)
-	f.api(t)
-	held, other := f.create(t, "An issue another writer holds", ""), f.create(t, "Another issue of the page", "")
-	for _, issue := range []model.Issue{held, other} {
-		saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
-		exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-			values ('document_block', $1 || '#b1', 'A window', $2, $2, 'test-model', $3::text::vector)`, issue.PrimaryArtifactID, hash("A window"), vector)
-	}
-	owner := begin(t, f, pgx.ReadCommitted)
-	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held.Key)))
-	w, _ := f.worker(t)
-	treatAsAutovacuum(t, w, owner)
-	var waits atomic.Bool
-	w.BeforeHeldRetry(func() { waits.Store(true) })
-	ran := async(func() error { return w.Activate(ctx) })
-	testwait.UntilBeforeAnswer(t, "the age fill came to wait for "+held.Key, "the activation", ran, func() (bool, bool) {
-		reached := waits.Load()
-		return reached, reached
-	})
-	must(t, owner.Rollback(ctx))
-	must(t, testwait.Receive(t, "the activation to end once "+held.Key+" is free", ran))
-	for _, issue := range []model.Issue{held, other} {
-		if n := number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1 || '#b1'`, issue.PrimaryArtifactID); n != 1 {
-			t.Errorf("the activation ended with %d ages of the window of %s, want 1", n, issue.Key)
-		}
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := openFixture(t, false)
+			f.api(t)
+			busy, free := f.create(t, "An issue another writer holds", ""), f.create(t, "Another issue of the page", "")
+			for _, issue := range []model.Issue{busy, free} {
+				saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
+				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
+					values ('document_block', $1 || '#b1', 'A window', $2, $2, 'test-model', $3::text::vector)`, issue.PrimaryArtifactID, hash("A window"), vector)
+			}
+			exec(t, f.Pool, `delete from search_upkeep_window_ages`)
+			writer := begin(t, f, pgx.ReadCommitted)
+			if held == "owner" {
+				must(t, store.LockOwners(ctx, writer, store.IssueOwner(busy.Key)))
+			} else {
+				storetest.HoldUpkeepSlot(t, writer, "document_block", busy.PrimaryArtifactID)
+			}
+			w, _ := f.worker(t)
+			treatAsAutovacuum(t, w, writer)
+			var waits atomic.Bool
+			w.BeforeHeldRetry(func() { waits.Store(true) })
+			ran := async(func() error { return w.Activate(ctx) })
+			testwait.UntilBeforeAnswer(t, "the age fill came to wait for "+busy.Key, "the activation", ran, func() (bool, bool) {
+				reached := waits.Load()
+				return reached, reached
+			})
+			aged := func(issue model.Issue) int {
+				return number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1 || '#b1'`, issue.PrimaryArtifactID)
+			}
+			if n := aged(busy); n != 0 {
+				t.Errorf("the held window has %d ages while its writer holds it, want 0", n)
+			}
+			must(t, writer.Rollback(ctx))
+			must(t, testwait.Receive(t, "the activation to end once "+busy.Key+" is free", ran))
+			if ages := [2]int{aged(busy), aged(free)}; ages != [2]int{1, 1} {
+				t.Errorf("the activation ended with %v ages of the held and the free window, want one each", ages)
+			}
+		})
 	}
 }
 
