@@ -81,6 +81,26 @@ test("rule 7: the pauses begin anew once the change itself is stored", () => {
   expect(rig.calls("list")).toHaveLength(lists + 1);
 });
 
+test("rule 7: a sign-in goes again at once after its first changed, also where a question about another list has heard changed before", () => {
+  const rig = idle();
+  saveAll(rig);
+  beat(rig, { ...known(), list_seq: 2n });
+  const [question, ...signIns] = [1n, 2n, 3n].map((list_seq) => {
+    const { request } = rig.last("list");
+    const other = { ...list, log_id: "l2", list_seq };
+    rig.answer("list", { status: "changed", context_id: "c", list: other });
+    saveAll(rig);
+    return { request, lists: rig.calls("list").length };
+  });
+  expect(question?.request).toMatchObject({ request: { start: false } });
+  expect(signIns).toMatchObject([
+    { request: { request: { start: true } }, lists: 4 },
+    { request: { request: { start: true } }, lists: 4 },
+  ]);
+  expect(rig.advance(4_999).calls("list")).toHaveLength(4);
+  expect(rig.advance(5_000).calls("list")).toHaveLength(5);
+});
+
 const SIGN_INS = [
   { why: "another log", beatOf: { log_id: "l2" } },
   { why: "the names of replaced sessions", beatOf: { replaces_wanted: true } },

@@ -260,6 +260,17 @@ describe("the session's heartbeat", () => {
     expect(silent.state.ending).toBe("done");
   });
 
+  test("rule 14: the end that an older heartbeat asks for keeps 250 milliseconds from the last one, but on a new connection", () => {
+    const rig = new Rig().on({ kind: "up" }).wait(SECOND).on({ kind: "end" });
+    rig.since();
+    rig.wait(100).on({ kind: "answer", beat: 3, answer: { result: "ended" } });
+    rig.on({ kind: "answer", beat: 2, answer: STANDS });
+    expect(rig.wait(149).since()).toEqual([]);
+    expect(rig.wait(1).since()).toEqual(["1.25 end"]);
+    rig.wait(50).on({ kind: "down" }).on({ kind: "up" });
+    expect(rig.since()).toEqual(["1.3 end"]);
+  });
+
   test("E1: an answer to any end counts, also a late one", () => {
     for (const result of ["ended", "refused"] as const) {
       const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND).answering(undefined);
