@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -93,4 +94,62 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 	}
 	return append(dst, '"')
+}
+
+type jsonObject struct {
+	out []byte
+}
+
+func newJSONObject() *jsonObject {
+	return &jsonObject{out: []byte{'{'}}
+}
+
+func (o *jsonObject) key(name string) *jsonObject {
+	if len(o.out) > 1 {
+		o.out = append(o.out, ',')
+	}
+	o.out = append(appendJSONString(o.out, name), ':')
+	return o
+}
+
+func (o *jsonObject) text(name, value string) *jsonObject {
+	o.key(name).out = appendJSONString(o.out, value)
+	return o
+}
+
+func (o *jsonObject) number(name string, value uint64) *jsonObject {
+	o.key(name).out = strconv.AppendUint(o.out, value, 10)
+	return o
+}
+
+func (o *jsonObject) boolean(name string, value bool) *jsonObject {
+	o.key(name).out = strconv.AppendBool(o.out, value)
+	return o
+}
+
+func (o *jsonObject) raw(name string, value []byte) *jsonObject {
+	o.key(name).out = append(o.out, value...)
+	return o
+}
+
+func (o *jsonObject) bytes() []byte {
+	return append(o.out, '}')
+}
+
+func jsonList[T any](items []T, write func(T) []byte) []byte {
+	out := []byte{'['}
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, write(item)...)
+	}
+	return append(out, ']')
+}
+
+func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
+	if _, err := decode(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
