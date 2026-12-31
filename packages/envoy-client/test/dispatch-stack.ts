@@ -195,7 +195,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       const serving = `http://127.0.0.1:${started.port}`;
       await untilStopped(options.signal, () =>
         untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
-          const response = await fetch(`${serving}/api/v1`, {
+          const response = await fetch(`${serving}/healthz`, {
             signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
           });
           return response.ok;

@@ -1,4 +1,5 @@
-import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
+import type { Actor, CreateArtifactInput } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
@@ -68,7 +69,7 @@ export async function commandContext(
   };
   const uploadToOwner = (
     owner: string,
-    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadV2>
   ) =>
     uploadPictures(
       pictures,

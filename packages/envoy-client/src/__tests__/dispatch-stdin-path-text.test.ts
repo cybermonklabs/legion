@@ -607,12 +607,12 @@ describe("the command against a server that records every request", () => {
       // A new ask sends its wording as the question an older server stores and as the authored
       // question a current server keeps apart from what it renders.
       [
-        "POST /api/v1/issues/INFRA-6037/asks",
+        "POST /api/v2/issues/INFRA-6037/asks",
         "question,authored_question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [
-        `PATCH /api/v1/asks/${ASK_ID}`,
+        `PATCH /api/v2/asks/${ASK_ID}`,
         "question",
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],

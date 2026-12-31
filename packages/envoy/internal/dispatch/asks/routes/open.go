@@ -182,20 +182,12 @@ func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (aski
 		}
 		ask.AskedOf = &login
 	}
-	if input.After != nil && input.Under == nil {
-		return asking.NewAsk{}, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
+		return asking.NewAsk{}, err
 	}
-	if input.Under != nil || input.RespondsTo != nil {
-		if err := refuseUnderBeside(owner, input); err != nil {
+	if ask.Under != nil {
+		if ask.Under.Reader, err = h.Kit.UnderReader(r); err != nil {
 			return asking.NewAsk{}, err
-		}
-		reader, err := h.Kit.UnderReader(r)
-		if err != nil {
-			return asking.NewAsk{}, err
-		}
-		ask.Under = &asking.Under{After: input.After, RespondsTo: input.RespondsTo, Reader: reader}
-		if input.Under != nil {
-			ask.Under.Address = *input.Under
 		}
 	}
 	if owner.Missing != nil {
@@ -206,7 +198,26 @@ func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (aski
 	return ask, nil
 }
 
-func refuseUnderBeside(owner Owner, input CreateAskInput) error {
+// UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
+// reader whose sight judges it, or nil where the request names none, or why its form is refused.
+func UnderOf(owner asking.Owner, input CreateAskInput) (*asking.Under, error) {
+	if input.After != nil && input.Under == nil {
+		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+	}
+	if input.Under == nil && input.RespondsTo == nil {
+		return nil, nil
+	}
+	if err := refuseUnderBeside(owner, input); err != nil {
+		return nil, err
+	}
+	under := &asking.Under{After: input.After, RespondsTo: input.RespondsTo}
+	if input.Under != nil {
+		under.Address = *input.Under
+	}
+	return under, nil
+}
+
+func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	member := "under"
 	if input.Under == nil {
 		member = "responds_to"

@@ -2,13 +2,13 @@ import { basename, resolve as resolvePath } from "node:path";
 import type {
   Actor,
   Artifact,
-  ArtifactUploadResponse,
   AskRead,
   CreateArtifactInput,
   CreateAskInput,
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
@@ -104,12 +104,12 @@ export function withUploadedPictures(text: string, pictures: readonly UploadedPi
 export async function uploadPictures(
   pictures: readonly Pick<LocalPicture, "path" | "name" | "file">[],
   owner: string,
-  upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
+  upload: (input: CreateArtifactInput) => Promise<ArtifactUploadV2>,
   actor: Actor
 ): Promise<UploadedPicture[]> {
   const uploads: UploadedPicture[] = [];
   for (const picture of pictures) {
-    let uploaded: ArtifactUploadResponse;
+    let uploaded: ArtifactUploadV2;
     try {
       uploaded = await upload({ name: picture.name, file: picture.file, actor });
     } catch (error) {
