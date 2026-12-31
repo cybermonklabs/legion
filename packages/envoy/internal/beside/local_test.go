@@ -895,57 +895,108 @@ func TestTheRoleThatLegionGaveStays(t *testing.T) {
 	require.Equal(t, legionsRole, p.described(t).Role)
 }
 
+// The listener can give the role and yet not store that this conversation gets the messages of the one before it.
+// Then it wants the same claim again.
 func TestANewConversationTakesTheRoleOver(t *testing.T) {
 	t.Parallel()
-	var previous any
-	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
-		switch path {
-		case "/v1/roles/lead":
-			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-0", ClientInstanceID: ownInstance}
-		case "/v1/roles/set":
-			previous = body["previous_session_id"]
-			return http.StatusOK, registeredAnswer()
-		}
-		return http.StatusOK, registeredAnswer()
-	})
-	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", "session-0" }))
-	require.NoError(t, l.register(t.Context()))
-	require.Equal(t, "session-0", previous)
-	require.Equal(t, ownSession, l.wants().Session)
+	for _, row := range []struct {
+		name, noted string
+		itself      bool
+	}{{"as the disk says", "session-0", false}, {"which the disk misses", "", false}, {"when the agent asks itself", "session-0", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, stored := "session-0", false
+			var named []any
+			l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+				switch path {
+				case "/v1/roles/lead":
+					return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: ownInstance}
+				case "/v1/roles/set":
+					holder, named = ownSession, append(named, body["previous_session_id"])
+					if !stored {
+						return http.StatusServiceUnavailable, listenerwire.APIError{Error: "claim again", Code: listenerwire.CodeHandoverUnrecorded}
+					}
+				}
+				return http.StatusOK, registeredAnswer()
+			})
+			require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", row.noted }))
+			if row.itself {
+				_, err := l.takeRole(t.Context(), "lead")
+				require.ErrorContains(t, err, "claim again")
+			} else {
+				require.ErrorContains(t, l.register(t.Context()), "claim again")
+			}
+			stored = true
+			for range 2 {
+				require.NoError(t, l.register(t.Context()))
+			}
+			require.Equal(t, []any{"session-0", "session-0"}, named)
+			require.Equal(t, ownSession, l.wants().Session)
+		})
+	}
 }
 
-// The registration of the earlier conversation has ended, and the listener names it no more as the role's holder.
-func TestANewConversationTakesTheMessagesOfTheEndedOne(t *testing.T) {
+// sendBoth sends one message to the session and one to the role.
+func (p *pod) sendBoth(t *testing.T, role string) {
+	t.Helper()
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+		TargetSession: hubSession, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the session"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.tellRole(t, role)
+}
+
+// The program ended without a word. Messages come before the session's registration ends, and after it.
+func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 	t.Parallel()
 	for _, legions := range []string{"", legionsRole} {
-		t.Run("from Legion="+legions, func(t *testing.T) {
-			t.Parallel()
-			p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
-			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
-			role := legions
-			if role == "" {
-				role = "lead"
-				var said map[string]any
-				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+		for _, ended := range []bool{false, true} {
+			for _, next := range []bool{false, true} {
+				t.Run(fmt.Sprintf("from Legion=%s, registration ended=%t, new conversation=%t", legions, ended, next), func(t *testing.T) {
+					t.Parallel()
+					p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
+					testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+					role := legions
+					if role == "" {
+						role = "lead"
+						var said map[string]any
+						require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+					}
+					p.awaitRole(t, role)
+					testwait.Eventually(t, "the program to note that it has the role", func() bool {
+						own, err := readAsked(Settings{StateDir: p.state}.askedFile())
+						return err == nil && own.Session == hubSession
+					})
+					p.killProgram(t)
+					p.sendBoth(t, role)
+					want := []string{"for the role", "for the session"}
+					if ended {
+						p.server.EndSession(t, hubSession)
+						require.Empty(t, p.holder(t, role).Holder)
+						p.sendBoth(t, role)
+						want = []string{"for the role", "for the role", "for the session", "for the session"}
+					}
+					if next {
+						p.stop()
+						p.startAs("conversation-2")
+						p.begin()
+					}
+					p.startProgram(t)
+					p.awaitRole(t, role)
+					if next && !ended {
+						// The listener hands over no message of a session that it takes for alive. After that session's end it
+						// does so every five minutes, and at each claim.
+						p.server.EndSession(t, hubSession)
+						status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: p.session, Role: role, Soft: true, ClientInstanceID: p.holder(t, role).ClientInstanceID})
+						require.Equal(t, http.StatusOK, status, "%s", answer)
+					}
+					p.awaitWaiting(t, len(want))
+					_, waiting := p.texts()
+					slices.Sort(waiting)
+					require.Equal(t, want, waiting)
+				})
 			}
-			p.awaitRole(t, role)
-			testwait.Eventually(t, "the program to note that it has the role", func() bool {
-				own, err := readAsked(Settings{StateDir: p.state}.askedFile())
-				return err == nil && own.Session == hubSession
-			})
-			p.killProgram(t)
-			p.send(t, 1)
-			p.server.EndSession(t, hubSession)
-			require.Empty(t, p.holder(t, role).Holder)
-			p.stop()
-			p.startAs("conversation-2")
-			p.begin()
-			p.startProgram(t)
-			p.awaitRole(t, role)
-			p.awaitWaiting(t, 1)
-			_, waiting := p.texts()
-			require.Equal(t, p.sent, waiting)
-		})
+		}
 	}
 }
 
