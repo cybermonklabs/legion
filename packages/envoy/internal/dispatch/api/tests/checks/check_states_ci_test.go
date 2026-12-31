@@ -2801,6 +2801,12 @@ func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id
 // If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	t.Cleanup(func() {
+		if elapsed := time.Since(started); elapsed >= 30*time.Second {
+			t.Errorf("the full settler case took %s, want under 30s", elapsed)
+		}
+	})
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
 		t.Parallel()
 		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
