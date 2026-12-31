@@ -13,6 +13,7 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { type Item, listItems } from "./list-items";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
@@ -796,23 +797,73 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
 });
 
 // SLOW(>=2s): It opens a spec and reads the outline handle beside a paragraph and a heading, open and folded.
-test("the outline handle shows ⠿ beside a block, ▾ beside an open heading and ▸ beside a folded one", async ({
+test("the outline handle draws a grip beside a block, a down chevron beside an open heading and a right chevron beside a folded one", async ({
   page,
 }) => {
   const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
   const sign = (handle: Locator) =>
-    handle.evaluate((element) => getComputedStyle(element, "::before").content);
+    handle.evaluate((element) =>
+      [
+        getComputedStyle(element, "::before").content,
+        element.textContent,
+        ...[...element.querySelectorAll("svg")]
+          .filter((shape) => getComputedStyle(shape).display !== "none")
+          .map((shape) => shape.getAttribute("data-icon")),
+      ].join(" ")
+    );
   const moveHandle = await blockControl(page, editor.getByText("Body text", { exact: true }));
-  await expect.poll(() => sign(moveHandle)).toBe('"⠿"');
+  await expect.poll(() => sign(moveHandle)).toBe("none  grip");
   const fold = await blockControl(
     page,
     editor.getByRole("heading", { name: "Section" }),
     "Fold block"
   );
-  await expect.poll(() => sign(fold)).toBe('"▾"');
+  await expect.poll(() => sign(fold)).toBe("none  chevron-down");
   await fold.click();
   const unfold = page
     .locator(".proof-outline-controls:visible")
     .getByRole("button", { name: "Unfold block", exact: true });
-  await expect.poll(() => sign(unfold)).toBe('"▸"');
+  await expect.poll(() => sign(unfold)).toBe("none  chevron-right");
+});
+
+// SLOW(>=2s): It opens a spec in a second Chromium launched with no font, where text has no size, so the caret picks each block, and reads the handle in each of its three signs.
+test("the outline handle draws its grip and chevrons in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+    const controls = page.locator(".proof-outline-controls:not([hidden])");
+    const caretIn = async (block: Locator) => {
+      const id = await block.evaluate((element) => {
+        element.ownerDocument.getSelection()?.collapse(element.firstChild ?? element, 0);
+        return (element.closest("li") ?? element).getAttribute("data-block-id");
+      });
+      await expect(controls).toHaveAttribute("data-outline-block-id", id ?? "no block ID");
+    };
+    await editor.focus();
+    await caretIn(editor.getByText("Body text", { exact: true }));
+    const grip = await blankPlaces([
+      ["the grip beside a block", controls.locator('button[draggable="true"]')],
+    ]);
+    await caretIn(editor.getByRole("heading", { name: "Section" }));
+    const fold = controls.getByRole("button", { exact: true, name: "Fold block" });
+    const open = await blankPlaces([["the down chevron beside an open heading", fold]]);
+    await fold.dispatchEvent("click");
+    const folded = await blankPlaces([
+      [
+        "the right chevron beside a folded heading",
+        controls.getByRole("button", { exact: true, name: "Unfold block" }),
+      ],
+    ]);
+    expect(
+      [...grip, ...open, ...folded],
+      "the handles whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
