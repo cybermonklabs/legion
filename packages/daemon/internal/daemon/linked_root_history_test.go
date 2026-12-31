@@ -65,6 +65,11 @@ func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALink(t *testing.T) {
 	sameEndsWithALink(t, "late, after a listing", []rootEdit{linkUnderALiveTree, unlink})
 }
 
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALink(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits)
+}
+
 func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALink(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late, after a restart", []rootEdit{linkUnderALiveTree, unlink})

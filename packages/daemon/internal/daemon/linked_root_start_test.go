@@ -57,16 +57,17 @@ func (r *xpRig) startReadmittedArchitect(serving uint64) error {
 		Tree: xpRoot, Issue: xpRoot, Role: claim.RoleArchitect, Generation: r.issue().Generation, ServingGeneration: serving, State: supervise.StateLaunching})
 }
 
+func (r *xpRig) linkUnread() {
+	r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": "ACME-3"})
+}
+
 func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 	t.Parallel()
 	neverClosed := func(r *xpRig) { r.stop(r.notice(), false) }
 	stopped := func(r *xpRig) {
 		r.exec(`update issues set closed_on_checks_at = now() where key = $1`, xpRoot)
 		neverClosed(r)
-	}
-	link := func(r *xpRig) {
-		r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
-			"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": "ACME-3"})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -77,15 +78,15 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 	}{
 		{name: "reopened after its verified close", before: (*xpRig).closeVerified},
 		{name: "resumed after a stop and an earlier verified close", before: stopped},
-		{name: "linked to another issue after its todo", before: stopped, later: link},
+		{name: "linked to another issue after its todo", before: stopped, later: (*xpRig).linkUnread},
 		{name: "bound by a parent task after its todo", before: stopped, later: func(r *xpRig) {
-			link(r)
+			r.linkUnread()
 			r.board.issues[xpRoot].taskParent = true
 		}, waits: true},
 		{name: "bound by a parent task", bound: true, before: stopped, waits: true},
 		{name: "resumed after a stop, with no verified close", before: neverClosed},
 		{name: "bound by a parent task after its todo, with no verified close", before: neverClosed, later: func(r *xpRig) {
-			link(r)
+			r.linkUnread()
 			r.board.issues[xpRoot].taskParent = true
 		}, waits: true},
 	} {
@@ -195,6 +196,7 @@ func TestAReadmittedRootsStartWaitsWhileDispatchIsSilentAndIsTriedAgain(t *testi
 			r.stop(r.notice(), false)
 			serving := r.issue().Generation
 			r.read(r.todo())
+			r.linkUnread()
 			board := &silentBoard{xpBoard: r.board}
 			r.w.dispatch, r.queue.client = board, board
 			unanswered := silent(board)

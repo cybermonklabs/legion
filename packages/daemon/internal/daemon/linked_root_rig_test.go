@@ -361,6 +361,12 @@ var readOrders = map[string]func(*historyRig, []rootStep){
 		h.list(false)
 		h.deliver(hints...)
 	},
+	"late, after a listing and an admission pass": func(h *historyRig, steps []rootStep) {
+		hints := h.storeAll(steps)
+		h.list(false)
+		h.admit()
+		h.deliver(hints...)
+	},
 	"late, after a restart": func(h *historyRig, steps []rootStep) {
 		hints := h.storeAll(steps)
 		h.restart()
