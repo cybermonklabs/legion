@@ -59,7 +59,12 @@ func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot send a saved report")
 	}
+	waits, ok := client.(dispatch.TaskWaitClient)
+	if !ok {
+		return errors.New("the daemon runs agent programs, and its Dispatch client cannot declare a wait")
+	}
 	runs.sends(savedReports{launches: st, dispatch: sender, log: log, tellArchitect: noticeKeeper(st)})
+	runs.declares(savedWaits{launches: st, dispatch: waits, taken: st, log: log})
 	return nil
 }
 
