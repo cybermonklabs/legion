@@ -71,7 +71,10 @@ func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 	}
 	rewrite(t, w.in.verdict, "//a:a_test", in.label)
 	rewrite(t, w.in.verdict, `"deleted_packages":`, `"options":["--cpu=k8","--test_env=X=y"],"deleted_packages":`)
-	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", in.label+"\n")
+	pkg, _, _ := strings.Cut(strings.TrimPrefix(in.label, "//"), ":")
+	write(filepath.Join(w.in.workspace, pkg, "BUILD.bazel"), "")
+	builds := "//" + pkg + ":BUILD.bazel\n//b:BUILD.bazel\n"
+	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", in.label+"\n"+builds)
 	rewrite(t, w.in.rules, "//a:a_test", in.label)
 	rewrite(t, w.in.rules, "sh_test", in.class)
 	if in.defects {
@@ -79,7 +82,7 @@ func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 		rewrite(t, w.in.verdict, `"targets":[`, `"targets":[{"label":"//:unrun","outcome":"INCOMPLETE","complete":false,"reasons":["no result"]},`)
 	}
 	rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`, `{"label":"//b:b_test","outcome":"FAIL","complete":true,"status":"FAILED"}`)
-	write(filepath.Join(w.in.inputs, "2.txt"), "//b:b_test\n//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n")
+	write(filepath.Join(w.in.inputs, "2.txt"), "//b:b_test\n"+builds+"//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n")
 	if !in.defects {
 		f, err := os.OpenFile(w.in.rules, os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
