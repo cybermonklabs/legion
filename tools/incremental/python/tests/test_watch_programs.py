@@ -337,6 +337,31 @@ def test_what_c_code_of_the_stage_reads_is_heard(reader: str, stages: Stages) ->
     assert one["unheard"] == two["unheard"] == three["unheard"] == []
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        "name_to_handle_at(-100, b'{}', place, ctypes.byref(ctypes.c_int()), 0)",
+        "getxattr(b'{}', b'user.none', place, 8)",
+        "lgetxattr(b'{}', b'user.none', place, 8)",
+    ],
+    ids=["the place is too small", "no such attribute", "none of a link"],
+)
+def test_a_look_of_c_code_that_fails_at_what_is_there_counts(call: str, stages: Stages) -> None:
+    """The file was found all the same, so it counts that it is there."""
+    work = "import ctypes; place = ctypes.create_string_buffer(8)\n"
+    work += f"assert ctypes.CDLL(None).{call} == -1"
+    there, absent = stages(work.format("words.txt"), work.format("none.txt"))
+    assert (there["links"], absent["links"]) == (["words.txt"], ["none.txt"])
+
+
+def test_a_look_of_c_code_at_a_link_that_leads_to_itself_counts(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "loop").symlink_to("loop")
+    (record,) = stages("import ctypes; assert ctypes.CDLL(None).access(b'loop', 0) == -1")
+    assert record["links"] == ["loop"]
+
+
 # Who opens `{0}` to read, and does `{1}` while it is open.
 OPENS = {
     "the stage": "at = os.open('{0}', os.O_RDONLY); {1}; os.close(at)",
