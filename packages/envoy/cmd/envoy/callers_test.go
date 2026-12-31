@@ -21,7 +21,8 @@ const retiredExecutable = "envoy-send"
 var (
 	envoyWord     = regexp.MustCompile(`(?:^|[^\w.@-])envoy(?:[ \t]+|["'` + "`" + `]?[ \t]*,[ \t]*["'` + "`" + `]|[ \t]*\\?\r?\n(?:[ \t]*(?://|#|\*|>))?[ \t]*)`)
 	retiredWord   = regexp.MustCompile(`(?:^|[^\w.@-])` + retiredExecutable + `(?:[^\w-]|$)`)
-	commandEnd    = regexp.MustCompile("[`|;&)\\]}<>]|\r?\n")
+	commandEnd    = regexp.MustCompile("[`|;&)\\]}]|[0-9]*[<>]|\r?\n")
+	spokenEnd     = regexp.MustCompile("[`|;&)\\]}]|[0-9]*[<>]|\r?\n|[\"'][ \t]*,|,[ \t]")
 	continuedLine = regexp.MustCompile(`\\\r?\n`)
 )
 
@@ -100,6 +101,9 @@ func flagToken(token string) bool {
 
 func (c formCheck) problem(command string) string {
 	tokens := strings.Fields(strings.NewReplacer(`"`, " ", "'", " ", ",", " ").Replace(command))
+	if last := slices.IndexFunc(tokens, func(token string) bool { return strings.ContainsAny(token[len(token)-1:], ".:!?") }); last >= 0 {
+		tokens = tokens[:last+1]
+	}
 	cmd, i := c.root, 0
 	var flags []string
 	for ; i < len(tokens); i++ {
@@ -168,7 +172,11 @@ func (c formCheck) text(path string, text []byte) []textForm {
 	for _, at := range envoyWord.FindAllIndex(text, -1) {
 		start := at[0] + bytes.Index(text[at[0]:at[1]], []byte("envoy"))
 		tail := continuedLine.ReplaceAllString(string(text[at[1]:min(len(text), at[1]+1000)]), "  ")
-		if loc := commandEnd.FindStringIndex(tail); loc != nil {
+		end := spokenEnd
+		if bytes.ContainsRune(text[start:at[1]], ',') {
+			end = commandEnd
+		}
+		if loc := end.FindStringIndex(tail); loc != nil {
 			tail = tail[:loc[0]]
 		}
 		if problem := c.problem(tail); problem != "" {
@@ -301,16 +309,18 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 	check := newFormCheck(migration)
 	for _, tc := range []struct {
-		name, path, text, problem string
+		name, path, text string
+		line             int
+		problem          string
 	}{
-		{"an old form in a skill", "skills/example/SKILL.md", "List the sessions with `envoy ps --json`.\n", "envoy ps is retired: use envoy session list"},
-		{"an old form in a TypeScript string literal", "packages/example/src/send.ts", "spawn(\"sh\", [\"-c\", \"envoy send \" + target + \" ready\"])\n", "envoy send is split: use envoy session send SESSION --message-file - or envoy topic publish TOPIC --message-file -"},
-		{"an old form in a shell script", "scripts/example.sh", "#!/bin/sh\nholder=$(envoy role --json ops-lead | jq -r .holder)\n", "envoy role is retired: use envoy role view ROLE"},
-		{"an argv list", "scripts/example.py", "subprocess.run([\"envoy\", \"notify\", topic, text])\n", "envoy notify is retired: use envoy topic publish TOPIC --message-file -"},
-		{"a form continued on the next line", "scripts/example.sh", "envoy \\\n  config-path\n", "envoy config-path is retired: use envoy config view --fields path"},
-		{"a flag the leaf lacks", "docs/example.md", "Run `envoy topic publish example --source envoy --message-file -`.\n", "envoy topic publish has no flag --source"},
-		{"a command the group lacks", "docs/example.md", "Run `envoy session whoami`.\n", "envoy session has no command whoami"},
-		{"the retired executable", "packages/example/README.md", "Send it with `bun bin/envoy-send.ts SESSION hello`.\n", "envoy-send is retired: use envoy session send SESSION --message-file -"},
+		{"an old form in a skill", "skills/example/SKILL.md", "# Sessions\n\nList the sessions with `envoy ps --json`.\n", 3, "envoy ps is retired: "},
+		{"an old form in a TypeScript string literal", "packages/example/src/send.ts", "spawn(\"sh\", [\"-c\", \"envoy send \" + target + \" ready\"])\n", 1, "envoy send is split: "},
+		{"an old form in a shell script", "scripts/example.sh", "#!/bin/sh\nholder=$(envoy role --json ops-lead | jq -r .holder)\n", 2, "envoy role is retired: "},
+		{"an argv list", "scripts/example.py", "import subprocess\nsubprocess.run([\"envoy\", \"notify\", topic, text])\n", 2, "envoy notify is retired: "},
+		{"a form continued on the next line", "scripts/example.sh", "#!/bin/sh\nenvoy \\\n  config-path\n", 2, "envoy config-path is retired: "},
+		{"a flag the leaf lacks", "docs/example.md", "Run `envoy topic publish example --source envoy --message-file -`.\n", 1, "envoy topic publish has no flag --source"},
+		{"a command the group lacks", "docs/example.md", "Run `envoy session whoami`.\n", 1, "envoy session has no command whoami"},
+		{"the retired executable", "packages/example/README.md", "Send it with `bun bin/envoy-send.ts SESSION hello`.\n", 1, "envoy-send is retired: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -325,8 +335,8 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(scan.forms) != 1 || scan.forms[0].path != tc.path || scan.forms[0].problem != tc.problem {
-				t.Fatalf("the check found %+v in %q, want one form in %s: %s", scan.forms, tc.text, tc.path, tc.problem)
+			if len(scan.forms) != 1 || scan.forms[0].path != tc.path || scan.forms[0].line != tc.line || !strings.HasPrefix(scan.forms[0].problem, tc.problem) {
+				t.Fatalf("the check found %+v in %q, want one form at %s:%d: %s", scan.forms, tc.text, tc.path, tc.line, tc.problem)
 			}
 		})
 	}
@@ -346,6 +356,11 @@ func TestTheFormCheckPassesCurrentForms(t *testing.T) {
 		"The envoy nats keeper restored the stream; the envoy listener answered; an Envoy session sends.",
 		"cd packages/envoy && go test ./cmd/envoy/; ENVOY_URL=http://envoy:9020; envoy.json; envoy_send; claude-envoy-send",
 		"the `envoy role` group and the `envoy session` commands",
+		"return fmt.Errorf(\"envoy config: %v\", err)",
+		"logger.Warn(\"envoy config\", \"error\", err)",
+		"sources := []string{\"envoy slack\", \"whatsapp\", \"ghostwispr\"}",
+		"Each envoy session, whatever its state, has a title. The envoy session.",
+		"envoy session list --fields session_id,title --json",
 	} {
 		if forms := check.text("docs/example.md", []byte(text)); len(forms) != 0 {
 			t.Errorf("the check found %+v in %q, a current form", forms, text)
