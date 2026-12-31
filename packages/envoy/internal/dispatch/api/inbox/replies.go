@@ -378,7 +378,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -619,6 +619,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	if askType != nil {
 		row.AskType = *askType
 	}
+	row.PriorityFrom = core.ShownIssueKey(ctx, row.PriorityFrom)
 	row.EditedAt = subjectEditedAt
 	var err error
 	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {

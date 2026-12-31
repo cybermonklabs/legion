@@ -612,7 +612,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	document := func(picture string) string { return "# Pictures\n\nBefore " + picture + " after.\n\nThe last line.\n" }
 	requireReadings := func(t *testing.T, artifactID, after, want string) {
 		t.Helper()
-		waitForSettled(t, builds, artifactID)
+		waitForSettlementOwed(t, builds.database, artifactID, false)
 		for _, side := range sides {
 			wantHere := want
 			if side.name == previous.name && !keepsTheLink {
@@ -1061,7 +1061,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 		t.Fatalf("the %s's manifest declares no ask block, the block an approval is carried by", writer.name)
 	}
 	issueKey, artifactID := createDocument(t, writer.process, project, "Every typed block", typedBlocksMarkdown(t, writer.manifest, reader.manifest))
-	askID := waitForBlockAsk(t, writer.process, issueKey, typedBlockID("ask"))
+	askID := blockAskOf(t, writer.process, issueKey, typedBlockID("ask"))
 
 	var approval servedReview
 	answer := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
@@ -1113,39 +1113,6 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testi
 		return
 	}
 	t.Fatalf("the %s's reviews read lists no review of version %d", current.name, carried)
-}
-
-func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	var id string
-	testwait.Until(t, fmt.Sprintf("an ask to be indexed from the block %s of %s", blockID, issueKey), func() (string, bool) {
-		var asks []blockAsk
-		if _, err := tryGetJSON(reading, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &asks); err != nil {
-			failOnAnswer(t, err)
-			return err.Error(), false
-		}
-		for _, ask := range asks {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				id = ask.ID
-				return "", true
-			}
-		}
-		return fmt.Sprintf("%+v", asks), false
-	})
-	return id
-}
-
-type blockAsk struct {
-	ID      string  `json:"id"`
-	BlockID *string `json:"block_id"`
-}
-
-func (a blockAsk) String() string {
-	if a.BlockID == nil {
-		return a.ID + " from no block"
-	}
-	return a.ID + " from block " + *a.BlockID
 }
 
 type referenceTables struct {
@@ -1411,19 +1378,6 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 	})
 }
 
-func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's settlement to have run", func() (string, bool) {
-		var owed bool
-		if err := builds.database.Pool.QueryRow(reading,
-			`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID).Scan(&owed); err != nil {
-			return fmt.Sprintf("read whether the document owes a settlement: %v", err), false
-		}
-		return fmt.Sprintf("a settlement owed: %t", owed), !owed
-	})
-}
-
 func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
 	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
@@ -1442,7 +1396,7 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
 		}
 	}
-	waitForSettled(t, builds, artifactID)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
@@ -1473,7 +1427,7 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
-	waitForSettled(t, builds, artifactID)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 	wakeTwoBuildBlockIndex(t, builds.database)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
@@ -1582,8 +1536,8 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 			return edgesBack(reading, builds, versionOwed)
 		})
 
-	waitForSettled(t, builds, twin)
-	waitForSettled(t, builds, issueTwice)
+	waitForSettlementOwed(t, builds.database, twin, false)
+	waitForSettlementOwed(t, builds.database, issueTwice, false)
 	testwait.Until(t, "the "+writer.name+"'s documents to owe nothing", func() (string, bool) {
 		twinOwed, err := tryFormsOwed(reading, builds, twin)
 		if err != nil {
