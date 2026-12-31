@@ -9,6 +9,7 @@ import { AGENT_STREAM_RING_BYTES, AgentStreamPublisher } from "@legion/pi-shared
 import type { ModEvent } from "../hooks/mod-protocol"
 import { createClaudeAgentStream, type StreamInput } from "../src/agent-stream-claude"
 import { ClaudePlacement } from "../src/claude-placement"
+import { claudeToolDescriber } from "../src/claude-tool-kinds"
 import { readClaudeTranscriptEvent } from "../src/claude-transcript-events"
 
 const AT = Date.parse("2026-12-31T00:00:00.000Z")
@@ -20,10 +21,26 @@ const WIDE_CHARS = 128 * 1024
 const WIDE_ROWS = 32
 const FITTING_ROWS = Math.floor(HELD_BYTES / (2 * WIDE_CHARS)) - 1
 const HEAP_MARGIN = 512 * 1024
+const SHOWN_ARGUMENT_CHARS = AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars
+const WRITE_CHARS = 2 * 1024 * 1024
+const WRITES = 8
+const CALL_CHARS = 64 * 1024
+const CALL_ROWS = 256
+const FITTING_CALLS = Math.floor(HELD_BYTES / (4 * SHOWN_ARGUMENT_CHARS + 4_096))
+const ESCAPED_MARK = JSON.stringify(AGENT_STREAM_TRUNCATION_SUFFIX).slice(1, -1)
+
+interface DrawnPart {
+  readonly argsText?: string
+  readonly kind?: string
+  readonly text?: string
+  readonly title?: string
+  readonly type: string
+  readonly view?: { readonly command?: string }
+}
 
 interface DrawnMessage {
   readonly id: string
-  readonly parts: readonly { readonly text?: string; readonly type: string }[]
+  readonly parts: readonly DrawnPart[]
 }
 
 function heap(): number {
@@ -34,6 +51,7 @@ function heap(): number {
 function viewed() {
   const published: string[] = []
   const publisher = new AgentStreamPublisher({
+    describeTools: claudeToolDescriber(),
     now: () => AT,
     publish: (_subject, payload) => {
       published.push(payload)
@@ -267,4 +285,164 @@ test("held rows give back their share of the budget when they are placed or repl
   expect(view.words().slice(WIDE_ROWS)).toEqual(
     Array.from({ length: FITTING_ROWS }, (_, index) => wideWords(WIDE_ROWS + index)),
   )
+})
+
+function parsed(args: unknown): unknown {
+  return JSON.parse(JSON.stringify(args))
+}
+
+function fileText(index: number, chars: number): string {
+  return `${index} `.padEnd(chars, "x\n")
+}
+
+function toolCall(index: number, name: string, args: unknown): StreamInput {
+  return {
+    content: [{ arguments: parsed(args), id: `call-${index}`, name, type: "toolCall" }],
+    role: "assistant",
+    streamId: `call-${index}`,
+    timestamp: AT + index,
+  }
+}
+
+function calls(index: number): readonly (readonly [string, unknown])[] {
+  const words = fileText(index, CALL_CHARS)
+  const path = `/src/file-${index}.ts`
+  return [
+    ["Edit", { file_path: path, new_string: words, old_string: words.toUpperCase() }],
+    [
+      "MultiEdit",
+      {
+        edits: [
+          { new_string: words, old_string: path },
+          { new_string: "b", old_string: "a" },
+        ],
+        file_path: path,
+      },
+    ],
+    ["Bash", { command: words, description: "Print the file" }],
+    ["Bash", { command: `${" ".repeat(SHOWN_ARGUMENT_CHARS + 100)}${words}` }],
+    [
+      "Agent",
+      {
+        description: `${" ".repeat(AGENT_STREAM_LIMITS.toolChars - 10)}${words}`,
+        prompt: words,
+        subagent_type: "scout",
+      },
+    ],
+    [
+      "TodoWrite",
+      {
+        todos: [
+          { activeForm: words, content: words, status: "in_progress" },
+          { activeForm: "b", content: "b", status: "pending" },
+        ],
+      },
+    ],
+    ["Grep", { path: "/src", pattern: words }],
+    ["mcp__envoy__send", { body: words, nested: { list: [1, true, null, words] }, to: "peer" }],
+    ["Bash", words],
+  ]
+}
+
+const CALL_KINDS = calls(0).length
+const DEEP_LEVELS = 200_000
+
+function deepCall(index: number): StreamInput {
+  const words = JSON.stringify(fileText(index, CALL_CHARS))
+  return {
+    content: [
+      {
+        arguments: JSON.parse(`${"[".repeat(DEEP_LEVELS)}${words}${"]".repeat(DEEP_LEVELS)}`),
+        id: `call-${index}`,
+        name: "mcp__deep__call",
+        type: "toolCall",
+      },
+    ],
+    role: "assistant",
+    streamId: `call-${index}`,
+    timestamp: AT + index,
+  }
+}
+
+function heldCall(index: number): StreamInput {
+  if (index < WRITES) {
+    return toolCall(index, "Write", {
+      content: fileText(index, WRITE_CHARS),
+      file_path: `/src/file-${index}.md`,
+    })
+  }
+  const [name, args] = calls(index)[index - WRITES] ?? ["Bash", ""]
+  return toolCall(index, name, args)
+}
+
+test("held tool calls, among them Write calls of 2 MiB, keep only what the view draws and draw as the calls placed at once", () => {
+  const rows = WRITES + CALL_KINDS
+  const held = viewed()
+  const before = heap()
+  publishAll(held.placement, heldCall, rows)
+  const waiting = heap() - before
+  expect(held.drawn()).toEqual([])
+  expect(waiting).toBeLessThan(HELD_BYTES + HEAP_MARGIN)
+  placeAll(held.placement, rows)
+  const direct = viewed()
+  placeAll(direct.placement, rows)
+  publishAll(direct.placement, heldCall, rows)
+  const whole = direct.drawn()
+  expect(new Set(whole.map((message) => message.parts[0]?.kind))).toEqual(
+    new Set(["edit", "execute", "subagent", "plan", "search", "other"]),
+  )
+  expect(whole[WRITES + 3]?.parts[0]?.view?.command?.startsWith("  ")).toBe(true)
+  expect(whole[WRITES + 4]?.parts[0]?.title).toHaveLength(AGENT_STREAM_LIMITS.toolTitleChars)
+  expect(held.drawn()).toHaveLength(rows)
+  expect(held.drawn()).toEqual(whole)
+})
+
+test("a held tool call nested deeper than the view's arguments text reaches draws as the call placed at once", () => {
+  const { direct, held, waiting } = heldAndDirect(deepCall, 1)
+  expect(waiting).toEqual([])
+  expect(held).toHaveLength(1)
+  expect(held[0]?.parts[0]?.argsText?.startsWith("[\n  [\n    [")).toBe(true)
+  expect(held).toEqual(direct)
+})
+
+function edited(index: number): StreamInput {
+  const words = fileText(index, CALL_CHARS)
+  const path = `/src/file-${index}.ts`
+  return index % 2 === 0
+    ? toolCall(index, "Write", { content: words, file_path: path })
+    : toolCall(index, "Edit", {
+        file_path: path,
+        new_string: words,
+        old_string: words.toUpperCase(),
+        replace_all: false,
+      })
+}
+
+test("held Write and Edit calls past the budget keep the heap within it, the oldest show the truncation mark, and the newest draw as the calls placed at once", () => {
+  const held = viewed()
+  const before = heap()
+  publishAll(held.placement, edited, CALL_ROWS)
+  const waiting = heap() - before
+  expect(held.drawn()).toEqual([])
+  expect(waiting).toBeLessThan(HELD_BYTES + HEAP_MARGIN)
+  placeAll(held.placement, CALL_ROWS)
+  const direct = viewed()
+  placeAll(direct.placement, CALL_ROWS)
+  publishAll(direct.placement, edited, CALL_ROWS)
+  const shown = held.drawn()
+  const whole = direct.drawn()
+  expect(shown).toHaveLength(CALL_ROWS)
+  const same = shown.map((message, index) => Bun.deepEquals(message, whole[index]))
+  const firstWhole = same.indexOf(true)
+  expect(firstWhole).toBeGreaterThan(0)
+  expect(same.slice(firstWhole)).not.toContain(false)
+  expect(CALL_ROWS - firstWhole).toBeGreaterThanOrEqual(FITTING_CALLS)
+  for (const [index, message] of shown.slice(0, firstWhole).entries()) {
+    const cut = message.parts[0]?.argsText ?? ""
+    const at = cut.indexOf(ESCAPED_MARK)
+    const title = message.parts[0]?.title ?? ""
+    expect(at > 0 || title.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX.trim())).toBe(true)
+    const full = whole[index]?.parts[0]?.argsText ?? ""
+    expect(full.startsWith(at > 0 ? cut.slice(0, at) : cut)).toBe(true)
+  }
 })

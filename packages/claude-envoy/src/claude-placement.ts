@@ -12,9 +12,11 @@ import {
   copied,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { type AgentStreamToolFrames, describeCall } from "@legion/pi-shared/agent-stream-tools"
 import type { ModEvent } from "../hooks/mod-protocol"
-import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
+import type { ClaudeRowIdentity, ClaudeStreamMessage, StreamInput } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
 import { type TimelineChain, timelineStep } from "./claude-transcript-events"
 
@@ -24,7 +26,19 @@ const HELD_BYTES = 2 * AGENT_STREAM_RING_BYTES
 
 const HELD_ROW_BYTES = 512
 
-const HELD_STRING_BYTES = 128
+const HELD_VALUE_BYTES = 128
+
+const HELD_ARGUMENT_CHARS = AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars
+
+const HELD_ARGUMENT_DEPTH = 100
+
+const HELD_CALLS: AgentStreamToolFrames = {
+  describer: claudeToolDescriber(),
+  ended: new Set(),
+  started: new Map(),
+}
+
+type Part = Exclude<ClaudeStreamMessage["content"], string>[number]
 
 export interface StepAnchor {
   readonly key: string
@@ -58,7 +72,32 @@ function cut(text: string, limit: number): string {
   return shown === text ? text : copied(shown)
 }
 
-function withWords(message: StreamInput, words: (text: string) => string): StreamInput {
+function withStrings(value: unknown, words: (text: string) => string): unknown {
+  let changed = false
+  const depths = new Map<unknown, number>()
+  const json = JSON.stringify(value, function (this: unknown, _key: string, item: unknown) {
+    if (typeof item === "string") {
+      const shown = words(item)
+      if (shown !== item) changed = true
+      return shown
+    }
+    if (typeof item !== "object" || item === null) return item
+    const depth = (depths.get(this) ?? 0) + 1
+    if (depth > HELD_ARGUMENT_DEPTH) {
+      changed = true
+      return null
+    }
+    depths.set(item, depth)
+    return item
+  })
+  return changed && json !== undefined ? JSON.parse(json) : value
+}
+
+function withWords(
+  message: StreamInput,
+  words: (text: string) => string,
+  calls: (part: Part) => unknown = (part) => withStrings(part.arguments, words),
+): StreamInput {
   if (message.role === "event") {
     const { content } = message
     if (typeof content !== "string") return message
@@ -74,12 +113,14 @@ function withWords(message: StreamInput, words: (text: string) => string): Strea
   const parts = content.map((part) => {
     const text = part.text === undefined ? undefined : words(part.text)
     const thinking = part.thinking === undefined ? undefined : words(part.thinking)
-    if (text === part.text && thinking === part.thinking) return part
+    const args = part.arguments === undefined ? undefined : calls(part)
+    if (text === part.text && thinking === part.thinking && args === part.arguments) return part
     changed = true
     return {
       ...part,
       ...(text !== undefined && { text }),
       ...(thinking !== undefined && { thinking }),
+      ...(args !== undefined && { arguments: args }),
     }
   })
   return changed ? { ...message, content: parts } : message
@@ -87,13 +128,29 @@ function withWords(message: StreamInput, words: (text: string) => string): Strea
 
 function heldWords(message: StreamInput): { readonly chars: number; readonly bytes: number } {
   let chars = 0
-  let strings = 0
-  withWords(message, (text) => {
+  let keyChars = 0
+  let values = 0
+  const word = (text: string) => {
     chars += text.length
-    strings += 1
+    values += 1
     return text
+  }
+  withWords(message, word, ({ arguments: args }) => {
+    JSON.stringify(args, function (this: unknown, key: string, item: unknown) {
+      if (!Array.isArray(this)) {
+        keyChars += key.length
+        values += 1
+      }
+      if (typeof item !== "string") {
+        values += 1
+        return item
+      }
+      word(item)
+      return ""
+    })
+    return args
   })
-  return { chars, bytes: HELD_ROW_BYTES + strings * HELD_STRING_BYTES + 2 * chars }
+  return { chars, bytes: HELD_ROW_BYTES + values * HELD_VALUE_BYTES + 2 * (chars + keyChars) }
 }
 
 function within(limit: number): (text: string) => string {
@@ -115,6 +172,26 @@ function withMessage(row: ProjectedRow, message: StreamInput): ProjectedRow {
   return [subject, message, streaming, dispatchId, anchor, waitsForLine]
 }
 
+function heldArguments(part: Part): unknown {
+  const args = part.arguments
+  const id = typeof part.id === "string" ? part.id : ""
+  const name = typeof part.name === "string" ? part.name : "tool"
+  const described = (given: unknown) =>
+    JSON.stringify(describeCall(HELD_CALLS, { arguments: given, id, name }))
+  try {
+    let whole: string | undefined
+    for (const limit of [HELD_ARGUMENT_CHARS, Number.POSITIVE_INFINITY]) {
+      const kept = withStrings(args, (text) => (text.length > limit ? text.slice(0, limit) : text))
+      if (kept === args) return args
+      whole ??= described(args)
+      if (described(kept) === whole) return kept
+    }
+  } catch {
+    return AGENT_STREAM_TRUNCATION_SUFFIX
+  }
+  return AGENT_STREAM_TRUNCATION_SUFFIX
+}
+
 function heldRow(row: ProjectedRow): HeldRow {
   const message = row[1]
   const limit =
@@ -125,7 +202,7 @@ function heldRow(row: ProjectedRow): HeldRow {
       : AGENT_STREAM_LIMITS.historyBytes
   const kept = withMessage(
     row,
-    withWords(message, (text) => cut(text, limit)),
+    withWords(message, (text) => cut(text, limit), heldArguments),
   )
   return { row: kept, bytes: heldWords(kept[1]).bytes }
 }
