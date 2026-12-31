@@ -171,10 +171,7 @@ for (const surface of SURFACES) {
       page.locator(surface.pane).getByText("The first thread's reply.").first()
     ).toBeVisible();
     const after = await boxState(page, surface);
-    test.info().annotations.push({
-      description: JSON.stringify({ after, before }),
-      type: "box across the read",
-    });
+    console.log(`MEASURE ${"box across the read"} ${JSON.stringify({ after, before })}`);
     expect(after.same, "the box is the same element").toBe(true);
     expect(after.focused).toBe(true);
     expect(after.caret).toBe("half a reply".length);
@@ -184,7 +181,7 @@ for (const surface of SURFACES) {
     expect((await getIssue(seeded.key)).priority).toBe(PRIORITY);
     await page.keyboard.press("Control+z");
     const undone = await boxState(page, surface);
-    test.info().annotations.push({ description: JSON.stringify(undone), type: "after undo" });
+    console.log(`MEASURE ${"after undo"} ${JSON.stringify(undone)}`);
     expect(undone.value, "undo takes back typed letters").not.toBe("half a reply");
   });
 
@@ -560,7 +557,7 @@ for (const surface of SURFACES) {
       await page.keyboard.press("r");
       await page.keyboard.type("half a reply", { delay: 60 });
       const before = await boxState(page, surface, true);
-      test.info().annotations.push({ description: JSON.stringify(before), type: "box while held" });
+      console.log(`MEASURE ${"box while held"} ${JSON.stringify(before)}`);
       await expect(replyBox(page, surface), "the box is there while the read is held").toHaveValue(
         "half a reply"
       );
@@ -575,6 +572,53 @@ for (const surface of SURFACES) {
       expect(after.value).toBe("half a reply");
       await expect(searchBox(page, surface)).toHaveValue("");
       await expect(page.getByRole("dialog")).toHaveCount(0);
+    });
+  }
+}
+
+for (const surface of SURFACES) {
+  for (const single of [false, true]) {
+    test(`on ${surface.name}, ${single ? "in the single layout" : "beside the list"}, the reply box drawn before the read stays the same element with its caret when the read lands${single ? " @phone" : ""}`, async ({
+      page,
+    }) => {
+      const seeded = await seed();
+      const reads = await holdThreadReads(page);
+      const listed = await openList(page, surface, seeded, single);
+      await rOnTheFirst(page, surface, listed, single);
+      await page.keyboard.type("half a reply", { delay: 60 });
+      await page.keyboard.press("ArrowLeft");
+      const box = listed.pane.locator(REPLY_BOX);
+      const state = () =>
+        box.evaluate((element) => {
+          const seen = window as unknown as { notedBox?: Element };
+          seen.notedBox ??= element;
+          const field = element as HTMLTextAreaElement;
+          return {
+            caret: field.selectionStart,
+            focused: document.activeElement === field,
+            same: seen.notedBox === field,
+            top: Math.round(field.getBoundingClientRect().top),
+            value: field.value,
+          };
+        });
+      const before = await state();
+      reads.release();
+      await expect(
+        shows(
+          listed,
+          listed.before.words === FIRST ? "The first thread's reply." : "The second thread's reply."
+        )
+      ).toBeVisible();
+      const after = await state();
+      console.log(
+        `MEASURE layout ${single ? "single" : "beside"} ${JSON.stringify({ after, before })}`
+      );
+      expect(after.same, "the box is the same element").toBe(true);
+      expect(after.focused).toBe(true);
+      expect(after.caret, "the caret stays where the reader put it").toBe(
+        "half a reply".length - 1
+      );
+      expect(after.value).toBe("half a reply");
     });
   }
 }
