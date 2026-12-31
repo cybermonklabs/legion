@@ -728,6 +728,12 @@ func TestReadParentCandidatesReportsSkippedEntries(t *testing.T) {
 			if !slices.Equal(got, tc.want) || errors.Is(err, ErrObjectIntegrity) != tc.integrity || (!tc.integrity && err != nil) {
 				t.Fatalf("ReadParentCandidates = %v, %v; want %v and an integrity error %t", got, err, tc.want, tc.integrity)
 			}
+			if tc.integrity {
+				typed := "index-partial: gs://" + objectTestBucket + "/" + objectTestIndexName()
+				if first, _, _ := strings.Cut(err.Error(), "\n"); !errors.Is(err, ErrIndexPartial) || first != typed {
+					t.Errorf("ReadParentCandidates error = %v, want one that matches ErrIndexPartial with the first line %q", err, typed)
+				}
+			}
 		})
 	}
 }
