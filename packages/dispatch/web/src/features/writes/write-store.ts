@@ -817,8 +817,7 @@ export class Writes {
     }
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
-    this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
-    this.#kept.forgetWritesOf((of) => of !== login);
+    this.#takeWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -942,6 +941,7 @@ export class Writes {
     if (
       attempt === undefined ||
       !this.#kept.holds(kept.key) ||
+      (this.#login !== undefined && this.#login !== kept.login) ||
       (kept.presentation === "quiet" && !onItsOwn)
     ) {
       this.#kept.forget(kept.key);
@@ -1347,8 +1347,14 @@ export class Writes {
   }
 
   #dropWritesOf(login: string | undefined): void {
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
-    this.#kept.forgetWritesOf((of) => of === login);
+    for (const target of this.#takeWritesOf((of) => of === login)) this.#advance(target);
+  }
+
+  #takeWritesOf(gone: (login: string | undefined) => boolean): Set<string | undefined> {
+    const entries = [...this.#entries.values()].filter((entry) => gone(entry.write.login));
+    const targets = this.#take(entries);
+    this.#kept.forgetWritesOf(gone);
+    return targets;
   }
 
   #drop(entries: readonly Entry[], ended?: Error): void {

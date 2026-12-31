@@ -259,7 +259,9 @@ export class WriteStorage {
     if (storage === undefined) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
       const entry = readEntry(storage, name);
-      if (keptEntryShape(entry) && gone(entry.login)) this.forget(entry.key);
+      if (keptEntryShape(entry) && gone(entry.login)) {
+        this.forget(name.slice(ENTRY_PREFIX.length));
+      }
     }
   }
 
