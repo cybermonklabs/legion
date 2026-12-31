@@ -322,6 +322,11 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
 	}
+	// A converted merger launches only while its producer's pass stands and no task whose result
+	// binds its pull request was taken again: two writers must not work on one branch.
+	if w.ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+		return false
+	}
 	if !w.Open && !retainedOutside {
 		return false
 	}

@@ -288,7 +288,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 // HeadCommit and ends with checkout_mismatch or at a handoff, and the head moves to
 // LifecycleNextHead. After the checkout mismatch, launch 2 at the present head takes a new place
 // there, for the merger as for the checker: the converted merger's rule
-// (ConvertedMergerMayLaunch) is only for a merger that the import converted. That holds also
+// (ConvertedMergerHeadApproved) is only for a merger that the import converted. That holds also
 // for a merger that the plan itself names converted-merge, or converted- and a UUID as the import
 // names a converted task: Dispatch knows a converted merger by the stored import, not by its id.
 // After a handoff, launch 2 keeps launch 1's place, so launch 2 at the moved head is refused.

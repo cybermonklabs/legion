@@ -318,35 +318,30 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
-// ConvertedMergerMayLaunch reports whether a converted merger whose latest launch is latest may
-// confirm a launch at place. The producer whose result binds the pull request (MergeProducer)
-// must have a pass that stands, as MergeEvidence asks: a stale pass offers the producer's task
-// again, and two writers must not work on one branch. For the same reason no task whose earlier
-// result bound the pull request may have a newer attempt with no standing pass in its place: the
-// producer's task was taken again, or its fix started. A launch at a head other than latest's must
-// also find that producer's report at the pull request's present head: the head is the reported
-// commit, or a merge of main that carries the report.
-func (w *TaskWorkflow) ConvertedMergerMayLaunch(latest *AttemptLaunch, place *report.Placement) bool {
+func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
+	repo, number := a.Definition.Repository, a.Definition.PullRequest
+	producer := w.MergeProducer(repo, number)
+	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
+}
+
+// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
+// the report of the producer whose result binds that pull request (MergeProducer): the head is the
+// reported commit, or a merge of main that carries the report. A converted merger launches at a
+// head other than its latest launch's only when this holds. With no producer, or with more than
+// one, no moved head is approved; the merger's first launch, and a launch at the head that its
+// latest launch had, need no approval.
+func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	if producer != nil && !producer.PassStands || w.producerTakenAgain(place) {
-		return false
-	}
-	if latest == nil || latest.Placement != nil && latest.Placement.Revision == place.Revision {
-		return true
-	}
 	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
 }
 
-func (w *TaskWorkflow) producerTakenAgain(place *report.Placement) bool {
+func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		pull, slot, selected := ResultPullRequest(a), w.Slot(a.TaskKey), w.Plan.TaskByKey(a.TaskKey)
-		if pull == nil || pull.Number != place.PullRequest || !strings.EqualFold(pull.Repository, place.Repository) ||
-			slot == nil || slot.Serves != nil || selected == nil ||
-			!PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+		if !w.resultBindsPull(a, repo, number) {
 			continue
 		}
-		if result := w.TaskResultAttempt(slot); result != nil && result.ID != a.ID && !result.PassStands {
+		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result != nil && result.ID != a.ID && !result.PassStands {
 			return true
 		}
 	}
