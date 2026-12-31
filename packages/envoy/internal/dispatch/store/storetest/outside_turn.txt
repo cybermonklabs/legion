@@ -1,4 +1,3 @@
-cmd/dispatch-seed.(*seedRun).ensureMeaningVectorPartitions
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
@@ -63,7 +62,6 @@ internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).storeProjectController
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait
 internal/dispatch/api/legion.(*Server).writeWorkflowWait
-internal/dispatch/api/search.runMeaningVectorIndexPass
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
