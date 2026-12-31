@@ -47,6 +47,7 @@ import {
   selectEditorQuote,
 } from "./editor";
 import { listTrigger } from "./filters";
+import { serveNextBuild } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
@@ -297,17 +298,13 @@ async function admitReadOnly(page: Page, transport: DocumentTransport): Promise<
 }
 
 async function fallBehind(page: Page, transport: DocumentTransport): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({
-      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-    })
-  );
+  await serveNextBuild(page);
   await admitReadOnly(page, transport);
 }
 
 async function reloadByTheLine(page: Page): Promise<void> {
   await sql(`delete from server_processes where instance = '${olderProcess}'`);
-  await page.unroute("**/api/v1/dashboard/builds");
+  await page.unroute("**/api/v2/dashboard-builds");
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();
   await loaded;

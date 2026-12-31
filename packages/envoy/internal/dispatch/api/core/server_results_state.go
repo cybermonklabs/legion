@@ -44,10 +44,6 @@ type resultsReadLimit struct {
 	waiting atomic.Pointer[func(context.Context)]
 }
 
-func (s *Server) TakeResultsRead(ctx context.Context) (func(), error) {
-	return s.resultsReads.take(ctx)
-}
-
 func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
 	l.once.Do(func() {
 		l.slots = make(chan struct{}, resultsComputationConcurrency)
