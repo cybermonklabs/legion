@@ -164,7 +164,8 @@ export function isNumberAhead(facts: Facts): boolean {
   );
 }
 
-/** @internal The same read once more, where nothing has come since the last one but its page, and that page said all it had. */
+/** @internal The same read once more, where nothing has come since the last one but its page, and that page said all it had. A copy
+ * of another mailbox than the present one asks for a read of its own, whatever its number. */
 export function isReadAgain(
   facts: Facts,
   { reach }: Pick<SessionMailRequest, "reach">,
@@ -173,9 +174,13 @@ export function isReadAgain(
   const { causes, open, page, progress, sent } = facts;
   const last = sent.get("mail");
   const reading = readingOf(facts);
+  const isAskedFromAway = [...facts.dropped.values()].some(
+    ({ at, isAway }) => isAway && page !== undefined && at >= page.call
+  );
   return (
     page !== undefined &&
     reading !== undefined &&
+    !isAskedFromAway &&
     !page.page.more &&
     page.page.retry_after_ms === undefined &&
     reach === undefined &&
