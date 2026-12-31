@@ -404,7 +404,7 @@ func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBu
 	typed("after the migrations")
 
 	b.startCurrent(t, nil)
-	time.Sleep(admissionRecheck())
+	awaitAdmissionRecheck(t, old[:]...)
 	typed("beside a server of this build")
 }
 

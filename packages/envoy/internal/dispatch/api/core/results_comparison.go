@@ -29,8 +29,9 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch through. The
-// server holds the pool and the broker for the process; its Branches cache holds neither.
+// branchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process; its Branches cache holds
+// neither.
 func (s *Server) BranchWrite() *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil
@@ -225,7 +226,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -236,7 +237,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return err
+		return comparison{}, err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -246,7 +247,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return nil
+	return compared, nil
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -707,8 +708,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	}
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
-		read.pulls, read.err = c.server.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, read.repo, read.sha, c.server.ResultsNow())
+		read.pulls, read.err = c.readCommitPulls(fetchCtx, read.repo, read.sha, c.server.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -1020,10 +1020,17 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 
 func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
-		return c.server.Deps.Attributor.ReadCommitPulls(
-			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
+		return c.readCommitPulls(ctx, repo, sha, now)
 	}
 	return read.pulls, read.err
+}
+
+func (c *ComparisonReader) readCommitPulls(ctx context.Context, repo, sha string, now time.Time) (delivery.CommitPulls, error) {
+	read := c.server.Deps.Attributor.ReadCommitPullsForWrite
+	if c.readOnly {
+		read = c.server.Deps.Attributor.ReadCommitPulls
+	}
+	return read(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
 }
 
 func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
