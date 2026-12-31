@@ -318,6 +318,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	if docs.IsTransactionSchemaChanged(err) {
+		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrSchemaChangedDuringWrite.Error())
+		return
+	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguousID) {
 		writeAmbiguousID(w, r, ambiguousID)

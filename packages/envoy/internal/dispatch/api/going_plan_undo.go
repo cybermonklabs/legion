@@ -368,6 +368,8 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 			code := core.GoingAnswerCode(answer)
 			switch {
+			case code == apicode.DocServiceUnavailable.Name():
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
 			case code == apicode.WriteConflict.Name():
 				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
@@ -471,8 +473,14 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 				return goingplan.Call{}, nil, core.ErrGoingMutation
 			}
 			m.Reject = effect
-			m.KeptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
-			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
+			m.MarkRejection = func(kept bool) {
+				field := undoneGoingField("suggestion")
+				if kept {
+					field = keptGoingField("suggestion", nil)
+				}
+				line.Fields = []goingplan.UndoField{field}
+			}
+			m.MarkRejection(false)
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}

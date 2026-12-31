@@ -243,14 +243,16 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.AskID, "error", err)
 		return sideAnswer{}
 	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := core.ValidateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.AskID, "error", err)
-		return sideAnswer{}
-	}
-	input.RecordWith = run.Rewriting.QueueQuestion
-	message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
+	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
+		target, delivery := "session:"+subject.Writer, "btw"
+		input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
+		if _, err := core.ValidateCreateMessage(&input); err != nil {
+			return model.Message{}, err
+		}
+		input.RecordWith = run.Rewriting.QueueQuestion
+		message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
+		return message, err
+	})
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.AskID, "error", err)
 		return sideAnswer{}
