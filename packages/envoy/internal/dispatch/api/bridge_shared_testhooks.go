@@ -333,7 +333,7 @@ var ServerEventFeedHeadForTest = func(apiMoveServer *server, arg0 apiMoveContext
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 

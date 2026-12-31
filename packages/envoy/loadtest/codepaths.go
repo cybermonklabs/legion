@@ -76,7 +76,7 @@ var entryRules = []entryRule{
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
 	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).",
-		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},

@@ -160,3 +160,5 @@ var TaskGateResultOfForTest = taskGateResultOf
 var ValidDeployFingerprintForTest = validDeployFingerprint
 
 var ValidDeployGenerationForTest = validDeployGeneration
+
+var WithoutNewestFailuresForTest = withoutNewestFailures
