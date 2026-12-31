@@ -172,6 +172,9 @@ func (s *Service) SetAskBlockText(
 		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
 			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
 		}
+		if err := s.refuseFailedRoom(artifactID, write.state); err != nil {
+			return AskBlockText{}, err
+		}
 	}
 	return *stored, nil
 }
