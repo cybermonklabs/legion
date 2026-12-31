@@ -174,12 +174,23 @@ var taskIDShape = regexp.MustCompile(`^agent-task-[a-f0-9]{64}$`)
 // requireTaskReceipt reads the sender's receipt: delivery task, the recipient, and the task's id.
 func requireTaskReceipt(t *testing.T, what string, answer *httptest.ResponseRecorder, recipient string) string {
 	t.Helper()
+	return requireTaskDelivery(t, what, answer, recipient, "task")
+}
+
+// requireMessageReceipt reads the sender's receipt for a task the recipient got as a stored message.
+func requireMessageReceipt(t *testing.T, what string, answer *httptest.ResponseRecorder, recipient string) string {
+	t.Helper()
+	return requireTaskDelivery(t, what, answer, recipient, "message")
+}
+
+func requireTaskDelivery(t *testing.T, what string, answer *httptest.ResponseRecorder, recipient, delivery string) string {
+	t.Helper()
 	var receipt map[string]string
 	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &receipt) != nil {
-		t.Fatalf("%s: HTTP %d %s, want 200 and a task receipt", what, answer.Code, answer.Body)
+		t.Fatalf("%s: HTTP %d %s, want 200 and a receipt with delivery %s", what, answer.Code, answer.Body, delivery)
 	}
-	if len(receipt) != 3 || receipt["delivery"] != "task" || receipt["recipient"] != recipient || !taskIDShape.MatchString(receipt["task_id"]) {
-		t.Fatalf("%s: the receipt is %s, want delivery task, recipient %s and a task id", what, answer.Body, recipient)
+	if len(receipt) != 3 || receipt["delivery"] != delivery || receipt["recipient"] != recipient || !taskIDShape.MatchString(receipt["task_id"]) {
+		t.Fatalf("%s: the receipt is %s, want delivery %s, recipient %s and a task id", what, answer.Body, delivery, recipient)
 	}
 	return receipt["task_id"]
 }
@@ -223,7 +234,7 @@ func TestExactSessionTaskReachesARecipientWithoutNativeTasksAsAMessage(t *testin
 	sender := taskSender("BETA")
 	const message = "Read the proposal and answer by message."
 	body := taskBody(sender, recipient.caller.Session, "plain-recipient", message)
-	task := requireTaskReceipt(t, "the sender's answer", rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
+	task := requireMessageReceipt(t, "the sender's answer", rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
 	subject := contracts.LegacyAgentSubject(recipient.caller.Session)
 	stored, err := rig.deps.client.JS().GetLastMsg(bus.Stream, subject)
 	if err != nil {
@@ -242,7 +253,7 @@ func TestExactSessionTaskReachesARecipientWithoutNativeTasksAsAMessage(t *testin
 		{"the sender's repeat of the call", listenerwire.TaskSendPath},
 		{"the sender's check of the call", listenerwire.TaskSendPath + "?check=1"},
 	} {
-		if got := requireTaskReceipt(t, repeat.what, rig.call(t, sender, repeat.path, body), recipient.caller.Session); got != task {
+		if got := requireMessageReceipt(t, repeat.what, rig.call(t, sender, repeat.path, body), recipient.caller.Session); got != task {
 			t.Fatalf("%s names task %s, want %s", repeat.what, got, task)
 		}
 	}

@@ -582,7 +582,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
         expect(sender.requests.slice(beforeRequests).filter((request) => request.path.startsWith("/v1/messages/"))
           .map((request) => request.path)).toEqual([TASK_SEND_PATH]);
         expect(tool?.is_error, "the task reached the old recipient as a message").toBe(false);
-        expect(tool?.text).toContain(`reached ${recipient.sid}`);
+        expect(tool?.text).toContain(`was stored as an ordinary message for ${recipient.sid}`);
         result.reply([text("The task reached the old recipient.")]);
         await sender.settled();
         return tool?.text;
@@ -617,7 +617,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     const plain = await post(TASK_SEND_PATH, sender.sid, plainTask);
     expect(plain.status, "a recipient without native tasks gets the task as a message").toBe(200);
     const plainReceipt = TaskReceiptSchema.parse(await plain.json());
-    expect(plainReceipt.recipient).toBe(recipient.sid);
+    expect(plainReceipt).toMatchObject({ recipient: recipient.sid, delivery: "message" });
     const copy = await storedNotification({ last_by_subj: notificationSubject });
     expect(atob(copy.data)).toContain(unsupported);
     expect(copy.seq).toBeGreaterThan(beforeUnsupported);
@@ -625,7 +625,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       ordinaryBodies.some((body) => body.includes(unsupported)));
     const repeated = await post(TASK_SEND_PATH, sender.sid, plainTask);
     expect(repeated.status).toBe(200);
-    expect(TaskReceiptSchema.parse(await repeated.json()).task_id).toBe(plainReceipt.task_id);
+    expect(TaskReceiptSchema.parse(await repeated.json())).toEqual(plainReceipt);
     expect((await storedNotification({ last_by_subj: notificationSubject })).seq, "the repeat stores no second copy").toBe(copy.seq);
     const afterTurnover = nativeUsers(await recipient.journal());
     expect(afterTurnover.filter((entry) => entry.tag === confirmed.task_id)).toHaveLength(1);

@@ -9932,7 +9932,9 @@ function installEnvoyToolExecute(
           callID: retryCallID ?? callID,
           ...(retryCallID === undefined ? {} : { checkOnly: true }),
         });
-        return toolSuccess(`task ${receipt.task_id} reached ${receipt.recipient}`, receipt);
+        return toolSuccess(receipt.delivery === TASK_MODE
+          ? `task ${receipt.task_id} reached ${receipt.recipient}`
+          : `task ${receipt.task_id} was stored as an ordinary message for ${receipt.recipient}`, receipt);
       }
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();

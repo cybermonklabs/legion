@@ -1183,7 +1183,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         actingSession: input.session_id, taskReceiveKey: input.receive_key, retry: false, fenced,
       });
       const receipt = TaskReceiptSchema.parse(answerJson(answer, "POST", TASK_RECEIPT_PATH, "native task receipt"));
-      if (receipt.recipient !== input.session_id || receipt.task_id !== input.task_id) {
+      if (receipt.delivery !== TASK_MODE || receipt.recipient !== input.session_id || receipt.task_id !== input.task_id) {
         throw new Error("the native task receipt does not match the claim");
       }
       return receipt;

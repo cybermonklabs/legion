@@ -167,6 +167,10 @@ const (
 	TaskAccepted         = "agent-task-accepted"
 	TaskRefused          = "agent-task-refused"
 	TaskUnknown          = "agent-task-unknown"
+	// TaskSentAsMessage is the answer to a task call that the send route stored as an ordinary
+	// message; its receipt names delivery TaskMessageDelivery.
+	TaskSentAsMessage   = "agent-task-sent-as-message"
+	TaskMessageDelivery = "message"
 )
 
 // TaskSendRequest carries an agent's exact session task and the tool call's stable identity.
@@ -204,7 +208,9 @@ type TaskFrame struct {
 	OfferID  string `json:"offer_id"`
 }
 
-// TaskReceipt attests to a tagged user input and the answering turn in the exact recipient.
+// TaskReceipt with delivery TaskMode attests to a tagged user input and the answering turn in the
+// exact recipient; with delivery TaskMessageDelivery, that the send route stored the task as an
+// ordinary message for the recipient.
 type TaskReceipt struct {
 	TaskID    string `json:"task_id"`
 	Recipient string `json:"recipient"`

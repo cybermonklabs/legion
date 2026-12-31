@@ -2,6 +2,9 @@ import { z } from "zod";
 import { lazySchema } from "./lazy-schema";
 
 export const TASK_MODE = "task";
+// A task receipt names this delivery when the listener stored the task as an ordinary message,
+// because the recipient could not take it as a native task.
+export const TASK_MESSAGE_DELIVERY = "message";
 export const TASK_SEND_PATH = "/v1/messages/task";
 export const TASK_CLAIM_PATH = "/v1/messages/task/claim";
 export const TASK_RECEIPT_PATH = "/v1/messages/task/receipt";
@@ -50,7 +53,7 @@ export const TaskFrameSchema = /* @__PURE__ */ lazySchema("TaskFrameSchema", () 
 
 export const TaskReceiptSchema = /* @__PURE__ */ lazySchema("TaskReceiptSchema", () =>
   z.strictObject({
-    delivery: z.literal(TASK_MODE),
+    delivery: z.enum([TASK_MODE, TASK_MESSAGE_DELIVERY]),
     task_id: z.string().regex(taskID),
     recipient: z.string().min(1),
   })
