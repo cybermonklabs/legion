@@ -119,6 +119,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 		f.plantPosts(t, sight, agent, nil, &file, plantedWord+" file")
 	}
 	f.plantOnIssue(t, sight, publicAgent, sight.Seen.Issue, openWord+" issue")
+	f.plantOnIssue(t, sight, privateAgent, sight.Seen.Issue, plantedWord+" public issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
 }
@@ -220,8 +221,10 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 	}
 	private := append(posts(plantedWord+" issue", plantedWord+" document", plantedWord+" file"),
 		plantedWord+" issue message", plantedWord+" issue title", plantedWord+"-notes.md")
-	privateMessages := append(messages(plantedWord), plantedWord+" own message", plantedWord+" own reply")
-	privateAnswers := append(slices.Clone(private), plantedWord+" message", plantedWord+" own message", `"total":12`)
+	privateMessages := append(messages(plantedWord), plantedWord+" own message", plantedWord+" own reply",
+		plantedWord+" public issue message", plantedWord+" public issue reply")
+	privateAnswers := append(slices.Concat(private, posts(plantedWord+" public issue")),
+		plantedWord+" message", plantedWord+" own message", plantedWord+" public issue message", `"total":16`)
 	publicAnswers := append(posts(openWord+" issue", openWord+" file"), openWord+" message", openWord+" issue message")
 	const (
 		privateSlug = "/artifacts/" + plantedWord + "-txt"
@@ -233,7 +236,7 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		outsiderHolds     string
 	}{
 		{"/api/v1/agents/%s/messages", privateAgent, unknownAgent, privateMessages, nil, ""},
-		{"/api/v2/agents/%s/messages", privateAgent, unknownAgent, append(slices.Clone(privateMessages), `"total":3`), nil, `"total":0`},
+		{"/api/v2/agents/%s/messages", privateAgent, unknownAgent, append(slices.Clone(privateMessages), `"total":4`), nil, `"total":0`},
 		{"/api/v1/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply"}, messages(openWord), ""},
 		{"/api/v2/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply", `"total":3`}, messages(openWord), `"total":2`},
 		{"/api/v1/agents/%s/answers", privateAgent, unknownAgent, privateAnswers, nil, `"total":0`},
@@ -286,6 +289,9 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 	own.Person, own.Session, own.Projects = apitest.SightControl, privateAgent, []string{apitest.SightHidden}
 	f.Rig.Broker.Says(membersAgentsToken, narrowed)
 	f.Rig.Broker.Says(privateAgentsToken, own)
+	const privateAgentsPublicToken = "the-private-agents-token-for-the-public-project"
+	own.Projects = []string{apitest.SightSeen}
+	f.Rig.Broker.Says(privateAgentsPublicToken, own)
 	presenting := func(t *testing.T, token, path string) *httptest.ResponseRecorder {
 		t.Helper()
 		return f.Rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
@@ -329,6 +335,14 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 			"/api/v1/agents/" + privateAgent + privateSlug:                               {plantedWord + ".txt"},
 		} {
 			requireHolds(t, "the agent on "+path, presenting(t, privateAgentsToken, path), words)
+		}
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			path := version + "/agents/" + privateAgent + "/answers"
+			answer := presenting(t, privateAgentsPublicToken, path)
+			requireHolds(t, "the agent with a token for the public project on "+path, answer, []string{plantedWord + " message", plantedWord + " file comment"})
+			if strings.Contains(answer.Body.String(), plantedWord+" issue comment") {
+				t.Errorf("%s answers a token for the public project with a comment on the private issue: %s", path, answer.Body)
+			}
 		}
 	})
 
