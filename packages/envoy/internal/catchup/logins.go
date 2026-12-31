@@ -48,6 +48,7 @@ type logins struct {
 	lostBeside chan struct{}
 	turnsAt    time.Time
 	joined     bool
+	joinedOn   uint64
 	watching   sync.WaitGroup
 	ending     sync.WaitGroup
 	underWay   sync.WaitGroup
@@ -238,7 +239,8 @@ func (s *Service) goOnWith(ctx context.Context, p *logins) error {
 		return nil
 	})
 	if err != nil {
-		if p.joined && !refusesSubscription(p.answer.LastError()) {
+		refused := refusesSubscription(p.answer.LastError()) && p.answer.Stats().Reconnects == p.joinedOn
+		if p.joined && !refused {
 			s.loseBeside(p)
 		}
 		p.close()
