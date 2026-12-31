@@ -224,7 +224,7 @@ func clockOf(when time.Time) string { return when.UTC().Format("15:04:05.000") }
 
 func TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn(t *testing.T) {
 	t.Parallel()
-	requireCutOnceItGoesOn(t, newCutStand(t), 30*time.Second, false)
+	requireCutOnceItGoesOn(t, newCutStand(t), 2*cutBound, false)
 }
 
 func TestFrozenMoveDoesNotWaitForItsCut(t *testing.T) {
