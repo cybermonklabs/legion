@@ -78,10 +78,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It always sets OpenSSL's configuration and modules to the pinned ones and clears `LD_PRELOAD`.
   Each transfer trusts the pinned bundle (`SSL_CERT_FILE`) and the bundle's directory (`SSL_CERT_DIR`), which holds no hashed certificate, so libcurl's built-in file and directory, the machine's `/etc/ssl/cert.pem` and `/etc/ssl/certs`, add none to a server's verification; an HTTPS proxy's certificate file stays libcurl's built-in one.
   A caller's `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces the matching default, and a caller's `CURL_CA_BUNDLE` replaces `SSL_CERT_FILE`.
-  curl reads neither variable for a transfer that names `--cacert` or `--capath`, so the wrapper passes the two as `--cacert` and `--capath` before the caller's arguments (after a leading `-q` or `--disable`, which curl reads only there) and again after each `--next` or `-:`.
-  A caller's own `--cacert` or `--capath` comes later and replaces the one the wrapper passed for that transfer.
-  `//bazel/tools/curlwrapper:curlwrapper_test` checks these rules on any machine, among them that each transfer reports the pinned directory as its `CApath` under `--cacert`, `-q`, `--next` and `-:`.
-  Where the machine gives a test a user and mount namespace, it also puts an issuer in `/etc/ssl/certs` there and checks that curl refuses it in each of those cases.
+  curl reads neither variable for a transfer that names `--cacert` or `--capath`, so the wrapper passes the two as `--cacert` and `--capath` where each of curl's operations starts: before the caller's arguments (after a leading `-q` or `--disable`, which curl reads only there; a `-q` grouped with other short options, as in `-qH`, is split from them) and after each `--next` or `-:`, alone or in a group of short options (`-s:`).
+  It reads the arguments as curl does: an option's value is no separator (`--data --next`), a short option that takes a value ends its group, and every argument after `--` is a URL.
+  The options that take a value are those that curl 8.14.1's `--help all` shows with one, and `--krb4`, which it leaves out.
+  A caller's own `--cacert` or `--capath` comes later in its operation and replaces the one the wrapper passed.
+  The wrapper reads no config file: an operation that a `-K` or `--config` file or a `.curlrc` starts with `next` trusts `SSL_CERT_FILE` and `SSL_CERT_DIR` where it names neither `cacert` nor `capath`, and libcurl's built-in file or directory beside the one it names; a `.curlrc`'s `cacert` or `capath` gives way to the wrapper's options in the first operation.
+  `//bazel/tools/curlwrapper:curlwrapper_test` checks these rules on any machine: it runs the wrapper with a loader that prints the arguments that curl would get, compares the wrapper's options that take a value with the pinned curl's `--help all`, and checks that each transfer of the forms above reports the pinned file and then the pinned directory and fails verification.
+  Where the machine gives a test a user and mount namespace, it also puts an issuer in `/etc/ssl/certs` there, and then in `/etc/ssl/cert.pem`, and checks that curl refuses it in each of those cases.
   `//packages/envoy/infra/gcp:gcp_test` names it, with `jq`, because its tests run the cloud-init and certificate scripts that call both.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.

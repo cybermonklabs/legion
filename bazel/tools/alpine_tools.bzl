@@ -17,9 +17,18 @@ libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add
 verification; an HTTPS proxy's file stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR
 replaces the matching default, and a caller's CURL_CA_BUNDLE replaces
 SSL_CERT_FILE. curl reads neither variable for a transfer that names --cacert or --capath, so the
-wrapper passes the two as --cacert and --capath before the caller's arguments (after a leading -q
-or --disable, which curl reads only there) and again after each --next or -:. A caller's own
---cacert or --capath comes later and replaces the one the wrapper passed for that transfer.
+wrapper passes the two as --cacert and --capath where each of curl's operations starts: before the
+caller's arguments (after a leading -q or --disable, which curl reads only there; a -q grouped with
+other short options is split from them) and after each --next or -:, alone or in a group of short
+options (-s:). It reads the arguments as curl does: an option's value is no separator, a short
+option that takes a value ends its group, and every argument after -- is a URL. _CURL_VALUE_OPTIONS
+and _CURL_VALUE_LETTERS name curl 8.14.1's options that take a value: those its --help all shows
+with one, and --krb4, which it leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them
+with the pinned curl. A caller's own --cacert or --capath comes later in its operation and replaces
+the one the wrapper passed. The wrapper reads no config file: an operation that a -K or --config
+file or a .curlrc starts with next trusts SSL_CERT_FILE and SSL_CERT_DIR where it names neither
+cacert nor capath, and libcurl's built-in file or directory beside the one it names; a .curlrc's
+cacert or capath gives way to the wrapper's options in the first operation.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -34,6 +43,156 @@ _PROGRAMS = {
     "bin/git": "git/usr/bin/git",
     "curl/curl": "curl/usr/bin/curl",
 }
+
+_CURL_VALUE_OPTIONS = [
+    "abstract-unix-socket",
+    "alt-svc",
+    "aws-sigv4",
+    "cacert",
+    "capath",
+    "cert",
+    "cert-type",
+    "ciphers",
+    "config",
+    "connect-timeout",
+    "connect-to",
+    "continue-at",
+    "cookie",
+    "cookie-jar",
+    "create-file-mode",
+    "crlfile",
+    "curves",
+    "data",
+    "data-ascii",
+    "data-binary",
+    "data-raw",
+    "data-urlencode",
+    "delegation",
+    "dns-interface",
+    "dns-ipv4-addr",
+    "dns-ipv6-addr",
+    "dns-servers",
+    "doh-url",
+    "dump-header",
+    "ech",
+    "egd-file",
+    "engine",
+    "etag-compare",
+    "etag-save",
+    "expect100-timeout",
+    "form",
+    "form-string",
+    "ftp-account",
+    "ftp-alternative-to-user",
+    "ftp-method",
+    "ftp-port",
+    "ftp-ssl-ccc-mode",
+    "happy-eyeballs-timeout-ms",
+    "haproxy-clientip",
+    "header",
+    "help",
+    "hostpubmd5",
+    "hostpubsha256",
+    "hsts",
+    "interface",
+    "ip-tos",
+    "ipfs-gateway",
+    "json",
+    "keepalive-cnt",
+    "keepalive-time",
+    "key",
+    "key-type",
+    "krb",
+    "krb4",
+    "libcurl",
+    "limit-rate",
+    "local-port",
+    "login-options",
+    "mail-auth",
+    "mail-from",
+    "mail-rcpt",
+    "max-filesize",
+    "max-redirs",
+    "max-time",
+    "netrc-file",
+    "noproxy",
+    "oauth2-bearer",
+    "output",
+    "output-dir",
+    "parallel-max",
+    "pass",
+    "pinnedpubkey",
+    "preproxy",
+    "proto",
+    "proto-default",
+    "proto-redir",
+    "proxy",
+    "proxy-cacert",
+    "proxy-capath",
+    "proxy-cert",
+    "proxy-cert-type",
+    "proxy-ciphers",
+    "proxy-crlfile",
+    "proxy-header",
+    "proxy-key",
+    "proxy-key-type",
+    "proxy-pass",
+    "proxy-pinnedpubkey",
+    "proxy-service-name",
+    "proxy-tls13-ciphers",
+    "proxy-tlsauthtype",
+    "proxy-tlspassword",
+    "proxy-tlsuser",
+    "proxy-user",
+    "proxy1.0",
+    "pubkey",
+    "quote",
+    "random-file",
+    "range",
+    "rate",
+    "referer",
+    "request",
+    "request-target",
+    "resolve",
+    "retry",
+    "retry-delay",
+    "retry-max-time",
+    "sasl-authzid",
+    "service-name",
+    "sigalgs",
+    "socks4",
+    "socks4a",
+    "socks5",
+    "socks5-gssapi-service",
+    "socks5-hostname",
+    "speed-limit",
+    "speed-time",
+    "ssl-sessions",
+    "stderr",
+    "telnet-option",
+    "tftp-blksize",
+    "time-cond",
+    "tls-max",
+    "tls13-ciphers",
+    "tlsauthtype",
+    "tlspassword",
+    "tlsuser",
+    "trace",
+    "trace-ascii",
+    "trace-config",
+    "unix-socket",
+    "upload-file",
+    "upload-flags",
+    "url",
+    "url-query",
+    "user",
+    "user-agent",
+    "variable",
+    "vlan-priority",
+    "write-out",
+]
+
+_CURL_VALUE_LETTERS = "ACDEFHKPQTUXYbcdehmortuwxyz"
 
 _WRAPPER = """#!/bin/sh
 # {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
@@ -83,11 +242,39 @@ case "${{0##*/}}" in
         : "${{SSL_CERT_FILE:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}" "${{SSL_CERT_DIR:=$p/ca-certificates-bundle/etc/ssl/certs}}"
         export SSL_CERT_FILE SSL_CERT_DIR
         first=
-        case "${{1-}}" in -q*|--disable) first=$1; shift ;; esac
+        case "${{1-}}" in
+            --disable|-q|-q-*) first=$1; shift ;;
+            -q*) first=-q; a=-${{1#-q}}; shift; set -- "$a" "$@" ;;
+        esac
+        value= end=
         for a do
             shift
             set -- "$@" "$a"
-            case $a in --next|-:) set -- "$@" --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" ;; esac
+            if [ -n "$end$value" ]; then
+                value=
+                continue
+            fi
+            boundary=
+            case $a in
+                --) end=1 ;;
+                --next) boundary=1 ;;
+                --*)
+                    n=${{a#--}}
+                    case ${{n#expand-}} in {curl_values}) value=1 ;; esac
+                    ;;
+                -?*)
+                    n=${{a#-}}
+                    while [ -n "$n" ]; do
+                        c=${{n%"${{n#?}}"}}
+                        n=${{n#?}}
+                        case $c in
+                            :) boundary=1; break ;;
+                            [{curl_value_letters}]) [ -n "$n" ] || value=1; break ;;
+                        esac
+                    done
+                    ;;
+            esac
+            [ -z "$boundary" ] || set -- "$@" --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR"
         done
         set -- ${{first:+"$first"}} --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" "$@"
         ;;
@@ -109,6 +296,8 @@ filegroup(
 def _wrapper(rctx, release, library_path, program):
     return _WRAPPER.format(
         arch = rctx.attr.arch,
+        curl_value_letters = _CURL_VALUE_LETTERS,
+        curl_values = "|".join(_CURL_VALUE_OPTIONS),
         library_path = library_path,
         program = program,
         release = release,
