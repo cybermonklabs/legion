@@ -500,7 +500,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			switch {
 			case later[read.version]:
 				atCut.want = http.StatusNotFound
-			case strings.HasSuffix(read.target, deltaListText):
+			case strings.HasSuffix(read.target, deltaListText), strings.HasPrefix(read.target, "/api/v2/asks?source="):
 				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)

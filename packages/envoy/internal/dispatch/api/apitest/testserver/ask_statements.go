@@ -63,9 +63,9 @@ func nameAskStatements(t *testing.T, ctx context.Context, add func(name, sql str
 	}
 	for _, projects := range [][]string{nil, {"RINB"}} {
 		all := asks.Filter{State: asks.StateOpen, Projects: projects}
-		mine := all
-		mine.WaitsOn = &alice
-		paged["asks.Across(all)"] = append(paged["asks.Across(all)"], asks.Across(nil, all, page))
+		mine, oldest := all, all
+		mine.WaitsOn, oldest.Created = &alice, true
+		paged["asks.Across(all)"] = append(paged["asks.Across(all)"], asks.Across(nil, all, page), asks.Across(nil, oldest, page))
 		paged["asks.Across(me)"] = append(paged["asks.Across(me)"], asks.Across(nil, mine, page))
 	}
 	for name, cases := range paged {
