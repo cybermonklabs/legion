@@ -1342,6 +1342,75 @@ func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
+func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 8)
+	const repo, number = "acme/widgets", 71
+	if tag, err := pool.Exec(ctx, `delete from project_repository_ids where project = $1 and repo = $2`,
+		deliveryProject, repo); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the old project's name-only repository: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	head, branch := strings.Repeat("a", 40), "legion/"+issue
+	first := time.Now().UTC().Truncate(time.Second).Add(-2 * ReconcileInterval)
+	event := first.Add(-time.Minute)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (
+			repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
+			head_before_sha, attribution_complete, read_via, facts_at
+		) values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $5, $6, $7, $7, 18, '', null, null, true, null, $7)`,
+		repo, number, head, branch, issue, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), event); err != nil {
+		t.Fatal(err)
+	}
+	requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int64
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		if reads.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mustEncode(t, w, map[string]any{
+			"id": 7171, "number": number, "title": issue, "state": "open", "updated_at": event.Format(time.RFC3339),
+			"head": map[string]any{"ref": branch, "sha": head, "repo": map[string]any{"id": 31, "full_name": repo}},
+			"base": map[string]any{"ref": "main", "sha": strings.Repeat("b", 40), "repo": map[string]any{"id": 31, "full_name": repo}},
+		})
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	run := func(at time.Time, wantReads int64) {
+		t.Helper()
+		if err := reconcile.reconcilePullRequestHeads(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != wantReads {
+			t.Fatalf("ordinary passes made %d reads for the old pull, want %d", got, wantReads)
+		}
+	}
+	run(first, 1)
+	requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+	run(first.Add(time.Second), 1)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at, attribution_rule)
+		values ($1, $2, $3, $4, 'main', 'merged', $5, 18)`, repo, number+1, head, branch, first); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := ListStalePullRequestHeads(ctx, pool, 1); err != nil || len(due) != 1 || due[0].Number != number+1 {
+		t.Fatalf("the eligible retry displaced existing merge work: %+v, %v", due, err)
+	}
+	if err := MarkPullRequestHeadChecked(ctx, pool, repo, number+1, 0, first); err != nil {
+		t.Fatal(err)
+	}
+	run(first.Add(ReconcileInterval), 2)
+	requirePullProviderIDs(t, ctx, pool, repo, number, 31, 7171)
+	if recovered := readHead(t, ctx, pool, repo, number); creditedTo(recovered.IssueKey) != issue ||
+		recovered.HeadSHA != head || recovered.State != "open" {
+		t.Fatalf("recovering provider IDs changed the retained open pull: %+v", recovered)
+	}
+	run(first.Add(2*ReconcileInterval), 2)
+}
+
 func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

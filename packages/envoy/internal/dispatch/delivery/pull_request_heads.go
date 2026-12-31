@@ -1951,8 +1951,8 @@ const PullRequestHeadBatch = 200
 // stores no read inputs (read_inputs_digest), as every row written before them does: its refresh
 // stores the inputs and, where the commits can decide its issue, the commit keys, so an event the
 // row's read stands for keeps it without a read (keptHeadRead) and the keys are filled off the
-// event path. A stamp of a row the refresh could not read (MarkPullRequestHeadChecked,
-// stampRefusedWindowHead) stores inputs that equal no event's, so the row is not offered again.
+// event path. A refusal stores an empty digest to end that offer. An open row with complete
+// attribution and missing provider IDs is retried after a delay, behind the existing offers.
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
@@ -1976,6 +1976,15 @@ const PullRequestHeadBatch = 200
 // attribution rule and does not wait for a repository id. An offer here would read the row a second
 // time, counted under delivery_reconcile.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	return listStalePullRequestHeads(ctx, pool, limit, time.Now().Add(-ReconcileInterval/2))
+}
+
+const refusedOpenPullWithoutIdentity = `(state = 'open' and issue_key is not null and attribution_complete
+	and attribution_rule = $1 and event_at is not null and facts_at is not null
+	and read_inputs_digest = '' and base_sha_head is not null and not base_sha_unordered
+	and (coalesce(pull_repository_id, 0) <= 0 or coalesce(pull_request_id, 0) <= 0))`
+
+func listStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, retryBefore time.Time) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
 		where read_via is null
@@ -1999,10 +2008,11 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		  and ((state in ('open', 'merged') and attribution_rule < $1 and not `+headAwaitsRepositoryID+`)
 		    or (state = 'open' and attribution_complete and
 		        ((attribution_rule = $1 and read_inputs_digest is null)
-		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))
-		order by state <> 'open', checked_at, repo, number
+		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered))))
+		    or (`+refusedOpenPullWithoutIdentity+` and checked_at <= $3))
+		order by (`+refusedOpenPullWithoutIdentity+`) is true, state <> 'open', checked_at, repo, number
 		limit $2
-	`, AttributionRuleVersion, rejudge)
+	`, AttributionRuleVersion, rejudge, retryBefore)
 	if err != nil {
 		return nil, err
 	}
