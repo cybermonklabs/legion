@@ -64,13 +64,6 @@ type SuperviseRequest struct {
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
-
-	WorkerNewsRecovery *WorkerNewsRecovery `json:"workerNewsRecovery,omitempty"`
-}
-
-// WorkerNewsRecovery names the exact expired notice to replace for each launch binding.
-type WorkerNewsRecovery struct {
-	ExpiredNotices map[string]string `json:"expiredNotices"`
 }
 
 func (r SuperviseRequest) validateObligation() error {

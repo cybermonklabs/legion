@@ -68,8 +68,8 @@ const (
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
 	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals, id)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)
+	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals, id, first_publish)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11, $12::jsonb)
 		on conflict (id) do nothing`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
@@ -105,9 +105,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
-// EnqueueUnder queues what stays of a status row under that row's id: its reason, or the look of a dropped close
-// request. It drops that row even while another run holds it: that run can end without posting the reason, and a post
-// or a close it did make is found under the same id.
+// EnqueueUnder queues a successor under an existing outbox ID. The successor
+// can carry a publication already prepared under that ID.
 func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error) {
 	if !json.Valid(row.Payload) {
 		return false, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
@@ -116,11 +115,19 @@ func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row Ou
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt
 	}
+	var publication []byte
+	if row.FirstPublish != nil {
+		var err error
+		publication, err = json.Marshal(row.FirstPublish)
+		if err != nil {
+			return false, fmt.Errorf("encode the first publication of row %d: %w", id, err)
+		}
+	}
 	if _, err := s.DropOutboxRow(ctx, tx, OutboxRow{ID: id, Kind: OutboxKindDispatchStatus, Issue: row.Issue}); err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, enqueueUnderOutboxSQL, string(row.Kind), row.Issue, string(row.Payload),
-		row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Refusals, id)
+		row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Refusals, id, publication)
 	if err != nil {
 		return false, fmt.Errorf("enqueue %s for %s under row %d: %w", row.Kind, row.Issue, id, err)
 	}

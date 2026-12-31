@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 
@@ -115,6 +116,11 @@ type workerTelling struct {
 	gates   map[record.DesignStep]record.DesignGate
 }
 
+type workerNewsOffer struct {
+	first    record.FirstPublish
+	tellings []workerTelling
+}
+
 func workerNewsStart(row record.OutboxRow, payload record.SuperviseRequest) bool {
 	return payload.Op == "start" && payload.News && (payload.Role != claim.RoleArchitect || row.Issue != payload.Tree)
 }
@@ -130,9 +136,27 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return true, r.sendWorkerTellings(ctx, row, payload, tellings)
 	}
+	offer, err := r.prepareWorkerNews(ctx, row, payload, nil)
+	if err != nil || offer == nil {
+		return false, err
+	}
+	if offer.first.DedupeKey != "" {
+		kept, same, err := r.keepFirstPublish(ctx, row, offer.first, offer.tellings, nil)
+		if err != nil {
+			return true, err
+		}
+		if !same {
+			row.FirstPublish = &kept
+			return r.tellTaskWorker(ctx, row, payload)
+		}
+	}
+	return true, r.sendWorkerTellings(ctx, row, payload, offer.tellings)
+}
+
+func (r *outbox) prepareWorkerNews(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, expired map[string]string) (*workerNewsOffer, error) {
 	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+		return nil, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
 	var tellings []workerTelling
 	var asks newsAsks
@@ -146,7 +170,7 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		}
 		held = true
 		for _, worker := range workers {
-			if recovery := payload.WorkerNewsRecovery; recovery != nil && recovery.ExpiredNotices[worker.BindingID] == "" {
+			if expired != nil && expired[worker.BindingID] == "" {
 				continue
 			}
 			telling, owed, err := r.readWorkerTelling(ctx, tx, worker)
@@ -164,18 +188,18 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		recorded, err = readNewsRecorded(ctx, tx, r.records, asks, r.now)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read the news owed to the task worker %s: %w", token, err)
+		return nil, fmt.Errorf("read the news owed to the task worker %s: %w", token, err)
 	}
-	if payload.WorkerNewsRecovery != nil && len(tellings) == 0 {
-		return true, nil
+	if expired != nil && len(tellings) == 0 {
+		return &workerNewsOffer{}, nil
 	}
 	if !held || len(tellings) == 0 && stepsOwed {
-		return false, nil
+		return nil, nil
 	}
 	if len(tellings) == 0 {
 		r.log.Info("outbox news-only start finds nothing owed; finished without acting", "row", row.ID, "issue", row.Issue,
 			"role", payload.Role)
-		return true, nil
+		return &workerNewsOffer{}, nil
 	}
 	read, readErr := r.readChangeSets(ctx, row, asks.pairs, recorded.changes)
 	if len(read) > 0 {
@@ -187,14 +211,14 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 			}
 			return nil
 		}); err != nil {
-			return true, fmt.Errorf("record the task workers' change sets for row %d: %w", row.ID, err)
+			return nil, fmt.Errorf("record the task workers' change sets for row %d: %w", row.ID, err)
 		}
 		for _, change := range read {
 			recorded.changes[change.VersionPair] = change
 		}
 	}
 	if readErr != nil {
-		return true, readErr
+		return nil, readErr
 	}
 	var first record.FirstPublish
 	for i := range tellings {
@@ -211,25 +235,14 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		telling.Message = notify.Message{Target: news.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text:           workflow.RenderTaskNews(telling.Tree, news.Issue, news.Task, telling.gates, changes),
 			IdempotencyKey: "design-news:" + news.BindingID + ":" + newsVersions(news.Items), LiveOnly: true}
-		if recovery := payload.WorkerNewsRecovery; recovery != nil {
-			telling.Message.IdempotencyKey = "design-news:" + news.BindingID + ":after:" +
-				recovery.ExpiredNotices[news.BindingID] + ":" + newsVersions(news.Items)
+		if old := expired[news.BindingID]; old != "" {
+			telling.Message.IdempotencyKey = "design-news:" + news.BindingID + ":after:" + old + ":" + newsVersions(news.Items)
 		}
 		if first.DedupeKey == "" {
 			first.Message, first.DedupeKey = telling.Message.Text, telling.Message.IdempotencyKey
 		}
 	}
-	if first.DedupeKey != "" {
-		kept, same, err := r.keepFirstPublish(ctx, row, first, tellings, nil)
-		if err != nil {
-			return true, err
-		}
-		if !same {
-			row.FirstPublish = &kept
-			return r.tellTaskWorker(ctx, row, payload)
-		}
-	}
-	return true, r.sendWorkerTellings(ctx, row, payload, tellings)
+	return &workerNewsOffer{first: first, tellings: tellings}, nil
 }
 
 type expiredWorkerNotice struct {
@@ -241,29 +254,41 @@ func (e *expiredWorkerNotice) Error() string {
 }
 
 func (r *outbox) sendWorkerTellings(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, tellings []workerTelling) error {
-	var recovery record.WorkerNewsRecovery
+	var expired map[string]string
 	for _, telling := range tellings {
 		err := r.sendWorkerNews(ctx, row, telling)
-		var expired *expiredWorkerNotice
-		if errors.As(err, &expired) {
-			if recovery.ExpiredNotices == nil {
-				recovery.ExpiredNotices = make(map[string]string)
+		var notice *expiredWorkerNotice
+		if errors.As(err, &notice) {
+			if expired == nil {
+				expired = make(map[string]string)
 			}
-			recovery.ExpiredNotices[telling.News.BindingID] = expired.messageID
+			expired[telling.News.BindingID] = notice.messageID
 			continue
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if len(recovery.ExpiredNotices) == 0 {
+	if len(expired) == 0 {
 		return nil
 	}
-	payload.WorkerNewsRecovery = &recovery
+	offer, err := r.prepareWorkerNews(ctx, row, payload, expired)
+	if err != nil {
+		return err
+	}
+	if offer.first.DedupeKey == "" {
+		return nil
+	}
+	encoded, err := json.Marshal(offer.tellings)
+	if err != nil {
+		return fmt.Errorf("encode the catch-up offer for row %d: %w", row.ID, err)
+	}
+	offer.first.Payload = string(encoded)
 	successor, err := record.NewOutboxRow(row.Issue, payload, r.now().UTC())
 	if err != nil {
 		return err
 	}
+	successor.FirstPublish = &offer.first
 	return &finishedWith{successor: successor}
 }
 
@@ -359,7 +384,7 @@ func (r *outbox) sendWorkerNews(ctx context.Context, row record.OutboxRow, telli
 			return fmt.Errorf("unexpected delivery state %q of task launch notice %s", receipt.DeliveryState, receipt.MessageID)
 		}
 	}
-	return r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, r.pool, "record accepted task worker news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var locked bool
 		err := tx.QueryRow(ctx, `select true from task_agent_launches
 			where binding_id = $1::uuid and ended_at is null and session = $2 for update`, news.BindingID, news.Session).Scan(&locked)

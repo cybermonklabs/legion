@@ -657,6 +657,13 @@ func (r *taskWorkerNewsLive) expiredNoticeCatchUp(originalStored bool, latest in
 		t.Fatalf("age the same daemon's retained offer and its lease: %v", err)
 	}
 	r.note("aged daemon row %d for the expired approval on the same launch", rowID)
+	leases, err := r.st.Pool().Exec(ctx, `update outbox set lease_until = lease_until - interval '73 hours'
+		where issue = $1 and id <> $2 and kind = any($3::text[]) and lease_until is not null`,
+		r.key, rowID, record.LaneKinds(record.LaneLifecycle))
+	if err != nil {
+		t.Fatalf("age the stopped daemon's other leases in the same issue lifecycle lane: %v", err)
+	}
+	r.note("aged %d other lifecycle leases held by the stopped daemon", leases.RowsAffected())
 	tag, err := db.Exec(ctx, `update delivery_intents i
 		set created_at = now() - interval '73 hours', first_tried_at = now() - interval '73 hours', next_attempt_at = now()
 		from messages m where m.id = i.post_id and m.issue_key = $1 and m.target = $2
