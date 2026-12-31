@@ -255,9 +255,9 @@ func (v AgentRequest) MarshalJSON() ([]byte, error) {
 }
 
 // Asks whether the agent may start the task that waits for it. A repeat by the same launch of the
-// agent gives the same task. While a saved report has no final answer, the launcher first gives it
-// to the daemon, and answers wait when it still has none. Otherwise the agent would get the same
-// task again and repeat its work.
+// agent gives the same task. While a saved report has no final answer, the launcher first sends it
+// to Dispatch, and answers wait when it still has none. Otherwise the agent would get the same task
+// again and repeat its work.
 type StartTaskRequest struct {
 	// New for each request.
 	ID string `json:"id"`
@@ -981,20 +981,20 @@ const SavedRequestSuffix = ".json"
 // with this is an answer, although it ends with .json too.
 const SavedAnswerSuffix = ".answer.json"
 
-// The most bytes of a saved request, because one line from the launcher to the daemon holds 1 MiB
-// with its frame. The dispatch command refuses a larger request before it saves it, and names the
-// size and the limit.
+// The most bytes of a saved request. The dispatch command refuses a larger request before it saves
+// it, and names the size and the limit.
 const SavedRequestBytes = 983040
 
-// A report or a declared wait, as the dispatch command saves it before it is sent. It goes out
-// again until there is a final answer. Dispatch gives an identical report the same receipt and an
+// A report or a declared wait, as the dispatch command saves it before it sends it to Dispatch.
+// What has no final answer after that, the launcher sends again, to Dispatch, with the same login,
+// the same key and the same bytes. Dispatch gives an identical report the same receipt and an
 // identical wait the first declaration at any time, so two sends at the same moment do no harm, and
 // nobody locks the file. The file holds no credential.
 //
-// After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has
-// saved it and has answered the end of the turn that carries the key. A report that came too late
-// to count stays longer: until a report of its attempt counts, or start-task gives another attempt.
-// A refusal goes to the architect with its reason.
+// The launcher deletes a report that counts, with its answer, when the daemon has saved the end of
+// the turn that carries its key. It deletes no request without a final answer at the end of a turn.
+// Each wait, and each report that does not count, stays until a report of the attempt counts, or
+// start-task gives another attempt.
 //
 // Each SavedRequest is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }
@@ -1011,32 +1011,31 @@ func DecodeSavedRequest(data []byte) (SavedRequest, error) {
 	)
 }
 
-// A saved report. The dispatch command sends it to Dispatch once, with the worker's own login.
-// After that, only the project's daemon sends it. The launcher gives the daemon each report without
-// a final answer: when the launcher starts, at each end of a turn and before that end goes to the
-// daemon, before it passes start-task on, when an agent ends, and again after a growing delay, also
-// when the agent is idle. To correct a saved report, write a new file with a new key and leave the
-// original file as it was saved.
+// A saved report. The dispatch command sends it to Dispatch once, with the worker's own login,
+// after it saved the file. What has no final answer after that, the launcher sends again to
+// Dispatch, with the same login, the same key and the same bytes: when the launcher starts, at each
+// end of a turn and before that end goes to the daemon, before it passes start-task on, when an
+// agent ends, and again after a growing delay, also when the agent is idle. The daemon has no part
+// in it. To correct a saved report, write a new file with a new key and leave the original file as
+// it was saved.
 //
-// The daemon first checks that the launch of the report belongs to this agent's role. It sends the
-// report with its own login and with a new key each time, and it adds the session of that launch to
-// the body. A report counts only for its own launch: the daemon never sends it for another one,
-// whatever the agent, or a new one, works on now. A report that comes after its launch is over gets
-// a receipt too. That is final for the daemon, and does not close the task.
+// A report counts only for its own launch, and no later launch sends it. A report that comes after
+// its launch is over gets a receipt too, with the status historical. That is final for the
+// launcher, and does not close the task.
 type SavedReport struct {
-	// A UUID, made once. It names the file, and it is the Idempotency-Key of the one send by the
-	// dispatch command.
+	// A UUID, made once. It names the file, and it is the Idempotency-Key of each send, by the
+	// dispatch command and by the launcher.
 	Key string `json:"key"`
 	// The HTTP method of the request to Dispatch.
 	Method string `json:"method"`
 	// The path of the request to Dispatch: /api/v2/issues/{issue}/runs/{attempt}/reports, with the
 	// issue and the attempt of this file.
 	Path string `json:"path"`
-	// The exact text of the request's body, as the dispatch command sends it. It can hold saved_at
-	// beside the facts of the report, with the same text as the saved_at of this file: Dispatch counts
-	// from it how long a report waits for the identity of its pull request. It is no fact of the
-	// report, and Dispatch takes a report without it too. The launcher adds nothing to a body that
-	// lacks it.
+	// The exact text of the request's body, as the dispatch command and the launcher send it. It has
+	// no field session, which Dispatch refuses from a worker. It can hold saved_at beside the facts of
+	// the report, with the same text as the saved_at of this file: Dispatch counts from it how long a
+	// report waits for the identity of its pull request. It is no fact of the report, and Dispatch
+	// takes a report without it too. The launcher adds nothing to a body that lacks it.
 	Body string `json:"body"`
 	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
@@ -1193,11 +1192,11 @@ func (v WaitRefused) MarshalJSON() ([]byte, error) {
 // with an answer file is finished. The file is written to a temporary name, synced and renamed.
 //
 // retriesUnderKey in packages/contracts/src/dispatch-api-constants.ts says which answers of
-// Dispatch are not final. A connection error and a 401 are not final either. Four more answers to a
-// report are not final for the dispatch command: a 409 with the code KEY_COMMITTED, a repeat with
-// ANSWER_NOT_KEPT, an answer that does not name the key of the request in its header
-// Idempotency-Key, and a receipt with the status historical. The command then leaves the report to
-// the daemon.
+// Dispatch are not final. A connection error and a 401 are not final either. Three more answers are
+// not final: a 409 with the code KEY_COMMITTED, a repeat with ANSWER_NOT_KEPT, and an answer that
+// does not name the key of the request in its header Idempotency-Key. A receipt with the status
+// historical is not final for the dispatch command, which leaves that report to the launcher. For
+// the launcher it is final.
 type SavedAnswer struct {
 	// The HTTP status of the answer.
 	Status int `json:"status"`
