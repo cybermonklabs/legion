@@ -344,7 +344,8 @@ test("a project's documents fail when a page of the last walk is refused", async
   answerRequests(
     http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
       read += 1;
-      if (read === 6) return Response.json({ code: "FORBIDDEN", error: "refused" }, { status: 403 });
+      if (read === 6)
+        return Response.json({ code: "FORBIDDEN", error: "refused" }, { status: 403 });
       const answer = pageOf(rows, new URL(request.url).searchParams);
       if (read % 2 === 1) rows = rows.slice(1);
       return Response.json(answer);
