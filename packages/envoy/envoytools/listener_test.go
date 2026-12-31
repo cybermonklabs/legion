@@ -135,15 +135,18 @@ func TestAKeyedWriteIsTriedOnceMoreWithItsKey(t *testing.T) {
 }
 
 type firstSendRefused struct {
-	base    *http.Transport
-	mu      sync.Mutex
-	refuse  bool
-	refused int
-	keys    []string
+	base     *http.Transport
+	mu       sync.Mutex
+	refusals int
+	refuse   bool
+	refused  int
+	keys     []string
 }
 
-func newFirstSendRefused() *firstSendRefused {
-	f := &firstSendRefused{}
+func newFirstSendRefused() *firstSendRefused { return newSendsRefused(1) }
+
+func newSendsRefused(refusals int) *firstSendRefused {
+	f := &firstSendRefused{refusals: refusals}
 	dialer := &net.Dialer{}
 	f.base = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		f.mu.Lock()
@@ -176,7 +179,7 @@ func (f *firstSendRefused) RoundTrip(req *http.Request) (*http.Response, error) 
 	_ = json.Unmarshal(data, &body)
 	f.mu.Lock()
 	f.keys = append(f.keys, body.Key)
-	f.refuse = len(f.keys) == 1
+	f.refuse = len(f.keys) <= f.refusals
 	f.mu.Unlock()
 	clone := req.Clone(req.Context())
 	clone.Body = io.NopCloser(bytes.NewReader(data))
@@ -204,6 +207,26 @@ func TestAKeyedSendTriesOnceMoreAfterARefusedConnectionOrA408WithItsKey(t *testi
 		sends := r.Requests("/v1/messages/send")
 		if len(sends) != 1 || len(keys) == 0 || decoded(t, sends[0].Body)["idempotency_key"] != keys[0] {
 			t.Errorf("the listener got %d sends, want one under the key %q", len(sends), keys)
+		}
+	})
+	t.Run("every connection refused", func(t *testing.T) {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
+		config := r.Config()
+		transport := newSendsRefused(3)
+		config.Transport = transport
+		text, failed := call(t, connect(t, envoytools.Options{Config: config}), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+		transport.mu.Lock()
+		refused, keys := transport.refused, slices.Clone(transport.keys)
+		transport.mu.Unlock()
+		if refused == 0 {
+			t.Fatalf("the test's transport refused no connection of the send (%q): UNKNOWN", text)
+		}
+		if !failed || refused != 2 || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+			t.Errorf("a send whose every connection was refused: %q (error %t), %d refused attempts under keys %q; want an error after a second attempt under the first attempt's key, and no third", text, failed, refused, keys)
+		}
+		if sends := r.Requests("/v1/messages/send"); len(sends) != 0 {
+			t.Errorf("the listener got %d sends through refused connections, want none", len(sends))
 		}
 	})
 	t.Run("a 408", func(t *testing.T) {
