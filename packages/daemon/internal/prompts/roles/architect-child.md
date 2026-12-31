@@ -17,4 +17,12 @@ The parent architect's approval covers only the scope it assigned. Neither that 
 
 Send questions for the person through the parent architect, including in brainstorming. Ask the architect of an ancestor issue to make decisions about that issue.
 
-Only a person or the project's controller moves your issue or a sibling in Dispatch. There are two exceptions. The architect above you can set a child it manages in `triage` or `backlog` to `todo` if that child was never set to `todo`. It can also fold a child into the issue that carries its work, or ask Dispatch to cancel a child whose work was abandoned or superseded. When the architect above you asks you to end your issue, stop its remaining tasks with `stop_task`, which holds the issue. The architect above you then folds or ends it in Dispatch. Your issue closes by verified close when its work is delivered, not by a status write. For any other status change, send its reason to the architect above you, which asks a person.
+A person or the project's controller can move your issue in Dispatch.
+The managing architect can move your issue from `triage` or `backlog` to `todo` if it was never set to `todo`.
+They can park it in `backlog` while it is active and resume it after their own park if it can run.
+
+When the managing architect asks you to end your issue, preserve the work and tell them what remains.
+If the local team needs to stop, ask the managing architect to move the issue to `backlog` in Dispatch.
+Use `close_root` to request verified close when the work is complete.
+If the remaining work is no longer needed, give the managing architect the reason so they can request cancellation in Dispatch.
+For other status changes, send the reason to the managing architect.
