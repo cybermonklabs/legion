@@ -74,6 +74,14 @@ type Conversation struct {
 	Directory string `json:"cwd"`
 }
 
+// Workspace says that the workspace was made anew at Made, after the last line of Conversation. Heard
+// says that a turn of KindWork of that conversation has completed since then.
+type Workspace struct {
+	Conversation string    `json:"conversation"`
+	Made         time.Time `json:"made"`
+	Heard        bool      `json:"heard,omitempty"`
+}
+
 // Launch is the launch of a task that the agent has: the values of its last may-start. Issue is the
 // issue of the task, and Number counts the starts of the agent for the attempt from 1.
 type Launch struct {
@@ -309,6 +317,24 @@ func (j *Journal) Conversation() (Conversation, bool) {
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		s.Conversation = conversation
+		return nil
+	})
+}
+
+// Workspace gives what the journal has of a workspace that was made anew, and is zero when there was none.
+func (j *Journal) Workspace() Workspace {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Workspace
+}
+
+// SetWorkspace records that the workspace was made anew, after the last line of the conversation. The
+// same time again changes nothing.
+func (j *Journal) SetWorkspace(conversation string, made time.Time) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if s.Workspace.Conversation != conversation || !s.Workspace.Made.Equal(made) {
+			s.Workspace = Workspace{Conversation: conversation, Made: made.UTC()}
+		}
 		return nil
 	})
 }
@@ -566,6 +592,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			At: now, Launch: s.Launch, Saved: saved}
 		s.Ends = append(s.Ends, end)
 		s.owe(open.Kind, end, calls)
+		if open.Kind == KindWork && ending.Reason == launcherwire.EndReasonCompleted && open.Conversation == s.Workspace.Conversation {
+			s.Workspace.Heard = true
+		}
 		s.Open = nil
 		return nil
 	})

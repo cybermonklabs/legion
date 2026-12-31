@@ -286,6 +286,11 @@ func (r *runner) recover(ctx context.Context) error {
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
+	if made := r.settings.NewWorkspace; !made.IsZero() {
+		if err := r.failure(r.journal.SetWorkspace(r.settings.Conversation, made)); err != nil {
+			return err
+		}
+	}
 	return r.failure(r.journal.NewRun(r.settings.Run))
 }
 
