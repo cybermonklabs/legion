@@ -40,20 +40,21 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	project, err := s.CallerProject(r)
+	tie, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.ReadIssueWorkflowFor(core.TaskDependencyContext(r.Context(), project), key, &caller)
+	answer, err := s.ReadIssueWorkflowFor(core.TaskDependencyContext(r.Context(), tie), key, &caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: project}
+	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
+	project := tie.Key()
 	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
-		return teamProject == answer.TaskWorkflow.Project || project.Is(teamProject) || seen(teamProject)
+		return teamProject == answer.TaskWorkflow.Project || tie.Is(teamProject) || seen(teamProject)
 	}
 	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -70,7 +71,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project.Key()))
+	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
