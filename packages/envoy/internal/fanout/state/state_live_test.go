@@ -253,7 +253,7 @@ func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
 func TestRowCarriesItsOwn144HourTTL(t *testing.T) {
 	s, _, js := clusterState(t)
 	ctx := context.Background()
-	row := native.FanoutRow{Copy: 7, StoredAt: 123456789, MailboxID: "mailbox", LogID: "log", LogSeq: 11, LogTime: 123456000, MessageID: rowMessageID, Change: 2, FromChange: 1, Steps: []uint64{3, 0}}
+	row := native.FanoutRow{Copy: 7, StoredAt: 123456789, MailboxID: "mailbox", LogID: "log", LogSeq: 11, LogTime: 123456000, MessageID: rowMessageID, Change: 2, FromChange: 1, FromListLogSeq: 9, Steps: []uint64{3, 0}}
 	list := &native.FanoutListEntry{LogSeq: 12, WriteID: "0123456789abcdef0123456789abcdef", FirstSeq: 12, StoredAt: 123456000, LogID: "log", RecordsID: "records"}
 	owed := &native.FanoutListID{LogSeq: list.LogSeq, WriteID: list.WriteID}
 	var revision uint64
@@ -273,7 +273,7 @@ func TestRowCarriesItsOwn144HourTTL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if storedRow.Copy != 7 || storedRow.StoredAt != 123456789 || storedRow.MailboxID != "mailbox" || storedRow.LogID != "log" || storedRow.LogSeq != 11 || storedRow.LogTime != 123456000 || storedRow.MessageID != rowMessageID || storedRow.Change != 2 || storedRow.FromChange != 1 || len(storedRow.Steps) != 2 || storedRow.Steps[0] != 3 || storedRow.Steps[1] != 0 {
+		if storedRow.Copy != 7 || storedRow.StoredAt != 123456789 || storedRow.MailboxID != "mailbox" || storedRow.LogID != "log" || storedRow.LogSeq != 11 || storedRow.LogTime != 123456000 || storedRow.MessageID != rowMessageID || storedRow.Change != 2 || storedRow.FromChange != 1 || storedRow.FromListLogSeq != 9 || len(storedRow.Steps) != 2 || storedRow.Steps[0] != 3 || storedRow.Steps[1] != 0 {
 			t.Fatalf("row renewal changed copy fields: %+v", storedRow)
 		}
 		if revision != 0 && (storedRow.List == nil || *storedRow.List != *list || storedRow.ReadyOwed == nil || *storedRow.ReadyOwed != *owed) {
