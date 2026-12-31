@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -107,19 +108,25 @@ func requireReopenedRuleParent(t *testing.T, rig testserver.RuleRig, parent stri
 }
 
 // TestAnAgentsReopenOfAClosedChildIsRefused sends each writer's reopen of a closed child through
-// each door, for each kind of tree. Each row reopens the child of a tree of its own: the 80 trees,
-// 180 creates and 260 status writes, are filed through the API once, by the fixture action
-// (reopentrees), and restored here. The case first holds the restored rows to the rows the API path
-// wrote and files one tree of each kind through the live API to hold against its restored
-// counterpart; each row's reopen and its read-back go through the live API.
+// each route, for each kind of tree. Each cell reopens the child of its own tree and reads it back
+// through the live API. Under Bazel, the fixture action files all 80 trees through the API. The
+// test verifies the restored database and compares one tree of each kind with a tree filed live.
+// A direct Go run files each tree through the API in its own cell before sending the reopen.
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
-	database := reopentrees.Restore(t)
-	reopentrees.RequireRowsAsWritten(t, database)
-	restored := reopentrees.ReadRestored(t, database)
-	rig := testserver.NewBrokerTokenRigOn(t, reopentrees.Serving(database))
+	serving := reopentrees.Serving(nil)
+	var restored reopentrees.Restored
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		serving.Store = reopentrees.Restore(t)
+		reopentrees.RequireRowsAsWritten(t, serving.Store)
+		restored = reopentrees.ReadRestored(t, serving.Store)
+	}
+	rig := testserver.NewBrokerTokenRigOn(t, serving)
 	agent := testserver.NewBrokerCaller(t)
 	for _, project := range reopentrees.Projects {
+		if restored == nil {
+			apitest.CreateTestProject(t, rig.Handler, project)
+		}
 		token := apitest.LiveNamedToken(agent.Jkt)
 		token.Projects = []string{project}
 		rig.Broker.Says(project, token)
@@ -150,7 +157,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		}
 	}
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
-	reopentrees.RequireLiveTreesAsRestored(t, issues, restored)
+	if restored != nil {
+		reopentrees.RequireLiveTreesAsRestored(t, issues, restored)
+	}
 	for _, tree := range reopentrees.Trees {
 		t.Run(tree.Name, func(t *testing.T) {
 			for _, door := range reopentrees.Doors {
@@ -159,7 +168,13 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						continue
 					}
 					t.Run(door.Name+"/"+writer.Name, func(t *testing.T) {
-						child := restored[reopentrees.Row{Tree: tree, Door: door, Writer: writer}.Label()].Child
+						row := reopentrees.Row{Tree: tree, Door: door, Writer: writer}
+						var child string
+						if restored == nil {
+							child = reopentrees.Build(t, issues, row.Label(), tree).Child
+						} else {
+							child = restored[row.Label()].Child
+						}
 						body := map[string]any{"status": "todo"}
 						if door.Suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()

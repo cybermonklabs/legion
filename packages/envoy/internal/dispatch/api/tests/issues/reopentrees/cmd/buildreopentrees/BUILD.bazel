@@ -22,5 +22,6 @@ go_binary(
     testonly = True,  # keep
     embed = [":buildreopentrees_lib"],
     gotags = ["testhooks"],  # keep
+    race = "on",  # keep
     visibility = ["//bazel/postgres:__pkg__"],
 )

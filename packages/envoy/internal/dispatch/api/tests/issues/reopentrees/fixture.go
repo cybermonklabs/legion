@@ -29,7 +29,7 @@ const (
 
 // Restore returns a store on a new database cloned from the fixture's template, dropped after t
 // ends. It skips t where no test database is set, as every Postgres-backed test here does, and fails
-// t where the target gives it no rows file (RowsEnv): the case runs on the fixture alone.
+// t where Bazel gives it no rows file (RowsEnv).
 func Restore(t *testing.T) *store.Store {
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)

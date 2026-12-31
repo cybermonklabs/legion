@@ -113,6 +113,7 @@ func treeRows(ctx context.Context, database *store.Store, keys Keys, label strin
 	if err != nil {
 		return nil, err
 	}
+	eventIssues := make(map[string]bool, len(held))
 	for eventRows.Next() {
 		var key, text string
 		var seq int
@@ -126,9 +127,15 @@ func treeRows(ctx context.Context, database *store.Store, keys Keys, label strin
 			return nil, fmt.Errorf("event %d of %s: %w", seq, key, err)
 		}
 		lines = append(lines, fmt.Sprintf("event %s %06d %s", roles[key], seq, row))
+		eventIssues[key] = true
 	}
 	if err := eventRows.Err(); err != nil {
 		return nil, err
+	}
+	for _, key := range held {
+		if !eventIssues[key] {
+			return nil, fmt.Errorf("no event rows for the tree's %s issue %s", roles[key], key)
+		}
 	}
 	slices.Sort(lines)
 	return lines, nil
