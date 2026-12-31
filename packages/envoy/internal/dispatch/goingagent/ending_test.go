@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -37,19 +38,21 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		{"a filtered model", changeplan.ModelFault{Fault: agentloop.FaultContentFilter}, agentwire.StateFailed, "MODEL_CONTENT_FILTER"},
 		{"a malformed answer", changeplan.ModelFault{Fault: agentloop.FaultMalformed}, agentwire.StateFailed, "MODEL_FAILED"},
 		{"an error of the agent's own", errors.New("read /api/v2/projects: unexpected end of JSON input"), agentwire.StateFailed, "CALL_FAILED"},
-		{"a source the person lost", refused(agentwire.CodeGrantEnded, "SOURCE_LOST"), agentwire.StateStopped, "SOURCE_LOST"},
-		{"a revoked token", refused(agentwire.CodeGrantEnded, "TOKEN_REVOKED"), agentwire.StateStopped, "TOKEN_REVOKED"},
-		{"an ended membership", refused(agentwire.CodeGrantEnded, "MEMBERSHIP_ENDED"), agentwire.StateStopped, "MEMBERSHIP_ENDED"},
-		{"a grant reason the server never named", refused(agentwire.CodeGrantEnded, "SOMETHING_NEW"), agentwire.StateFailed, "GRANT_ENDED"},
-		{"a grant end with no reason", refused(agentwire.CodeGrantEnded, ""), agentwire.StateFailed, "GRANT_ENDED"},
-		{"the call budget", refused(agentwire.CodeCallBudget, ""), agentwire.StateStopped, "CALL_BUDGET"},
-		{"a panic", refused(agentwire.CodeCallPanicked, ""), agentwire.StateFailed, "AGENT_KILLED"},
-		{"a write no longer approved", refused(agentwire.CodeWriteNotApproved, ""), agentwire.StateFailed, "WRITE_NOT_APPROVED"},
-		{"a wrapped refusal", fmt.Errorf("change 2: %w", refused(agentwire.CodeCallRefused, "")), agentwire.StateFailed, "CALL_REFUSED"},
-		{"an unknown route", refused(agentwire.CodeUnknownTool, ""), agentwire.StateFailed, "CALL_FAILED"},
-		{"a stale lease", refused(agentwire.CodeStaleLease, ""), agentwire.StateFailed, "CALL_FAILED"},
-		{"a bad request", refused(agentwire.CodeBadRequest, ""), agentwire.StateFailed, "CALL_FAILED"},
-		{"a refused block", refused(agentwire.CodeBlockRefused, ""), agentwire.StateFailed, "CALL_FAILED"},
+		{"a source the person lost", refused(apicode.AgentGrantEnded.FrameName(), "SOURCE_LOST"), agentwire.StateStopped, "SOURCE_LOST"},
+		{"an ended grant inside another fault", fmt.Errorf("plan the change: %w", refused(apicode.AgentGrantEnded.FrameName(), "SESSION_ENDED")),
+			agentwire.StateStopped, "SESSION_ENDED"},
+		{"a revoked token", refused(apicode.AgentGrantEnded.FrameName(), "TOKEN_REVOKED"), agentwire.StateStopped, "TOKEN_REVOKED"},
+		{"an ended membership", refused(apicode.AgentGrantEnded.FrameName(), "MEMBERSHIP_ENDED"), agentwire.StateStopped, "MEMBERSHIP_ENDED"},
+		{"a grant reason the server never named", refused(apicode.AgentGrantEnded.FrameName(), "SOMETHING_NEW"), agentwire.StateFailed, "GRANT_ENDED"},
+		{"a grant end with no reason", refused(apicode.AgentGrantEnded.FrameName(), ""), agentwire.StateFailed, "GRANT_ENDED"},
+		{"the call budget", refused(apicode.AgentCallBudget.FrameName(), ""), agentwire.StateStopped, "CALL_BUDGET"},
+		{"a panic", refused(apicode.AgentCallPanicked.FrameName(), ""), agentwire.StateFailed, "AGENT_KILLED"},
+		{"a write no longer approved", refused(apicode.AgentWriteNotApproved.FrameName(), ""), agentwire.StateFailed, "WRITE_NOT_APPROVED"},
+		{"a wrapped refusal", fmt.Errorf("change 2: %w", refused(apicode.AgentCallRefused.FrameName(), "")), agentwire.StateFailed, "CALL_REFUSED"},
+		{"an unknown route", refused(apicode.AgentUnknownTool.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
+		{"a stale lease", refused(apicode.AgentStaleLease.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
+		{"a bad request", refused(apicode.AgentBadRequest.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
+		{"a refused block", refused(apicode.AgentBlockRefused.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

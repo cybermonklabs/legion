@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,7 +66,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 		}
 		return *claim.Run
 	}
-	decide := func(run agentwire.ClaimedRun, step int) *agentwire.Error {
+	decide := func(run agentwire.ClaimedRun, step int) *apirefusal.AgentRefusal {
 		_, refusal := core.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindDecision,
 			Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
 				Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}})
@@ -76,7 +78,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := decide(runA, 1); refusal != nil {
 		t.Fatalf("A's first model call: %v", refusal)
 	}
-	second := make(chan *agentwire.Error, 1)
+	second := make(chan *apirefusal.AgentRefusal, 1)
 	go func() { second <- decide(runA, 2) }()
 	testwait.Receive(t, "A's second model call to reach the model", held)
 	b := start("What changed on the harbour?")
@@ -108,12 +110,12 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := testwait.Receive(t, "A's held call to return", second); refusal == nil {
 		t.Fatal("A's held model call answered after the stop")
 	}
-	if refusal := decide(runA, 3); refusal == nil || refusal.Code != agentwire.CodeStaleLease {
-		t.Errorf("a model call of A after the stop is answered %v, want %s", refusal, agentwire.CodeStaleLease)
+	if refusal := decide(runA, 3); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+		t.Errorf("a model call of A after the stop is answered %v, want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
 	if _, refusal := core.AgentListenerStepForTest(planner, ctx, agentwire.StepRequest{Run: a, LeaseToken: runA.LeaseToken, Step: 3, Kind: agentwire.StepModel,
-		Body: json.RawMessage(`{}`), Note: "After the stop"}); refusal == nil || refusal.Code != agentwire.CodeStaleLease {
-		t.Errorf("a step of A after the stop is answered %v, want %s", refusal, agentwire.CodeStaleLease)
+		Body: json.RawMessage(`{}`), Note: "After the stop"}); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
+		t.Errorf("a step of A after the stop is answered %v, want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
 
 	runB := claim(b)
@@ -122,8 +124,8 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 			t.Fatalf("B's model call %d of its six: %v", call, refusal)
 		}
 	}
-	if refusal := decide(runB, 7); refusal == nil || refusal.Code != agentwire.CodeCallBudget {
-		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, agentwire.CodeCallBudget)
+	if refusal := decide(runB, 7); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
+		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
 
 	follow := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
@@ -134,8 +136,8 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 			t.Fatalf("the follow-up's model call %d of its six, after A was stopped mid-call: %v", call, refusal)
 		}
 	}
-	if refusal := decide(runC, 7); refusal == nil || refusal.Code != agentwire.CodeCallBudget {
-		t.Fatalf("the follow-up's seventh model call is answered %v, want %s", refusal, agentwire.CodeCallBudget)
+	if refusal := decide(runC, 7); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
+		t.Fatalf("the follow-up's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
 }
 

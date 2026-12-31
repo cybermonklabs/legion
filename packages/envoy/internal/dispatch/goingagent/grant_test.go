@@ -12,6 +12,7 @@ import (
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
@@ -38,7 +39,7 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := &changeplan.Writer{Model: model, Pace: pace}
-	ended := &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person's session ended", Reason: "SESSION_ENDED"}
+	ended := &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person's session ended", Reason: "SESSION_ENDED"}
 	planWords := func(ctx context.Context, w *Work) (string, error) {
 		return w.Write(ctx, "Write a title.", "the export page")
 	}
@@ -87,7 +88,7 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 				t.Errorf("%d grant checks charged a prose call, want only the first of the write", got)
 			}
 			var refusal *agentwire.Error
-			lost := errors.As(err, &refusal) && refusal.Code == agentwire.CodeGrantEnded && refusal.Reason == "SESSION_ENDED"
+			lost := errors.As(err, &refusal) && refusal.Code == apicode.AgentGrantEnded.FrameName() && refusal.Reason == "SESSION_ENDED"
 			if lost != tc.lose {
 				t.Errorf("the write answered %v, want the grant's end: %t", err, tc.lose)
 			}

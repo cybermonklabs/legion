@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -98,7 +99,7 @@ func TestEachProseCallIsChargedAtItsGrantAndWrittenWithinItsLevel(t *testing.T) 
 		work := NewWork(&Agent{Wire: levelWire(&prose, nil), Writer: writer},
 			agentwire.ClaimedRun{ID: "run-unbound", LeaseToken: "lease-unbound"})
 		_, err := work.Write(t.Context(), "Write a title.", "the export page")
-		if refusal := refusalOf(err); refusal == nil || refusal.Code != agentwire.CodeCallFailed {
+		if refusal := refusalOf(err); refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() {
 			t.Errorf("Write = %v, want CALL_FAILED for a grant that sent no bound", err)
 		}
 		if len(writer.bounds) != 0 {
@@ -110,11 +111,11 @@ func TestEachProseCallIsChargedAtItsGrantAndWrittenWithinItsLevel(t *testing.T) 
 		writer := &boundWriter{}
 		wire := &fakeWire{}
 		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
-			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeCallBudget, Message: "the run has spent its model calls"}
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentCallBudget.FrameName(), Message: "the run has spent its model calls"}
 		}
 		work := NewWork(&Agent{Wire: wire, Writer: writer}, agentwire.ClaimedRun{ID: "run-spent", LeaseToken: "lease-spent"})
 		_, err := work.Write(t.Context(), "Write a title.", "the export page")
-		if refusal := refusalOf(err); refusal == nil || refusal.Code != agentwire.CodeCallBudget {
+		if refusal := refusalOf(err); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
 			t.Errorf("Write = %v, want the server's CALL_BUDGET", err)
 		}
 		if len(writer.bounds) != 0 {

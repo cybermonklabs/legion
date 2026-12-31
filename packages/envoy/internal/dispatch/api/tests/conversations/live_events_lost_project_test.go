@@ -146,12 +146,12 @@ func (rig *lostProjectRig) holdRelay(t *testing.T) (hold, resume func()) {
 	resumed := make(chan struct{})
 	resume = sync.OnceFunc(func() { close(resumed) })
 	t.Cleanup(resume)
-	*core.EventStreamRelayAroundPageForTest(*api.ServerEventRelayForTest(rig.Served)) = func() func() {
+	(*api.ServerEventRelayForTest(rig.Served)).AroundPageForTest(func() func() {
 		if held.Load() {
 			<-resumed
 		}
 		return nil
-	}
+	})
 	return func() { held.Store(true) }, resume
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -153,5 +154,39 @@ func TestIssueValuesKeepSelectedEmptyFields(t *testing.T) {
 	got, err := json.Marshal(shown)
 	if err != nil || string(got) != `{"advances":{"ids":[],"revision":0},"labels":null,"priority":null,"priority_from":null,"rank":"","resolved_priority":null,"title":""}` {
 		t.Fatalf("selected empty fields = %s (%v)", got, err)
+	}
+}
+
+func TestAKeptChangeRefusesABodyMemberItsRowDoesNotShow(t *testing.T) {
+	t.Parallel()
+	var reads []string
+	lookups := keptLookups(t, &reads)
+	lookups.Sights = Sights{}
+	ctx := context.Background()
+	for _, arguments := range []string{
+		`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"title":"New title","design_gates":[]}}`,
+		`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"done","include_children":true}}`,
+		`{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{"actor":{"kind":"session","id":"s-1"}}}`,
+		`{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","spec":"Words the card does not show."}}`,
+	} {
+		if _, err := Observe(ctx, lookups, callRow(t, 0, arguments)); err == nil || !strings.Contains(err.Error(), "would not see") {
+			t.Errorf("%s was shown (%v), want it refused for the member the person would not see", arguments, err)
+		}
+	}
+	for _, arguments := range []string{
+		`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"title":"New title","labels_add":["bug"],"needs_remove":["DEMO-3"]}}`,
+		`{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{"force":true}}`,
+	} {
+		if _, err := Observe(ctx, lookups, callRow(t, 0, arguments)); err != nil {
+			t.Errorf("%s was refused: %v", arguments, err)
+		}
+	}
+	made, err := Observe(ctx, lookups, callRow(t, 0, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","unassigned":true}}`))
+	if err != nil {
+		t.Fatalf("an unassigned new issue was refused: %v", err)
+	}
+	var after map[string]any
+	if json.Unmarshal(made.After, &after) != nil || after["assignee"] != nil {
+		t.Errorf("an unassigned new issue shows %s, want no assignee", made.After)
 	}
 }

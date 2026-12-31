@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -68,7 +69,7 @@ type depsWriter struct{ s *api.ServerForTest }
 func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
 	writer := api.ServerDepsForTest(d.s).ChangeWriter
 	if writer == nil {
-		return changeplan.Written{}, &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+		return changeplan.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	}
 	return writer.Write(ctx, bound, system, input)
 }

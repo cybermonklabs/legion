@@ -1532,6 +1532,10 @@ gather_run() {
   [ "$layout" = absent ] || mkdir "$ga/dl"
   for entry in $layout; do
     [ "$entry" != absent ] || continue
+    if [[ $entry == */ ]]; then
+      mkdir -p "$ga/dl/$entry"
+      continue
+    fi
     mkdir -p "$(dirname "$ga/dl/${entry%:empty}")"
     if [[ $entry == *:empty ]]; then
       : > "$ga/dl/${entry%:empty}"
@@ -1544,6 +1548,7 @@ gather_run() {
   rc=$?
   set -e
   gathered=$(cd "$ga" && { [ ! -d out ] || find out -type f; } | LC_ALL=C sort | tr '\n' ' ')
+  downloaded=$(cd "$ga" && { [ ! -d dl ] || find dl -type f; } | LC_ALL=C sort | tr '\n' ' ')
 }
 ga_args=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64 darwin/arm64)
 ga_good='a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz'
@@ -1588,9 +1593,20 @@ check "one target, one artifact straight in dl with a file the build does not ma
 gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-extra/x-linux-amd64.tgz" "${ga_one[@]}"
 check "one target and an artifact of another name: refused, naming it" \
   "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+ga_usage='::error::release-push.sh gather-assets: usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...'
+ga_kept='dl/a-0/x-linux-amd64.tgz dl/a-0/y-linux-amd64.tgz dl/a-1/x-darwin-arm64.tgz dl/a-1/y-darwin-arm64.tgz '
 gather_run "$ga_good" dl out a- 'x-{}.tgz' linux/amd64
 check "no -- before the targets: refused with the usage, nothing moved" \
-  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...|")"
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_usage||$ga_kept")"
+gather_run "$ga_good" dl out
+check "fewer than three arguments: refused with the usage, nothing moved" \
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_usage||$ga_kept")"
+gather_run '' dl out a- 'x-{}.tgz' --
+check "no target after --: refused, saying so, with no directory made" \
+  "$(is "$rc|$out|$([ -e "$ga/out" ] && echo made || echo none)" "1|::error::release-push.sh gather-assets: no <target> follows --; ${ga_usage#*gather-assets: }|none")"
+gather_run 'a-0/' dl out a- -- linux/amd64
+check "no file before --: refused, saying so, with no directory made" \
+  "$(is "$rc|$out|$([ -e "$ga/out" ] && echo made || echo none)" "1|::error::release-push.sh gather-assets: no <file> comes before --; ${ga_usage#*gather-assets: }|none")"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
