@@ -55,6 +55,13 @@ for (const { act, name } of [
     name: "two comments stand on the same words",
   },
   {
+    act: (text) => {
+      text.format(0, 1, comment("AAAAAAAA", "c1"));
+      text.format(1, 2, comment("BBBBBBBB", "c1"));
+    },
+    name: "one comment is stored under one key on its first letter and under another on the rest",
+  },
+  {
     act: (text, elsewhere) => {
       text.format(1, 1, { strong: { marker: "*" } });
       elsewhere.delete(1, 1);
@@ -87,6 +94,35 @@ for (const { act, name } of [
     );
   });
 }
+
+test("a comment put in place of another is stored where that one was stored under two keys", async () => {
+  await withTwoEditors(
+    "Say ab now.\n",
+    ({ alice, bob, sync }: Room) => {
+      const from = 5;
+      const comments = (view: Room["alice"]) =>
+        view.state.doc.nodeAt(from)?.marks.map(({ attrs }) => attrs.id);
+      expect(comments(alice)).toEqual(["c1", "c1"]);
+
+      const [first] = alice.state.doc.nodeAt(from)?.marks ?? [];
+      if (first === undefined) throw new Error("the word holds no comment");
+      const without = alice.state.tr.removeMark(from, from + 2, first);
+      const second = first.type.create({ ...first.attrs, id: "c2" });
+      alice.dispatch(without.addMark(from, from + 2, second));
+      sync();
+
+      expect(comments(alice)).toContain("c2");
+      expect(comments(bob)).toContain("c2");
+    },
+    {
+      store: (server) => {
+        const paragraph = server.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+        const text = paragraph.get(0) as Y.XmlText;
+        text.format(4, 2, { ...comment("AAAAAAAA", "c1"), ...comment("BBBBBBBB", "c1") });
+      },
+    }
+  );
+});
 
 test("words typed into an empty paragraph that somebody else also wrote into stand once after each message of the page, and no Undo doubles them", async () => {
   await withTwoEditors(

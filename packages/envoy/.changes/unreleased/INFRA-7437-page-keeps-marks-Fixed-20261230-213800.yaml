@@ -5,7 +5,7 @@ body: |-
   the word, the page deleted the mark and stored that as an edit of its reader.
   A code word that is replaced in one step by the same letters in bold, or in any other single mark,
   is now stored that way. Everybody else went on seeing it as code.
-  A page that writes a heading's id no longer writes two comments on the same words anew.
+  A page that writes a heading's id no longer writes the comments on that heading anew.
   Where two people wrote into one empty paragraph, the page joins their words. The joining itself no
   longer stores a person's words twice for a moment.
 time: 2026-12-30T21:38:00Z
