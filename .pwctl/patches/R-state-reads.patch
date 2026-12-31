@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index 6f81eab4fb8..e3fc5627017 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3062,9 +3062,6 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
+ // Dispatch without the workflow route. The state's projection applies it to the facts it shows
+ // (projection.Inputs), whose request holds no read of Dispatch.
+ func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
+-	if judged := a.judgedTaskReads.Load(); judged != nil {
+-		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
+-	}
+ 	a.suppressImplicitChildWaits(ctx, facts, issues)
+ }
+ 

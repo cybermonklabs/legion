@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 5d679d96271..2d5831c6cbb 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -481,7 +481,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		}
+ 	} else {
+ 		placed, err := w.bootStore.IssueTree(ctx, issue)
+-		if errors.Is(err, pgx.ErrNoRows) {
++		if errors.Is(err, pgx.ErrNoRows) && placed != "" {
+ 			return nil
+ 		}
+ 		if err != nil {
