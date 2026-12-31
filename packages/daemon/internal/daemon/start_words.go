@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -70,18 +71,50 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 }
 
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) error {
-	message, err := r.startMessage(row.Issue, payload, task, words)
-	if err != nil {
-		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
+	says := func(words startNews) (record.OutboxRow, error) {
+		message, err := r.startMessage(row.Issue, payload, task, words)
+		if err != nil {
+			return record.OutboxRow{}, fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
+		}
+		message.CreatedAt = row.CreatedAt
+		return message, nil
 	}
-	message.CreatedAt = row.CreatedAt
-	return &finishedWith{successor: message}
+	message, err := says(words)
+	if err != nil {
+		return err
+	}
+	if len(words.news) == 0 {
+		return &finishedWith{successor: message}
+	}
+	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
+		waits, err := r.newsWaits(ctx, tx, row.Issue, payload.Role, payload.Claim)
+		if err != nil {
+			return err
+		}
+		next := message
+		if waits {
+			if words.own == "" || payload.News {
+				return nil
+			}
+			if next, err = says(startNews{task: words.own, roundNamed: payload.RoundNamed}); err != nil {
+				return err
+			}
+		}
+		_, err = r.records.EnqueueUnder(ctx, tx, row.ID, next)
+		return err
+	}}
 }
 
 func (r *outbox) newsLooksAgain(tree string) error {
-	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-		return record.QueueDesignNews(ctx, r.records, tx, tree, r.now().UTC())
-	}}
+	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error { return r.queueNewsLook(ctx, tx, tree) }}
+}
+
+func (r *outbox) queueNewsLook(ctx context.Context, tx pgx.Tx, tree string) error {
+	look, err := record.NewOutboxRow(tree, record.DesignNewsReconcile{}, r.now().UTC())
+	if err != nil {
+		return err
+	}
+	return r.records.Enqueue(ctx, tx, look)
 }
 
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
@@ -133,8 +166,8 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	held, sent := machine.Claim(), false
 	stored := startDelivery(row.ID, message)
 	d, why, err := machine.DeliveryHolds(ctx, stored)
-	if err == nil && why == "" && stored.NewsOnly {
-		why, err = r.newerNews(ctx, row, message)
+	if err == nil && why == "" && stored.NewsOnly && len(stored.News) > 0 {
+		why, err = r.newsReplaced(ctx, held.Tree, row.Issue, message, token)
 	}
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
@@ -163,9 +196,14 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 		case err != nil:
 			return err
-		case sent && len(d.News) > 0:
+		case sent && len(stored.News) > 0:
 			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
+				if len(d.News) > 0 {
+					if err := store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC()); err != nil {
+						return err
+					}
+				}
+				return r.queueNewsLook(ctx, tx, held.Tree)
 			}}
 		case sent:
 			return nil
@@ -192,51 +230,50 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
 }
 
-func (r *outbox) newerNews(ctx context.Context, row record.OutboxRow, message record.AgentMessage) (why string, err error) {
-	var newer bool
-	if err := r.pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
-		and coalesce(payload->>'claim', '') = $4 and payload->'holds'->>'newsOnly' = 'true' and id > $5)`,
-		row.Issue, string(record.OutboxKindAgentMessage), string(message.Role), string(message.Claim), row.ID).Scan(&newer); err != nil {
-		return "", fmt.Errorf("read whether newer news waits for the %s of %s: %w", message.Role, row.Issue, err)
+func (r *outbox) newsReplaced(ctx context.Context, tree, issue string, message record.AgentMessage, token claim.Token) (why string, err error) {
+	var carried record.DeliveryNews
+	if err := json.Unmarshal(message.Holds.News, &carried); err != nil {
+		return "", fmt.Errorf("read the news that a message for %s carries: %w", token, err)
 	}
+	var items []record.DeliveryNewsItem
+	var openings []record.DeliveryOpening
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, tree)
+		if err != nil {
+			return err
+		}
+		member, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || member == nil {
+			return err
+		}
+		items, openings, err = r.owedToClaim(ctx, tx, facts, *member, message.Role, token)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("read the news that %s is owed: %w", token, err)
+	}
+	newer := slices.ContainsFunc(items, func(owed record.DeliveryNewsItem) bool {
+		return slices.ContainsFunc(carried.Items, func(item record.DeliveryNewsItem) bool {
+			return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
+				item.Step == owed.Step && item.Artifact == owed.Artifact && item.To != owed.To
+		})
+	}) || slices.ContainsFunc(openings, func(owed record.DeliveryOpening) bool {
+		return slices.ContainsFunc(carried.Openings, func(opening record.DeliveryOpening) bool {
+			return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq != owed.Seq
+		})
+	})
 	if newer {
-		return "a newer message carries the news", nil
+		return "newer news of the approved design took the place of what it carries", nil
 	}
 	return "", nil
 }
 
-func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, named claim.Token) (bool, error) {
-	rows, err := tx.Query(ctx, `select payload->'holds'->'news' from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
-		and coalesce(payload->>'claim', '') = $4 and payload->'holds' ? 'news'`,
-		start.Issue.Key, string(record.OutboxKindAgentMessage), string(start.Role), string(named))
-	if err != nil {
-		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
+func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, named claim.Token) (waits bool, err error) {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
+		and coalesce(payload->>'claim', '') = $4 and payload->'holds' ? 'news')`,
+		issue, string(record.OutboxKindAgentMessage), string(role), string(named)).Scan(&waits); err != nil {
+		return false, fmt.Errorf("read whether news waits in a message for the %s of %s: %w", role, issue, err)
 	}
-	waiting, err := pgx.CollectRows(rows, pgx.RowTo[record.DeliveryNews])
-	if err != nil {
-		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
-	}
-	if len(waiting) == 0 {
-		return false, nil
-	}
-	items, openings, err := r.owedToClaim(ctx, tx, facts, start.Issue, start.Role, start.Token)
-	if err != nil {
-		return false, err
-	}
-	for _, news := range waiting {
-		items = slices.DeleteFunc(items, func(owed record.DeliveryNewsItem) bool {
-			return slices.ContainsFunc(news.Items, func(item record.DeliveryNewsItem) bool {
-				return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
-					item.Step == owed.Step && item.Artifact == owed.Artifact && item.To == owed.To
-			})
-		})
-		openings = slices.DeleteFunc(openings, func(owed record.DeliveryOpening) bool {
-			return slices.ContainsFunc(news.Openings, func(opening record.DeliveryOpening) bool {
-				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq == owed.Seq
-			})
-		})
-	}
-	return len(items) == 0 && len(openings) == 0, nil
+	return waits, nil
 }
 
 func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
