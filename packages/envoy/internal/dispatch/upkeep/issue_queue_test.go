@@ -259,6 +259,8 @@ func TestABatchKeepsTheIssueTextsInTheDatabase(t *testing.T) {
 	exec(t, f.Pool, `update search_upkeep_state set marking = true where id`)
 	saveVector(t, f, settled.Key, currentText(t, f, settled.Key))
 	exec(t, f.Pool, `update embeddings set text_snapshot = 'An older text.' where kind = 'issue' and id = $1`, settled.Key)
+	replace(settled, "b")
+	replace(settled, "a")
 
 	before := moved.Load()
 	if more, err := w.Batch(t.Context()); err != nil || !more {
