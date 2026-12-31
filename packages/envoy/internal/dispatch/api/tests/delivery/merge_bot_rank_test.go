@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -67,7 +68,7 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := delivery.MergeBotGroupV2OfForTest(group, test.viewer)
+			got := api.MergeBotGroupV2OfForTest(group, test.viewer)
 			if got.Judgement != 3 {
 				t.Errorf("the group's judgement = %d; want 3", got.Judgement)
 			}
@@ -129,7 +130,7 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	}
 	read := func(viewer model.Viewer) []mergewindow.DeliveryRank {
 		t.Helper()
-		data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
+		data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +184,7 @@ func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
 	}}
 	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
-	data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
+	data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
 	if err != nil {
 		t.Fatal(err)
 	}
