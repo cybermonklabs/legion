@@ -390,11 +390,7 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	ownPark := int64(0)
 	prior := ""
 	for i, raw := range log {
-		var head struct {
-			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return provenHold{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
