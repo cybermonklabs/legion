@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -96,7 +97,6 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
 		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
-	linkedKept := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
 	keepsSlot("while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
@@ -111,14 +111,54 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
-	// The boot's admission pass reads FP-11, which holds a slot in implementing, only if Dispatch lists it
-	// (reconcileTaskAdmission), so the board lists its issues for the rebooted daemon until that pass is seen.
+	// While the daemon is down, Dispatch answers again that FP-11 waits on nothing, at a revision that only the
+	// rebooted daemon can read. The boot's admission pass reads FP-11, which holds a slot in implementing, only if
+	// Dispatch lists it (reconcileTaskAdmission), so the board lists its issues for the boot.
+	p.move(11, "in_progress")
+	fresh, _ := p.board.issueFacts("FP-11")
 	p.board.listing()
-	p.boot()
-	p.waitState("the rebooted daemon's admission to keep Dispatch's newer answer that FP-11 waits on nothing", func(api.State) bool {
-		kept := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
-		return kept.Revision > linkedKept.Revision && len(kept.Keys) == 0
+	type bootRead struct {
+		kept   record.VisibleBlockers
+		writer string
+		err    error
+	}
+	read := make(chan bootRead, 1)
+	p.boot(func(o *overrides) {
+		// The boot's admission pass (admitAtBoot) ends before this hold, and no background read of Dispatch has
+		// started yet, so what the hold reads is that pass's answer alone.
+		o.holdCatchUp = func(ctx context.Context) {
+			var got bootRead
+			got.err = p.st.Pool().QueryRow(ctx, `select xmin::text from slots where issue = $1`, "FP-11").Scan(&got.writer)
+			if errors.Is(got.err, pgx.ErrNoRows) {
+				got.err = nil
+			}
+			if got.err == nil {
+				var kept map[string]record.VisibleBlockers
+				kept, got.err = store.ReadOnly(ctx, p.st.Pool(), "read the blockers the boot kept", func(ctx context.Context, tx pgx.Tx) (map[string]record.VisibleBlockers, error) {
+					return record.NewStore().VisibleBlockers(ctx, tx, p.cfg.Project)
+				})
+				got.kept = kept["FP-11"]
+			}
+			select {
+			case read <- got:
+			default:
+			}
+		}
 	})
+	atHold := testwait.Receive(t, "the rebooted daemon to reach its catch-up after its admission pass", read)
+	switch {
+	case atHold.err != nil:
+		t.Fatalf("read FP-11's slot and kept blockers at the end of the boot's admission pass: %v", atHold.err)
+	case atHold.kept.Revision < fresh.seq || len(atHold.kept.Keys) != 0:
+		t.Fatalf("at the end of the boot's admission pass FP-11's kept blockers are %+v; want revision %d or later with no "+
+			"blockers: the boot's admission pass reads Dispatch's answer that FP-11 waits on nothing", atHold.kept, fresh.seq)
+	case atHold.writer == "":
+		t.Fatalf("at the end of the boot's admission pass, which read that FP-11's link is gone, FP-11 holds no slot; want "+
+			"its original grant %s: a slot reserves capacity for its issue through its waits", committedBy)
+	case atHold.writer != committedBy:
+		t.Fatalf("at the end of the boot's admission pass, which read that FP-11's link is gone, FP-11's slot row is written by "+
+			"transaction %s, want the original grant %s", atHold.writer, committedBy)
+	}
 	// A listing board answers every listing with all its issues, also a read of one issue's children, so the
 	// stop walk of FP-13's later backlog would take FP-12 and FP-14 for its children and end their runs.
 	p.board.stopListing()
@@ -253,7 +293,7 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	return r
 }
 
-func (r *flowLive) boot() {
+func (r *flowLive) boot(edits ...func(*overrides)) {
 	r.t.Helper()
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -261,6 +301,9 @@ func (r *flowLive) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
 	o.clock = r.clock
+	for _, edit := range edits {
+		edit(&o)
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
