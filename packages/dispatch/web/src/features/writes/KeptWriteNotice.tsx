@@ -7,6 +7,7 @@ import { DISCARD_LABEL } from "./write-words";
 export function KeptWriteNotice({
   alert = false,
   className,
+  compact = false,
   message,
   onDiscard,
   onRetry,
@@ -14,20 +15,37 @@ export function KeptWriteNotice({
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
+  readonly compact?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
+  const discard = (
+    <RefusableButton
+      className={compact ? "text-sm underline" : undefined}
+      look={compact ? "chip-remove" : "secondary-compact"}
+      onPress={onDiscard}
+      refusal={null}
+    >
+      {DISCARD_LABEL}
+    </RefusableButton>
+  );
   return (
     <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
+      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${compact ? "min-w-0" : ""}`}
       {...line}
     >
-      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
-      <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
-        {DISCARD_LABEL}
-      </RefusableButton>
+      <QueryError
+        alert={alert}
+        compact={compact}
+        message={message}
+        onRetry={onRetry}
+        retrying={retrying}
+      >
+        {compact ? discard : null}
+      </QueryError>
+      {compact ? null : discard}
     </div>
   );
 }
@@ -40,12 +58,17 @@ export interface KeptNote {
 }
 
 export function KeptNoteNotice({
+  compact,
   kept,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & { readonly kept: KeptNote }): ReactNode {
+}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+  readonly compact?: boolean;
+  readonly kept: KeptNote;
+}): ReactNode {
   return (
     <KeptWriteNotice
       alert={kept.alert}
+      compact={compact}
       message={kept.note}
       onDiscard={kept.discard}
       onRetry={kept.retry}

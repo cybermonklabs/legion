@@ -35,7 +35,12 @@ import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
-import { dangerText, textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import {
   endedWithoutVerdict,
@@ -690,7 +695,7 @@ export function ArtifactUploadStaging({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the line took the focus, for the hand-off when a commit takes the line away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the line (`armOnPress`), so the line needs no role of its own.
     <div
-      className="flex w-full min-w-0 flex-wrap items-center gap-2"
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={line}

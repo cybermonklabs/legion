@@ -2,12 +2,12 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  api,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -150,7 +150,7 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
-function ReviewsDialog({
+export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,
@@ -161,10 +161,7 @@ function ReviewsDialog({
 }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
-  const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
-    queryKey: ["artifact-reviews", artifactId],
-  });
+  const reviews = useQuery(artifactReviewsQuery(artifactId));
 
   return (
     <>
@@ -391,8 +388,6 @@ export interface ApprovalChipProps {
   keepActionsTogether?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
-  onReviewSent?(): void;
-  onReviewFailed?(): void;
 }
 
 interface DocumentReview {
@@ -412,8 +407,6 @@ export function ApprovalChip({
   artifact,
   keepActionsTogether = false,
   layout = "inline",
-  onReviewFailed,
-  onReviewSent,
   onReviewed,
   size = "default",
   variant = "list",
@@ -457,7 +450,6 @@ export function ApprovalChip({
       if (input.state === "approved" && at !== undefined) {
         showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
       }
-      onReviewFailed?.();
     },
     onEndedElsewhere: ({ at, input, refusalKey }, refusal) => {
       if (input.state === "approved" && refusal !== undefined && at !== undefined) {
@@ -689,7 +681,6 @@ export function ApprovalChip({
                   settledAction.current = null;
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
-                  onReviewSent?.();
                   const chip = chipRef.current;
                   review.mutate({
                     artifact,
@@ -766,7 +757,6 @@ export function ApprovalChip({
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               sendWatched("changes_requested");
-              onReviewSent?.();
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },

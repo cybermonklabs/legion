@@ -198,7 +198,7 @@ const PLACES = {
       <ApprovalRequestReview
         artifact={artifact}
         ask={approval}
-        documents={[{ document: document4, state: "awaiting" }]}
+        documents={[{ artifact, document: document4, state: "awaiting" }]}
         onAnswered={() => undefined}
       />
     )),
@@ -511,7 +511,9 @@ const PAGES = {
     <ApprovalRequestReview
       artifact={artifact}
       ask={moved ? newVersion : approval}
-      documents={[{ document: { ...document4, version: moved ? 5 : 4 }, state: "awaiting" }]}
+      documents={[
+        { artifact, document: { ...document4, version: moved ? 5 : 4 }, state: "awaiting" },
+      ]}
       onAnswered={() => undefined}
     />
   ),

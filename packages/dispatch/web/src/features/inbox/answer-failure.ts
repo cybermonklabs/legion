@@ -9,7 +9,6 @@ import {
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
-  failedWords,
   stoppedNote,
   type WriteFailure,
   writeFailure,
@@ -18,7 +17,9 @@ import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 
 const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED"]);
 
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
+function cardFormNextStep(send: string): string {
+  return `To send these findings to the author, choose ${send}.`;
+}
 
 export function withRefusalReason(reason: string, note: string): string {
   if (note.startsWith(reason)) return note;
@@ -48,10 +49,14 @@ function cardReason(error: Error): string | undefined {
   }
 }
 
-function dispatchReason(error: Error, asksChanges: boolean): string | undefined {
+function dispatchReason(
+  error: Error,
+  asksChanges: boolean,
+  findingsSend: string
+): string | undefined {
   if (isSpecFormRefusal(error)) {
     if (error.refusal === undefined) return error.message;
-    return asksChanges ? `${error.refusal}\n${CARD_FORM_NEXT_STEP}` : error.refusal;
+    return asksChanges ? `${error.refusal}\n${cardFormNextStep(findingsSend)}` : error.refusal;
   }
   if (!isCapExceeded(error)) return undefined;
   const tried = endedWithoutVerdict(error) ? "The last try" : "Your answer";
@@ -65,6 +70,7 @@ export function answerFailure(answer: {
   readonly asksChanges?: boolean;
   readonly closed?: boolean;
   readonly error: Error;
+  readonly findingsSend?: string | undefined;
   readonly method: WriteMethod | undefined;
 }): WriteFailure {
   const closed = answer.closed === true && endedWithoutVerdict(answer.error);
@@ -72,9 +78,13 @@ export function answerFailure(answer: {
     answer,
     "your answer",
     "saved",
-    failedWords(answer.error, "Could not save your answer."),
+    apiErrorMessage(answer.error, "Could not save your answer."),
     cardReason(answer.error) ??
-      dispatchReason(answer.error, answer.asksChanges ?? true) ??
+      dispatchReason(
+        answer.error,
+        answer.asksChanges ?? true,
+        answer.findingsSend ?? ASK_FORM_WORDS.answer
+      ) ??
       (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
   return apiErrorCodeIn(answer.error, HELD_BY_THE_CARD)
@@ -98,6 +108,6 @@ export function clarificationFailure(clarification: {
       clarification,
       ASK_FORM_WORDS.stopped.clarification,
       ASK_FORM_WORDS.stopped.clarification_done
-    ) ?? failedWords(clarification.error, ASK_FORM_WORDS.clarification_failed)
+    ) ?? apiErrorMessage(clarification.error, ASK_FORM_WORDS.clarification_failed)
   );
 }

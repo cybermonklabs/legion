@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Tests for `ci-selection-inputs.py shared`: a change to a workflow that runs the tests, ci.yaml or
-# main-cache.yaml, selects every target, and a change to another workflow does not. A change to the
-# CI tool pins does where it changes what the job's own steps read, or where the script cannot tell.
+# main-cache.yaml, or to a script that their steps run, selects every target, and a change to another
+# workflow does not. A change to the CI tool pins does where it changes what the job's own steps
+# read, or where the script cannot tell.
 # A change to MODULE.bazel does where a statement changes that Bazel-diff cannot follow, and a change
 # to a module include does whole.
 #
 # Each case commits one change in a miniature repository and runs the selector there. That
-# repository holds the real setup-bazel action and workflows, so a case fails here when one of their
-# steps gains a call whose row the script cannot find or step_rows does not list.
+# repository holds the real setup-bazel action, workflows and step scripts, so a case fails here when
+# one of their steps gains a call whose row the script cannot find or step_rows does not list.
 #
 # Run from anywhere: .github/scripts/ci-selection-inputs.test.sh
 # CI runs it as the Bazel test //:ci_selection_inputs_test.
@@ -26,12 +27,13 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 git -C "$work" init -q
 git -C "$work" config user.email test@example.com
 git -C "$work" config user.name test
-mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/bazel/tools"
+mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/.github/scripts/ci-steps" "$work/bazel/tools"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
 printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"
 for path in .github/workflows/{ci,ci-full,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
   cat "$script_dir/../../$path" > "$work/$path"
 done
+cp "$script_dir"/ci-steps/*.sh "$work/.github/scripts/ci-steps/"
 helper=bazel/tools/test-docker.sh
 cat > "$work/$helper" <<'SH'
 . .github/scripts/ci-tools.sh
@@ -154,6 +156,14 @@ check_shared "names ci-full.yaml" .github/workflows/ci-full.yaml shared_after ci
 echo "case: a change to main-cache.yaml"
 check_shared "names main-cache.yaml" .github/workflows/main-cache.yaml shared_after main-cache.yaml
 
+echo "case: a script that a step of those workflows runs"
+step_script=.github/scripts/ci-steps/select-affected-targets.sh
+printf '# changed\n' >> "$work/$step_script"
+check_shared "a change names the script" "$step_script" shared_since_base
+printf 'true\n' > "$work/.github/scripts/ci-steps/new.sh"
+git -C "$work" add -N .github/scripts/ci-steps/new.sh
+check_shared "a new one names the script" .github/scripts/ci-steps/new.sh shared_since_base
+
 echo "case: a change to a workflow that runs no Bazel test"
 check_shared "names nothing" "" shared_after docs-site.yaml
 
@@ -213,7 +223,7 @@ check_shared "in another step" "//..." shared_with "$step" 'runs:' '  steps:' \
   '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2'
 
 echo "case: tool pins that the script cannot read"
-sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml}
+sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml,scripts/ci-steps/*.sh}
 check_shared "steps without a call of the reader select every target" "//..." \
   shared_after_pins 's/# Jujutsu/# jj/'
 git -C "$work" reset -q --hard "$base"

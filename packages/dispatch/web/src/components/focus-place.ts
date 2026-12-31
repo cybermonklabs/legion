@@ -873,6 +873,7 @@ interface ArmedPress {
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
+  readonly placesAtArm: WeakSet<Element>;
   readonly regionAtArm: Element | null;
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
@@ -1249,6 +1250,10 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
+  const placesAtArm = new WeakSet<Element>();
+  for (let place = control.parentElement; place !== null; place = place.parentElement) {
+    placesAtArm.add(place);
+  }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
@@ -1495,6 +1500,7 @@ function armPress(
     holds,
     left: null,
     note: null,
+    placesAtArm,
     regionAtArm: madeIn,
     roots,
     sight: null,
@@ -1567,7 +1573,7 @@ function pressPlaces(element: Element): Element[] {
 }
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
-  if (place.contains(press.control)) return true;
+  if (place.contains(press.control) || press.placesAtArm.has(place)) return true;
   for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }

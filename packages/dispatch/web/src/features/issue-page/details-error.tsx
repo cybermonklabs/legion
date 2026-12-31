@@ -12,7 +12,7 @@ import {
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
+import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
 import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -42,7 +42,7 @@ export function DetailsErrorLine({
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
+    <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
       {isAgentListRefilling(error) ? (
         <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
           {AGENT_LIST_REFILLING}

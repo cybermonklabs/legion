@@ -33,12 +33,13 @@ func TestAProcessRecountsSearchUpkeepAfterItsDrawnTimeThenDaily(t *testing.T) {
 	close(serving)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	deps := withAfterRecountInputsLocked(t, CountsDeps{
+		Store: db, Serving: serving, recountRandom: func() float64 { return 0.25 },
+		Clock: waitClock{fake, func(until time.Time) { waits <- until }},
+	}, func() { recounts++ })
 	go func() {
 		defer close(done)
-		RunUpkeepRecount(ctx, CountsDeps{
-			Store: db, Serving: serving, Clock: fake, recountRandom: func() float64 { return 0.25 },
-			waiting: func(until time.Time) { waits <- until }, measuring: func() { recounts++ },
-		})
+		RunUpkeepRecount(ctx, deps)
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the recount loop to stop", done) }()
 	expect := func(what string, until time.Time, after int) {

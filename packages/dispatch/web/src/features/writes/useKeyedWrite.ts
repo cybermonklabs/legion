@@ -184,7 +184,7 @@ export function keptRefusedRow(
   );
 }
 
-function takeAwayRefused(
+export function takeAwayRefused(
   writes: Writes,
   subject: string,
   made: number | undefined,

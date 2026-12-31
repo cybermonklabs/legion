@@ -5985,6 +5985,26 @@ test("j from the bottom of the drawn range reaches the next session and focuses 
   }
 });
 
+test("Shift+F opens the Filter panel on its first field, and Escape hands the focus back to the row it was pressed on", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    act(() => planner.focus());
+    await user.keyboard("{Shift>}F{/Shift}");
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter by group" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(document.activeElement).toBe(planner);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("j focuses the row it steps to when a focus inside that row named it last", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
