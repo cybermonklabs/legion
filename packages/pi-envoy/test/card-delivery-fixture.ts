@@ -612,10 +612,12 @@ export default function cardDeliveryEnvoy(pi) {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
   ${options.holdNativeWake ? `
+  // The plugin hands the host a task's text tagged with the task's id: the input hook holds it.
   const wake = /^agent-task-[a-f0-9]{64}$/;
+  let sending;
   pi.on("input", async (event, context) => {
-    if (event.source !== "extension" || !wake.test(event.text)) return;
-    await report("/fixture/native-wake", { task: event.text, session: context.sessionManager.getSessionId() });
+    if (event.source !== "extension" || sending === undefined || !event.text.startsWith("Task from Envoy session ")) return;
+    await report("/fixture/native-wake", { task: sending, session: context.sessionManager.getSessionId() });
   });
   if (typeof pi.sendUserInput !== "function") throw new Error("fixture has no native host input method");
   ` : ""}
@@ -623,9 +625,16 @@ export default function cardDeliveryEnvoy(pi) {
     get(target, key) {
       ${options.holdNativeWake ? `
       if (key === "sendUserInput") return async (input, options) => {
-        const result = await target.sendUserInput(input, options);
-        if (wake.test(input)) await report("/fixture/native-wake-result", { task: input, handled: result.handled });
-        return result;
+        const task = typeof options?.tag === "string" && wake.test(options.tag) ? options.tag : undefined;
+        if (task !== undefined) sending = task;
+        let handled = "threw";
+        try {
+          const result = await target.sendUserInput(input, options);
+          handled = result.handled;
+          return result;
+        } finally {
+          if (task !== undefined) await report("/fixture/native-wake-result", { task, handled });
+        }
       };
       ` : ""}
       ${refuseRoutineInput(refusedRoutine)}
