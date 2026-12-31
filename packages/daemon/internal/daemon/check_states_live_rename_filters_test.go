@@ -535,6 +535,18 @@ func (r *statesProof) statusName() {
 	first := r.awaitState(issue, head, from, "the opened delivery", "head-state", func(statesEvent) bool { return true })
 	r.note("opened #%d at %.12s: k3, whose ci_check names tester, is %s there", pull.number, head, first)
 
+	// A status delivery folds onto the listener's records of the commit and creates none, so the
+	// head needs a record before the statuses come, or no-check-run would read nothing.
+	unit := nextRun("completed", "success", time.Now().Add(-time.Minute))
+	r.github.holds(head, unit)
+	r.listener.post("check_run", checkRunHook("completed", pull, head, unit))
+	r.completeSuite(pull, head, unit)
+	r.awaitRecord(pull.number, head, "record-held", "acme-unit's success", func(rec statesRecord) bool {
+		check, held := rec.Checks[unit.name]
+		return held && check.runID() == strconv.FormatInt(unit.id, 10)
+	})
+	r.note("acme-unit's success (run %d) gave the listener a record of #%d at %.12s", unit.id, pull.number, head)
+
 	posted := time.Now()
 	for i, name := range statesReservedStatuses {
 		status := statesStatus{
@@ -570,13 +582,20 @@ func (r *statesProof) statusName() {
 		r.fail("statuses-reach", "within %s Dispatch's record of %.12s's statuses holds %q, not every one of %q, so the row shows nothing", statesWait, head, rows, statesReservedStatuses)
 	}
 	r.note("read back: the statuses reached the listener and Dispatch's record holds %q at %.12s", rows, head)
-	if rec, held := r.ciRecord(pull.number, head); held {
+	rec := r.awaitRecord(pull.number, head, "no-check-run", "each status", func(rec statesRecord) bool {
 		for _, name := range statesReservedStatuses {
-			if check, found := rec.Checks[name]; found {
-				r.fail("no-check-run", "the listener's record holds a check run %s of %q from a commit status: %s", check.runID(), name, rec)
+			if _, held := rec.Statuses[name]; !held {
+				return false
 			}
 		}
+		return true
+	})
+	for _, name := range statesReservedStatuses {
+		if check, found := rec.Checks[name]; found {
+			r.fail("no-check-run", "the listener's record holds a check run %s of %q from a commit status: %s", check.runID(), name, rec)
+		}
 	}
+	r.note("read back: the listener's record holds each status and the checks %s", rec)
 	var events []statesEvent
 	if testwait.Holds(statesHold, 200*time.Millisecond, func() bool {
 		events = r.bus.statesOf(issue.key, "k3", head, posted)
