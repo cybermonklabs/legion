@@ -513,6 +513,64 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 	})
 }
 
+func TestARepeatToAnAgentThatTurnedPrivateAnswersAsForOneNobodyKnows(t *testing.T) {
+	t.Parallel()
+	f := newAgentRoutesFixture(t)
+	f.stream.SetAnswer(publicAgent, &agentstream.Refused{Reason: plantedWord + " reason"})
+	f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
+	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"setting": "model", "value": "opus"}
+	asked := func() int { return len(f.stream.Interrupts(publicAgent)) + len(f.stream.Sets(publicAgent)) }
+	type request struct {
+		name, agent, path string
+		body              map[string]any
+		status            int
+	}
+	send := func(q request) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.post(t, fmt.Sprintf(q.path, q.agent), apitest.SightOutsider, keyFor(q.name, q.agent), q.body)
+	}
+	requests := []request{
+		{"a stop on v1", publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
+		{"a stop on v2", publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
+		{"a setting", publicAgent, "/api/v2/agents/%s/settings", setting, http.StatusOK},
+		{"a stop without a turn", publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
+	}
+	first := map[string]string{}
+	for _, q := range requests {
+		first[q.name] = apitest.WantStatus(t, q.name, send(q), q.status).Body.String()
+	}
+	before := asked()
+	if before != 3 {
+		t.Fatalf("the agent was asked %d times, want 3", before)
+	}
+	for _, q := range requests {
+		if again := send(q); !apitest.Replayed(again) || again.Code != q.status || again.Body.String() != first[q.name] {
+			t.Errorf("%s, repeated by somebody who sees the agent, answers %d %s, want the kept %s", q.name, again.Code, again.Body, first[q.name])
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "place the public agent in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, publicAgent, apitest.SightHidden)
+	for _, q := range requests {
+		again, unknown := send(q), q
+		if q.status == http.StatusBadRequest {
+			if again.Code != q.status || again.Body.String() != first[q.name] {
+				t.Errorf("%s answers %d %s after the agent turned private, want the kept %s", q.name, again.Code, again.Body, first[q.name])
+			}
+			continue
+		}
+		unknown.agent = unknownAgent
+		send(unknown)
+		nobody := apitest.WantStatus(t, q.name+" to nobody, repeated", send(unknown), http.StatusConflict)
+		requireAnswersAsUnknown(t, q.name+", repeated", again, nobody)
+		if apitest.Replayed(again) != apitest.Replayed(nobody) {
+			t.Errorf("%s: only one of the two answers says that it is a repeat: %v, %v", q.name, again.Header(), nobody.Header())
+		}
+	}
+	if after := asked(); after != before {
+		t.Errorf("the repeats asked the agent %d times more", after-before)
+	}
+}
+
 func TestAVersionAnswerLeavesOutAnAuthorOfAProjectTheWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
 	f := newAgentRoutesFixture(t)
