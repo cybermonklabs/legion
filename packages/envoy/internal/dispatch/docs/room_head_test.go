@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -289,12 +291,6 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 type readerStatements struct {
 	reader atomic.Uint64
 	count  atomic.Int64
-}
-
-func (c *readerStatements) during(read func()) int64 {
-	c.reader.Store(goroutinetest.ID())
-	read()
-	return c.count.Load()
 }
 
 func (c *readerStatements) started(statements int) {
